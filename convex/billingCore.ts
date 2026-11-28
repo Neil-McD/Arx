@@ -2,11 +2,14 @@
 export { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { communitySubscriptionStatusFields } from "./communitySubscriptionLifecycle";
 import {
+  communityMembershipRowIsActive,
   communitySubscriptionStatusGrantsAccess,
+  getUniqueCommunityMembershipByPair,
   normalizeCommunitySubscriptionStatus,
   requireCommunityUserNotBlocked,
   resolveCommunityEntryPolicy,
 } from "./communityCore";
+import { communityMembershipRequiresManagerReapproval } from "./platformHomeCommunity";
 import { enqueueCommunityAccessGrantedEmailInternal } from "./emailEvents";
 import { recordCriticalAuditEventBestEffort } from "./criticalAudit";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
@@ -391,6 +394,34 @@ export async function grantCommunityCheckout(args: {
     communityId: session.communityId,
     userId,
   });
+  if (String(community.ownerId ?? "") === String(userId)) {
+    throw new Error("owner_self_checkout");
+  }
+  const entryPolicy = resolveCommunityEntryPolicy(community as any);
+  const existingMembership = await getUniqueCommunityMembershipByPair({
+    ctx: args.ctx,
+    communityId: session.communityId,
+    userId,
+  });
+  const isActiveMember = Boolean(existingMembership && communityMembershipRowIsActive(existingMembership));
+  if (entryPolicy === "approval" && !isActiveMember) {
+    throw new Error("approval_required");
+  }
+  if (
+    entryPolicy !== "paid_subscription" &&
+    existingMembership &&
+    communityMembershipRequiresManagerReapproval(existingMembership)
+  ) {
+    throw new Error("approval_required");
+  }
+  if (
+    entryPolicy === "paid_subscription" &&
+    isActiveMember &&
+    (existingMembership?.accessSource === "manual_grant" ||
+      existingMembership?.accessSource === "free_grant")
+  ) {
+    throw new Error("already_member");
+  }
   const checkoutAttribution = extractCommunityAcquisitionAttributionFromRow(session) ?? undefined;
   const { membership, accessGranted } = await ensureCommunityMembership({
     ctx: args.ctx,

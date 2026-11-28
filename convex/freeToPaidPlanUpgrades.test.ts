@@ -4,6 +4,9 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { grantCommunityCheckout } from "./billingCore";
 import { resolveMemberGrants } from "./communityTiers";
+import { settleCommunityCheckout, attachCommunityCheckoutToUser } from "./communityCheckoutBuyer";
+import { resolveCheckoutSessionFinalization } from "./communityCommerce";
+import { computeCommunityRetentionAnalytics } from "../shared/retentionAnalytics";
 
 const { createCheckoutMock, createCustomerMock, createPriceMock, createProductMock } = vi.hoisted(() => ({
   createCheckoutMock: vi.fn(),
@@ -31,6 +34,13 @@ vi.mock("./stripeCore", async (importOriginal) => {
         },
         products: {
           create: createProductMock,
+        },
+        subscriptions: {
+          retrieve: vi.fn().mockResolvedValue({ id: "sub_mock", status: "canceled" }),
+          cancel: vi.fn().mockResolvedValue({ id: "sub_mock", status: "canceled" }),
+        },
+        invoices: {
+          list: vi.fn().mockResolvedValue({ data: [] }),
         },
       }) as any,
   };
@@ -501,5 +511,275 @@ describe("Free communities & free-member upgrades to paid plans + Analytics exte
     expect(snapshotRollup?.summary.external_app_mrr_base_units).toBe(14900);
     expect(snapshotRollup?.summary.external_app_currency).toBe("USD");
     expect(snapshotRollup?.summary.external_app_currency_decimals).toBe(2);
+  });
+
+  it("enforces P0/P1 security boundaries: in-flight approval flip, removed-member cooldown, post-dropBackToFree webhook recovery, owner guest claim, and saved-revenue currency isolation", async () => {
+    const t = convexTest(schema, modules);
+    const ids = await t.run(async (ctx) => {
+      const founder = await seedUser(ctx, "founder_sec", "founder-sec@example.com");
+      const removedMember = await seedUser(ctx, "removed_sec", "removed@example.com");
+      const buyerFlip = await seedUser(ctx, "buyer_flip_sec", "flip@example.com");
+      const disputeMember = await seedUser(ctx, "dispute_sec", "dispute@example.com");
+      await seedReadyConnect(ctx, founder, "acct_sec_1");
+      const communityId = await ctx.db.insert("communities", {
+        ownerId: founder,
+        slug: "sec-club",
+        name: "Sec Club",
+        visibility: "published",
+        entryPolicy: "open",
+        inferenceFundingPolicy: "managed_required",
+        activeMemberCount: 2,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      await ctx.db.insert("communityTiers", {
+        communityId,
+        key: "pro",
+        name: "Pro",
+        rank: 1,
+        grants: ["pro:access"],
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      const proPriceId = await ctx.db.insert("communityPricePoints", {
+        communityId,
+        billingPeriod: "monthly",
+        name: "Pro",
+        amountBaseUnits: 4900,
+        currency: "usd",
+        currencyDecimals: 2,
+        tierKey: "pro",
+        isCurrent: true,
+        providerAccountId: "acct_sec_1",
+        providerPriceId: "price_sec_pro_1",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      // Removed member requiring manager reapproval on an open community.
+      await ctx.db.insert("communityMemberships", {
+        communityId,
+        userId: removedMember,
+        role: "member",
+        accessSource: "free_grant",
+        state: "removed",
+        revokedAt: NOW - 1000,
+        revokedReason: "manager_removed",
+        activationSequence: 1,
+        activatedAt: NOW - 10_000,
+        createdAt: NOW - 10_000,
+        updatedAt: NOW - 1000,
+      });
+      // Active upgraded member for dispute-open -> dropBackToFree -> dispute-won recovery test.
+      const disputeMembershipId = await ctx.db.insert("communityMemberships", {
+        communityId,
+        userId: disputeMember,
+        role: "member",
+        accessSource: "paid_subscription",
+        pricePointId: proPriceId,
+        state: "active",
+        activationSequence: 1,
+        activatedAt: NOW - 5000,
+        createdAt: NOW - 5000,
+        updatedAt: NOW - 5000,
+      });
+      await ctx.db.insert("communitySubscriptions", {
+        communityId,
+        userId: disputeMember,
+        membershipId: disputeMembershipId,
+        pricePointId: proPriceId,
+        source: "stripe",
+        status: "active",
+        providerAccountId: "acct_sec_1",
+        providerSubscriptionId: "sub_dispute_recover_1",
+        cancelAtPeriodEnd: false,
+        createdAt: NOW - 5000,
+        updatedAt: NOW - 5000,
+      });
+      return { founder, removedMember, buyerFlip, disputeMember, communityId, proPriceId, disputeMembershipId };
+    });
+
+    // 1. P0 #2: Removed member on open community is blocked from tier checkout.
+    const asRemoved = t.withIdentity({ subject: "removed_sec" });
+    await expect(
+      asRemoved.action(api.communityLanding.startCommunityLandingCheckout, {
+        communitySlug: "sec-club",
+        billingPeriod: "monthly",
+        plan: "pro",
+        authSubject: "removed_sec",
+      }),
+    ).rejects.toThrow("approval_required");
+
+    // 2. P1 #3: Dispute opened drops member back to free_grant; winning dispute restores paid_subscription without throwing!
+    await t.mutation(internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal, {
+      communityId: ids.communityId,
+      userId: ids.disputeMember,
+      source: "stripe",
+      status: "ended",
+      providerAccountId: "acct_sec_1",
+      providerSubscriptionId: "sub_dispute_recover_1",
+      revokedReason: "subscription_dispute_opened",
+      isRiskRevocation: true,
+      nowMs: NOW + 1000,
+    });
+    const afterDisputeOpen = await t.run((ctx) => ctx.db.get(ids.disputeMembershipId));
+    expect(afterDisputeOpen?.state).toBe("active");
+    expect(afterDisputeOpen?.accessSource).toBe("free_grant");
+    expect(afterDisputeOpen?.pricePointId).toBeUndefined();
+
+    // Dispute won -> must NOT throw community_membership_not_subscription, and must restore Pro!
+    await t.mutation(internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal, {
+      communityId: ids.communityId,
+      userId: ids.disputeMember,
+      source: "stripe",
+      status: "active",
+      providerAccountId: "acct_sec_1",
+      providerSubscriptionId: "sub_dispute_recover_1",
+      pricePointId: ids.proPriceId,
+      allowRiskRestoration: true,
+      nowMs: NOW + 2000,
+    });
+    const afterDisputeWon = await t.run((ctx) => ctx.db.get(ids.disputeMembershipId));
+    expect(afterDisputeWon?.accessSource).toBe("paid_subscription");
+    expect(String(afterDisputeWon?.pricePointId)).toBe(String(ids.proPriceId));
+
+    // 3. P0 #1 & P2 #9: In-flight checkout when community flips open -> approval holds & refunds;
+    // owner claiming a guest checkout also holds & refunds.
+    const asBuyerFlip = t.withIdentity({ subject: "buyer_flip_sec" });
+    const startedFlip = await asBuyerFlip.action(api.communityLanding.startCommunityLandingCheckout, {
+      communitySlug: "sec-club",
+      billingPeriod: "monthly",
+      plan: "pro",
+      authSubject: "buyer_flip_sec",
+    });
+
+    await t.run(async (ctx) => {
+      // Founder flips community to approval while buyerFlip's checkout is open!
+      await ctx.db.patch(ids.communityId, { entryPolicy: "approval", updatedAt: NOW + 3000 });
+      const row = await ctx.db
+        .query("checkoutSessions")
+        .withIndex("by_sessionId", (q) => q.eq("sessionId", startedFlip.session_id))
+        .first();
+      await ctx.db.patch(row!._id, {
+        status: "complete",
+        providerSubscriptionId: "sub_flip_1",
+        communitySubscriptionStatus: "active",
+        updatedAt: NOW + 3100,
+      });
+      await settleCommunityCheckout(ctx, startedFlip.session_id, NOW + 3100);
+      const held = await ctx.db.get(row!._id);
+      expect(held?.communityHold).toBe("approval_required");
+      expect(held?.membershipGrantedAt).toBeUndefined();
+      const finalization = await resolveCheckoutSessionFinalization(ctx, ids.buyerFlip, startedFlip.session_id);
+      expect(finalization.status).toBe("expired");
+
+      // Owner claiming a guest checkout is held as owner_self_checkout and never granted!
+      const guestSessionId = "chk_00000000000000000000000000000099";
+      await ctx.db.insert("checkoutSessions", {
+        sessionId: guestSessionId,
+        mode: "community_join",
+        communityId: ids.communityId,
+        communityLifecycleGeneration: 0,
+        billingPeriod: "monthly",
+        pricePointId: ids.proPriceId,
+        amountBaseUnits: 4900,
+        currency: "usd",
+        currencyDecimals: 2,
+        providerAccountId: "acct_sec_1",
+        providerPriceId: "price_sec_pro_1",
+        providerSubscriptionId: "sub_owner_guest_1",
+        status: "complete",
+        communitySubscriptionStatus: "active",
+        expiresAt: NOW + 86_400_000,
+        createdAt: NOW,
+        updatedAt: NOW,
+      } as any);
+      const attachedOwner = await attachCommunityCheckoutToUser(ctx, guestSessionId, ids.founder, NOW + 3200);
+      expect(attachedOwner).toBe(false);
+      const ownerRow = await ctx.db
+        .query("checkoutSessions")
+        .withIndex("by_sessionId", (q) => q.eq("sessionId", guestSessionId))
+        .first();
+      expect(ownerRow?.communityHold).toBe("owner_self_checkout");
+    });
+
+    // 4. P1 #5: EUR outside-app grant must NOT zero out USD Chief of Staff Verified Saved Revenue!
+    const retention = computeCommunityRetentionAnalytics({
+      range: "30d",
+      nowMs: NOW,
+      windowStartMs: NOW - 30 * 86_400_000,
+      checkpoints: [],
+      hasProactiveAgent: true,
+      hasPaidPlans: true,
+      members: [
+        {
+          userId: "u_usd_saved",
+          joinedAtMs: NOW - 40 * 86_400_000,
+          isActive: true,
+          source: "direct",
+          postsCount: 2,
+          firstPostAtMs: NOW - 39 * 86_400_000,
+          lessonsDoneCount: 0,
+          firstLessonAtMs: null,
+          hasSharedGoal: false,
+          firstGoalAtMs: null,
+          lastAppActivityAtMs: null,
+          completedMilestones: [],
+          revenue: {
+            realized_ltv_base_units: 9800,
+            active_mrr_base_units: 4900,
+            months_retained: 2,
+            billing_cycles_paid: 2,
+            tenure_days: 40,
+            currency: "USD",
+            currency_decimals: 2,
+            mixed_currency: false,
+          },
+          verifiedSave30d: {
+            saved: true,
+            saved_mrr_base_units: 4900,
+            currency: "USD",
+            currency_decimals: 2,
+            verified_at: new Date(NOW - 1 * 86_400_000).toISOString(),
+          },
+          verifiedSave90d: {
+            saved: true,
+            saved_mrr_base_units: 4900,
+            currency: "USD",
+            currency_decimals: 2,
+            verified_at: new Date(NOW - 1 * 86_400_000).toISOString(),
+          },
+        },
+        {
+          userId: "u_eur_app",
+          joinedAtMs: NOW - 20 * 86_400_000,
+          isActive: true,
+          source: "direct",
+          postsCount: 1,
+          firstPostAtMs: NOW - 19 * 86_400_000,
+          lessonsDoneCount: 0,
+          firstLessonAtMs: null,
+          hasSharedGoal: false,
+          firstGoalAtMs: null,
+          lastAppActivityAtMs: null,
+          completedMilestones: [],
+          revenue: {
+            realized_ltv_base_units: 5000,
+            active_mrr_base_units: 5000,
+            months_retained: 1,
+            billing_cycles_paid: 1,
+            tenure_days: 20,
+            currency: "EUR",
+            currency_decimals: 2,
+            mixed_currency: false,
+            includes_external_app_sales: true,
+          },
+          verifiedSave30d: { saved: false },
+          verifiedSave90d: { saved: false },
+        },
+      ],
+    });
+    expect(retention.saved_revenue.saved_mrr_30d_base_units).toBe(4900);
+    expect(retention.saved_revenue.saved_mrr_90d_base_units).toBe(4900);
+    expect(retention.saved_revenue.currency).toBe("USD");
   });
 });

@@ -23,6 +23,7 @@ export type CommunityLandingViewer = {
   reapply_at: string | null;
   setup_required: boolean;
   has_paid_subscription?: boolean;
+  can_upgrade_direct?: boolean;
 };
 
 export type CommunityLandingPage = {

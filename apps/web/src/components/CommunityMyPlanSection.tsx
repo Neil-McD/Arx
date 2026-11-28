@@ -95,7 +95,9 @@ export function CommunityMyPlanSection(props: { communityId: string; session: un
             ? "Upgrade to unlock a plan's features and pods. Cancel anytime."
             : mine.reason === "not_paying_polynet"
               ? "You bought it outside Polynet, so it's changed where you bought it."
-              : "")}
+              : mine.reason === "free_member"
+                ? "You're on the free membership."
+                : "")}
       </SettingsNote>
     </>
   );

@@ -24,12 +24,14 @@ import {
   communityMembershipRowIsActive,
   communityMembershipState,
   communitySubscriptionStatusGrantsAccess,
+  getUniqueCommunityMembershipByPair,
   normalizeCommunitySubscriptionStatus,
   parseIsoMs,
   requireCommunityChatAccess,
   requireCommunityUserNotBlocked,
   resolveCommunityEntryPolicy,
 } from "./communityCore";
+import { communityMembershipRequiresManagerReapproval } from "./platformHomeCommunity";
 import {
   communityMembershipStateAfterSubscriptionUpdate,
   endedCommunityMembershipFields,
@@ -304,9 +306,6 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       .withIndex("by_community_user", (q: any) => q.eq("communityId", args.communityId).eq("userId", args.userId))
       .first()) as CommunityMembershipLike | null;
     if (!membership) throw new Error("community_membership_not_found");
-    if (String(membership.accessSource ?? "").trim().toLowerCase() !== "paid_subscription") {
-      throw new Error("community_membership_not_subscription");
-    }
 
     const currentRows = (await ctx.db
       .query("communitySubscriptions" as any)
@@ -329,6 +328,12 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
           if (aMatch !== bMatch) return aMatch ? -1 : 1;
           return Number(b.updatedAt ?? 0) - Number(a.updatedAt ?? 0);
         })[0] ?? null;
+    // Allow follow-up Stripe webhooks (e.g. subscription.deleted or dispute won) even after
+    // a free-community or app-grant-backed member dropped back from accessSource="paid_subscription",
+    // provided a matching subscription row already exists on this membership.
+    if (String(membership.accessSource ?? "").trim().toLowerCase() !== "paid_subscription" && !current) {
+      throw new Error("community_membership_not_subscription");
+    }
     const currentSource = String(current?.source ?? "")
       .trim()
       .toLowerCase();
@@ -596,10 +601,20 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     const next = dropBackToFree || keptActiveByAppGrant
       ? "active" as const
       : afterPayment;
-    const nextPricePointId = dropBackToFree ? undefined : pricePointId;
+    const clearPaidTierBinding = dropBackToFree || keptActiveByAppGrant;
+    const restorePaidTierAccessSource =
+      !clearPaidTierBinding &&
+      grantsAccess &&
+      next === "active" &&
+      String(membership.accessSource ?? "").trim().toLowerCase() !== "paid_subscription";
+    const nextPricePointId = clearPaidTierBinding ? undefined : pricePointId;
     const nextAccessSource = dropBackToFree
       ? (entryPolicy === "approval" ? ("manual_grant" as const) : ("free_grant" as const))
-      : undefined;
+      : keptActiveByAppGrant
+        ? ("app_grant" as const)
+        : restorePaidTierAccessSource
+          ? ("paid_subscription" as const)
+          : undefined;
     const reactivated = before !== "active" && next === "active";
     const stateFields = next === before
       ? {}
@@ -622,7 +637,8 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     }
     const accessChanged =
       before !== next ||
-      dropBackToFree ||
+      clearPaidTierBinding ||
+      restorePaidTierAccessSource ||
       String(nextPricePointId ?? "") !== String(membership.pricePointId ?? "");
     await ctx.db.patch(membership._id, {
       pricePointId: nextPricePointId,
@@ -852,8 +868,33 @@ export const createPendingPublicCommunityCheckoutSessionInternal = internalMutat
     }
     // Every checkout belongs to someone: a signed-in buyer, or the browser that paid.
     if (!args.ownerUserId && !args.buyerSecretHash) throw new Error("checkout_buyer_required");
-    if (!args.ownerUserId && !(await guestCheckoutAllowed(ctx, args.communityId, nowMs, args.buyerVisitorHash ?? ""))) {
-      throw new Error("community_checkout_unavailable");
+    // Re-check approval, owner self-checkout, and manager-removal boundaries transactionally.
+    const entryPolicy = resolveCommunityEntryPolicy(community as any);
+    if (!args.ownerUserId) {
+      if (entryPolicy === "approval") throw new Error("approval_required");
+      if (!(await guestCheckoutAllowed(ctx, args.communityId, nowMs, args.buyerVisitorHash ?? ""))) {
+        throw new Error("community_checkout_unavailable");
+      }
+    } else {
+      if (String((community as any).ownerId ?? "") === String(args.ownerUserId)) {
+        throw new Error("already_member");
+      }
+      const existingMembership = await getUniqueCommunityMembershipByPair({
+        ctx,
+        communityId: args.communityId,
+        userId: args.ownerUserId,
+      });
+      const isActiveMember = Boolean(existingMembership && communityMembershipRowIsActive(existingMembership));
+      if (entryPolicy === "approval" && !isActiveMember) {
+        throw new Error("approval_required");
+      }
+      if (
+        entryPolicy !== "paid_subscription" &&
+        existingMembership &&
+        communityMembershipRequiresManagerReapproval(existingMembership)
+      ) {
+        throw new Error("approval_required");
+      }
     }
     await ctx.db.insert("checkoutSessions", {
       sessionId: args.sessionId,
@@ -1339,6 +1380,8 @@ export async function startCommunityJoinCheckoutCore(
       isOwner: boolean;
       hasCommunityAccess: boolean;
       hasActiveStripeSubscription: boolean;
+      accessSource: string | null;
+      requiresManagerReapproval: boolean;
     };
     if (eligibility.isOwner) {
       throw new Error("already_member");
@@ -1347,8 +1390,24 @@ export async function startCommunityJoinCheckoutCore(
     if (checkoutConfig.entryPolicy === "approval" && !eligibility.hasCommunityAccess) {
       throw new Error("approval_required");
     }
+    // Removed members on free/approval communities must complete manager reapproval before checkout.
+    if (checkoutConfig.entryPolicy !== "paid_subscription" && eligibility.requiresManagerReapproval) {
+      throw new Error("approval_required");
+    }
     // Already paying Polynet on Stripe: no second checkout (use plan change instead).
     if (eligibility.hasActiveStripeSubscription) {
+      throw new Error("already_member");
+    }
+    // Outside-app subscribers manage their billing in the founder's app (avoid duplicate billing).
+    if (eligibility.hasCommunityAccess && eligibility.accessSource === "app_grant") {
+      throw new Error("already_member");
+    }
+    // Comped/grandfathered members on a paid-door community keep their durable base grant.
+    if (
+      eligibility.hasCommunityAccess &&
+      checkoutConfig.entryPolicy === "paid_subscription" &&
+      (eligibility.accessSource === "manual_grant" || eligibility.accessSource === "free_grant")
+    ) {
       throw new Error("already_member");
     }
     // Already a member and trying to check out the base membership (not a named paid upgrade tier).
@@ -1515,6 +1574,11 @@ export const getMemberCheckoutUpgradeEligibilityInternal = internalQuery({
   handler: async (ctx, args) => {
     const community = (await ctx.db.get(args.communityId)) as CommunityLike | null;
     const isOwner = Boolean(community && String(community.ownerId ?? "") === String(args.userId));
+    const membership = await getUniqueCommunityMembershipByPair({
+      ctx,
+      communityId: args.communityId,
+      userId: args.userId,
+    });
     const hasCommunityAccess = await requireCommunityChatAccess({
       ctx,
       communityId: args.communityId,
@@ -1522,6 +1586,9 @@ export const getMemberCheckoutUpgradeEligibilityInternal = internalQuery({
     }).then(
       () => true,
       () => false,
+    );
+    const requiresManagerReapproval = Boolean(
+      membership && communityMembershipRequiresManagerReapproval(membership),
     );
     const subscriptions = await ctx.db
       .query("communitySubscriptions" as any)
@@ -1535,7 +1602,13 @@ export const getMemberCheckoutUpgradeEligibilityInternal = internalQuery({
         communitySubscriptionStatusGrantsAccess(row.status) &&
         Boolean(String(row.providerSubscriptionId ?? "").trim()),
     );
-    return { isOwner, hasCommunityAccess, hasActiveStripeSubscription };
+    return {
+      isOwner,
+      hasCommunityAccess,
+      hasActiveStripeSubscription,
+      accessSource: typeof membership?.accessSource === "string" ? membership.accessSource : null,
+      requiresManagerReapproval,
+    };
   },
 });
 
@@ -1632,6 +1705,13 @@ export async function resolveCheckoutSessionFinalization(ctx: any, userId: any, 
         message: "checkout_session_inactive",
       };
     }
+  }
+  if (session.communityHold) {
+    return {
+      ok: false,
+      status: "expired",
+      message: "checkout_session_inactive",
+    };
   }
   if (session.status !== "complete") {
     return {

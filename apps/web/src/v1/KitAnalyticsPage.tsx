@@ -198,9 +198,13 @@ export function KitAnalyticsPage(props: { state: CommunityAnalyticsState; action
       summary.external_app_currency ?? summary.currency ?? "USD",
       summary.external_app_currency_decimals ?? summary.currency_decimals ?? 2,
     );
+  const hasPolynetMixedCurrency =
+    summary.mrr_base_units == null &&
+    summary.currency == null &&
+    (summary.plans ?? []).some((p) => p.key !== "free" && p.members > 0);
   const polynetMrr = typeof summary.mrr_base_units === "number" ? summary.mrr_base_units : 0;
   // Nothing has ever been paid on Polynet or in the founder's app: no currency to show money in.
-  const unpaid = !polynetMrr && !summary.currency && !externalAppMrr;
+  const unpaid = !polynetMrr && !summary.currency && !externalAppMrr && !hasPolynetMixedCurrency;
   const active = summary.active_members_window;
   const visits = summary.page_visits_window ?? 0;
   const joined = newMembers ?? 0;
@@ -213,25 +217,31 @@ export function KitAnalyticsPage(props: { state: CommunityAnalyticsState; action
         : signedMoney(revenueChange);
   const revenueFigure = unpaid
     ? { label: "Monthly revenue", value: "None", note: "No paid plans yet" }
-    : polynetMrr > 0
+    : hasPolynetMixedCurrency
       ? {
           label: "Monthly revenue",
-          value: money(summary.mrr_base_units),
-          note: externalAppMrr > 0
-            ? `${revenueDeltaNote ? `${revenueDeltaNote} · ` : ""}+${externalMoney(externalAppMrr)}/mo in app`
-            : revenueDeltaNote,
+          value: "Mixed",
+          note: externalAppMrr > 0 ? `+${externalMoney(externalAppMrr)}/mo in app` : "Multiple currencies",
         }
-      : externalAppMrr > 0
+      : polynetMrr > 0
         ? {
             label: "Monthly revenue",
-            value: externalMoney(externalAppMrr),
-            note: "Billed in your app",
-          }
-        : {
-            label: "Monthly revenue",
             value: money(summary.mrr_base_units),
-            note: revenueDeltaNote,
-          };
+            note: externalAppMrr > 0
+              ? `${revenueDeltaNote ? `${revenueDeltaNote} · ` : ""}+${externalMoney(externalAppMrr)}/mo in app`
+              : revenueDeltaNote,
+          }
+        : externalAppMrr > 0
+          ? {
+              label: "Monthly revenue",
+              value: externalMoney(externalAppMrr),
+              note: "Billed in your app",
+            }
+          : {
+              label: "Monthly revenue",
+              value: money(summary.mrr_base_units),
+              note: revenueDeltaNote,
+            };
 
   const figures = [
     { label: "Members", value: formatCount(total), note: newMembers ? `+${formatCount(newMembers)} new` : "No one new" },

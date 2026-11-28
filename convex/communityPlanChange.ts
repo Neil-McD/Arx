@@ -15,6 +15,7 @@ import {
   communityMembershipRowIsActive,
   communitySubscriptionStatusGrantsAccess,
   getUniqueCommunityMembershipByPair,
+  resolveCommunityEntryPolicy,
 } from "./communityCore";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { getStripeClient } from "./stripeCore";
@@ -125,6 +126,11 @@ export async function canUpgradePlanHere(ctx: any, communityId: any, userId: any
   if (membership.accessSource === "paid_subscription" || membership.accessSource === "app_grant") {
     return false;
   }
+  // Comped/grandfathered members on a paid-door community keep their durable base
+  // access rather than overwriting it with a self-serve Stripe subscription.
+  if (resolveCommunityEntryPolicy(community) === "paid_subscription") {
+    return false;
+  }
   const subscriptions = await ctx.db
     .query("communitySubscriptions")
     .withIndex("by_community_user", (q: any) => q.eq("communityId", communityId).eq("userId", userId))
@@ -171,12 +177,16 @@ export const getMyCommunityPlan = query({
       now.reason === "not_paying_polynet" &&
       plans.some((plan) => plan.key !== null) &&
       (await canUpgradePlanHere(ctx, args.communityId, userId));
+    const displayReason =
+      now.reason === "not_paying_polynet" && now.membership.accessSource !== "app_grant"
+        ? "free_member"
+        : now.reason;
     return {
       member: true,
       can_change: now.reason === null && plans.length > 1,
       can_upgrade: canUpgrade,
       community_slug: typeof community?.slug === "string" ? community.slug : null,
-      reason: now.reason,
+      reason: displayReason,
       current: current ? { key: current.key, name: current.name, includes: current.includes } : null,
       plans: plans.map((plan) => ({ ...view(plan), current: Boolean(now.price) && plan.key === heldKey })),
     };

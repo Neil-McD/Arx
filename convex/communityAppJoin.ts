@@ -149,6 +149,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
     reapply_at: string | null;
     setup_required: boolean;
     has_paid_subscription?: boolean;
+    can_upgrade_direct?: boolean;
   } = null;
   let admission = derivePublicCommunityAdmissionProjection({ access: null });
   if (userId) {
@@ -156,7 +157,8 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
       .query("communityMemberships")
       .withIndex("by_community_user", (q: any) => q.eq("communityId", community._id).eq("userId", userId))
       .collect()) as CommunityMembershipLike[];
-    const access = await mapCommunityAccessRow({ ctx, community, membership: pickMostRelevantCommunityMembership(memberships), userId });
+    const relevantMembership = pickMostRelevantCommunityMembership(memberships);
+    const access = await mapCommunityAccessRow({ ctx, community, membership: relevantMembership, userId });
     admission = derivePublicCommunityAdmissionProjection({ access });
     const setup = await loadAccountSetupStatusForUserId(ctx, userId);
     const subscriptions = await ctx.db
@@ -181,21 +183,32 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
           : approvalGate && admission.approvalDenied
             ? "denied"
             : "visitor";
+    const entryPolicy = resolveCommunityEntryPolicy(community);
+    const isOwner = Boolean(community.ownerId && String(community.ownerId) === String(userId));
+    const accessSource = String((relevantMembership as any)?.accessSource ?? "");
+    const canUpgradeDirect =
+      state === "member" &&
+      !isOwner &&
+      !hasPaidSubscription &&
+      accessSource !== "app_grant" &&
+      entryPolicy !== "paid_subscription";
     viewer = {
       state,
       can_request_again: admission.canRequestAgain,
       reapply_at: admission.approvalReapplyAtIso,
       setup_required: accountSetupBlocksJoining(setup),
       has_paid_subscription: hasPaidSubscription,
+      can_upgrade_direct: canUpgradeDirect,
     };
   }
   // Named paid tiers are sellable on paid communities (alongside the base price),
-  // on open/free communities (direct plan links & free-member upgrades), and for
+  // on open/free communities (direct plan links & free-member upgrades — never
+  // for removed/denied users who require manager reapproval), and for
   // already-approved members of approval-gated communities.
   const exposeTierPlans =
     canTakePayments &&
     ((selling && plans.length > 0) ||
-      gate === "join" ||
+      (gate === "join" && viewer?.state !== "denied" && viewer?.state !== "blocked") ||
       (gate === "request_access" && viewer?.state === "member"));
   const tiers = exposeTierPlans ? await tierPlans(ctx, community._id) : [];
   // Studio's own button wording for this state (and each plan's price).
