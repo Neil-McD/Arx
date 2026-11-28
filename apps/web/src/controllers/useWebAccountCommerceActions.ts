@@ -25,10 +25,12 @@ export function useWebAccountCommerceActions(args: UseWebAccountCommerceActionsA
     context?: "account" | "community";
     communitySlug?: string | null;
     country?: string | null;
+    mode?: "express" | "standard";
   }): Promise<void> => {
     const context = opts?.context ?? "account";
     const communitySlug = opts?.communitySlug ?? null;
-    const country = String(opts?.country ?? "").trim().toUpperCase() || null;
+    const mode = opts?.mode;
+    const country = mode === "standard" ? null : String(opts?.country ?? "").trim().toUpperCase() || null;
     const session = args.getSession() ?? (args.ensureSession ? await args.ensureSession() : null);
     emitAgentRuntimeEvent({
       scope: "lifecycle",
@@ -57,6 +59,7 @@ export function useWebAccountCommerceActions(args: UseWebAccountCommerceActionsA
         context,
         communitySlug,
         country,
+        ...(mode ? { mode } : {}),
       });
       const url =
         data && typeof data === "object" && typeof data.url === "string"
@@ -82,10 +85,14 @@ export function useWebAccountCommerceActions(args: UseWebAccountCommerceActionsA
       const friendly =
         message === "creator_payout_access_required"
           ? "Community monetization is not available for this account yet."
-          : message.includes("responsibilities of managing losses for connected accounts") ||
-              message.includes("ongoing compliance")
-            ? "Stripe Connect setup for Polynet is still incomplete. Finish the Connect platform-profile acknowledgements in Stripe, then retry."
-            : message;
+          : message.includes("stripe_connect_account_locked")
+            ? "Your payout account is already active and locked to protect existing plans and subscribers."
+            : message.includes("stripe_connect_standard_unavailable")
+              ? "Connecting an existing Stripe account isn't enabled on this environment yet."
+              : message.includes("responsibilities of managing losses for connected accounts") ||
+                  message.includes("ongoing compliance")
+                ? "Stripe Connect setup for Polynet is still incomplete. Finish the Connect platform-profile acknowledgements in Stripe, then retry."
+                : message;
       args.setAccountCommerceError(friendly);
       emitAgentRuntimeEvent({
         scope: "lifecycle",

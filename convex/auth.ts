@@ -10,7 +10,11 @@ import {
   normalizeEmailForVerification,
 } from "./workosEmailVerification";
 import { POLYNET_COMMUNITY_PLATFORM_FEE_BPS } from "../shared/founderPlan";
-import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
+import {
+  canReceiveCommunityRevenue,
+  isStripeConnectAccountDeauthorized,
+} from "./stripeConnectAccountCore";
+import { readStripeConnectClientIdOptional } from "./stripeCore";
 import {
   hasPlatformOwnerComplimentaryAccess,
 } from "./operatorEntitlementsCore";
@@ -236,6 +240,7 @@ export const getAccountCommerceStatus = query({
     platform_fee_bps: number;
     stripe_connect: {
       status: "not_connected" | "onboarding_required" | "pending_requirements" | "ready" | "restricted";
+      account_type: "express" | "standard" | null;
       account_id: string | null;
       country: string | null;
       service_agreement: string | null;
@@ -249,6 +254,7 @@ export const getAccountCommerceStatus = query({
       onboarding_complete_at: number | null;
       can_receive_community_revenue: boolean;
       can_accept_charges: boolean;
+      can_connect_existing_stripe: boolean;
     };
   } | null> => {
     const nowMs = args.nowMs ?? Date.now();
@@ -269,6 +275,7 @@ export const getAccountCommerceStatus = query({
           { userId: actor.dbUserId },
         )) as {
           stripeAccountId?: unknown;
+          accountType?: unknown;
           country?: unknown;
           serviceAgreement?: unknown;
           transfersEnabled?: unknown;
@@ -279,6 +286,7 @@ export const getAccountCommerceStatus = query({
           requirementsCurrentlyDue?: unknown;
           requirementsEventuallyDue?: unknown;
           requirementsDisabledReason?: unknown;
+          deauthorizedAt?: unknown;
           onboardingCompleteAt?: unknown;
         } | null)
       : null;
@@ -290,7 +298,27 @@ export const getAccountCommerceStatus = query({
       stripeConnectStatusRaw === "restricted"
         ? stripeConnectStatusRaw
         : "not_connected";
+    const stripeConnectAccountTypeRaw = String(stripeConnect?.accountType ?? "").trim();
+    const stripeConnectAccountType =
+      stripeConnectAccountTypeRaw === "standard"
+        ? "standard"
+        : stripeConnectAccountTypeRaw === "express"
+          ? "express"
+          : null;
     const canReceiveRevenue = canReceiveCommunityRevenue(stripeConnect);
+    const isDeauthorized = isStripeConnectAccountDeauthorized(stripeConnect);
+    const hasLockedConnectAccount = Boolean(
+      stripeConnect &&
+        !isDeauthorized &&
+        (stripeConnectStatus === "ready" ||
+          stripeConnect.detailsSubmitted === true ||
+          stripeConnect.chargesEnabled === true ||
+          stripeConnect.payoutsEnabled === true),
+    );
+    const canConnectExistingStripe =
+      hasPayoutAccess &&
+      Boolean(readStripeConnectClientIdOptional()) &&
+      !hasLockedConnectAccount;
 
     return {
       user_id: actor.authSubject,
@@ -300,6 +328,7 @@ export const getAccountCommerceStatus = query({
       platform_fee_bps: meta.platformFeeBps,
       stripe_connect: {
         status: stripeConnectStatus,
+        account_type: stripeConnectAccountType,
         account_id:
           typeof stripeConnect?.stripeAccountId === "string" && stripeConnect.stripeAccountId.trim()
             ? stripeConnect.stripeAccountId.trim()
@@ -338,6 +367,7 @@ export const getAccountCommerceStatus = query({
             : null,
         can_receive_community_revenue: canReceiveRevenue,
         can_accept_charges: canReceiveRevenue,
+        can_connect_existing_stripe: canConnectExistingStripe,
       },
     };
   },

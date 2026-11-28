@@ -174,8 +174,10 @@ class ErrorBoundary extends React.Component<
 }
 
 const isLoginTrampoline = isLoginTrampolinePathname(window.location.pathname || "/");
-const isConnectedAppAuthorize =
-  (stripShellVariantFromPathname(window.location.pathname || "/").replace(/\/+$/, "") || "/") === "/oauth/authorize";
+const normalizedEntryPathname =
+  stripShellVariantFromPathname(window.location.pathname || "/").replace(/\/+$/, "") || "/";
+const isConnectedAppAuthorize = normalizedEntryPathname === "/oauth/authorize";
+const isStripeConnectCallback = normalizedEntryPathname === "/stripe/connect/callback";
 
 if (typeof window !== "undefined") {
   installAppUpdateWakeupListeners();
@@ -228,13 +230,16 @@ const DesignLab = React.lazy(() => resilientImport(() => import("./v1/DesignLab"
 const WebConnectedAppAuthorizePage = React.lazy(() =>
   resilientImport(() => import("./components/WebConnectedAppAuthorizePage")).then((m) => ({ default: m.WebConnectedAppAuthorizePage })),
 );
+const WebStripeConnectCallbackPage = React.lazy(() =>
+  resilientImport(() => import("./components/WebStripeConnectCallbackPage")).then((m) => ({ default: m.WebStripeConnectCallbackPage })),
+);
 const App = React.lazy(() => resilientImport(() => import("./App")));
 const WebPublicVisitorShell = React.lazy(() =>
   resilientImport(() => import("./components/WebPublicVisitorShell")).then((m) => ({ default: m.WebPublicVisitorShell })),
 );
 
 const publicEntryRoute =
-  !isDesignLab && !isLoginTrampoline && !isConnectedAppAuthorize
+  !isDesignLab && !isLoginTrampoline && !isConnectedAppAuthorize && !isStripeConnectCallback
     ? resolvePublicEntryRoute({
         pathname: window.location.pathname || "/",
         search: window.location.search || "",
@@ -248,9 +253,11 @@ const rootView = isDesignLab
     ? <LoginTrampolineRoute />
     : isConnectedAppAuthorize
       ? <React.Suspense fallback={null}><WebConnectedAppAuthorizePage /></React.Suspense>
-      : publicEntryRoute
-        ? <React.Suspense fallback={null}><WebPublicVisitorShell initialRoute={publicEntryRoute} /></React.Suspense>
-        : <React.Suspense fallback={<WaitScreen delayed />}><App /></React.Suspense>;
+      : isStripeConnectCallback
+        ? <React.Suspense fallback={null}><WebStripeConnectCallbackPage /></React.Suspense>
+        : publicEntryRoute
+          ? <React.Suspense fallback={null}><WebPublicVisitorShell initialRoute={publicEntryRoute} /></React.Suspense>
+          : <React.Suspense fallback={<WaitScreen delayed />}><App /></React.Suspense>;
 
 document.documentElement.setAttribute("data-polynet-build-id", APP_BUILD_ID);
 

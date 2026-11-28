@@ -20,7 +20,22 @@ export type StripeConnectRevenueDestinationLike = {
   payoutsEnabled?: unknown;
   transfersEnabled?: unknown;
   serviceAgreement?: unknown;
+  requirementsDisabledReason?: unknown;
+  deauthorizedAt?: unknown;
 };
+
+export function isStripeConnectAccountDeauthorized(
+  account: StripeConnectRevenueDestinationLike | null | undefined,
+): boolean {
+  if (!account) return false;
+  if (typeof account.deauthorizedAt === "number" && Number.isFinite(account.deauthorizedAt)) {
+    return true;
+  }
+  return (
+    String(account.status ?? "").trim().toLowerCase() === "restricted" &&
+    String(account.requirementsDisabledReason ?? "").trim() === "application_deauthorized"
+  );
+}
 
 export function normalizeStripeConnectRequirementList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -70,6 +85,7 @@ export function getStripeConnectDestinationAccountId(
 export function canReceiveCommunityRevenue(
   account: StripeConnectRevenueDestinationLike | null | undefined,
 ): boolean {
+  if (isStripeConnectAccountDeauthorized(account)) return false;
   const connectStatus = String(account?.status ?? "").trim().toLowerCase();
   return (
     getStripeConnectDestinationAccountId(account) !== null &&
@@ -90,12 +106,14 @@ export function isStripeConnectCheckoutCapabilityError(error: unknown): boolean 
     .test(String(record.message ?? ""));
 }
 
+export type StripeConnectAccountType = "express" | "standard";
+
 export function buildStripeConnectAccountSnapshot(
   account: Stripe.Account,
-  args?: { readyAtMs?: number },
+  args?: { readyAtMs?: number; fallbackAccountType?: StripeConnectAccountType },
 ): {
   stripeAccountId: string;
-  accountType: "express";
+  accountType: StripeConnectAccountType;
   country: string | null;
   serviceAgreement: string | null;
   transfersEnabled: boolean;
@@ -122,6 +140,12 @@ export function buildStripeConnectAccountSnapshot(
   const requirementsDisabledReason = normalizeOptionalStripeConnectString(
     account.requirements?.disabled_reason,
   );
+  const accountType: StripeConnectAccountType =
+    account.type === "standard"
+      ? "standard"
+      : account.type === "express"
+        ? "express"
+        : args?.fallbackAccountType ?? "express";
   const status = deriveStoredStripeConnectStatus({
     detailsSubmitted,
     chargesEnabled,
@@ -132,7 +156,7 @@ export function buildStripeConnectAccountSnapshot(
   });
   return {
     stripeAccountId: account.id,
-    accountType: "express",
+    accountType,
     country,
     serviceAgreement,
     transfersEnabled,

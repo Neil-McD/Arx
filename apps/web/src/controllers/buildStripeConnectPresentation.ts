@@ -47,7 +47,17 @@ export function buildStripeConnectPresentation(args: {
 
   const statusMessage = (() => {
     if (isReady) {
-      return `Polynet owns pricing, access, and community revenue reporting. Stripe Connect Express handles payment processing, verification, and payouts. Polynet keeps ${platformFeePercent.toFixed(1)}%; Stripe processing fees are charged separately to your connected account.`;
+      const accountLabel =
+        stripeConnect?.account_type === "standard"
+          ? "Your connected Stripe account handles payment processing and payouts directly."
+          : "Stripe Connect Express handles payment processing, verification, and payouts.";
+      return `Polynet owns pricing, access, and community revenue reporting. ${accountLabel} Polynet keeps ${platformFeePercent.toFixed(1)}%; Stripe processing fees are charged separately to your connected account.`;
+    }
+    if (
+      status === "restricted" &&
+      stripeConnect?.requirements_disabled_reason === "application_deauthorized"
+    ) {
+      return "Your Stripe account was disconnected from Polynet. Reconnect your Stripe account to accept paid memberships again.";
     }
     if (status === "ready" && payoutsOnly) {
       return "Stripe sets up accounts in your country for payouts only, not card payments, so paid joining is closed for now and your join page says so. Free joining still works.";

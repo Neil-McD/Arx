@@ -17,6 +17,7 @@ const INDEXED_USER_REFERENCES: IndexedReferenceSpec[] = [
   { table: "userEntitlements", index: "by_user", field: "userId" },
   { table: "operatorRoles", index: "by_user", field: "userId" },
   { table: "userStripeConnectAccounts", index: "by_user", field: "userId" },
+  { table: "stripeConnectOAuthStates", index: "by_user_createdAt", field: "userId" },
   { table: "criticalAuditEvents", index: "by_actor_createdAt", field: "actorUserId" },
   { table: "platformDiagnosticEvents", index: "by_user_createdAt", field: "userId" },
   { table: "checkoutSessions", index: "by_owner", field: "ownerUserId" },

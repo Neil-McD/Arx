@@ -147,6 +147,7 @@ type WebCommunitySettingsSectionProps = {
     context?: "account" | "community";
     communitySlug?: string | null;
     country?: string | null;
+    mode?: "express" | "standard";
   }) => Promise<void> | void;
   isStartingStripeConnectOnboarding: boolean;
   state: {
@@ -440,6 +441,7 @@ function CommunityMonetizationConfigSection({
     context?: "account" | "community";
     communitySlug?: string | null;
     country?: string | null;
+    mode?: "express" | "standard";
   }) => Promise<void> | void;
   isStartingStripeConnectOnboarding: boolean;
   canManagePayoutAccount: boolean;
@@ -487,6 +489,8 @@ function CommunityMonetizationConfigSection({
       </SettingsRow>
     );
   };
+  const canConnectExistingStripe = accountCommerceStatus?.stripe_connect.can_connect_existing_stripe === true;
+  const connectedAccountIsStandard = accountCommerceStatus?.stripe_connect.account_type === "standard";
   const feeLine = `Paid memberships: ${platformFeePercent.toFixed(1)}% Polynet fee, plus Stripe's.`;
   return (
     <>
@@ -506,28 +510,76 @@ function CommunityMonetizationConfigSection({
         {!canMonetizeCommunities ? (
           <SettingsRow label="Stripe" help="Paid memberships aren't available for this account yet." />
         ) : canReceiveCommunityRevenue ? (
-          <SettingsRow label="Stripe" help={`Connected${stripeConnectCountryLabel ? ` · ${stripeConnectCountryLabel}` : ""}. ${feeLine}`}>
+          <SettingsRow
+            label="Stripe"
+            help={`Connected${connectedAccountIsStandard ? " (existing Stripe)" : ""}${stripeConnectCountryLabel ? ` · ${stripeConnectCountryLabel}` : ""}. ${feeLine}`}
+          >
             {canManagePayoutAccount ? (
-              <SettingsButton disabled={isStartingStripeConnectOnboarding} onClick={() => void startStripeConnectOnboarding({ context: "community", communitySlug: activeCommunity.slug, country: selectedStripeConnectCountry || null })}>
+              <SettingsButton
+                disabled={isStartingStripeConnectOnboarding}
+                onClick={() =>
+                  void startStripeConnectOnboarding({
+                    context: "community",
+                    communitySlug: activeCommunity.slug,
+                    country: selectedStripeConnectCountry || null,
+                    mode: connectedAccountIsStandard ? "standard" : "express",
+                  })
+                }
+              >
                 {isStartingStripeConnectOnboarding ? "Opening…" : "Open Stripe"}
               </SettingsButton>
             ) : null}
           </SettingsRow>
         ) : (
           <>
-            <SettingsRow label="Stripe" help={<>
+            {canManagePayoutAccount && canConnectExistingStripe ? (
+              <SettingsRow
+                label="Existing Stripe account"
+                help="Already run Stripe for your app or business? Connect it in one click so all payouts land in the same Stripe account."
+              >
+                <SettingsButton
+                  variant="primary"
+                  disabled={isStartingStripeConnectOnboarding}
+                  onClick={() =>
+                    void startStripeConnectOnboarding({
+                      context: "community",
+                      communitySlug: activeCommunity.slug,
+                      mode: "standard",
+                    })
+                  }
+                >
+                  {isStartingStripeConnectOnboarding ? "Opening…" : "Connect existing Stripe"}
+                </SettingsButton>
+              </SettingsRow>
+            ) : null}
+            <SettingsRow label={canManagePayoutAccount && canConnectExistingStripe ? "New payout account" : "Stripe"} help={<>
               {stripeConnectPresentation.statusMessage}
               {stripeConnectPresentation.requirementsPreview.length > 0 ? <><br />Stripe still needs: {stripeConnectPresentation.requirementsPreview.join(", ")}.</> : null}
               {canManagePayoutAccount ? null : <><br />The owner must finish Stripe setup first.</>}
             </>}>
               {canManagePayoutAccount ? (
-                <SettingsButton variant="primary" disabled={isStartingStripeConnectOnboarding || needsStripeConnectCountry} onClick={() => void startStripeConnectOnboarding({ context: "community", communitySlug: activeCommunity.slug, country: selectedStripeConnectCountry || null })}>
-                  {isStartingStripeConnectOnboarding ? "Opening…" : stripeConnectPresentation.connectCtaLabel}
+                <SettingsButton
+                  variant={canConnectExistingStripe ? "secondary" : "primary"}
+                  disabled={isStartingStripeConnectOnboarding || needsStripeConnectCountry}
+                  onClick={() =>
+                    void startStripeConnectOnboarding({
+                      context: "community",
+                      communitySlug: activeCommunity.slug,
+                      country: selectedStripeConnectCountry || null,
+                      mode: "express",
+                    })
+                  }
+                >
+                  {isStartingStripeConnectOnboarding
+                    ? "Opening…"
+                    : canConnectExistingStripe
+                      ? "Create new payout account"
+                      : stripeConnectPresentation.connectCtaLabel}
                 </SettingsButton>
               ) : null}
             </SettingsRow>
             {canManagePayoutAccount ? (
-              <SettingsRow label="Payout country" htmlFor="stripe-country" help="Where your business is legally based.">
+              <SettingsRow label="Payout country" htmlFor="stripe-country" help="Only needed when creating a new payout account.">
                 <SettingsSelect id="stripe-country" value={selectedStripeConnectCountry} disabled={isStartingStripeConnectOnboarding}
                   onChange={(event) => setStripeConnectCountry(event.target.value)}>
                   <option value="">Select country</option>

@@ -27,6 +27,17 @@ export function stripeSecretKeyExpectsLiveMode(secretKey: unknown): boolean | nu
   return null;
 }
 
+export function readStripeExpectsLiveMode(): boolean {
+  const mode = stripeSecretKeyExpectsLiveMode(readStripeSecretKey());
+  if (mode === null) throw new Error("stripe_secret_key_mode_invalid");
+  return mode;
+}
+
+export function readStripeConnectClientIdOptional(): string | null {
+  const value = readEnv("STRIPE_CONNECT_CLIENT_ID", "ARX_STRIPE_CONNECT_CLIENT_ID");
+  return /^ca_[A-Za-z0-9]+$/.test(value) ? value : null;
+}
+
 export function getStripeClient(): Stripe {
   if (stripeClient) return stripeClient;
   const secretKey = readStripeSecretKey();
