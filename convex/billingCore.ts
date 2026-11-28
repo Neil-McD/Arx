@@ -16,6 +16,8 @@ import {
   type CommunityAcquisitionAttribution,
 } from "./distributionAttributionCore";
 import { memberAccessChanged } from "./communityPlanPods";
+import { markCommunityMemberViewCountsStale } from "./communityMemberRecords";
+import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
 import {
   communityIsActive,
   communityLifecycleGenerationMatches,
@@ -399,7 +401,7 @@ export async function grantCommunityCheckout(args: {
     distributionAttribution: checkoutAttribution,
     nowMs: args.nowMs,
   });
-  if (session.pricePointId && resolveCommunityEntryPolicy(community as any) === "paid_subscription") {
+  if (session.pricePointId) {
     await createCommunitySubscriptionForMembership({
       ctx: args.ctx,
       communityId: session.communityId,
@@ -418,6 +420,8 @@ export async function grantCommunityCheckout(args: {
     });
   }
   await args.ctx.db.patch(session._id, { membershipGrantedAt: args.nowMs, updatedAt: args.nowMs });
+  await markCommunityMemberViewCountsStale(args.ctx, session.communityId, args.nowMs);
+  await markCommunityBillingSummaryStale(args.ctx, session.communityId, args.nowMs);
   // Now the membership, its price (the plan bought) and its subscription are all recorded: the plan's pods follow,
   // and connected apps hear of it. (Activation alone ran before the price and subscription existed.)
   await memberAccessChanged(args.ctx, session.communityId, userId);

@@ -188,21 +188,54 @@ export function KitAnalyticsPage(props: { state: CommunityAnalyticsState; action
   const revenueChange = revenue.length > 1 && summary.mrr_base_units != null
     ? summary.mrr_base_units - (revenue[0]?.value ?? 0)
     : null;
-  // Nothing has ever been paid: no currency to show money in.
-  const unpaid = !summary.mrr_base_units && !summary.currency;
+  const externalAppMrr =
+    typeof summary.external_app_mrr_base_units === "number" && summary.external_app_mrr_base_units > 0
+      ? summary.external_app_mrr_base_units
+      : 0;
+  const externalMoney = (value: number) =>
+    formatMoneyBaseUnits(
+      value,
+      summary.external_app_currency ?? summary.currency ?? "USD",
+      summary.external_app_currency_decimals ?? summary.currency_decimals ?? 2,
+    );
+  const polynetMrr = typeof summary.mrr_base_units === "number" ? summary.mrr_base_units : 0;
+  // Nothing has ever been paid on Polynet or in the founder's app: no currency to show money in.
+  const unpaid = !polynetMrr && !summary.currency && !externalAppMrr;
   const active = summary.active_members_window;
   const visits = summary.page_visits_window ?? 0;
   const joined = newMembers ?? 0;
 
+  const revenueDeltaNote =
+    revenueChange == null || summary.mrr_base_units == null
+      ? ""
+      : revenueChange === 0
+        ? "No change"
+        : signedMoney(revenueChange);
+  const revenueFigure = unpaid
+    ? { label: "Monthly revenue", value: "None", note: "No paid plans yet" }
+    : polynetMrr > 0
+      ? {
+          label: "Monthly revenue",
+          value: money(summary.mrr_base_units),
+          note: externalAppMrr > 0
+            ? `${revenueDeltaNote ? `${revenueDeltaNote} · ` : ""}+${externalMoney(externalAppMrr)}/mo in app`
+            : revenueDeltaNote,
+        }
+      : externalAppMrr > 0
+        ? {
+            label: "Monthly revenue",
+            value: externalMoney(externalAppMrr),
+            note: "Billed in your app",
+          }
+        : {
+            label: "Monthly revenue",
+            value: money(summary.mrr_base_units),
+            note: revenueDeltaNote,
+          };
+
   const figures = [
     { label: "Members", value: formatCount(total), note: newMembers ? `+${formatCount(newMembers)} new` : "No one new" },
-    unpaid
-      ? { label: "Monthly revenue", value: "None", note: "No paid plans yet" }
-      : {
-        label: "Monthly revenue",
-        value: money(summary.mrr_base_units),
-        note: revenueChange == null || summary.mrr_base_units == null ? "" : revenueChange === 0 ? "No change" : signedMoney(revenueChange),
-      },
+    revenueFigure,
     { label: "Active", value: active != null && total ? percent(active, total) : "—", note: active != null && total ? `${formatCount(active)} of ${formatCount(total)}` : "" },
     { label: "Join rate", value: visits > 0 ? percent(joined, visits) : "—", note: visits > 0 ? "of visitors" : "No visits yet" },
   ];

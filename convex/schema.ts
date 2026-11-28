@@ -1366,6 +1366,10 @@ export default defineSchema({
     currency: v.optional(v.string()),
     currencyDecimals: v.optional(v.number()),
     mixedCurrency: v.boolean(),
+    externalAppMrrBaseUnits: v.optional(v.number()),
+    externalAppCurrency: v.optional(v.string()),
+    externalAppCurrencyDecimals: v.optional(v.number()),
+    externalAppMixedCurrency: v.optional(v.boolean()),
     activePaidMembers: v.number(),
     paidUserCount: v.number(),
     plans: v.array(

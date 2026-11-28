@@ -6,7 +6,11 @@ export type CloudMyPlanOption = {
   amount_base_units: number; currency: string; currency_decimals: number; current: boolean;
 };
 export type CloudMyPlan = {
-  member: boolean; can_change: boolean; reason: string | null;
+  member: boolean;
+  can_change: boolean;
+  can_upgrade?: boolean;
+  community_slug?: string | null;
+  reason: string | null;
   current: { key: string | null; name: string; includes: string[] } | null;
   plans: CloudMyPlanOption[];
 };

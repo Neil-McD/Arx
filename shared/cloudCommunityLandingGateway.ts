@@ -22,6 +22,7 @@ export type CommunityLandingViewer = {
   can_request_again: boolean;
   reapply_at: string | null;
   setup_required: boolean;
+  has_paid_subscription?: boolean;
 };
 
 export type CommunityLandingPage = {

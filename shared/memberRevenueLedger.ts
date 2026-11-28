@@ -149,6 +149,35 @@ export type ExternalAppGrantRevenueLike = {
   revenueHistory?: readonly ExternalAppGrantRevenueSegmentLike[] | null;
 };
 
+// Recurring monthly equivalent for an active outside-app grant (one-time sales
+// contribute 0 to MRR; annual plans divide by 12).
+export function computeExternalAppGrantActiveMonthlyRate(grant: {
+  active?: boolean;
+  amountBaseUnits?: number | null;
+  currency?: string | null;
+  currencyDecimals?: number | null;
+  billingInterval?: string | null;
+}): { monthlyBaseUnits: number; currency: string; currencyDecimals: number } | null {
+  if (grant.active === false) return null;
+  const amount =
+    typeof grant.amountBaseUnits === "number" && Number.isFinite(grant.amountBaseUnits)
+      ? Math.floor(grant.amountBaseUnits)
+      : 0;
+  if (amount <= 0) return null;
+  const interval = String(grant.billingInterval ?? "monthly").trim().toLowerCase();
+  if (interval === "one_time") return null;
+  const currency = String(grant.currency ?? "USD").trim().toUpperCase() || "USD";
+  const rawDecimals = grant.currencyDecimals;
+  const currencyDecimals =
+    typeof rawDecimals === "number" && Number.isFinite(rawDecimals) && rawDecimals >= 0
+      ? Math.floor(rawDecimals)
+      : 2;
+  const monthlyBaseUnits =
+    interval === "annual" || interval === "yearly" ? Math.round(amount / 12) : amount;
+  if (monthlyBaseUnits <= 0) return null;
+  return { monthlyBaseUnits, currency, currencyDecimals };
+}
+
 export type MemberRevenueSummary = {
   active_mrr_base_units: number;
   realized_ltv_base_units: number;

@@ -366,6 +366,9 @@ export type CommunityAnalyticsSummary = {
   mrr_base_units: number | null;
   currency: string | null;
   currency_decimals: number | null;
+  external_app_mrr_base_units?: number | null;
+  external_app_currency?: string | null;
+  external_app_currency_decimals?: number | null;
   active_members_window: number | null;
   retention_window: number | null;
   total_resources: number | null;

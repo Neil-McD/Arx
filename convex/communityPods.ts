@@ -15,7 +15,7 @@ import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import { notesByUpdated, podScopeKey } from "./communityNotesStore";
 import { podPaymentStateOf, podPriceOf } from "./communityPodPayments";
 import { nextPodCall } from "./communityEvents";
-import { buildPlanNamesByPodMap, canChangePlanHere, plansIncludingPod } from "./communityPlanChange";
+import { buildPlanNamesByPodMap, canChangePlanHere, canUpgradePlanHere, plansIncludingPod } from "./communityPlanChange";
 
 const PODS_CAP = 50;
 // Covers SEATS_MAX (500) + community_agent + buffer, querying active seats directly.
@@ -579,6 +579,8 @@ export const getPodPage = query({
       // this member can move to one here (they pay Polynet monthly).
       included_with: await plansIncludingPod(ctx, args.communityId, channel._id),
       can_switch_plan: !manages && await canChangePlanHere(ctx, args.communityId, userId),
+      can_upgrade_plan: !manages && await canUpgradePlanHere(ctx, args.communityId, userId),
+      community_slug: String(((actor as any).community ?? (await ctx.db.get(args.communityId)))?.slug ?? ""),
       // The builder and hosts: what members see, plus Edit and a way in.
       can_edit: manages,
       can_enter: canEnter,

@@ -585,11 +585,21 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       liftsHold: !preserveRiskRevocation,
       reason: revokedReason,
     });
-    // One door: the Polynet subscription ending doesn't end access a sale the
-    // builder's own app made still gives (the lens counts it too).
-    const next = before === "active" && afterPayment !== "active" && await hasActiveAppGrant(ctx, args.communityId, args.userId)
+    const entryPolicy = resolveCommunityEntryPolicy(community as any);
+    // One door: the Polynet subscription ending doesn't end access when the
+    // community itself is free/approval (member drops cleanly back to free base
+    // membership) or when an active outside-app sale still grants access.
+    const isFreeEntryCommunity = entryPolicy !== "paid_subscription";
+    const dropBackToFree = before === "active" && !grantsAccess && isFreeEntryCommunity;
+    const keptActiveByAppGrant =
+      before === "active" && afterPayment !== "active" && !isFreeEntryCommunity && await hasActiveAppGrant(ctx, args.communityId, args.userId);
+    const next = dropBackToFree || keptActiveByAppGrant
       ? "active" as const
       : afterPayment;
+    const nextPricePointId = dropBackToFree ? undefined : pricePointId;
+    const nextAccessSource = dropBackToFree
+      ? (entryPolicy === "approval" ? ("manual_grant" as const) : ("free_grant" as const))
+      : undefined;
     const reactivated = before !== "active" && next === "active";
     const stateFields = next === before
       ? {}
@@ -598,7 +608,8 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
         : endedCommunityMembershipFields({ membership, to: next, reason: revokedReason, nowMs });
     const updatedMembership = {
       ...membership,
-      pricePointId,
+      pricePointId: nextPricePointId,
+      ...(nextAccessSource ? { accessSource: nextAccessSource } : {}),
       ...stateFields,
       activationSequence: reactivated
         ? Math.max(0, Math.floor(Number(membership.activationSequence ?? 0))) + 1
@@ -609,9 +620,13 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     if (before === "active" && next !== "active") {
       await schedulePodBillingCheck(ctx, { communityId: args.communityId, userId: args.userId });
     }
-    const accessChanged = before !== next || String(pricePointId ?? "") !== String(membership.pricePointId ?? "");
+    const accessChanged =
+      before !== next ||
+      dropBackToFree ||
+      String(nextPricePointId ?? "") !== String(membership.pricePointId ?? "");
     await ctx.db.patch(membership._id, {
-      pricePointId,
+      pricePointId: nextPricePointId,
+      ...(nextAccessSource ? { accessSource: nextAccessSource } : {}),
       ...stateFields,
       activationSequence: updatedMembership.activationSequence,
       activatedAt: updatedMembership.activatedAt,
@@ -683,7 +698,10 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
     const lifecycle = normalizeCommunityLifecycle(community);
     if (lifecycle.status !== "active") throw new Error("community_archived");
     const entryPolicy = resolveCommunityEntryPolicy(community as any);
-    if (entryPolicy !== "paid_subscription") {
+    // Base membership checkout requires a paid community door; named paid tiers
+    // may be sold on free/open and approval communities as well (approval still
+    // requires existing approved membership before checkout starts).
+    if (!args.tierKey && entryPolicy !== "paid_subscription") {
       throw new Error("paid_plan_required");
     }
     const tier = args.tierKey
@@ -710,6 +728,7 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
     }
     return {
       communityId: community._id,
+      entryPolicy,
       communityLifecycleGeneration: lifecycle.generation,
       communitySlug: community.slug,
       communityName: community.name,
@@ -1259,6 +1278,7 @@ export async function startCommunityJoinCheckoutCore(
     },
   )) as {
     communityId: any;
+    entryPolicy: "open" | "approval" | "paid_subscription";
     communitySlug: string;
     communityName: string;
     billingPeriod: "monthly" | "annual";
@@ -1280,6 +1300,10 @@ export async function startCommunityJoinCheckoutCore(
   let stripeCustomerId: string | null = null;
   let buyerSecret: string | null = null;
   if (args.guest) {
+    // Unapproved strangers cannot bypass an approval-gated community via guest tier checkout.
+    if (checkoutConfig.entryPolicy === "approval") {
+      throw new Error("approval_required");
+    }
     // An early answer before any Stripe work; the binding check is where the
     // checkout is recorded (one transaction with the insert).
     if (!(await ctx.runQuery(internal.communityCheckoutBuyer.guestCheckoutAllowedInternal, {
@@ -1305,10 +1329,30 @@ export async function startCommunityJoinCheckoutCore(
       communityId: checkoutConfig.communityId,
       userId: ownerUserId,
     });
-    // Already in (a member, or the owner): no checkout, so nobody pays twice.
-    if (await ctx.runQuery(internal.communityCommerce.userHasCommunityAccessInternal, {
-      communityId: checkoutConfig.communityId, userId: ownerUserId as any,
-    })) {
+    const eligibility = (await ctx.runQuery(
+      internal.communityCommerce.getMemberCheckoutUpgradeEligibilityInternal as any,
+      {
+        communityId: checkoutConfig.communityId,
+        userId: ownerUserId,
+      },
+    )) as {
+      isOwner: boolean;
+      hasCommunityAccess: boolean;
+      hasActiveStripeSubscription: boolean;
+    };
+    if (eligibility.isOwner) {
+      throw new Error("already_member");
+    }
+    // Approval-gated communities never let unapproved visitors skip review via tier checkout.
+    if (checkoutConfig.entryPolicy === "approval" && !eligibility.hasCommunityAccess) {
+      throw new Error("approval_required");
+    }
+    // Already paying Polynet on Stripe: no second checkout (use plan change instead).
+    if (eligibility.hasActiveStripeSubscription) {
+      throw new Error("already_member");
+    }
+    // Already a member and trying to check out the base membership (not a named paid upgrade tier).
+    if (eligibility.hasCommunityAccess && !args.tierKey) {
       throw new Error("already_member");
     }
     // Join's click accepts the terms shown under it and fills the starter profile.
@@ -1466,10 +1510,33 @@ export async function startCommunityJoinCheckoutCore(
   }
 }
 
-export const userHasCommunityAccessInternal = internalQuery({
+export const getMemberCheckoutUpgradeEligibilityInternal = internalQuery({
   args: { communityId: v.id("communities"), userId: v.id("users") },
-  handler: async (ctx, args) =>
-    await requireCommunityChatAccess({ ctx, communityId: args.communityId, userId: args.userId }).then(() => true, () => false),
+  handler: async (ctx, args) => {
+    const community = (await ctx.db.get(args.communityId)) as CommunityLike | null;
+    const isOwner = Boolean(community && String(community.ownerId ?? "") === String(args.userId));
+    const hasCommunityAccess = await requireCommunityChatAccess({
+      ctx,
+      communityId: args.communityId,
+      userId: args.userId,
+    }).then(
+      () => true,
+      () => false,
+    );
+    const subscriptions = await ctx.db
+      .query("communitySubscriptions" as any)
+      .withIndex("by_community_user", (q: any) =>
+        q.eq("communityId", args.communityId).eq("userId", args.userId),
+      )
+      .collect();
+    const hasActiveStripeSubscription = subscriptions.some(
+      (row: any) =>
+        row.source === "stripe" &&
+        communitySubscriptionStatusGrantsAccess(row.status) &&
+        Boolean(String(row.providerSubscriptionId ?? "").trim()),
+    );
+    return { isOwner, hasCommunityAccess, hasActiveStripeSubscription };
+  },
 });
 
 // A second subscription that slipped past the checkout guard (say, two tabs):

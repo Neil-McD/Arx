@@ -1,4 +1,5 @@
 import { BASE_TIER_KEY } from "./communityHeldTiers";
+import { computeExternalAppGrantActiveMonthlyRate } from "../shared/memberRevenueLedger";
 import { formatMoneyBaseUnits } from "../shared/contentFormatting";
 import {
   type CommunityLike,
@@ -308,6 +309,17 @@ export async function tryComputeCommunityAnalyticsFromRollups(ctx: any, args: {
       mrr_base_units: currentMrr,
       currency: mixedCurrency ? null : (billingSummary.currency ?? null),
       currency_decimals: mixedCurrency ? null : (billingSummary.currencyDecimals ?? null),
+      external_app_mrr_base_units: billingSummary.externalAppMixedCurrency
+        ? null
+        : (billingSummary.externalAppMrrBaseUnits ?? 0) > 0
+          ? Number(billingSummary.externalAppMrrBaseUnits)
+          : null,
+      external_app_currency: billingSummary.externalAppMixedCurrency
+        ? null
+        : (billingSummary.externalAppCurrency ?? null),
+      external_app_currency_decimals: billingSummary.externalAppMixedCurrency
+        ? null
+        : (billingSummary.externalAppCurrencyDecimals ?? null),
       active_members_window: activeMembers,
       retention_window: null,
       total_resources: null,
@@ -548,17 +560,39 @@ export async function computeCommunityAnalyticsSnapshot(ctx: any, args: {
       .filter((id) => memberIds.has(id)),
   ).size;
   // A plan bought through a connected app is held as an app grant, not a
-  // subscription (communityHeldTiers): count those members on their plan.
+  // subscription (communityHeldTiers): count those members on their plan and
+  // summarize recurring outside-app revenue separately from Polynet-billed MRR.
+  let externalAppMrrBaseUnits = 0;
+  let externalAppCurrency: string | null = null;
+  let externalAppCurrencyDecimals: number | null = null;
+  let externalAppMixedCurrency = false;
   const appGrants = (await ctx.db
     .query("communityAppGrants" as any)
     .withIndex("by_community_user", (q: any) => q.eq("communityId", args.communityId))
-    .take(MAX_ANALYTICS_SNAPSHOT_EVENT_ROWS)) as Array<{ userId?: string; tierKey?: string; active: boolean }>;
+    .take(MAX_ANALYTICS_SNAPSHOT_EVENT_ROWS)) as Array<{
+      userId?: string;
+      tierKey?: string;
+      active: boolean;
+      amountBaseUnits?: number;
+      currency?: string;
+      currencyDecimals?: number;
+      billingInterval?: string;
+    }>;
   for (const grant of appGrants) {
     if (!grant.active || !grant.userId || !memberIds.has(String(grant.userId))) continue;
     const planKey = String(grant.tierKey ?? BASE_TIER_KEY);
     const plan = planTotals.get(planKey) ?? { mrr: 0, users: new Set<string>() };
     plan.users.add(String(grant.userId));
     planTotals.set(planKey, plan);
+    const externalRate = computeExternalAppGrantActiveMonthlyRate(grant);
+    if (externalRate) {
+      if (externalAppCurrency && externalAppCurrency !== externalRate.currency) {
+        externalAppMixedCurrency = true;
+      }
+      externalAppCurrency = externalAppCurrency ?? externalRate.currency;
+      externalAppCurrencyDecimals = externalAppCurrencyDecimals ?? externalRate.currencyDecimals;
+      externalAppMrrBaseUnits += externalRate.monthlyBaseUnits;
+    }
   }
 
   const paidUsers = new Set<string>();
@@ -596,6 +630,10 @@ export async function computeCommunityAnalyticsSnapshot(ctx: any, args: {
       mrr_base_units: mixedCurrency ? null : mrrBaseUnits,
       currency: mixedCurrency ? null : currency,
       currency_decimals: mixedCurrency ? null : currencyDecimals,
+      external_app_mrr_base_units:
+        externalAppMixedCurrency || externalAppMrrBaseUnits <= 0 ? null : externalAppMrrBaseUnits,
+      external_app_currency: externalAppMixedCurrency ? null : externalAppCurrency,
+      external_app_currency_decimals: externalAppMixedCurrency ? null : externalAppCurrencyDecimals,
       active_members_window: activeMembers,
       retention_window: null,
       total_resources: null,
