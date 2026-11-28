@@ -12,6 +12,7 @@ import {
   type CommunityLike,
   type CommunityMembershipLike,
   type PublicPlanSummaryLike,
+  communitySubscriptionStatusGrantsAccess,
   hasActiveAppGrant,
   mapActivePlanSummaries,
   mapCommunityAccessRow,
@@ -131,18 +132,24 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
   const gate: CommunityFunnelAction = rejoinOnApp ? "join" : policyGate;
   // A plan is on sale only while the owner's Stripe account can take the payment;
   // otherwise the join card says checkout is unavailable instead of failing on click.
-  const ownerConnectAccount = gate === "checkout"
-    ? await ctx.db.query("userStripeConnectAccounts").withIndex("by_user", (q: any) => q.eq("userId", community.ownerId)).first()
-    : null;
-  const selling = gate === "checkout" && canReceiveCommunityRevenue(ownerConnectAccount);
+  const ownerConnectAccount = await ctx.db
+    .query("userStripeConnectAccounts")
+    .withIndex("by_user", (q: any) => q.eq("userId", community.ownerId))
+    .first();
+  const canTakePayments = canReceiveCommunityRevenue(ownerConnectAccount);
+  const selling = gate === "checkout" && canTakePayments;
   const plans = selling ? plansByPeriod(await listCurrentCommunitySellablePlans(ctx, community._id)) : [];
   // The base membership's own name and pods (Manage → Plans), and every other plan on sale.
   const baseTier = selling ? await ctx.db.query("communityTiers")
     .withIndex("by_community_key", (q: any) => q.eq("communityId", community._id).eq("key", "member")).first() : null;
   const baseIncludes = baseTier ? await planPodNames(ctx, community._id, baseTier.podChannelIds, 60) : [];
-  const tiers = selling && plans.length ? await tierPlans(ctx, community._id) : [];
   let viewer: null | {
-    state: CommunityAppJoinViewerState; can_request_again: boolean; reapply_at: string | null; setup_required: boolean;
+    state: CommunityAppJoinViewerState;
+    can_request_again: boolean;
+    reapply_at: string | null;
+    setup_required: boolean;
+    has_paid_subscription?: boolean;
+    can_upgrade_direct?: boolean;
   } = null;
   let admission = derivePublicCommunityAdmissionProjection({ access: null });
   if (userId) {
@@ -150,9 +157,20 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
       .query("communityMemberships")
       .withIndex("by_community_user", (q: any) => q.eq("communityId", community._id).eq("userId", userId))
       .collect()) as CommunityMembershipLike[];
-    const access = await mapCommunityAccessRow({ ctx, community, membership: pickMostRelevantCommunityMembership(memberships), userId });
+    const relevantMembership = pickMostRelevantCommunityMembership(memberships);
+    const access = await mapCommunityAccessRow({ ctx, community, membership: relevantMembership, userId });
     admission = derivePublicCommunityAdmissionProjection({ access });
     const setup = await loadAccountSetupStatusForUserId(ctx, userId);
+    const subscriptions = await ctx.db
+      .query("communitySubscriptions")
+      .withIndex("by_community_user", (q: any) => q.eq("communityId", community._id).eq("userId", userId))
+      .collect();
+    const hasPaidSubscription = subscriptions.some(
+      (row: any) =>
+        row.source === "stripe" &&
+        communitySubscriptionStatusGrantsAccess(row.status) &&
+        Boolean(String(row.providerSubscriptionId ?? "").trim()),
+    );
     // A request (or a manager's reapproval, after a removal) counts unless the
     // community now sells a plan: a community that went paid shows checkout.
     const approvalGate = gate !== "checkout";
@@ -165,8 +183,34 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
           : approvalGate && admission.approvalDenied
             ? "denied"
             : "visitor";
-    viewer = { state, can_request_again: admission.canRequestAgain, reapply_at: admission.approvalReapplyAtIso, setup_required: accountSetupBlocksJoining(setup) };
+    const entryPolicy = resolveCommunityEntryPolicy(community);
+    const isOwner = Boolean(community.ownerId && String(community.ownerId) === String(userId));
+    const accessSource = String((relevantMembership as any)?.accessSource ?? "");
+    const canUpgradeDirect =
+      state === "member" &&
+      !isOwner &&
+      !hasPaidSubscription &&
+      accessSource !== "app_grant" &&
+      entryPolicy !== "paid_subscription";
+    viewer = {
+      state,
+      can_request_again: admission.canRequestAgain,
+      reapply_at: admission.approvalReapplyAtIso,
+      setup_required: accountSetupBlocksJoining(setup),
+      has_paid_subscription: hasPaidSubscription,
+      can_upgrade_direct: canUpgradeDirect,
+    };
   }
+  // Named paid tiers are sellable on paid communities (alongside the base price),
+  // on open/free communities (direct plan links & free-member upgrades — never
+  // for removed/denied users who require manager reapproval), and for
+  // already-approved members of approval-gated communities.
+  const exposeTierPlans =
+    canTakePayments &&
+    ((selling && plans.length > 0) ||
+      (gate === "join" && viewer?.state !== "denied" && viewer?.state !== "blocked") ||
+      (gate === "request_access" && viewer?.state === "member"));
+  const tiers = exposeTierPlans ? await tierPlans(ctx, community._id) : [];
   // Studio's own button wording for this state (and each plan's price).
   const mode = deriveCommunityFunnelUiMode({
     canEnterCommunity: admission.canEnterCommunity,

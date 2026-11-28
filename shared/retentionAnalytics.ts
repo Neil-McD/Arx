@@ -397,9 +397,9 @@ export function computeCommunityRetentionAnalytics(args: {
   let savedMembers30 = 0;
   let savedMrr90 = 0;
   let savedMembers90 = 0;
-  let saveCurrency: string | null = currency;
-  let saveDecimals = currencyDecimals;
-  let saveMixedCurrency = mixedCurrency;
+  let saveCurrency: string | null = null;
+  let saveDecimals = 2;
+  let saveMixedCurrency = false;
 
   const trackSaveCurrency = (cur: string, dec: number) => {
     const clean = cur.trim().toUpperCase();

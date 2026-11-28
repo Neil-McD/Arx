@@ -432,9 +432,11 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   communities, while `communityChannelAccess.getCommunityChannelCapabilities`
   revalidates plan-only seats live against `heldTiers` so pod revocations fail
   closed immediately before async sync finishes).
-- **Changing plan:** `communityPlanChange` (a member paying Polynet monthly
+- **Changing & upgrading plan:** `communityPlanChange` (a member paying Polynet monthly
   moves their Stripe subscription to another plan's price; Stripe's notice
-  records it, and pods and grants follow).
+  records it, and pods and grants follow; free/approved members on open or
+  approval communities can upgrade into named paid tiers via direct Stripe
+  checkout and drop cleanly back to base membership if they cancel).
 - **Connected apps (one door):** `connectedApps` (a builder registers their app;
   `GET /apps/v1/access` in `httpConnectedApps` answers `{ allowed, tier, grants }` for
   a verified email), `connectedAppNotify` (signed `access.changed` webhooks where

@@ -12,7 +12,15 @@ import { normalizeAuthRelinkEmail } from "../shared/authRelinkPolicy";
 import { internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { grantCommunityCheckout } from "./billingCore";
-import { communitySubscriptionStatusGrantsAccess, getActiveCommunityBlock, requireCommunityUserNotBlocked } from "./communityCore";
+import {
+  communityMembershipRowIsActive,
+  communitySubscriptionStatusGrantsAccess,
+  getActiveCommunityBlock,
+  getUniqueCommunityMembershipByPair,
+  requireCommunityUserNotBlocked,
+  resolveCommunityEntryPolicy,
+} from "./communityCore";
+import { communityMembershipRequiresManagerReapproval } from "./platformHomeCommunity";
 import { recordCriticalAuditEventBestEffort } from "./criticalAudit";
 import { acceptCommunityJoin } from "./starterProfile";
 
@@ -65,7 +73,14 @@ export async function settleCommunityCheckout(
   evidence: { paymentIntentId: string | null; chargeId: string | null } = { paymentIntentId: null, chargeId: null },
 ): Promise<void> {
   const row = await ctx.db.query("checkoutSessions").withIndex("by_sessionId", (q: any) => q.eq("sessionId", sessionId)).first();
-  if (row && row.communityHold === "buyer_blocked" && row.status === "complete" && row.providerSubscriptionId) {
+  if (
+    row &&
+    (row.communityHold === "buyer_blocked" ||
+      row.communityHold === "approval_required" ||
+      row.communityHold === "owner_self_checkout") &&
+    row.status === "complete" &&
+    row.providerSubscriptionId
+  ) {
     const providerSubscriptionId = String(row.providerSubscriptionId);
     await ctx.scheduler.runAfter(0, internal.communityCommerce.refundDuplicateCommunitySubscriptionInternal, {
       providerSubscriptionId, providerAccountId: String(row.providerAccountId ?? ""),
@@ -75,7 +90,7 @@ export async function settleCommunityCheckout(
       eventKey: `community_blocked_buyer_refunded:${providerSubscriptionId}`, eventType: "community_blocked_buyer_refunded",
       status: "started", actorUserId: row.ownerUserId, subjectUserId: row.ownerUserId, communityId: row.communityId,
       checkoutSessionId: row.sessionId, provider: "stripe", providerObjectId: providerSubscriptionId,
-      metadata: { providerAccountId: String(row.providerAccountId ?? "") }, createdAt: nowMs,
+      metadata: { providerAccountId: String(row.providerAccountId ?? ""), hold: row.communityHold }, createdAt: nowMs,
     });
     return;
   }
@@ -111,12 +126,21 @@ export async function settleCommunityCheckout(
           createdAt: nowMs,
         });
       } catch (error) {
-        // If a signed-in buyer was blocked while completing Stripe Checkout,
-        // mark the checkout held and automatically cancel + refund them (same
-        // as guest buyers who turn out to be blocked).
+        // If a signed-in buyer was blocked, is the owner, or is no longer eligible
+        // due to an approval/removal gate while completing Stripe Checkout,
+        // mark the checkout held and automatically cancel + refund them.
+        const errorCode = error instanceof Error ? error.message : String(error ?? "");
         const isBlocked = Boolean(await getActiveCommunityBlock({ ctx, communityId: row.communityId, userId: row.ownerUserId }));
-        if (isBlocked && newSubscriptionId) {
-          await ctx.db.patch(row._id, { communityHold: "buyer_blocked", updatedAt: nowMs });
+        const holdReason: "buyer_blocked" | "approval_required" | "owner_self_checkout" | null =
+          isBlocked
+            ? "buyer_blocked"
+            : errorCode.includes("approval_required")
+              ? "approval_required"
+              : errorCode.includes("owner_self_checkout")
+                ? "owner_self_checkout"
+                : null;
+        if (holdReason && newSubscriptionId) {
+          await ctx.db.patch(row._id, { communityHold: holdReason, updatedAt: nowMs });
           await ctx.scheduler.runAfter(0, internal.communityCommerce.refundDuplicateCommunitySubscriptionInternal, {
             providerSubscriptionId: newSubscriptionId,
             providerAccountId: String(row.providerAccountId ?? ""),
@@ -133,7 +157,7 @@ export async function settleCommunityCheckout(
             checkoutSessionId: row.sessionId,
             provider: "stripe",
             providerObjectId: newSubscriptionId,
-            metadata: { providerAccountId: String(row.providerAccountId ?? "") },
+            metadata: { providerAccountId: String(row.providerAccountId ?? ""), hold: holdReason },
             createdAt: nowMs,
           });
           return;
@@ -165,6 +189,26 @@ export async function attachCommunityCheckoutToUser(ctx: any, sessionId: string,
     await ctx.db.patch(row._id, { ownerUserId: userId, buyerEmailNormalized: undefined, communityHold: "buyer_blocked", updatedAt: nowMs });
     if (row.status === "complete") await settleCommunityCheckout(ctx, sessionId, nowMs);
     return false;
+  }
+  const community = await ctx.db.get(row.communityId) as any;
+  if (community) {
+    if (String(community.ownerId ?? "") === String(userId)) {
+      await ctx.db.patch(row._id, { ownerUserId: userId, buyerEmailNormalized: undefined, communityHold: "owner_self_checkout", updatedAt: nowMs });
+      if (row.status === "complete") await settleCommunityCheckout(ctx, sessionId, nowMs);
+      return false;
+    }
+    const entryPolicy = resolveCommunityEntryPolicy(community);
+    const existingMembership = await getUniqueCommunityMembershipByPair({ ctx, communityId: row.communityId, userId });
+    const isActiveMember = Boolean(existingMembership && communityMembershipRowIsActive(existingMembership));
+    const blockedByApproval =
+      (entryPolicy === "approval" && !isActiveMember) ||
+      (entryPolicy !== "paid_subscription" &&
+        Boolean(existingMembership && communityMembershipRequiresManagerReapproval(existingMembership)));
+    if (blockedByApproval) {
+      await ctx.db.patch(row._id, { ownerUserId: userId, buyerEmailNormalized: undefined, communityHold: "approval_required", updatedAt: nowMs });
+      if (row.status === "complete") await settleCommunityCheckout(ctx, sessionId, nowMs);
+      return false;
+    }
   }
   await ctx.db.patch(row._id, { ownerUserId: userId, buyerEmailNormalized: undefined, updatedAt: nowMs });
   await acceptCommunityJoin(ctx, userId, nowMs);

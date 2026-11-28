@@ -69,6 +69,7 @@ import { deleteCommunityPresenceForUser } from "./communityPresenceCore";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { recordCriticalAuditEvent } from "./criticalAudit";
 import { markCommunityMemberViewCountsStale } from "./communityMemberRecords";
+import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import {
   type AnalyticsRangeValue,
@@ -1073,6 +1074,7 @@ export const revokeCommunityMemberInternal = internalMutation({
             nowMs,
           });
           await markCommunityMemberViewCountsStale(ctx, args.communityId, nowMs);
+          await markCommunityBillingSummaryStale(ctx, args.communityId, nowMs);
         }
         const memberSettings = (await ctx.db
           .query("communityMemberSettings" as any)
@@ -1713,6 +1715,7 @@ async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId:
             nowMs,
           });
           await markCommunityMemberViewCountsStale(ctx, args.communityId, nowMs);
+          await markCommunityBillingSummaryStale(ctx, args.communityId, nowMs);
         }
       }
       const memberSettings = (await ctx.db

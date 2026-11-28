@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
 import { communityMembershipRowIsActive } from "./communityCore";
 import { BASE_TIER_KEY } from "./communityTiers";
+import { computeExternalAppGrantActiveMonthlyRate } from "../shared/memberRevenueLedger";
 import { communityLooksFinished, computeCommunityDiscoverActivity } from "./communityPublic";
 import { communityIsActive } from "../shared/communityLifecycle";
 
@@ -226,6 +227,10 @@ export const recomputeCommunityBillingSummaryInternal = internalMutation({
     }
 
     // Active connected-app grants for active members (checked in parallel chunks).
+    let externalAppMrrBaseUnits = 0;
+    let externalAppCurrency: string | undefined;
+    let externalAppCurrencyDecimals: number | undefined;
+    let externalAppMixedCurrency = false;
     const activeGrantRows = appGrants.filter((g) => g.active && g.userId);
     for (let i = 0; i < activeGrantRows.length; i += 25) {
       const chunk = activeGrantRows.slice(i, i + 25);
@@ -250,6 +255,15 @@ export const recomputeCommunityBillingSummaryInternal = internalMutation({
         const plan = planTotals.get(planKey) ?? { mrr: 0, users: new Set<string>() };
         plan.users.add(String(grant.userId));
         planTotals.set(planKey, plan);
+        const externalRate = computeExternalAppGrantActiveMonthlyRate(grant as any);
+        if (externalRate) {
+          if (externalAppCurrency && externalAppCurrency !== externalRate.currency) {
+            externalAppMixedCurrency = true;
+          }
+          externalAppCurrency = externalAppCurrency ?? externalRate.currency;
+          externalAppCurrencyDecimals = externalAppCurrencyDecimals ?? externalRate.currencyDecimals;
+          externalAppMrrBaseUnits += externalRate.monthlyBaseUnits;
+        }
       }
     }
 
@@ -280,6 +294,10 @@ export const recomputeCommunityBillingSummaryInternal = internalMutation({
       currency: mixedCurrency ? undefined : currency,
       currencyDecimals: mixedCurrency ? undefined : currencyDecimals,
       mixedCurrency,
+      externalAppMrrBaseUnits: externalAppMixedCurrency ? 0 : externalAppMrrBaseUnits,
+      externalAppCurrency: externalAppMixedCurrency ? undefined : externalAppCurrency,
+      externalAppCurrencyDecimals: externalAppMixedCurrency ? undefined : externalAppCurrencyDecimals,
+      externalAppMixedCurrency,
       activePaidMembers: recurring.length,
       paidUserCount: paidUsers.size,
       plans,

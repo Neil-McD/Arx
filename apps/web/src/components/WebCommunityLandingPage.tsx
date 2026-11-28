@@ -86,6 +86,7 @@ function eventDay(iso: string): { weekday: string; day: string; time: string } {
 function joinErrorText(error: unknown, name: string): string {
   const message = error instanceof Error ? error.message : String(error ?? "");
   if (message.includes("community_user_blocked")) return `You can't join ${name}.`;
+  if (message.includes("approval_required")) return `You need to be approved to join ${name} before upgrading.`;
   if (message.includes("plan_unavailable") || message.includes("price_point")) return "That plan isn't on sale any more. Choose another.";
   if (message.includes("checkout_unavailable") || message.includes("temporarily_unavailable")) return "Checkout is busy right now. Try again in a minute.";
   if (message.includes("already")) return "You're already in.";
@@ -199,6 +200,10 @@ export function WebCommunityLandingPage(props: Props) {
   useEffect(() => { void load(); }, [load]);
 
   const data = page && typeof page === "object" ? page : null;
+
+  useEffect(() => {
+    initializedPlanSelection.current = false;
+  }, [slug, requestedPlan, requestedPeriod]);
 
   useEffect(() => {
     if (!data || initializedPlanSelection.current || data.plans.length === 0) return;
@@ -315,9 +320,9 @@ export function WebCommunityLandingPage(props: Props) {
     setPhase({ kind: "idle" });
   }, [props.session, slug, load, data?.community.name]);
 
-  const checkout = useCallback(async () => {
+  const checkout = useCallback(async (explicitPlan?: CommunityLandingPlan | null) => {
     if (!data || props.sessionCheckPending) return;
-    const plan = data.plans[planIndex] ?? data.plans[0];
+    const plan = explicitPlan ?? data.plans[planIndex] ?? data.plans[0];
     if (!plan) return;
     setPhase({ kind: "busy" }); setError(null);
     try {
@@ -422,8 +427,47 @@ export function WebCommunityLandingPage(props: Props) {
         </Card>
       );
     }
+    const normalizedRequestedPlan = String(requestedPlan ?? "").trim().toLowerCase();
+    const requestedTierPlan =
+      normalizedRequestedPlan && normalizedRequestedPlan !== "member"
+        ? d.plans.find((plan) => plan.plan === normalizedRequestedPlan) ?? null
+        : null;
+
     if (viewer?.state === "member") {
-      const wantsPlanChange = Boolean(requestedPlan && !d.is_owner && d.gate === "checkout");
+      // Existing free or approved member landing on a direct paid plan link (e.g.
+      // from a connected app's Upgrade button): let them check out that tier directly.
+      const canUpgradeDirectly = Boolean(
+        requestedTierPlan &&
+          !d.is_owner &&
+          (viewer.can_upgrade_direct ?? !viewer.has_paid_subscription),
+      );
+      if (canUpgradeDirectly && requestedTierPlan) {
+        return (
+          <Card
+            title={`Upgrade to ${requestedTierPlan.title}`}
+            note={`You're already a member of ${name}. Upgrade your plan to unlock ${requestedTierPlan.title}.`}
+          >
+            <div className="cl-price">{requestedTierPlan.price}<span>/{requestedTierPlan.billing_period === "annual" ? "year" : "month"}</span></div>
+            <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void checkout(requestedTierPlan)}>
+              {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : `Upgrade for ${planPrice(requestedTierPlan)}`}
+            </button>
+            <p className="cl-fine">You pay with Stripe. Cancel anytime.</p>
+            {errorLine}
+            {oauthReturnPath ? (
+              <a className="cl-secondary" href={oauthReturnPath} onClick={clearStoredOAuthReturn}>
+                Continue sign-in{returnApp ? ` to ${returnApp.name}` : ""}
+              </a>
+            ) : returnApp ? (
+              <a className="cl-secondary" href={returnApp.url}>Return to {returnApp.name}</a>
+            ) : (
+              <button type="button" className="cl-secondary" onClick={openCommunity}>Open community</button>
+            )}
+          </Card>
+        );
+      }
+      const wantsPlanChange = Boolean(
+        requestedPlan && !d.is_owner && (d.gate === "checkout" || viewer.has_paid_subscription),
+      );
       return (
         <Card
           title={d.is_owner ? "Your community" : wantsPlanChange ? "Change your plan" : "You're a member"}
@@ -509,8 +553,28 @@ export function WebCommunityLandingPage(props: Props) {
           ) : (
             <div className="cl-price">{chosen.price}<span>/{chosen.billing_period === "annual" ? "year" : "month"}</span></div>
           )}
-          <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void checkout()}>
+          <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void checkout(chosen)}>
             {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : `Join for ${planPrice(chosen)}`}
+          </button>
+          <p className="cl-fine">You pay with Stripe{d.signed_in ? "" : ", then sign in with one tap"}. Cancel anytime.</p>
+          {errorLine}
+          {footer}
+          {signInLine}
+        </Card>
+      );
+    }
+    // Direct paid plan link on a free/open community: open straight into that
+    // paid tier's checkout while keeping a one-click option to join free instead.
+    // Never shown to removed/denied members who require manager reapproval.
+    if (d.gate === "join" && requestedTierPlan && viewer?.state !== "denied") {
+      return (
+        <Card title={`Join ${name} · ${requestedTierPlan.title}`} note={null}>
+          <div className="cl-price">{requestedTierPlan.price}<span>/{requestedTierPlan.billing_period === "annual" ? "year" : "month"}</span></div>
+          <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void checkout(requestedTierPlan)}>
+            {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : `Join for ${planPrice(requestedTierPlan)}`}
+          </button>
+          <button type="button" className="cl-secondary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void join()}>
+            Or join the community free
           </button>
           <p className="cl-fine">You pay with Stripe{d.signed_in ? "" : ", then sign in with one tap"}. Cancel anytime.</p>
           {errorLine}

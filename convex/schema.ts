@@ -617,7 +617,15 @@ export default defineSchema({
     // community_join held before it was granted (a payment made before signing
     // in has no subscription row yet): never grants while held. A refund is
     // final; only a dispute's hold lifts (when the dispute is won).
-    communityHold: v.optional(v.union(v.literal("refunded"), v.literal("disputed"), v.literal("buyer_blocked"))),
+    communityHold: v.optional(
+      v.union(
+        v.literal("refunded"),
+        v.literal("disputed"),
+        v.literal("buyer_blocked"),
+        v.literal("approval_required"),
+        v.literal("owner_self_checkout"),
+      ),
+    ),
     ownerUserId: v.optional(v.id("users")),
     founderSubscriptionId: v.optional(v.id("founderSubscriptions")),
     founderRiskState: v.optional(
@@ -1366,6 +1374,10 @@ export default defineSchema({
     currency: v.optional(v.string()),
     currencyDecimals: v.optional(v.number()),
     mixedCurrency: v.boolean(),
+    externalAppMrrBaseUnits: v.optional(v.number()),
+    externalAppCurrency: v.optional(v.string()),
+    externalAppCurrencyDecimals: v.optional(v.number()),
+    externalAppMixedCurrency: v.optional(v.boolean()),
     activePaidMembers: v.number(),
     paidUserCount: v.number(),
     plans: v.array(

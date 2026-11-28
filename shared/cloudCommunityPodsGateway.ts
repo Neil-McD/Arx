@@ -51,6 +51,8 @@ export type CloudPodPage =
     // The plans that include this pod, and whether this member can move to one here.
     included_with: CloudPlanOffer[];
     can_switch_plan: boolean;
+    can_upgrade_plan?: boolean;
+    community_slug?: string;
     can_edit: boolean;
     can_enter: boolean;
   };

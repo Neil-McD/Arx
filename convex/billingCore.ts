@@ -2,11 +2,14 @@
 export { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { communitySubscriptionStatusFields } from "./communitySubscriptionLifecycle";
 import {
+  communityMembershipRowIsActive,
   communitySubscriptionStatusGrantsAccess,
+  getUniqueCommunityMembershipByPair,
   normalizeCommunitySubscriptionStatus,
   requireCommunityUserNotBlocked,
   resolveCommunityEntryPolicy,
 } from "./communityCore";
+import { communityMembershipRequiresManagerReapproval } from "./platformHomeCommunity";
 import { enqueueCommunityAccessGrantedEmailInternal } from "./emailEvents";
 import { recordCriticalAuditEventBestEffort } from "./criticalAudit";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
@@ -16,6 +19,8 @@ import {
   type CommunityAcquisitionAttribution,
 } from "./distributionAttributionCore";
 import { memberAccessChanged } from "./communityPlanPods";
+import { markCommunityMemberViewCountsStale } from "./communityMemberRecords";
+import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
 import {
   communityIsActive,
   communityLifecycleGenerationMatches,
@@ -389,6 +394,34 @@ export async function grantCommunityCheckout(args: {
     communityId: session.communityId,
     userId,
   });
+  if (String(community.ownerId ?? "") === String(userId)) {
+    throw new Error("owner_self_checkout");
+  }
+  const entryPolicy = resolveCommunityEntryPolicy(community as any);
+  const existingMembership = await getUniqueCommunityMembershipByPair({
+    ctx: args.ctx,
+    communityId: session.communityId,
+    userId,
+  });
+  const isActiveMember = Boolean(existingMembership && communityMembershipRowIsActive(existingMembership));
+  if (entryPolicy === "approval" && !isActiveMember) {
+    throw new Error("approval_required");
+  }
+  if (
+    entryPolicy !== "paid_subscription" &&
+    existingMembership &&
+    communityMembershipRequiresManagerReapproval(existingMembership)
+  ) {
+    throw new Error("approval_required");
+  }
+  if (
+    entryPolicy === "paid_subscription" &&
+    isActiveMember &&
+    (existingMembership?.accessSource === "manual_grant" ||
+      existingMembership?.accessSource === "free_grant")
+  ) {
+    throw new Error("already_member");
+  }
   const checkoutAttribution = extractCommunityAcquisitionAttributionFromRow(session) ?? undefined;
   const { membership, accessGranted } = await ensureCommunityMembership({
     ctx: args.ctx,
@@ -399,7 +432,7 @@ export async function grantCommunityCheckout(args: {
     distributionAttribution: checkoutAttribution,
     nowMs: args.nowMs,
   });
-  if (session.pricePointId && resolveCommunityEntryPolicy(community as any) === "paid_subscription") {
+  if (session.pricePointId) {
     await createCommunitySubscriptionForMembership({
       ctx: args.ctx,
       communityId: session.communityId,
@@ -418,6 +451,8 @@ export async function grantCommunityCheckout(args: {
     });
   }
   await args.ctx.db.patch(session._id, { membershipGrantedAt: args.nowMs, updatedAt: args.nowMs });
+  await markCommunityMemberViewCountsStale(args.ctx, session.communityId, args.nowMs);
+  await markCommunityBillingSummaryStale(args.ctx, session.communityId, args.nowMs);
   // Now the membership, its price (the plan bought) and its subscription are all recorded: the plan's pods follow,
   // and connected apps hear of it. (Activation alone ran before the price and subscription existed.)
   await memberAccessChanged(args.ctx, session.communityId, userId);

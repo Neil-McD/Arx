@@ -28,6 +28,7 @@ import {
   type CloudPodPrice,
 } from "../../../../shared/cloudCommunityPodsGateway";
 import { changeCloudMyCommunityPlan } from "../../../../shared/cloudCommunityPlanChangeGateway";
+import { startCommunityLandingCheckout } from "../../../../shared/cloudCommunityLandingGateway";
 import { Btn, cx, Icon, KitApp, Rail, usePhoneLayout } from "../v1/kit";
 import { KitPodLanding } from "../v1/KitPodLanding";
 import { PanelLine, PanelPart, PanelPeople } from "../v1/KitPanel";
@@ -240,10 +241,30 @@ function PodPitch(props: WebCommunityPodsSectionProps & { podSlug: string; inlin
       setError(String((failure as Error)?.message ?? "").includes("already_on_plan") ? "You're already on that plan." : "Couldn't change your plan just now. Try again.");
     } finally { setBusy(false); }
   };
+  // Free/approved member upgrading directly to a paid plan that includes this pod.
+  const upgradeTo = async (plan: CloudPlanOffer) => {
+    if (busy || !plan.key || !page.community_slug) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const session = await props.ensureSession(props.session);
+      if (!session) return;
+      const started = await startCommunityLandingCheckout(session, {
+        communitySlug: page.community_slug,
+        billingPeriod: "monthly",
+        plan: plan.key,
+      });
+      window.location.assign(started.checkout_url);
+    } catch (failure) {
+      const code = String((failure as Error)?.message ?? "");
+      setError(code.includes("already_member") ? "You're already on a paid plan here." : "Couldn't open checkout just now. Try again.");
+    } finally { setBusy(false); }
+  };
   const price = plans.length ? `Included with ${plans.map((plan) => plan.name).join(" or ")}`
     : page.price ? `+${formatPodPrice(page.price)}` : "Free for members";
   const seats = page.seats_left === null || plans.length ? null : full ? "Full" : `${page.seats_left} left`;
   const rhythm = page.rhythm ? podRhythmText(page.rhythm) : null;
+  const upgradePlans = plans.filter((plan) => Boolean(plan.key));
   const way = page.can_enter ? (
     <Btn go onClick={() => props.onNavigate({ kind: "room", slug: page.slug })}>Open the pod</Btn>
   ) : status ? (
@@ -254,6 +275,14 @@ function PodPitch(props: WebCommunityPodsSectionProps & { podSlug: string; inlin
         {plans.map((plan) => (
           <Btn key={plan.key ?? "base"} go disabled={busy} onClick={() => void switchTo(plan)}>
             {busy ? "Changing…" : `Switch to ${plan.name} · ${planPrice(plan)}`}
+          </Btn>
+        ))}
+      </>
+    ) : page.can_upgrade_plan && page.community_slug && upgradePlans.length ? (
+      <>
+        {upgradePlans.map((plan) => (
+          <Btn key={plan.key!} go disabled={busy} onClick={() => void upgradeTo(plan)}>
+            {busy ? "Opening checkout…" : `Upgrade to ${plan.name} · ${planPrice(plan)}`}
           </Btn>
         ))}
       </>

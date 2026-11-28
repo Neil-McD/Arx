@@ -11,11 +11,17 @@ import { v } from "convex/values";
 import { action, internalQuery, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
-import { communityMembershipRowIsActive, getUniqueCommunityMembershipByPair } from "./communityCore";
+import {
+  communityMembershipRowIsActive,
+  communitySubscriptionStatusGrantsAccess,
+  getUniqueCommunityMembershipByPair,
+  resolveCommunityEntryPolicy,
+} from "./communityCore";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { getStripeClient } from "./stripeCore";
 import { ensureCommunityProviderPrice } from "./communityCommerce";
 import { PLAN_KEY_PATTERN as PLAN_KEY, planPodNames as podNames } from "./communityTiers";
+import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
 
 const BASE = "member";
 
@@ -109,20 +115,78 @@ export async function canChangePlanHere(ctx: any, communityId: any, userId: any)
   return (await payingNow(ctx, communityId, userId)).reason === null;
 }
 
+/** Whether an active free/approved member can upgrade to a paid tier via Polynet checkout here. */
+export async function canUpgradePlanHere(ctx: any, communityId: any, userId: any): Promise<boolean> {
+  const community = (await ctx.db.get(communityId)) as any;
+  if (!community || !communityIsActive(community)) return false;
+  if (String(community.ownerId ?? "") === String(userId)) return false;
+  const membership = await getUniqueCommunityMembershipByPair({ ctx, communityId, userId });
+  if (!membership || !communityMembershipRowIsActive(membership)) return false;
+  // Already paying Polynet (use plan switch) or bought outside in founder's app (manage there).
+  if (membership.accessSource === "paid_subscription" || membership.accessSource === "app_grant") {
+    return false;
+  }
+  // Comped/grandfathered members on a paid-door community keep their durable base
+  // access rather than overwriting it with a self-serve Stripe subscription.
+  if (resolveCommunityEntryPolicy(community) === "paid_subscription") {
+    return false;
+  }
+  const subscriptions = await ctx.db
+    .query("communitySubscriptions")
+    .withIndex("by_community_user", (q: any) => q.eq("communityId", communityId).eq("userId", userId))
+    .collect();
+  if (
+    subscriptions.some(
+      (row: any) =>
+        row.source === "stripe" &&
+        communitySubscriptionStatusGrantsAccess(row.status) &&
+        Boolean(String(row.providerSubscriptionId ?? "").trim()),
+    )
+  ) {
+    return false;
+  }
+  const connectAccount = await ctx.db
+    .query("userStripeConnectAccounts")
+    .withIndex("by_user", (q: any) => q.eq("userId", community.ownerId))
+    .first();
+  return canReceiveCommunityRevenue(connectAccount);
+}
+
 /** A member's own plan in this community, and the others they could move to. */
 export const getMyCommunityPlan = query({
   args: { authSubject: v.optional(v.string()), communityId: v.id("communities") },
   handler: async (ctx, args) => {
     const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
     const now = await payingNow(ctx, args.communityId, userId);
-    if (!now.membership) return { member: false, can_change: false, reason: now.reason, current: null, plans: [] };
+    if (!now.membership) {
+      return {
+        member: false,
+        can_change: false,
+        can_upgrade: false,
+        community_slug: null as string | null,
+        reason: now.reason,
+        current: null,
+        plans: [],
+      };
+    }
+    const community = (await ctx.db.get(args.communityId)) as any;
     const plans = await plansOnSale(ctx, args.communityId);
     const heldKey = now.price ? (now.price.tierKey ?? null) : null;
     const current = now.price ? (plans.find((plan) => plan.key === heldKey) ?? null) : null;
+    const canUpgrade =
+      now.reason === "not_paying_polynet" &&
+      plans.some((plan) => plan.key !== null) &&
+      (await canUpgradePlanHere(ctx, args.communityId, userId));
+    const displayReason =
+      now.reason === "not_paying_polynet" && now.membership.accessSource !== "app_grant"
+        ? "free_member"
+        : now.reason;
     return {
       member: true,
       can_change: now.reason === null && plans.length > 1,
-      reason: now.reason,
+      can_upgrade: canUpgrade,
+      community_slug: typeof community?.slug === "string" ? community.slug : null,
+      reason: displayReason,
       current: current ? { key: current.key, name: current.name, includes: current.includes } : null,
       plans: plans.map((plan) => ({ ...view(plan), current: Boolean(now.price) && plan.key === heldKey })),
     };
