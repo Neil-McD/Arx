@@ -1196,6 +1196,25 @@ export const getCommunitySubscriptionByProviderSubscriptionIdInternal = internal
   },
 });
 
+export const isKnownConnectedStripeCustomerInternal = internalQuery({
+  args: {
+    providerAccountId: v.string(),
+    providerCustomerId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const providerAccountId = String(args.providerAccountId ?? "").trim();
+    const providerCustomerId = String(args.providerCustomerId ?? "").trim();
+    if (!providerAccountId || !providerCustomerId) return false;
+    const row = await ctx.db
+      .query("communityStripeCustomers")
+      .withIndex("by_account_customer", (q) =>
+        q.eq("providerAccountId", providerAccountId).eq("providerCustomerId", providerCustomerId),
+      )
+      .first();
+    return Boolean(row);
+  },
+});
+
 
 
 // The one checkout for a community's paid plan, for Studio's funnel and for

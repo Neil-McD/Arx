@@ -4,16 +4,29 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
 
-const { oauthTokenMock, retrieveAccountMock, createLoginLinkMock } = vi.hoisted(() => ({
+const {
+  oauthTokenMock,
+  retrieveAccountMock,
+  createLoginLinkMock,
+  retrieveSubscriptionMock,
+  retrieveInvoiceMock,
+  retrieveChargeMock,
+  verifyWebhookMock,
+} = vi.hoisted(() => ({
   oauthTokenMock: vi.fn(),
   retrieveAccountMock: vi.fn(),
   createLoginLinkMock: vi.fn(),
+  retrieveSubscriptionMock: vi.fn(),
+  retrieveInvoiceMock: vi.fn(),
+  retrieveChargeMock: vi.fn(),
+  verifyWebhookMock: vi.fn(),
 }));
 
 vi.mock("./stripeCore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./stripeCore")>();
   return {
     ...actual,
+    verifyStripeWebhookSignature: verifyWebhookMock,
     getStripeClient: () =>
       ({
         oauth: {
@@ -22,6 +35,15 @@ vi.mock("./stripeCore", async (importOriginal) => {
         accounts: {
           retrieve: retrieveAccountMock,
           createLoginLink: createLoginLinkMock,
+        },
+        subscriptions: {
+          retrieve: retrieveSubscriptionMock,
+        },
+        invoices: {
+          retrieve: retrieveInvoiceMock,
+        },
+        charges: {
+          retrieve: retrieveChargeMock,
         },
       }) as any,
   };
@@ -50,6 +72,10 @@ describe("Slice 3: Stripe Connect Standard OAuth (link existing Stripe account)"
     oauthTokenMock.mockReset();
     retrieveAccountMock.mockReset();
     createLoginLinkMock.mockReset();
+    retrieveSubscriptionMock.mockReset();
+    retrieveInvoiceMock.mockReset();
+    retrieveChargeMock.mockReset();
+    verifyWebhookMock.mockReset();
   });
 
   afterEach(() => {
@@ -577,5 +603,98 @@ describe("Slice 3: Stripe Connect Standard OAuth (link existing Stripe account)"
       state: statePod,
     });
     expect(swapPod).toMatchObject({ ok: false, error: "stripe_connect_account_locked" });
+  });
+
+  it("ignores unrelated outside-business Stripe webhooks on connected Standard accounts with zero follow-up Stripe API calls", async () => {
+    const t = convexTest(schema, modules);
+    const postWebhook = async (event: Record<string, unknown>) => {
+      verifyWebhookMock.mockResolvedValueOnce({ event, scope: "connect" });
+      const res = await t.fetch("/billing/stripe_webhook", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "stripe-signature": "t=1700000000,v1=test_sig",
+        },
+        body: JSON.stringify(event),
+      });
+      return { status: res.status, body: await res.json() };
+    };
+
+    // 1. Outside-business subscription renewal (invoice.paid) -> ignored with 0 Stripe API calls.
+    const invPaid = await postWebhook({
+      id: "evt_outside_inv_paid_1",
+      type: "invoice.paid",
+      account: "acct_existing_std_busy",
+      created: Math.floor(NOW / 1000),
+      data: {
+        object: {
+          id: "in_outside_1",
+          billing_reason: "subscription_cycle",
+          subscription: "sub_outside_saas_999",
+          amount_paid: 4900,
+          currency: "usd",
+        },
+      },
+    });
+    expect(invPaid.status).toBe(200);
+    expect(invPaid.body).toMatchObject({
+      ok: true,
+      ignored: true,
+      reason: "community_subscription_not_found",
+    });
+
+    // 2. Outside-business failed invoice (invoice.payment_failed) -> ignored with 0 Stripe API calls.
+    const invFailed = await postWebhook({
+      id: "evt_outside_inv_failed_1",
+      type: "invoice.payment_failed",
+      account: "acct_existing_std_busy",
+      created: Math.floor(NOW / 1000),
+      data: {
+        object: {
+          id: "in_outside_2",
+          subscription: "sub_outside_saas_999",
+        },
+      },
+    });
+    expect(invFailed.status).toBe(200);
+    expect(invFailed.body).toMatchObject({
+      ok: true,
+      ignored: true,
+      reason: "community_subscription_not_found",
+    });
+
+    // 3. Outside-business charge.refunded (no application_fee, no matching app ID, unknown customer)
+    // -> ignored with 0 Stripe API calls (no invoices.retrieve!).
+    const chargeRefunded = await postWebhook({
+      id: "evt_outside_charge_refunded_1",
+      type: "charge.refunded",
+      account: "acct_existing_std_busy",
+      created: Math.floor(NOW / 1000),
+      data: {
+        object: {
+          id: "ch_outside_1",
+          customer: "cus_outside_saas_1",
+          invoice: "in_outside_3",
+          application: "ca_SomeOtherPlatform",
+          application_fee: null,
+          amount: 4900,
+          amount_refunded: 4900,
+          currency: "usd",
+          refunds: {
+            data: [{ id: "re_outside_1", amount: 4900, status: "succeeded" }],
+          },
+        },
+      },
+    });
+    expect(chargeRefunded.status).toBe(200);
+    expect(chargeRefunded.body).toMatchObject({
+      ok: true,
+      ignored: true,
+      reason: "connected_charge_not_polynet",
+    });
+
+    expect(retrieveSubscriptionMock).not.toHaveBeenCalled();
+    expect(retrieveInvoiceMock).not.toHaveBeenCalled();
+    expect(retrieveChargeMock).not.toHaveBeenCalled();
   });
 });

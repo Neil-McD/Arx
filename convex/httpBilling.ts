@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import {
   getStripeClient,
+  readStripeConnectClientIdOptional,
   verifyStripeWebhookSignature,
 } from "./stripeCore";
 import Stripe from "stripe";
@@ -209,6 +210,33 @@ async function retrieveStripeChargeForEvidence(
     if (stripeResourceMissing(error)) return null;
     throw error;
   }
+}
+
+// Founders who connect an existing Standard Stripe account also run outside-business
+// charges on that same account. Skip downstream Stripe invoice/subscription lookups
+// when a connected charge carries neither a Polynet application/fee nor a known
+// Polynet customer on that account.
+async function isConnectedChargePotentiallyPolynet(
+  ctx: any,
+  args: { providerAccountId: string; charge: Stripe.Charge },
+): Promise<boolean> {
+  if (readStripeObjectId((args.charge as any).application_fee)) return true;
+  const chargeApplicationId = readStripeObjectId((args.charge as any).application);
+  const configuredClientId = readStripeConnectClientIdOptional();
+  if (chargeApplicationId && configuredClientId && chargeApplicationId === configuredClientId) {
+    return true;
+  }
+  const providerCustomerId = readStripeObjectId((args.charge as any).customer);
+  if (!providerCustomerId) return false;
+  return Boolean(
+    await ctx.runQuery(
+      internal.communityCommerce.isKnownConnectedStripeCustomerInternal as any,
+      {
+        providerAccountId: args.providerAccountId,
+        providerCustomerId,
+      },
+    ),
+  );
 }
 
 async function listStripeRefundsForConnectedCharge(args: {
@@ -1195,6 +1223,26 @@ export function registerRuntimeBillingRoutes(
               reason: "invoice_paid_amount_missing",
             }, "ignored");
           }
+          // Connected Standard accounts also emit renewals for the founder's own
+          // outside-business subscriptions; check Convex first before calling Stripe.
+          if (providerAccountId) {
+            const knownCommunitySubscription = await (ctx as any).runQuery(
+              internal.communityCommerce
+                .getCommunitySubscriptionByProviderSubscriptionIdInternal as any,
+              {
+                providerAccountId,
+                providerSubscriptionId,
+              },
+            );
+            if (!knownCommunitySubscription?.communityId || !knownCommunitySubscription?.userId) {
+              return processedResponse({
+                ok: true,
+                ignored: true,
+                event: event.type,
+                reason: "community_subscription_not_found",
+              }, "ignored");
+            }
+          }
           const subscription = await retrieveStripeSubscriptionForEvidence(
             providerSubscriptionId,
             providerAccountId,
@@ -1245,6 +1293,25 @@ export function registerRuntimeBillingRoutes(
               event: event.type,
               reason: "invoice_subscription_missing",
             }, "ignored");
+          }
+          // Skip outside-business failed invoices on connected Standard accounts without hitting Stripe.
+          if (providerAccountId) {
+            const knownCommunitySubscription = await (ctx as any).runQuery(
+              internal.communityCommerce
+                .getCommunitySubscriptionByProviderSubscriptionIdInternal as any,
+              {
+                providerAccountId,
+                providerSubscriptionId,
+              },
+            );
+            if (!knownCommunitySubscription?.communityId || !knownCommunitySubscription?.userId) {
+              return processedResponse({
+                ok: true,
+                ignored: true,
+                event: event.type,
+                reason: "community_subscription_not_found",
+              }, "ignored");
+            }
           }
           const subscription = await retrieveStripeSubscriptionForEvidence(
             providerSubscriptionId,
@@ -1313,6 +1380,18 @@ export function registerRuntimeBillingRoutes(
               refundEvidence.sourceProviderChargeId,
               providerAccountId,
             );
+            if (
+              providerAccountId &&
+              charge &&
+              !(await isConnectedChargePotentiallyPolynet(ctx, { providerAccountId, charge }))
+            ) {
+              return processedResponse({
+                ok: true,
+                ignored: true,
+                event: event.type,
+                reason: "connected_charge_not_polynet",
+              }, "ignored");
+            }
             const providerSubscriptionId = await resolveStripeSubscriptionIdFromCharge(
               charge,
               providerAccountId,
@@ -1363,6 +1442,18 @@ export function registerRuntimeBillingRoutes(
             refundEvidence.sourceProviderChargeId,
             providerAccountId,
           );
+          if (
+            providerAccountId &&
+            charge &&
+            !(await isConnectedChargePotentiallyPolynet(ctx, { providerAccountId, charge }))
+          ) {
+            return processedResponse({
+              ok: true,
+              ignored: true,
+              event: event.type,
+              reason: "connected_charge_not_polynet",
+            }, "ignored");
+          }
           if (!providerAccountId && charge) {
             const boostRevoke = await (ctx as any).runMutation(
               (internal as any).founderUsageBoosts.revokeFounderUsageBoostFromStripeInternal,
@@ -1429,6 +1520,18 @@ export function registerRuntimeBillingRoutes(
             }
           }
           const chargeEvidence = readStripeChargeEvidence(charge);
+          if (
+            providerAccountId &&
+            !(await isConnectedChargePotentiallyPolynet(ctx, { providerAccountId, charge }))
+          ) {
+            return processedResponse({
+              ok: true,
+              ignored: true,
+              event: event.type,
+              reason: "connected_charge_not_polynet",
+              sourceProviderChargeId: chargeEvidence.sourceProviderChargeId,
+            }, "ignored");
+          }
           const refunds = Array.isArray((charge as any)?.refunds?.data)
             ? (charge as any).refunds.data as Stripe.Refund[]
             : [];
@@ -1485,6 +1588,18 @@ export function registerRuntimeBillingRoutes(
             disputeEvidence.sourceProviderChargeId,
             providerAccountId,
           );
+          if (
+            providerAccountId &&
+            charge &&
+            !(await isConnectedChargePotentiallyPolynet(ctx, { providerAccountId, charge }))
+          ) {
+            return processedResponse({
+              ok: true,
+              ignored: true,
+              event: event.type,
+              reason: "connected_charge_not_polynet",
+            }, "ignored");
+          }
           if (event.type === "charge.dispute.created") {
             if (!providerAccountId && charge) {
               const boostRevoke = await (ctx as any).runMutation(
