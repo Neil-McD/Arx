@@ -555,7 +555,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   up and deleted Nov 7, with their operator-panel figures.
 - **Tables:** `founderSubscriptions`, `founderUsageCycles`, `checkoutSessions`,
   `userStripeCustomers`, `communityStripeCustomers`,
-  `userStripeConnectAccounts`, `communityPricePoints`, `communitySubscriptions`,
+  `userStripeConnectAccounts` (Express and linked existing Standard accounts), `stripeConnectOAuthStates`, `communityPricePoints`, `communitySubscriptions`,
   `communityApplicationFeeRefunds`, `communityApplicationFeeRefundLocks`,
   `communityInferenceReceipts`,
   `communityPaidToolReceipts`, `providerCostEntries`, `userEntitlements`.

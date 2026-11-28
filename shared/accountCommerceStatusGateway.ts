@@ -9,6 +9,7 @@ export type AccountCommerceStatus = {
   platform_fee_bps: number;
   stripe_connect: {
     status: "not_connected" | "onboarding_required" | "pending_requirements" | "ready" | "restricted";
+    account_type?: "express" | "standard" | null;
     account_id: string | null;
     country: string | null;
     service_agreement: string | null;
@@ -22,6 +23,7 @@ export type AccountCommerceStatus = {
     onboarding_complete_at: number | null;
     can_receive_community_revenue: boolean;
     can_accept_charges: boolean;
+    can_connect_existing_stripe?: boolean;
   };
 };
 
@@ -52,6 +54,12 @@ async function loadAccountCommerceStatusViaConvex(session: AuthSessionLike): Pro
         row.stripe_connect?.status === "restricted"
           ? row.stripe_connect.status
           : "not_connected",
+      account_type:
+        row.stripe_connect?.account_type === "standard"
+          ? "standard"
+          : row.stripe_connect?.account_type === "express"
+            ? "express"
+            : null,
       account_id:
         typeof row.stripe_connect?.account_id === "string" && row.stripe_connect.account_id.trim()
           ? row.stripe_connect.account_id.trim()
@@ -95,6 +103,7 @@ async function loadAccountCommerceStatusViaConvex(session: AuthSessionLike): Pro
       can_accept_charges:
         row.stripe_connect?.can_accept_charges === true ||
         row.stripe_connect?.can_receive_community_revenue === true,
+      can_connect_existing_stripe: row.stripe_connect?.can_connect_existing_stripe === true,
     },
   };
 }

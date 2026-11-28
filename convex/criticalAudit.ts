@@ -30,6 +30,7 @@ export const CRITICAL_AUDIT_EVENT_TYPES = [
   "operator_role_upserted",
   "stripe_connect_onboarding_failed",
   "stripe_connect_account_synced",
+  "stripe_connect_account_deauthorized",
   "stripe_webhook_failed",
   "stripe_webhook_processed",
   "stripe_webhook_received",

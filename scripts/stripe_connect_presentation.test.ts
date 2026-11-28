@@ -25,3 +25,23 @@ test("a fully set-up account is ready for paid joining", () => {
   expect(presentation.isReady).toBe(true);
   expect(presentation.statusTitle).toBe("Ready for paid community subscriptions");
 });
+
+test("a linked existing Standard Stripe account and a deauthorized account show accurate status messages", () => {
+  const standard = buildStripeConnectPresentation({
+    accountCommerceStatus: status({ account_type: "standard" }),
+    surface: "community",
+  });
+  expect(standard.isReady).toBe(true);
+  expect(standard.statusMessage).toMatch(/Your connected Stripe account handles payment processing/);
+
+  const deauthorized = buildStripeConnectPresentation({
+    accountCommerceStatus: status({
+      status: "restricted",
+      can_receive_community_revenue: false,
+      requirements_disabled_reason: "application_deauthorized",
+    }),
+    surface: "community",
+  });
+  expect(deauthorized.isReady).toBe(false);
+  expect(deauthorized.statusMessage).toMatch(/disconnected from Polynet/i);
+});

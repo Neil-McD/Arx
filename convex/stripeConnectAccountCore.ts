@@ -90,12 +90,14 @@ export function isStripeConnectCheckoutCapabilityError(error: unknown): boolean 
     .test(String(record.message ?? ""));
 }
 
+export type StripeConnectAccountType = "express" | "standard";
+
 export function buildStripeConnectAccountSnapshot(
   account: Stripe.Account,
-  args?: { readyAtMs?: number },
+  args?: { readyAtMs?: number; fallbackAccountType?: StripeConnectAccountType },
 ): {
   stripeAccountId: string;
-  accountType: "express";
+  accountType: StripeConnectAccountType;
   country: string | null;
   serviceAgreement: string | null;
   transfersEnabled: boolean;
@@ -122,6 +124,12 @@ export function buildStripeConnectAccountSnapshot(
   const requirementsDisabledReason = normalizeOptionalStripeConnectString(
     account.requirements?.disabled_reason,
   );
+  const accountType: StripeConnectAccountType =
+    account.type === "standard"
+      ? "standard"
+      : account.type === "express"
+        ? "express"
+        : args?.fallbackAccountType ?? "express";
   const status = deriveStoredStripeConnectStatus({
     detailsSubmitted,
     chargesEnabled,
@@ -132,7 +140,7 @@ export function buildStripeConnectAccountSnapshot(
   });
   return {
     stripeAccountId: account.id,
-    accountType: "express",
+    accountType,
     country,
     serviceAgreement,
     transfersEnabled,

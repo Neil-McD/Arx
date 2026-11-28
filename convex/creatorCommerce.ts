@@ -2,7 +2,11 @@ import Stripe from "stripe";
 import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
-import { getStripeClient } from "./stripeCore";
+import {
+  getStripeClient,
+  readStripeConnectClientIdOptional,
+  readStripeExpectsLiveMode,
+} from "./stripeCore";
 import { buildCommunityTabPath, buildSettingsPath } from "../shared/webAppRouteState";
 import {
   buildStripeConnectAccountSnapshot,
@@ -21,6 +25,43 @@ const STRIPE_CONNECT_CONTEXT_VALIDATOR = v.union(
   v.literal("account"),
   v.literal("community"),
 );
+const STRIPE_CONNECT_ACCOUNT_TYPE_VALIDATOR = v.union(
+  v.literal("express"),
+  v.literal("standard"),
+);
+const STRIPE_CONNECT_OAUTH_STATE_TTL_MS = 15 * 60 * 1000;
+const STRIPE_STANDARD_DASHBOARD_URL = "https://dashboard.stripe.com";
+
+export function buildStripeConnectOAuthCallbackUrl(origin = readCanonicalPublicAppOrigin()): string {
+  return `${origin.replace(/\/+$/, "")}/stripe/connect/callback`;
+}
+
+function generateStripeConnectOAuthState(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return `scoa_${toHex(bytes.buffer)}`;
+}
+
+function buildStripeConnectSettingsReturnPath(args: {
+  context: "account" | "community";
+  communitySlug?: string | null;
+  action?: "return" | "refresh";
+}): string {
+  const fallbackPath = buildSettingsPath("account");
+  const communitySettingsPath =
+    args.context === "community"
+      ? buildCommunityTabPath(args.communitySlug ?? null, "settings")
+      : null;
+  const path = communitySettingsPath ?? fallbackPath;
+  const params = new URLSearchParams();
+  params.set("connect", args.action ?? "return");
+  params.set("connect_context", args.context);
+  if (args.context === "community") {
+    const slug = String(args.communitySlug ?? "").trim();
+    if (slug) params.set("community_slug", slug);
+  }
+  return `${path}?${params.toString()}`;
+}
 
 function buildStripeConnectRedirectUrls(args: {
   context: "account" | "community";
@@ -56,6 +97,8 @@ type StripeConnectOnboardingStage =
   | "load_existing_connect_account"
   | "retrieve_connect_account"
   | "create_connect_account"
+  | "create_standard_oauth_state"
+  | "exchange_standard_oauth_code"
   | "sync_connect_account"
   | "create_express_login_link"
   | "create_onboarding_account_link";
@@ -386,11 +429,176 @@ export const getUserStripeConnectAccountByStripeAccountIdInternal = internalQuer
   },
 });
 
+async function ownerHasLiveCommerceOnStripeAccount(
+  ctx: any,
+  userId: any,
+  stripeAccountId: string,
+): Promise<boolean> {
+  const communities = await ctx.db
+    .query("communities")
+    .withIndex("by_owner", (q: any) => q.eq("ownerId", userId))
+    .take(50);
+  for (const community of communities) {
+    const pricePoints = await ctx.db
+      .query("communityPricePoints")
+      .withIndex("by_community_billingPeriod", (q: any) => q.eq("communityId", community._id))
+      .take(40);
+    if (pricePoints.some((pp: any) => String(pp.providerAccountId ?? "").trim() === stripeAccountId)) {
+      return true;
+    }
+    const subscriptions = await ctx.db
+      .query("communitySubscriptions")
+      .withIndex("by_community_status", (q: any) => q.eq("communityId", community._id))
+      .take(40);
+    if (subscriptions.some((sub: any) => String(sub.providerAccountId ?? "").trim() === stripeAccountId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function isExistingConnectAccountLockedForSwap(
+  ctx: any,
+  existing: any,
+): Promise<boolean> {
+  if (!existing) return false;
+  const deauthorized =
+    existing.status === "restricted" &&
+    existing.requirementsDisabledReason === "application_deauthorized";
+  if (
+    !deauthorized &&
+    (existing.status === "ready" ||
+      existing.detailsSubmitted === true ||
+      existing.chargesEnabled === true ||
+      existing.payoutsEnabled === true)
+  ) {
+    return true;
+  }
+  const accountId = normalizeOptionalStripeConnectString(existing.stripeAccountId);
+  if (!accountId) return false;
+  return await ownerHasLiveCommerceOnStripeAccount(ctx, existing.userId, accountId);
+}
+
+export const userHasLockedStripeConnectAccountInternal = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, args): Promise<{ locked: boolean; existingAccountId: string | null; deauthorized: boolean }> => {
+    const existing = await ctx.db
+      .query("userStripeConnectAccounts")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .first();
+    if (!existing) return { locked: false, existingAccountId: null, deauthorized: false };
+    const deauthorized =
+      existing.status === "restricted" &&
+      existing.requirementsDisabledReason === "application_deauthorized";
+    const locked = await isExistingConnectAccountLockedForSwap(ctx, existing);
+    return {
+      locked,
+      existingAccountId: normalizeOptionalStripeConnectString(existing.stripeAccountId),
+      deauthorized,
+    };
+  },
+});
+
+export const createStandardConnectOAuthStateInternal = internalMutation({
+  args: {
+    stateHash: v.string(),
+    userId: v.id("users"),
+    context: STRIPE_CONNECT_CONTEXT_VALIDATOR,
+    communitySlug: v.optional(v.string()),
+    expiresAt: v.number(),
+    nowMs: v.number(),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.insert("stripeConnectOAuthStates", {
+      stateHash: args.stateHash,
+      userId: args.userId,
+      context: args.context,
+      ...(args.communitySlug ? { communitySlug: args.communitySlug } : {}),
+      expiresAt: args.expiresAt,
+      createdAt: args.nowMs,
+    });
+    return { ok: true };
+  },
+});
+
+export const claimStandardConnectOAuthStateInternal = internalMutation({
+  args: {
+    stateHash: v.string(),
+    userId: v.id("users"),
+    nowMs: v.number(),
+  },
+  handler: async (
+    ctx,
+    args,
+  ): Promise<
+    | { ok: true; context: "account" | "community"; communitySlug: string | null }
+    | { ok: false; error: string }
+  > => {
+    const row = await ctx.db
+      .query("stripeConnectOAuthStates")
+      .withIndex("by_stateHash", (q) => q.eq("stateHash", args.stateHash))
+      .first();
+    if (!row) return { ok: false, error: "stripe_connect_oauth_state_invalid" };
+    if (row.usedAt !== undefined) return { ok: false, error: "stripe_connect_oauth_state_used" };
+    if (row.expiresAt <= args.nowMs) return { ok: false, error: "stripe_connect_oauth_state_expired" };
+    if (String(row.userId) !== String(args.userId)) {
+      return { ok: false, error: "stripe_connect_oauth_state_mismatch" };
+    }
+    await ctx.db.patch(row._id, { usedAt: args.nowMs });
+    return {
+      ok: true,
+      context: row.context,
+      communitySlug: row.communitySlug ?? null,
+    };
+  },
+});
+
+export const markUserStripeConnectAccountDeauthorizedInternal = internalMutation({
+  args: {
+    stripeAccountId: v.string(),
+    nowMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const nowMs = args.nowMs ?? Date.now();
+    const stripeAccountId = String(args.stripeAccountId ?? "").trim();
+    if (!stripeAccountId) return { updated: false, reason: "stripe_connect_account_missing" };
+    const existing = await ctx.db
+      .query("userStripeConnectAccounts")
+      .withIndex("by_stripeAccountId", (q) => q.eq("stripeAccountId", stripeAccountId))
+      .first();
+    if (!existing) return { updated: false, reason: "stripe_connect_account_not_found" };
+    await ctx.db.patch(existing._id, {
+      status: "restricted",
+      chargesEnabled: false,
+      payoutsEnabled: false,
+      transfersEnabled: false,
+      requirementsDisabledReason: "application_deauthorized",
+      updatedAt: nowMs,
+    });
+    await recordCriticalAuditEventBestEffort(ctx, {
+      eventKey: `stripe_connect_account_deauthorized:${stripeAccountId}:${nowMs}`,
+      eventType: "stripe_connect_account_deauthorized",
+      severity: "warning",
+      status: "succeeded",
+      actorUserId: existing.userId,
+      subjectUserId: existing.userId,
+      provider: "stripe",
+      providerObjectId: stripeAccountId,
+      metadata: {
+        accountType: existing.accountType,
+        previousStatus: existing.status,
+      },
+      createdAt: nowMs,
+    });
+    return { updated: true, userId: String(existing.userId), stripeAccountId };
+  },
+});
+
 export const syncUserStripeConnectAccountInternal = internalMutation({
   args: {
     userId: v.id("users"),
     stripeAccountId: v.string(),
-    accountType: v.optional(v.literal("express")),
+    accountType: v.optional(STRIPE_CONNECT_ACCOUNT_TYPE_VALIDATOR),
     country: v.optional(v.union(v.string(), v.null())),
     serviceAgreement: v.optional(v.union(v.string(), v.null())),
     transfersEnabled: v.optional(v.boolean()),
@@ -407,26 +615,41 @@ export const syncUserStripeConnectAccountInternal = internalMutation({
     requirementsEventuallyDue: v.array(v.string()),
     requirementsDisabledReason: v.optional(v.union(v.string(), v.null())),
     onboardingCompleteAt: v.optional(v.union(v.number(), v.null())),
+    rejectLiveAccountSwap: v.optional(v.boolean()),
     nowMs: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const nowMs = args.nowMs ?? Date.now();
+    const targetStripeAccountId = String(args.stripeAccountId ?? "").trim();
     const existingByUser = await ctx.db
       .query("userStripeConnectAccounts")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
       .first();
     const existingByAccount =
-      existingByUser && String(existingByUser.stripeAccountId) === String(args.stripeAccountId)
+      existingByUser && String(existingByUser.stripeAccountId) === targetStripeAccountId
         ? existingByUser
         : await ctx.db
             .query("userStripeConnectAccounts")
-            .withIndex("by_stripeAccountId", (q) => q.eq("stripeAccountId", args.stripeAccountId))
+            .withIndex("by_stripeAccountId", (q) => q.eq("stripeAccountId", targetStripeAccountId))
             .first();
+    // Anti-takeover invariant: never reassign a Stripe account already owned by another Polynet founder.
+    if (existingByAccount && String(existingByAccount.userId) !== String(args.userId)) {
+      throw new Error("stripe_connect_account_in_use");
+    }
+    // Never silently replace a live/commerce-bearing Stripe account with a different account.
+    if (
+      args.rejectLiveAccountSwap === true &&
+      existingByUser &&
+      String(existingByUser.stripeAccountId) !== targetStripeAccountId &&
+      (await isExistingConnectAccountLockedForSwap(ctx, existingByUser))
+    ) {
+      throw new Error("stripe_connect_account_locked");
+    }
     const existing = existingByUser ?? existingByAccount ?? null;
     const patch = {
       userId: args.userId,
-      stripeAccountId: String(args.stripeAccountId ?? "").trim(),
-      accountType: args.accountType ?? "express",
+      stripeAccountId: targetStripeAccountId,
+      accountType: args.accountType ?? existing?.accountType ?? "express",
       country: normalizeStripeConnectCountry(args.country) ?? existing?.country,
       serviceAgreement:
         normalizeOptionalStripeConnectString(args.serviceAgreement, 40) ?? existing?.serviceAgreement,
@@ -517,12 +740,16 @@ export const refreshMyStripeConnectAccount = action({
       if (!userId) return { status: null };
       const existing = (await ctx.runQuery(internal.creatorCommerce.getUserStripeConnectAccountInternal as any, { userId })) as {
         stripeAccountId?: string | null;
+        accountType?: "express" | "standard" | null;
       } | null;
       const accountId = normalizeOptionalStripeConnectString(existing?.stripeAccountId);
       if (!accountId) return { status: null };
       const account = await getStripeClient().accounts.retrieve(accountId);
       const nowMs = Date.now();
-      const snapshot = buildStripeConnectAccountSnapshot(account, { readyAtMs: nowMs });
+      const snapshot = buildStripeConnectAccountSnapshot(account, {
+        readyAtMs: nowMs,
+        fallbackAccountType: existing?.accountType === "standard" ? "standard" : "express",
+      });
       await ctx.runMutation(internal.creatorCommerce.syncUserStripeConnectAccountInternal as any, {
         userId,
         stripeAccountId: snapshot.stripeAccountId,
@@ -555,20 +782,23 @@ export const startConnectOnboarding = action({
     context: STRIPE_CONNECT_CONTEXT_VALIDATOR,
     communitySlug: v.optional(v.string()),
     country: v.optional(v.string()),
+    mode: v.optional(STRIPE_CONNECT_ACCOUNT_TYPE_VALIDATOR),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ url: string }> => {
     const startedAtMs = Date.now();
     let stage: StripeConnectOnboardingStage = "resolve_actor";
     let diagnosticUserId: unknown;
     let diagnosticStripeAccountId: string | null = null;
     let diagnosticCountry: string | null = null;
     try {
+      const requestedMode = args.mode ?? "express";
       stage = "validate_country";
       const rawRequestedCountry = String(args.country ?? "").trim();
-      if (rawRequestedCountry && !isSupportedStripeConnectCountry(rawRequestedCountry)) {
+      if (requestedMode !== "standard" && rawRequestedCountry && !isSupportedStripeConnectCountry(rawRequestedCountry)) {
         throw new Error("stripe_connect_country_unsupported");
       }
-      const requestedCountry = normalizeStripeConnectCountry(rawRequestedCountry);
+      const requestedCountry =
+        requestedMode === "standard" ? null : normalizeStripeConnectCountry(rawRequestedCountry);
       diagnosticCountry = requestedCountry;
 
       stage = "resolve_actor";
@@ -597,18 +827,93 @@ export const startConnectOnboarding = action({
         { userId },
       )) as {
         stripeAccountId?: string | null;
+        accountType?: "express" | "standard" | null;
+        status?: string | null;
+        requirementsDisabledReason?: string | null;
         country?: string | null;
       } | null;
+
+      if (requestedMode === "standard") {
+        const clientId = readStripeConnectClientIdOptional();
+        if (!clientId) throw new Error("stripe_connect_standard_unavailable");
+        if (existing?.accountType === "standard" && existing.status === "ready") {
+          return { url: STRIPE_STANDARD_DASHBOARD_URL };
+        }
+        const lockState = (await ctx.runQuery(
+          internal.creatorCommerce.userHasLockedStripeConnectAccountInternal as any,
+          { userId },
+        )) as { locked: boolean; deauthorized: boolean };
+        // Deauthorized accounts may re-authorize their existing Stripe account; live locked accounts cannot be swapped.
+        if (lockState.locked && !lockState.deauthorized) {
+          throw new Error("stripe_connect_account_locked");
+        }
+        stage = "create_standard_oauth_state";
+        const state = generateStripeConnectOAuthState();
+        const stateHash = await sha256HexText(state);
+        const nowMs = Date.now();
+        const normalizedSlug = String(args.communitySlug ?? "").trim().toLowerCase() || undefined;
+        await ctx.runMutation(internal.creatorCommerce.createStandardConnectOAuthStateInternal as any, {
+          stateHash,
+          userId,
+          context: args.context,
+          ...(normalizedSlug ? { communitySlug: normalizedSlug } : {}),
+          expiresAt: nowMs + STRIPE_CONNECT_OAUTH_STATE_TTL_MS,
+          nowMs,
+        });
+        const oauthParams = new URLSearchParams({
+          response_type: "code",
+          client_id: clientId,
+          scope: "read_write",
+          redirect_uri: buildStripeConnectOAuthCallbackUrl(),
+          state,
+        });
+        return { url: `https://connect.stripe.com/oauth/authorize?${oauthParams.toString()}` };
+      }
+
       const stripe = getStripeClient();
       let account: Stripe.Account;
       const existingAccountId = normalizeOptionalStripeConnectString(existing?.stripeAccountId);
       const existingCountry = normalizeStripeConnectCountry(existing?.country);
+      const existingIsStandard = existing?.accountType === "standard";
       const ensureCountryForCreate = () => {
         const country = requestedCountry ?? existingCountry;
         if (!country) throw new Error("stripe_connect_country_required");
         diagnosticCountry = country;
         return country;
       };
+      if (existingAccountId && existingIsStandard) {
+        stage = "retrieve_connect_account";
+        diagnosticStripeAccountId = existingAccountId;
+        try {
+          account = await stripe.accounts.retrieve(existingAccountId);
+          const nowMs = Date.now();
+          const snapshot = buildStripeConnectAccountSnapshot(account, {
+            readyAtMs: nowMs,
+            fallbackAccountType: "standard",
+          });
+          stage = "sync_connect_account";
+          await ctx.runMutation(internal.creatorCommerce.syncUserStripeConnectAccountInternal as any, {
+            userId,
+            stripeAccountId: snapshot.stripeAccountId,
+            accountType: "standard",
+            country: snapshot.country,
+            serviceAgreement: snapshot.serviceAgreement,
+            transfersEnabled: snapshot.transfersEnabled,
+            status: snapshot.status,
+            detailsSubmitted: snapshot.detailsSubmitted,
+            chargesEnabled: snapshot.chargesEnabled,
+            payoutsEnabled: snapshot.payoutsEnabled,
+            requirementsCurrentlyDue: snapshot.requirementsCurrentlyDue,
+            requirementsEventuallyDue: snapshot.requirementsEventuallyDue,
+            requirementsDisabledReason: snapshot.requirementsDisabledReason,
+            onboardingCompleteAt: snapshot.status === "ready" ? nowMs : null,
+            nowMs,
+          });
+        } catch {
+          // Even if Stripe retrieval lags or was deauthorized, let the founder open their Stripe dashboard.
+        }
+        return { url: STRIPE_STANDARD_DASHBOARD_URL };
+      }
       if (existingAccountId) {
         stage = "retrieve_connect_account";
         diagnosticStripeAccountId = existingAccountId;
@@ -681,6 +986,9 @@ export const startConnectOnboarding = action({
       });
 
       if (snapshot.status === "ready") {
+        if (snapshot.accountType === "standard") {
+          return { url: STRIPE_STANDARD_DASHBOARD_URL };
+        }
         stage = "create_express_login_link";
         const loginLink = await stripe.accounts.createLoginLink(account.id);
         const url = String((loginLink as { url?: unknown })?.url ?? "").trim();
@@ -714,6 +1022,175 @@ export const startConnectOnboarding = action({
         startedAtMs,
         error,
       });
+      throw error;
+    }
+  },
+});
+
+export const completeStandardConnectOAuth = action({
+  args: {
+    authSubject: v.optional(v.string()),
+    code: v.string(),
+    state: v.string(),
+  },
+  handler: async (
+    ctx,
+    args,
+  ): Promise<
+    | { ok: true; status: string; redirectPath: string }
+    | { ok: false; error: string; redirectPath: string }
+  > => {
+    const startedAtMs = Date.now();
+    const defaultRedirect = buildSettingsPath("account");
+    let stage: StripeConnectOnboardingStage = "resolve_actor";
+    let diagnosticUserId: unknown;
+    let diagnosticStripeAccountId: string | null = null;
+    let redirectPath = defaultRedirect;
+    let oauthContext: "account" | "community" = "account";
+    let oauthCommunitySlug: string | null = null;
+
+    try {
+      const code = String(args.code ?? "").trim();
+      const state = String(args.state ?? "").trim();
+      if (!code || code.length > 256 || !/^scoa_[a-f0-9]{48}$/.test(state)) {
+        return { ok: false, error: "stripe_connect_oauth_state_invalid", redirectPath };
+      }
+      if (!readStripeConnectClientIdOptional()) {
+        return { ok: false, error: "stripe_connect_standard_unavailable", redirectPath };
+      }
+      const expectsLiveMode = readStripeExpectsLiveMode();
+
+      stage = "resolve_actor";
+      const actor = (await ctx.runQuery(internal.authActor.resolveAuthenticatedActorInternal as any, {
+        authSubject: args.authSubject ?? null,
+      })) as { dbUserId?: unknown } | null;
+      const userId = actor?.dbUserId;
+      diagnosticUserId = userId;
+      if (!userId) return { ok: false, error: "user_not_found", redirectPath };
+
+      stage = "check_payout_access";
+      const accountAccess = (await ctx.runQuery(
+        internal.auth.getAccountCommerceAccessForUserInternal as any,
+        { userId, nowMs: Date.now() },
+      )) as { has_payouts?: unknown } | null;
+      if (accountAccess?.has_payouts !== true) {
+        return { ok: false, error: "creator_payout_access_required", redirectPath };
+      }
+
+      const stateHash = await sha256HexText(state);
+      const nowMs = Date.now();
+      const claimed = (await ctx.runMutation(
+        internal.creatorCommerce.claimStandardConnectOAuthStateInternal as any,
+        { stateHash, userId, nowMs },
+      )) as
+        | { ok: true; context: "account" | "community"; communitySlug: string | null }
+        | { ok: false; error: string };
+      if (!claimed.ok) {
+        return { ok: false, error: claimed.error, redirectPath };
+      }
+      oauthContext = claimed.context;
+      oauthCommunitySlug = claimed.communitySlug;
+      redirectPath = buildStripeConnectSettingsReturnPath({
+        context: oauthContext,
+        communitySlug: oauthCommunitySlug,
+      });
+
+      const lockState = (await ctx.runQuery(
+        internal.creatorCommerce.userHasLockedStripeConnectAccountInternal as any,
+        { userId },
+      )) as { locked: boolean; existingAccountId: string | null; deauthorized: boolean };
+      if (lockState.locked && !lockState.deauthorized) {
+        return { ok: false, error: "stripe_connect_account_locked", redirectPath };
+      }
+
+      stage = "exchange_standard_oauth_code";
+      const stripe = getStripeClient();
+      const tokenResponse = await stripe.oauth.token({
+        grant_type: "authorization_code",
+        code,
+      });
+      const stripeUserId = String(tokenResponse?.stripe_user_id ?? "").trim();
+      const scope = String(tokenResponse?.scope ?? "").trim();
+      const livemode = tokenResponse?.livemode;
+      if (!/^acct_[A-Za-z0-9_]+$/.test(stripeUserId) || scope !== "read_write" || typeof livemode !== "boolean") {
+        return { ok: false, error: "stripe_connect_oauth_invalid_response", redirectPath };
+      }
+      if (livemode !== expectsLiveMode) {
+        return { ok: false, error: "stripe_connect_mode_mismatch", redirectPath };
+      }
+      diagnosticStripeAccountId = stripeUserId;
+
+      // If the user previously had live commerce on a deauthorized account, only re-authorizing that SAME account is allowed.
+      if (
+        lockState.locked &&
+        lockState.deauthorized &&
+        lockState.existingAccountId &&
+        lockState.existingAccountId !== stripeUserId
+      ) {
+        return { ok: false, error: "stripe_connect_account_locked", redirectPath };
+      }
+
+      stage = "retrieve_connect_account";
+      const account = await stripe.accounts.retrieve(stripeUserId);
+      const syncNowMs = Date.now();
+      const snapshot = buildStripeConnectAccountSnapshot(account, {
+        readyAtMs: syncNowMs,
+        fallbackAccountType: "standard",
+      });
+
+      stage = "sync_connect_account";
+      await ctx.runMutation(internal.creatorCommerce.syncUserStripeConnectAccountInternal as any, {
+        userId,
+        stripeAccountId: snapshot.stripeAccountId,
+        accountType: "standard",
+        country: snapshot.country,
+        serviceAgreement: snapshot.serviceAgreement,
+        transfersEnabled: snapshot.transfersEnabled,
+        status: snapshot.status,
+        detailsSubmitted: snapshot.detailsSubmitted,
+        chargesEnabled: snapshot.chargesEnabled,
+        payoutsEnabled: snapshot.payoutsEnabled,
+        requirementsCurrentlyDue: snapshot.requirementsCurrentlyDue,
+        requirementsEventuallyDue: snapshot.requirementsEventuallyDue,
+        requirementsDisabledReason: snapshot.requirementsDisabledReason,
+        onboardingCompleteAt: snapshot.status === "ready" ? syncNowMs : null,
+        rejectLiveAccountSwap: true,
+        nowMs: syncNowMs,
+      });
+
+      return { ok: true, status: snapshot.status, redirectPath };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : String(error ?? "");
+      if (
+        code.includes("stripe_connect_account_in_use") ||
+        code.includes("stripe_connect_account_locked") ||
+        code.includes("stripe_connect_mode_mismatch")
+      ) {
+        return {
+          ok: false,
+          error: code.includes("stripe_connect_account_in_use")
+            ? "stripe_connect_account_in_use"
+            : code.includes("stripe_connect_account_locked")
+              ? "stripe_connect_account_locked"
+              : "stripe_connect_mode_mismatch",
+          redirectPath,
+        };
+      }
+      try {
+        await recordStripeConnectOnboardingFailureDiagnostic({
+          ctx,
+          userId: diagnosticUserId,
+          context: oauthContext,
+          communitySlug: oauthCommunitySlug,
+          stage,
+          stripeAccountId: diagnosticStripeAccountId,
+          startedAtMs,
+          error,
+        });
+      } catch {
+        // Diagnostic helper always throws a public message after logging.
+      }
+      return { ok: false, error: "stripe_connect_oauth_failed", redirectPath };
     }
   },
 });

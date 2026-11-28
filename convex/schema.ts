@@ -139,7 +139,7 @@ export default defineSchema({
   userStripeConnectAccounts: defineTable({
     userId: v.id("users"),
     stripeAccountId: v.string(),
-    accountType: v.literal("express"),
+    accountType: v.union(v.literal("express"), v.literal("standard")),
     country: v.optional(v.string()),
     serviceAgreement: v.optional(v.string()),
     transfersEnabled: v.optional(v.boolean()),
@@ -161,6 +161,19 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_stripeAccountId", ["stripeAccountId"]),
+
+  // Short-lived, single-use OAuth states for linking an existing Stripe Standard account.
+  stripeConnectOAuthStates: defineTable({
+    stateHash: v.string(),
+    userId: v.id("users"),
+    context: v.union(v.literal("account"), v.literal("community")),
+    communitySlug: v.optional(v.string()),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.number()),
+    createdAt: v.number(),
+  })
+    .index("by_stateHash", ["stateHash"])
+    .index("by_user_createdAt", ["userId", "createdAt"]),
 
   legalAcceptances: defineTable({
     userId: v.id("users"),

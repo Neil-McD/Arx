@@ -1702,7 +1702,11 @@ export function registerRuntimeBillingRoutes(
               reason: "stripe_connect_user_missing",
             }, "ignored");
           }
-          const snapshot = buildStripeConnectAccountSnapshot(account, { readyAtMs: nowMs });
+          const snapshot = buildStripeConnectAccountSnapshot(account, {
+            readyAtMs: nowMs,
+            fallbackAccountType:
+              existingConnectAccount?.accountType === "standard" ? "standard" : "express",
+          });
           await (ctx as any).runMutation(
             internal.creatorCommerce.syncUserStripeConnectAccountInternal as any,
             {
@@ -1727,6 +1731,33 @@ export function registerRuntimeBillingRoutes(
             ok: true,
             received: true,
             event: event.type,
+          });
+        }
+
+        if (event.type === "account.application.deauthorized") {
+          const deauthorizedAccountId = String(event.account ?? "").trim();
+          const nowMs =
+            Number(event.created ?? 0) > 0 ? Number(event.created) * 1000 : Date.now();
+          if (!deauthorizedAccountId) {
+            return processedResponse({
+              ok: true,
+              ignored: true,
+              event: event.type,
+              reason: "stripe_connect_account_missing",
+            }, "ignored");
+          }
+          const result = await (ctx as any).runMutation(
+            internal.creatorCommerce.markUserStripeConnectAccountDeauthorizedInternal as any,
+            {
+              stripeAccountId: deauthorizedAccountId,
+              nowMs,
+            },
+          );
+          return processedResponse({
+            ok: true,
+            received: true,
+            event: event.type,
+            ...result,
           });
         }
 
