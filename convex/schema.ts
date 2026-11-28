@@ -155,6 +155,7 @@ export default defineSchema({
     requirementsCurrentlyDue: v.array(v.string()),
     requirementsEventuallyDue: v.array(v.string()),
     requirementsDisabledReason: v.optional(v.string()),
+    deauthorizedAt: v.optional(v.number()),
     onboardingCompleteAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -1022,7 +1023,8 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
-    .index("by_community_channel", ["communityId", "channelId"]),
+    .index("by_community_channel", ["communityId", "channelId"])
+    .index("by_providerAccountId", ["providerAccountId"]),
   // A member's payment for a paid pod: one row per checkout, which becomes the
   // subscription once Stripe confirms it. Kept apart from communitySubscriptions
   // (one per membership). While it grants, the member is on the pod's list.
@@ -1561,7 +1563,8 @@ export default defineSchema({
   })
     .index("by_community", ["communityId"])
     .index("by_community_billingPeriod", ["communityId", "billingPeriod"])
-    .index("by_community_current", ["communityId", "isCurrent"]),
+    .index("by_community_current", ["communityId", "isCurrent"])
+    .index("by_providerAccountId", ["providerAccountId"]),
 
   // Tiers (one door): levels of one membership, held one at a time, each
   // with the grants it gives (the names a connected app reads, never prices).

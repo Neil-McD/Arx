@@ -20,7 +20,22 @@ export type StripeConnectRevenueDestinationLike = {
   payoutsEnabled?: unknown;
   transfersEnabled?: unknown;
   serviceAgreement?: unknown;
+  requirementsDisabledReason?: unknown;
+  deauthorizedAt?: unknown;
 };
+
+export function isStripeConnectAccountDeauthorized(
+  account: StripeConnectRevenueDestinationLike | null | undefined,
+): boolean {
+  if (!account) return false;
+  if (typeof account.deauthorizedAt === "number" && Number.isFinite(account.deauthorizedAt)) {
+    return true;
+  }
+  return (
+    String(account.status ?? "").trim().toLowerCase() === "restricted" &&
+    String(account.requirementsDisabledReason ?? "").trim() === "application_deauthorized"
+  );
+}
 
 export function normalizeStripeConnectRequirementList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -70,6 +85,7 @@ export function getStripeConnectDestinationAccountId(
 export function canReceiveCommunityRevenue(
   account: StripeConnectRevenueDestinationLike | null | undefined,
 ): boolean {
+  if (isStripeConnectAccountDeauthorized(account)) return false;
   const connectStatus = String(account?.status ?? "").trim().toLowerCase();
   return (
     getStripeConnectDestinationAccountId(account) !== null &&

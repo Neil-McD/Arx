@@ -10,7 +10,10 @@ import {
   normalizeEmailForVerification,
 } from "./workosEmailVerification";
 import { POLYNET_COMMUNITY_PLATFORM_FEE_BPS } from "../shared/founderPlan";
-import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
+import {
+  canReceiveCommunityRevenue,
+  isStripeConnectAccountDeauthorized,
+} from "./stripeConnectAccountCore";
 import { readStripeConnectClientIdOptional } from "./stripeCore";
 import {
   hasPlatformOwnerComplimentaryAccess,
@@ -283,6 +286,7 @@ export const getAccountCommerceStatus = query({
           requirementsCurrentlyDue?: unknown;
           requirementsEventuallyDue?: unknown;
           requirementsDisabledReason?: unknown;
+          deauthorizedAt?: unknown;
           onboardingCompleteAt?: unknown;
         } | null)
       : null;
@@ -302,9 +306,7 @@ export const getAccountCommerceStatus = query({
           ? "express"
           : null;
     const canReceiveRevenue = canReceiveCommunityRevenue(stripeConnect);
-    const isDeauthorized =
-      stripeConnectStatus === "restricted" &&
-      String(stripeConnect?.requirementsDisabledReason ?? "").trim() === "application_deauthorized";
+    const isDeauthorized = isStripeConnectAccountDeauthorized(stripeConnect);
     const hasLockedConnectAccount = Boolean(
       stripeConnect &&
         !isDeauthorized &&

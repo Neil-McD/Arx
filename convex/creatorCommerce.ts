@@ -10,6 +10,7 @@ import {
 import { buildCommunityTabPath, buildSettingsPath } from "../shared/webAppRouteState";
 import {
   buildStripeConnectAccountSnapshot,
+  isStripeConnectAccountDeauthorized,
   normalizeOptionalStripeConnectString,
   normalizeStripeConnectRequirementList,
 } from "./stripeConnectAccountCore";
@@ -396,6 +397,7 @@ export const getUserStripeConnectAccountInternal = internalQuery({
       requirementsCurrentlyDue: row.requirementsCurrentlyDue ?? [],
       requirementsEventuallyDue: row.requirementsEventuallyDue ?? [],
       requirementsDisabledReason: row.requirementsDisabledReason ?? null,
+      deauthorizedAt: row.deauthorizedAt ?? null,
       onboardingCompleteAt: row.onboardingCompleteAt ?? null,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -418,6 +420,7 @@ export const getUserStripeConnectAccountByStripeAccountIdInternal = internalQuer
     return {
       userId: row.userId,
       stripeAccountId: row.stripeAccountId,
+      accountType: row.accountType,
       country: row.country ?? null,
       serviceAgreement: row.serviceAgreement ?? null,
       transfersEnabled: row.transfersEnabled === true,
@@ -425,36 +428,43 @@ export const getUserStripeConnectAccountByStripeAccountIdInternal = internalQuer
       chargesEnabled: row.chargesEnabled,
       payoutsEnabled: row.payoutsEnabled,
       requirementsDisabledReason: row.requirementsDisabledReason ?? null,
+      deauthorizedAt: row.deauthorizedAt ?? null,
     };
   },
 });
 
-async function ownerHasLiveCommerceOnStripeAccount(
+// Exact O(1) indexed checks across every commerce surface bound to a Stripe Connect
+// account (community prices, community subscriptions, paid pods, and pod payments).
+// No community-count or row-count truncation: founders may own unlimited communities.
+async function stripeAccountHasLiveCommerce(
   ctx: any,
-  userId: any,
   stripeAccountId: string,
 ): Promise<boolean> {
-  const communities = await ctx.db
-    .query("communities")
-    .withIndex("by_owner", (q: any) => q.eq("ownerId", userId))
-    .take(50);
-  for (const community of communities) {
-    const pricePoints = await ctx.db
-      .query("communityPricePoints")
-      .withIndex("by_community_billingPeriod", (q: any) => q.eq("communityId", community._id))
-      .take(40);
-    if (pricePoints.some((pp: any) => String(pp.providerAccountId ?? "").trim() === stripeAccountId)) {
-      return true;
-    }
-    const subscriptions = await ctx.db
-      .query("communitySubscriptions")
-      .withIndex("by_community_status", (q: any) => q.eq("communityId", community._id))
-      .take(40);
-    if (subscriptions.some((sub: any) => String(sub.providerAccountId ?? "").trim() === stripeAccountId)) {
-      return true;
-    }
-  }
-  return false;
+  const pricePoint = await ctx.db
+    .query("communityPricePoints")
+    .withIndex("by_providerAccountId", (q: any) => q.eq("providerAccountId", stripeAccountId))
+    .first();
+  if (pricePoint) return true;
+
+  const subscription = await ctx.db
+    .query("communitySubscriptions")
+    .withIndex("by_providerAccount_subscription", (q: any) =>
+      q.eq("providerAccountId", stripeAccountId),
+    )
+    .first();
+  if (subscription) return true;
+
+  const paidPod = await ctx.db
+    .query("communityPods")
+    .withIndex("by_providerAccountId", (q: any) => q.eq("providerAccountId", stripeAccountId))
+    .first();
+  if (paidPod) return true;
+
+  const podPayment = await ctx.db
+    .query("communityPodPayments")
+    .withIndex("by_provider_subscription", (q: any) => q.eq("providerAccountId", stripeAccountId))
+    .first();
+  return Boolean(podPayment);
 }
 
 async function isExistingConnectAccountLockedForSwap(
@@ -462,9 +472,7 @@ async function isExistingConnectAccountLockedForSwap(
   existing: any,
 ): Promise<boolean> {
   if (!existing) return false;
-  const deauthorized =
-    existing.status === "restricted" &&
-    existing.requirementsDisabledReason === "application_deauthorized";
+  const deauthorized = isStripeConnectAccountDeauthorized(existing);
   if (
     !deauthorized &&
     (existing.status === "ready" ||
@@ -476,7 +484,7 @@ async function isExistingConnectAccountLockedForSwap(
   }
   const accountId = normalizeOptionalStripeConnectString(existing.stripeAccountId);
   if (!accountId) return false;
-  return await ownerHasLiveCommerceOnStripeAccount(ctx, existing.userId, accountId);
+  return await stripeAccountHasLiveCommerce(ctx, accountId);
 }
 
 export const userHasLockedStripeConnectAccountInternal = internalQuery({
@@ -487,9 +495,7 @@ export const userHasLockedStripeConnectAccountInternal = internalQuery({
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
       .first();
     if (!existing) return { locked: false, existingAccountId: null, deauthorized: false };
-    const deauthorized =
-      existing.status === "restricted" &&
-      existing.requirementsDisabledReason === "application_deauthorized";
+    const deauthorized = isStripeConnectAccountDeauthorized(existing);
     const locked = await isExistingConnectAccountLockedForSwap(ctx, existing);
     return {
       locked,
@@ -567,12 +573,14 @@ export const markUserStripeConnectAccountDeauthorizedInternal = internalMutation
       .withIndex("by_stripeAccountId", (q) => q.eq("stripeAccountId", stripeAccountId))
       .first();
     if (!existing) return { updated: false, reason: "stripe_connect_account_not_found" };
+    const deauthorizedAt = Math.max(Number(existing.deauthorizedAt ?? 0), nowMs);
     await ctx.db.patch(existing._id, {
       status: "restricted",
       chargesEnabled: false,
       payoutsEnabled: false,
       transfersEnabled: false,
       requirementsDisabledReason: "application_deauthorized",
+      deauthorizedAt,
       updatedAt: nowMs,
     });
     await recordCriticalAuditEventBestEffort(ctx, {
@@ -616,6 +624,7 @@ export const syncUserStripeConnectAccountInternal = internalMutation({
     requirementsDisabledReason: v.optional(v.union(v.string(), v.null())),
     onboardingCompleteAt: v.optional(v.union(v.number(), v.null())),
     rejectLiveAccountSwap: v.optional(v.boolean()),
+    clearDeauthorization: v.optional(v.boolean()),
     nowMs: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -646,6 +655,14 @@ export const syncUserStripeConnectAccountInternal = internalMutation({
       throw new Error("stripe_connect_account_locked");
     }
     const existing = existingByUser ?? existingByAccount ?? null;
+    // Out-of-order Stripe account.updated webhooks or refreshes must never clear
+    // an explicit application_deauthorized revocation. Only a fresh OAuth reconnection
+    // (clearDeauthorization: true) or an allowed replacement with a different account can.
+    const preserveDeauthorization =
+      Boolean(existing) &&
+      String(existing?.stripeAccountId ?? "") === targetStripeAccountId &&
+      isStripeConnectAccountDeauthorized(existing) &&
+      args.clearDeauthorization !== true;
     const patch = {
       userId: args.userId,
       stripeAccountId: targetStripeAccountId,
@@ -653,15 +670,19 @@ export const syncUserStripeConnectAccountInternal = internalMutation({
       country: normalizeStripeConnectCountry(args.country) ?? existing?.country,
       serviceAgreement:
         normalizeOptionalStripeConnectString(args.serviceAgreement, 40) ?? existing?.serviceAgreement,
-      transfersEnabled: args.transfersEnabled === true,
-      status: args.status,
+      transfersEnabled: preserveDeauthorization ? false : args.transfersEnabled === true,
+      status: preserveDeauthorization ? ("restricted" as const) : args.status,
       detailsSubmitted: args.detailsSubmitted === true,
-      chargesEnabled: args.chargesEnabled === true,
-      payoutsEnabled: args.payoutsEnabled === true,
+      chargesEnabled: preserveDeauthorization ? false : args.chargesEnabled === true,
+      payoutsEnabled: preserveDeauthorization ? false : args.payoutsEnabled === true,
       requirementsCurrentlyDue: normalizeStripeConnectRequirementList(args.requirementsCurrentlyDue),
       requirementsEventuallyDue: normalizeStripeConnectRequirementList(args.requirementsEventuallyDue),
-      requirementsDisabledReason:
-        normalizeOptionalStripeConnectString(args.requirementsDisabledReason) ?? undefined,
+      requirementsDisabledReason: preserveDeauthorization
+        ? "application_deauthorized"
+        : normalizeOptionalStripeConnectString(args.requirementsDisabledReason) ?? undefined,
+      deauthorizedAt: preserveDeauthorization
+        ? existing?.deauthorizedAt ?? nowMs
+        : undefined,
       onboardingCompleteAt:
         typeof args.onboardingCompleteAt === "number" && Number.isFinite(args.onboardingCompleteAt)
           ? args.onboardingCompleteAt
@@ -744,6 +765,7 @@ export const refreshMyStripeConnectAccount = action({
       } | null;
       const accountId = normalizeOptionalStripeConnectString(existing?.stripeAccountId);
       if (!accountId) return { status: null };
+      if (isStripeConnectAccountDeauthorized(existing)) return { status: "restricted" };
       const account = await getStripeClient().accounts.retrieve(accountId);
       const nowMs = Date.now();
       const snapshot = buildStripeConnectAccountSnapshot(account, {
@@ -830,13 +852,18 @@ export const startConnectOnboarding = action({
         accountType?: "express" | "standard" | null;
         status?: string | null;
         requirementsDisabledReason?: string | null;
+        deauthorizedAt?: number | null;
         country?: string | null;
       } | null;
 
       if (requestedMode === "standard") {
         const clientId = readStripeConnectClientIdOptional();
         if (!clientId) throw new Error("stripe_connect_standard_unavailable");
-        if (existing?.accountType === "standard" && existing.status === "ready") {
+        if (
+          existing?.accountType === "standard" &&
+          existing.status === "ready" &&
+          !isStripeConnectAccountDeauthorized(existing)
+        ) {
           return { url: STRIPE_STANDARD_DASHBOARD_URL };
         }
         const lockState = (await ctx.runQuery(
@@ -882,6 +909,9 @@ export const startConnectOnboarding = action({
         return country;
       };
       if (existingAccountId && existingIsStandard) {
+        if (isStripeConnectAccountDeauthorized(existing)) {
+          return { url: STRIPE_STANDARD_DASHBOARD_URL };
+        }
         stage = "retrieve_connect_account";
         diagnosticStripeAccountId = existingAccountId;
         try {
@@ -1155,6 +1185,7 @@ export const completeStandardConnectOAuth = action({
         requirementsDisabledReason: snapshot.requirementsDisabledReason,
         onboardingCompleteAt: snapshot.status === "ready" ? syncNowMs : null,
         rejectLiveAccountSwap: true,
+        clearDeauthorization: true,
         nowMs: syncNowMs,
       });
 

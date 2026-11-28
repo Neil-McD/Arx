@@ -324,4 +324,258 @@ describe("Slice 3: Stripe Connect Standard OAuth (link existing Stripe account)"
     });
     expect(restored).toMatchObject({ ok: true, status: "ready" });
   });
+
+  it("preserves deauthorization across out-of-order account.updated syncs until explicit OAuth reconnection", async () => {
+    const t = convexTest(schema, modules);
+    const founderId = await t.run(async (ctx) => {
+      const id = await seedFounder(ctx, "founder_ooo", "ooo@example.com");
+      await ctx.db.insert("userStripeConnectAccounts", {
+        userId: id,
+        stripeAccountId: "acct_ooo_std_1",
+        accountType: "standard",
+        country: "US",
+        transfersEnabled: true,
+        status: "ready",
+        detailsSubmitted: true,
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        requirementsCurrentlyDue: [],
+        requirementsEventuallyDue: [],
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      return id;
+    });
+    const asFounder = t.withIdentity({ subject: "founder_ooo" });
+
+    // 1. Deauthorization webhook fires first.
+    await t.mutation(internal.creatorCommerce.markUserStripeConnectAccountDeauthorizedInternal, {
+      stripeAccountId: "acct_ooo_std_1",
+      nowMs: NOW + 5000,
+    });
+
+    // 2. An older/out-of-order account.updated sync arrives later with enabled flags.
+    await t.mutation(internal.creatorCommerce.syncUserStripeConnectAccountInternal, {
+      userId: founderId,
+      stripeAccountId: "acct_ooo_std_1",
+      accountType: "standard",
+      country: "US",
+      transfersEnabled: true,
+      status: "ready",
+      detailsSubmitted: true,
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      requirementsCurrentlyDue: [],
+      requirementsEventuallyDue: [],
+      requirementsDisabledReason: null,
+      nowMs: NOW + 6000,
+    });
+
+    // Deauthorization MUST remain intact: checkout stays closed and OAuth reconnect stays open.
+    const rowAfterOutOfOrder = await t.query(internal.creatorCommerce.getUserStripeConnectAccountInternal, {
+      userId: founderId,
+    });
+    expect(rowAfterOutOfOrder).toMatchObject({
+      status: "restricted",
+      chargesEnabled: false,
+      payoutsEnabled: false,
+      transfersEnabled: false,
+      requirementsDisabledReason: "application_deauthorized",
+      deauthorizedAt: NOW + 5000,
+    });
+    expect(canReceiveCommunityRevenue(rowAfterOutOfOrder)).toBe(false);
+
+    const status = await asFounder.query(api.auth.getAccountCommerceStatus, {
+      authSubject: "founder_ooo",
+    });
+    expect(status?.stripe_connect.can_receive_community_revenue).toBe(false);
+    expect(status?.stripe_connect.can_connect_existing_stripe).toBe(true);
+
+    // Starting Standard onboarding returns an OAuth reconnect URL (NOT dashboard.stripe.com).
+    const reconnectStart = await asFounder.action(api.creatorCommerce.startConnectOnboarding, {
+      authSubject: "founder_ooo",
+      context: "account",
+      mode: "standard",
+    });
+    const reconnectUrl = new URL(reconnectStart.url);
+    expect(reconnectUrl.origin).toBe("https://connect.stripe.com");
+    const state = reconnectUrl.searchParams.get("state")!;
+
+    // 3. Explicit OAuth reconnection clears deauthorizedAt and restores ready state.
+    oauthTokenMock.mockResolvedValueOnce({
+      stripe_user_id: "acct_ooo_std_1",
+      scope: "read_write",
+      livemode: true,
+    });
+    retrieveAccountMock.mockResolvedValueOnce({
+      id: "acct_ooo_std_1",
+      type: "standard",
+      country: "US",
+      details_submitted: true,
+      charges_enabled: true,
+      payouts_enabled: true,
+      capabilities: { transfers: "active" },
+      requirements: { currently_due: [], eventually_due: [], disabled_reason: null },
+    });
+    const reconnected = await asFounder.action(api.creatorCommerce.completeStandardConnectOAuth, {
+      authSubject: "founder_ooo",
+      code: "ac_live_reauth_1",
+      state,
+    });
+    expect(reconnected).toMatchObject({ ok: true, status: "ready" });
+
+    const rowAfterReconnect = await t.query(internal.creatorCommerce.getUserStripeConnectAccountInternal, {
+      userId: founderId,
+    });
+    expect(rowAfterReconnect?.status).toBe("ready");
+    expect(rowAfterReconnect?.deauthorizedAt).toBeNull();
+    expect(canReceiveCommunityRevenue(rowAfterReconnect)).toBe(true);
+  });
+
+  it("enforces swap lock across >50 owned communities and paid-pod commerce", async () => {
+    const t = convexTest(schema, modules);
+    const { founderManyId, founderPodId } = await t.run(async (ctx) => {
+      // Scenario A: founder owns 55 communities; only community #55 has a live price point.
+      const founderMany = await seedFounder(ctx, "founder_many", "many@example.com");
+      await ctx.db.insert("userStripeConnectAccounts", {
+        userId: founderMany,
+        stripeAccountId: "acct_many_1",
+        accountType: "standard",
+        country: "US",
+        transfersEnabled: false,
+        status: "restricted",
+        detailsSubmitted: true,
+        chargesEnabled: false,
+        payoutsEnabled: false,
+        requirementsCurrentlyDue: [],
+        requirementsEventuallyDue: [],
+        requirementsDisabledReason: "application_deauthorized",
+        deauthorizedAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      let lastCommunityId: any = null;
+      for (let i = 1; i <= 55; i += 1) {
+        lastCommunityId = await ctx.db.insert("communities", {
+          ownerId: founderMany,
+          slug: `many-club-${i}`,
+          name: `Many Club ${i}`,
+          visibility: "unlisted",
+          entryPolicy: i === 55 ? "paid_subscription" : "open",
+          inferenceFundingPolicy: "managed_required",
+          createdAt: NOW + i,
+          updatedAt: NOW + i,
+        });
+      }
+      await ctx.db.insert("communityPricePoints", {
+        communityId: lastCommunityId,
+        billingPeriod: "monthly",
+        name: "Pro",
+        amountBaseUnits: 2900,
+        currency: "usd",
+        currencyDecimals: 2,
+        providerAccountId: "acct_many_1",
+        providerPriceId: "price_many_55",
+        isCurrent: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+
+      // Scenario B: founder owns a free community with a paid pod payment (no communityPricePoints/communitySubscriptions).
+      const founderPod = await seedFounder(ctx, "founder_pod", "pod@example.com");
+      const member = await seedFounder(ctx, "member_pod_buyer", "buyer@example.com");
+      await ctx.db.insert("userStripeConnectAccounts", {
+        userId: founderPod,
+        stripeAccountId: "acct_pod_1",
+        accountType: "standard",
+        country: "US",
+        transfersEnabled: false,
+        status: "restricted",
+        detailsSubmitted: true,
+        chargesEnabled: false,
+        payoutsEnabled: false,
+        requirementsCurrentlyDue: [],
+        requirementsEventuallyDue: [],
+        requirementsDisabledReason: "application_deauthorized",
+        deauthorizedAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      const freeClubId = await ctx.db.insert("communities", {
+        ownerId: founderPod,
+        slug: "free-club-paid-pod",
+        name: "Free Club Paid Pod",
+        visibility: "published",
+        entryPolicy: "open",
+        inferenceFundingPolicy: "managed_required",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      const channelId = await ctx.db.insert("communityChannels", {
+        communityId: freeClubId,
+        slug: "vip-pod",
+        name: "VIP Pod",
+        accessMode: "restricted",
+        postingPolicy: "members",
+        status: "active",
+        position: 0,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      await ctx.db.insert("communityPodPayments", {
+        communityId: freeClubId,
+        channelId,
+        userId: member,
+        status: "active",
+        amountBaseUnits: 4900,
+        currency: "usd",
+        providerAccountId: "acct_pod_1",
+        providerPriceId: "price_pod_1",
+        providerSubscriptionId: "sub_pod_1",
+        checkoutExpiresAt: NOW + 3600_000,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+
+      return { founderManyId: founderMany, founderPodId: founderPod };
+    });
+
+    const lockMany = await t.query(internal.creatorCommerce.userHasLockedStripeConnectAccountInternal, {
+      userId: founderManyId,
+    });
+    expect(lockMany).toEqual({
+      locked: true,
+      existingAccountId: "acct_many_1",
+      deauthorized: true,
+    });
+
+    const lockPod = await t.query(internal.creatorCommerce.userHasLockedStripeConnectAccountInternal, {
+      userId: founderPodId,
+    });
+    expect(lockPod).toEqual({
+      locked: true,
+      existingAccountId: "acct_pod_1",
+      deauthorized: true,
+    });
+
+    // Attempting to swap founderPod to a different Stripe account is rejected.
+    const asFounderPod = t.withIdentity({ subject: "founder_pod" });
+    const startPod = await asFounderPod.action(api.creatorCommerce.startConnectOnboarding, {
+      authSubject: "founder_pod",
+      context: "account",
+      mode: "standard",
+    });
+    const statePod = new URL(startPod.url).searchParams.get("state")!;
+    oauthTokenMock.mockResolvedValueOnce({
+      stripe_user_id: "acct_pod_replacement",
+      scope: "read_write",
+      livemode: true,
+    });
+    const swapPod = await asFounderPod.action(api.creatorCommerce.completeStandardConnectOAuth, {
+      authSubject: "founder_pod",
+      code: "ac_live_pod_swap",
+      state: statePod,
+    });
+    expect(swapPod).toMatchObject({ ok: false, error: "stripe_connect_account_locked" });
+  });
 });
