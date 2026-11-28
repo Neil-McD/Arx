@@ -22,6 +22,7 @@ import {
 } from "./founderInferenceCore";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import { verifiedUserIdForEmail } from "./communityCheckoutBuyer";
+import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { factVisibleToHost, moneyFor, planFor } from "../shared/communityMemberRecords";
 import { aggregateStageMrr, monthlyMrrForPricePoint } from "../shared/memberRevenueLedger";
@@ -1919,6 +1920,31 @@ async function applyCardPatchForMember(
       createdAt: args.nowMs,
       updatedAt: args.nowMs,
     });
+  }
+
+  if (args.toggleMilestone?.completed === true || Boolean(addedOutcome)) {
+    try {
+      const activationSequence = Math.max(1, Math.floor(Number(membership.activationSequence ?? 1)));
+      const joinedAtMs = Number(membership.activatedAt ?? membership.createdAt ?? args.nowMs);
+      await notifyConnectedAppsMemberOutcome({
+        ctx,
+        communityId: args.communityId,
+        userId: args.targetUserId,
+        type: "member.activated",
+        dedupeKey: `member.activated:${String(args.targetUserId)}:${activationSequence}`,
+        occurredAtMs: args.nowMs,
+        outcome: {
+          signal: args.toggleMilestone?.completed === true ? "milestone" : "outcome",
+          source: args.source,
+          ...(milestoneKeyApplied ? { milestone_key: milestoneKeyApplied } : {}),
+          ...(addedOutcome ? { win: addedOutcome.text } : {}),
+          days_to_activate: Math.max(0, Math.floor((args.nowMs - joinedAtMs) / (24 * 60 * 60_000))),
+          activation_sequence: activationSequence,
+        },
+      });
+    } catch {
+      // Best-effort: never block Member Board updates or connected-app milestone writes.
+    }
   }
 
   const stageObj = args.stages.find((entry) => entry.key === finalStageKey) ?? null;

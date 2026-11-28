@@ -1,5 +1,6 @@
 import { hasActiveAppGrant } from "./communityCore";
 import { memberAccessChanged } from "./communityPlanPods";
+import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
@@ -669,6 +670,49 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     // subscription's own status counts too: someone kept in by an app sale who
     // stops paying Polynet no longer holds the plan that payment bought.
     if (accessChanged || status !== previousStatus) await memberAccessChanged(ctx, args.communityId, args.userId);
+    if (reactivated) {
+      try {
+        const nextSequence = Math.max(1, Math.floor(Number(updatedMembership.activationSequence ?? 1)));
+        await notifyConnectedAppsMemberOutcome({
+          ctx,
+          communityId: args.communityId,
+          userId: args.userId,
+          type: "member.joined",
+          dedupeKey: `member.joined:${String(args.userId)}:${nextSequence}`,
+          occurredAtMs: nowMs,
+          outcome: {
+            access_source: nextAccessSource ?? membership.accessSource ?? "paid_subscription",
+            reason: "billing_reactivation",
+            activation_sequence: nextSequence,
+            rejoined: true,
+          },
+        });
+      } catch {
+        // Best-effort: never block Stripe subscription lifecycle sync.
+      }
+    }
+    if (before === "active" && next !== "active") {
+      try {
+        const activationSequence = Math.max(1, Math.floor(Number(membership.activationSequence ?? 1)));
+        const joinedAtMs = Number(membership.activatedAt ?? membership.createdAt ?? nowMs);
+        await notifyConnectedAppsMemberOutcome({
+          ctx,
+          communityId: args.communityId,
+          userId: args.userId,
+          type: "member.churned",
+          dedupeKey: `member.churned:${String(args.userId)}:${activationSequence}`,
+          occurredAtMs: nowMs,
+          outcome: {
+            reason: next === "payment_hold" ? "payment_hold" : "subscription_ended",
+            detail: revokedReason,
+            tenure_days: Math.max(0, Math.floor((nowMs - joinedAtMs) / (24 * 60 * 60_000))),
+            activation_sequence: activationSequence,
+          },
+        });
+      } catch {
+        // Best-effort: never block Stripe subscription lifecycle sync.
+      }
+    }
     if (status === "past_due" && previousStatus !== "past_due") {
       const issueMarker = [
         String(args.providerSubscriptionId ?? "").trim() || String(current?.providerSubscriptionId ?? "").trim() || String(membership._id),

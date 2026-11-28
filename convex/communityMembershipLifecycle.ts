@@ -2,6 +2,7 @@ import { internal } from "./_generated/api";
 import { communityAgentIsOn } from "./communityApps";
 import { communityHasProactiveAgentTier } from "./founderInferenceCore";
 import { memberAccessChanged } from "./communityPlanPods";
+import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
 import {
   type CommunityMembershipLike,
   type CommunityMembershipState,
@@ -180,8 +181,26 @@ export async function activateCommunityMembershipCore(args: {
     communityId: args.communityId,
     userId: args.userId,
   });
-  // One door: the community's connected apps re-read this person's access.
+  // One door: the community's connected apps re-read this person's access and receive the joined outcome.
   await memberAccessChanged(args.ctx, args.communityId, args.userId);
+  try {
+    await notifyConnectedAppsMemberOutcome({
+      ctx: args.ctx,
+      communityId: args.communityId,
+      userId: args.userId,
+      type: "member.joined",
+      dedupeKey: `member.joined:${String(args.userId)}:${activationSequence}`,
+      occurredAtMs: args.nowMs,
+      outcome: {
+        access_source: args.accessSource,
+        reason: args.activationReason,
+        activation_sequence: activationSequence,
+        rejoined: Boolean(existing),
+      },
+    });
+  } catch {
+    // Best-effort: never block membership activation or checkout settlement.
+  }
   // Best-effort per-community Distribution Engineer identify delivery (never blocks join/checkout).
   if (role === "member" && effectiveDeAttribution) {
     try {

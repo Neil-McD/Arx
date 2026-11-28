@@ -439,8 +439,14 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   checkout and drop cleanly back to base membership if they cancel).
 - **Connected apps (one door):** `connectedApps` (a builder registers their app;
   `GET /apps/v1/access` in `httpConnectedApps` answers `{ allowed, tier, grants }` for
-  a verified email), `connectedAppNotify` (signed `access.changed` webhooks where
-  access may change, delivered and retried by `connectedApps`). Tables:
+  a verified email), `connectedAppNotify` (signed Standard Webhooks for
+  `access.changed` plus universal member lifecycle outcomes: `member.joined`,
+  `member.activated`, `member.retained_30d`, `member.retained_90d`,
+  `member.saved`, `member.churned`, carrying community-scoped attribution and
+  per-app pairwise `user_id`, delivered and retried by `connectedApps`),
+  `connectedAppOutcomes` (bounded 6-hour cron sweep emitting deduplicated
+  activation, 30/90-day retention, and Chief of Staff verified-save outcomes for
+  communities with active webhook-configured connected apps). Tables:
   `connectedApps`, `connectedAppDeliveries`.
 - **App sales (one door):** `communityAppSales` (sales a connected app made
   through its own checkout, reported to `POST /apps/v1/sales`; no fee; lets a
@@ -614,7 +620,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Code:** `operatorAccess`, `operatorEntitlementsCore`,
   `operatorGrantUsageCore`,
   `communityAnalyticsRollups` (daily community analytics rollups, live billing summaries, and 15-minute paginated Discover activity stats refresh for published communities with a 25-minute read-cache TTL in `communityPublic.listPublicDiscoverCommunities`),
-  `communityRetentionAnalytics` (bounded manager-only Retention & LTV Analytics: activation rate, median TTFV, milestone-to-retention lift, multi-source acquisition LTV comparison including optional external-app sales revenue, and Chief of Staff verified saved MRR backed strictly by Stripe renewals),
+  `communityRetentionAnalytics` (bounded manager-only Retention & LTV Analytics and owner/admin Official Polynet MCP `builder/attribution.json`: activation rate, median TTFV, milestone-to-retention lift, multi-source acquisition LTV comparison including optional external-app sales revenue, and Chief of Staff verified saved MRR backed strictly by Stripe renewals),
   `platformDiagnostics`, `businessAnalytics*`, `distributionAttribution*` (per-community
   Distribution Engineer workspace connections encrypted at rest in Settings → Your app,
   community-scoped join/approval/checkout/OAuth acquisition attribution stamping across

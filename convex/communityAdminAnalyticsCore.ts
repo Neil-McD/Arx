@@ -388,6 +388,15 @@ export function communityAnalyticsDocument(args: {
     as_of: new Date(args.nowMs).toISOString(),
     members: current.total_members,
     monthly_revenue: unpaid ? "None: no paid plans yet" : money(current.mrr_base_units),
+    ...(current.external_app_mrr_base_units
+      ? {
+          external_app_monthly_revenue: formatMoneyBaseUnits(
+            current.external_app_mrr_base_units,
+            current.external_app_currency ?? current.currency,
+            current.external_app_currency_decimals ?? current.currency_decimals,
+          ),
+        }
+      : {}),
     by_plan: current.plans.map((plan) => ({
       plan: plan.name,
       members: plan.members,

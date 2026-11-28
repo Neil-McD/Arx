@@ -236,10 +236,19 @@ text; empty withdraws) call Studio's own functions. Each call has a receipt.
 `builder/analytics.json` (read-only, same readers as `builder/community.json`:
 whoever may manage the community, never a member, a moderator or the guide in a
 channel) holds the Analytics page's numbers in the page's words: `members`,
-`monthly_revenue`, `by_plan`, and for `last_30_days` (the page's default range)
-and `last_7_days` the dates, `new_members`, `active`, `visits_to_the_join_page`,
-`started_joining`, `join_rate` and `monthly_revenue_change`. It is computed by
-the page's own query (`communityAdmin.computeCommunityAnalyticsSnapshot`).
+`monthly_revenue`, optional `external_app_monthly_revenue`, `by_plan`, and for
+`last_30_days` (the page's default range) and `last_7_days` the dates,
+`new_members`, `active`, `visits_to_the_join_page`, `started_joining`,
+`join_rate` and `monthly_revenue_change`. It is computed by the page's own query
+(`communityAdmin.computeCommunityAnalyticsSnapshot`).
+
+`builder/attribution.json` (read-only, same builder-only readers as
+`builder/analytics.json`: owners and admins only, never a member, a moderator,
+or the public community agent) exposes universal acquisition source breakdown,
+activation rate and median time-to-first-value, milestone-to-retention lift,
+LTV by source, Chief of Staff verified saved revenue, and the community's
+configured connected-app Standard Webhooks outcome event catalog
+(`communityRetentionAnalytics.readCommunityAttributionForTrustedManagerInternal`).
 
 People (builder lens): `community.members.set_role` (`members`, `role`) and
 `.unban` take a selection of `user:<id>` refs and run Studio's own functions

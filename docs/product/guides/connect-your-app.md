@@ -165,12 +165,23 @@ export async function polynetAccess(email: string): Promise<{ allowed: boolean; 
 
 ## 3. Hear When It Changes (Optional)
 
-If you set a webhook address (public `https` only), Polynet sends
-`access.changed` whenever someone's access may have changed: they joined, paid,
-lapsed, left, were removed, changed pods, or a plan's grants changed. It carries
-only the email. Ask the access check again; don't trust anything else in it.
+If you set a webhook address (public `https` only), Polynet sends signed
+events over [Standard Webhooks](https://www.standardwebhooks.com):
 
-It follows [Standard Webhooks](https://www.standardwebhooks.com): headers
+- **`access.changed`** whenever someone's access may have changed: they joined,
+  paid, lapsed, left, were removed, changed pods, or a plan's grants changed. It
+  carries only the verified `email`. Ask the access check again; don't trust
+  anything else in it.
+- **Universal member outcomes** (`member.joined`, `member.activated`,
+  `member.retained_30d`, `member.retained_90d`, `member.saved`,
+  `member.churned`) so any connected app or attribution system can measure real
+  downstream member quality. Each outcome event is deduplicated per membership
+  cycle and carries `data.community_slug`, `data.email`, `data.user_id` (your
+  pairwise `pusr_...` when linked), `data.attribution` (`source`, `source_label`,
+  and any captured `anonymous_id`, `click_id`, `utm_*`, `referrer_host`,
+  `referral_code`), and `data.outcome`.
+
+All events follow [Standard Webhooks](https://www.standardwebhooks.com): headers
 `webhook-id`, `webhook-timestamp`, `webhook-signature`. The signature is
 `v1,` + base64 HMAC-SHA256 of `{id}.{timestamp}.{raw body}`, keyed with the
 base64 part of `POLYNET_WEBHOOK_SECRET` (after `whsec_`). Reject anything more

@@ -24,6 +24,7 @@ import { syncCommunityMemberSearchEntry } from "./communityMemberSearch";
 import { markCommunityMemberViewCountsStale } from "./communityMemberRecords";
 import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
 import { memberAccessChanged } from "./communityPlanPods";
+import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
 import { schedulePodBillingCheck } from "./communityPodBillingCheck";
 import { adjustCommunityActiveMemberCountForMembershipTransition } from "./communityCore";
 import { enqueueCommunityMemberIdentify } from "./distributionAttribution";
@@ -143,6 +144,26 @@ export async function applyAppGrants(ctx: any, communityId: any, userId: any, no
   await markCommunityBillingSummaryStale(ctx, communityId, nowMs);
   await schedulePodBillingCheck(ctx, { communityId, userId });
   await memberAccessChanged(ctx, communityId, userId);
+  try {
+    const activationSequence = Math.max(1, Math.floor(Number(membership.activationSequence ?? 1)));
+    const joinedAtMs = Number(membership.activatedAt ?? membership.createdAt ?? nowMs);
+    await notifyConnectedAppsMemberOutcome({
+      ctx,
+      communityId,
+      userId,
+      type: "member.churned",
+      dedupeKey: `member.churned:${String(userId)}:${activationSequence}`,
+      occurredAtMs: nowMs,
+      outcome: {
+        reason: "app_sale_ended",
+        detail: "connected_app_sale_ended",
+        tenure_days: Math.max(0, Math.floor((nowMs - joinedAtMs) / (24 * 60 * 60_000))),
+        activation_sequence: activationSequence,
+      },
+    });
+  } catch {
+    // Best-effort: never block app sale revocation.
+  }
   return "ended";
 }
 

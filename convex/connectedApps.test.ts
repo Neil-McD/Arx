@@ -103,10 +103,11 @@ test("access changes send the app a signed, thin access.changed, retried until i
   const ids = await setup(t);
   const asOwner = t.withIdentity({ subject: "owner-subject" });
   const app = await asOwner.mutation(api.connectedApps.registerConnectedApp, { communityId: ids.communityId, name: "DE", webhookUrl: "https://de.example.com/polynet" });
-  // The member leaves: one delivery for the app, with only the email in it.
+  // The member leaves: thin access.changed delivery (plus universal member.churned outcome).
   await t.withIdentity({ subject: "buyer-subject" }).mutation(api.communityAdmin.leaveCommunity, { communityId: ids.communityId });
   const deliveries = await t.run((ctx) => ctx.db.query("connectedAppDeliveries").collect());
-  expect(deliveries).toMatchObject([{ appId: app.app_id, type: "access.changed", email: "buyer@example.com", status: "pending", attempts: 0 }]);
+  const accessDeliveries = deliveries.filter((d) => d.type === "access.changed");
+  expect(accessDeliveries).toMatchObject([{ appId: app.app_id, type: "access.changed", email: "buyer@example.com", status: "pending", attempts: 0 }]);
   // The first attempt fails (the app is down): kept, retried later.
   const calls: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
   let status = 503;
@@ -114,22 +115,23 @@ test("access changes send the app a signed, thin access.changed, retried until i
     calls.push({ url, headers: init.headers, body: init.body });
     return new Response("", { status });
   }));
-  await t.action(internal.connectedApps.deliverConnectedAppWebhookInternal, { deliveryId: deliveries[0]._id });
-  expect(await t.run((ctx) => ctx.db.get(deliveries[0]._id))).toMatchObject({ status: "pending", lastError: "http_503" });
+  await t.action(internal.connectedApps.deliverConnectedAppWebhookInternal, { deliveryId: accessDeliveries[0]._id });
+  expect(await t.run((ctx) => ctx.db.get(accessDeliveries[0]._id))).toMatchObject({ status: "pending", lastError: "http_503" });
   status = 200;
-  await t.action(internal.connectedApps.deliverConnectedAppWebhookInternal, { deliveryId: deliveries[0]._id });
-  const delivered: any = await t.run((ctx) => ctx.db.get(deliveries[0]._id));
+  await t.action(internal.connectedApps.deliverConnectedAppWebhookInternal, { deliveryId: accessDeliveries[0]._id });
+  const delivered: any = await t.run((ctx) => ctx.db.get(accessDeliveries[0]._id));
   expect(delivered.status).toBe("delivered");
   expect(delivered.attempts).toBeGreaterThanOrEqual(2);
   // Standard Webhooks: same id on every attempt, a signature the app can check.
-  expect(calls[0].url).toBe("https://de.example.com/polynet");
-  expect(new Set(calls.map((call) => call.headers["webhook-id"])).size).toBe(1);
-  const last = calls[calls.length - 1];
+  const accessCalls = calls.filter((call) => JSON.parse(call.body).type === "access.changed");
+  expect(accessCalls[0].url).toBe("https://de.example.com/polynet");
+  expect(new Set(accessCalls.map((call) => call.headers["webhook-id"])).size).toBe(1);
+  const last = accessCalls[accessCalls.length - 1];
   expect(JSON.parse(last.body)).toMatchObject({ type: "access.changed", data: { email: "buyer@example.com" } });
   expect(last.headers["webhook-signature"]).toBe(await signStandardWebhook(app.webhook_signing_secret, last.headers["webhook-id"], Number(last.headers["webhook-timestamp"]), last.body));
   // A delivered event isn't picked up again (any retry already queued skips it).
-  expect(await t.query(internal.connectedApps.getDeliveryInternal, { deliveryId: deliveries[0]._id })).toBeNull();
-  expect(await t.action(internal.connectedApps.deliverConnectedAppWebhookInternal, { deliveryId: deliveries[0]._id })).toEqual({ skipped: true });
+  expect(await t.query(internal.connectedApps.getDeliveryInternal, { deliveryId: accessDeliveries[0]._id })).toBeNull();
+  expect(await t.action(internal.connectedApps.deliverConnectedAppWebhookInternal, { deliveryId: accessDeliveries[0]._id })).toEqual({ skipped: true });
 });
 
 test("webhooks only go to a public https address", () => {

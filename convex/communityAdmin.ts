@@ -1,4 +1,5 @@
 import { memberAccessChanged } from "./communityPlanPods";
+import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { schedulePodBillingCheck } from "./communityPodBillingCheck";
 import { removeUserFromPodHosts } from "./communityPods";
@@ -1055,6 +1056,26 @@ export const revokeCommunityMemberInternal = internalMutation({
           await removeUserFromPodHosts(ctx, { communityId: args.communityId, userId: membership.userId });
           await schedulePodBillingCheck(ctx, { communityId: args.communityId, userId: membership.userId });
           await memberAccessChanged(ctx, args.communityId, membership.userId);
+          try {
+            const activationSequence = Math.max(1, Math.floor(Number(membership.activationSequence ?? 1)));
+            const joinedAtMs = Number(membership.activatedAt ?? membership.createdAt ?? nowMs);
+            await notifyConnectedAppsMemberOutcome({
+              ctx,
+              communityId: args.communityId,
+              userId: membership.userId,
+              type: "member.churned",
+              dedupeKey: `member.churned:${String(membership.userId)}:${activationSequence}`,
+              occurredAtMs: nowMs,
+              outcome: {
+                reason: "removed",
+                detail: revokedReason,
+                tenure_days: Math.max(0, Math.floor((nowMs - joinedAtMs) / (24 * 60 * 60_000))),
+                activation_sequence: activationSequence,
+              },
+            });
+          } catch {
+            // Best-effort: never block member removal.
+          }
           await recordCriticalAuditEvent(ctx, {
             eventKey: `community_member_removed:${membership._id}:${nowMs}`, eventType: "community_member_removed",
             severity: "info", status: "succeeded", actorUserId: userId, subjectUserId: membership.userId,
@@ -1699,7 +1720,29 @@ async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId:
         if (leaving) await ctx.db.patch(membership._id as any, leaving);
         if (leaving) await removeUserFromPodHosts(ctx, { communityId: args.communityId, userId: membership.userId });
         if (leaving) await schedulePodBillingCheck(ctx, { communityId: args.communityId, userId: membership.userId });
-        if (leaving) await memberAccessChanged(ctx, args.communityId, membership.userId);
+        if (leaving) {
+          await memberAccessChanged(ctx, args.communityId, membership.userId);
+          try {
+            const activationSequence = Math.max(1, Math.floor(Number(membership.activationSequence ?? 1)));
+            const joinedAtMs = Number(membership.activatedAt ?? membership.createdAt ?? nowMs);
+            await notifyConnectedAppsMemberOutcome({
+              ctx,
+              communityId: args.communityId,
+              userId: membership.userId,
+              type: "member.churned",
+              dedupeKey: `member.churned:${String(membership.userId)}:${activationSequence}`,
+              occurredAtMs: nowMs,
+              outcome: {
+                reason: "left",
+                detail: COMMUNITY_MEMBER_LEFT_REASON,
+                tenure_days: Math.max(0, Math.floor((nowMs - joinedAtMs) / (24 * 60 * 60_000))),
+                activation_sequence: activationSequence,
+              },
+            });
+          } catch {
+            // Best-effort: never block member leave.
+          }
+        }
         await adjustCommunityActiveMemberCountForMembershipTransition({
           ctx,
           communityId: args.communityId,

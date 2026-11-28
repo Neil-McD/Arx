@@ -140,6 +140,7 @@ describe("the course-building skill", () => {
       expect(text).not.toContain(COURSE_BUILDING_SKILL_MD);
       expect(text).not.toContain("builder/resources/");
       expect(text).not.toContain("builder/analytics.json");
+      expect(text).not.toContain("builder/attribution.json");
       expect(text).not.toContain("builder/journey.json");
     }
   });
@@ -148,6 +149,7 @@ describe("the course-building skill", () => {
     for (const talk of [TALKS.owner, TALKS.admin]) {
       const text = prompt(talk).text;
       expect(text).toContain("- builder/analytics.json : the community's numbers, as the Analytics page shows them.");
+      expect(text).toContain("- builder/attribution.json : acquisition sources, activation, 30/90-day retention, LTV by source, and Chief of Staff saves.");
       expect(text).toContain("- builder/journey.json : the Member Board");
     }
   });

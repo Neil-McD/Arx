@@ -16,6 +16,7 @@ import {
   BUILDER_JOURNEY_STATUS_SLICES,
   POLYNET_JOIN_REQUESTS_DIRECTORY_PATH,
   POLYNET_BUILDER_ANALYTICS_PATH,
+  POLYNET_BUILDER_ATTRIBUTION_PATH,
   POLYNET_BUILDER_BRIEF_PATH,
   POLYNET_BUILDER_COMMUNITY_PATH,
   POLYNET_BUILDER_DIRECTORY_PATH,
@@ -1699,6 +1700,7 @@ async function executeCanonicalList(args: {
         entries: [
           { path: mountedPath(target.communitySlug, BUILDER_COMMUNITY_PATH), kind: "document", type: "builder", name: "The community itself: profile, how people join, AI plan tier, agent instructions, handbook" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_ANALYTICS_PATH), kind: "document", type: "builder", name: "The community's numbers, as the Analytics page shows them" },
+          { path: mountedPath(target.communitySlug, POLYNET_BUILDER_ATTRIBUTION_PATH), kind: "document", type: "builder", name: "Acquisition sources, activation, 30/90-day retention, LTV by source, and Chief of Staff saves" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_BRIEF_PATH), kind: "document", type: "builder", name: "The latest Daily Founder Brief from Chief of Staff" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_SUGGESTIONS_PATH), kind: "document", type: "builder", name: "Waiting Chief of Staff suggestions on Home (stage moves, plus owner-only check-in and reply drafts)" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_JOURNEY_PATH), kind: "document", type: "builder", name: "The Member Board: stages, checkpoints, member placement, statuses, wins, and Guide notes" },
@@ -2130,6 +2132,30 @@ async function executeCanonicalRead(args: {
         { userId: args.userId, communityId: target.communityId });
       return { ok: true, value: { ...canonicalJsonDocument({ target, localPath: target.localPath, payload: analytics }),
         writable: false, searchable: false } };
+    } catch {
+      return canonicalError("semantic_not_found", "Community path not found or not accessible.");
+    }
+  }
+
+  // Acquisition sources, activation, 30/90-day retention, LTV by source, and
+  // Chief of Staff verified saves: strictly owner/admin (builder lens).
+  if (target.localPath === POLYNET_BUILDER_ATTRIBUTION_PATH) {
+    if (!reads(args, target, "builder_records")) {
+      return canonicalError("semantic_not_found", "Community path not found or not accessible.");
+    }
+    try {
+      const attribution = await args.ctx.runQuery(
+        (internal as any).communityRetentionAnalytics.readCommunityAttributionForTrustedManagerInternal,
+        { userId: args.userId, communityId: target.communityId },
+      );
+      return {
+        ok: true,
+        value: {
+          ...canonicalJsonDocument({ target, localPath: target.localPath, payload: attribution }),
+          writable: false,
+          searchable: false,
+        },
+      };
     } catch {
       return canonicalError("semantic_not_found", "Community path not found or not accessible.");
     }

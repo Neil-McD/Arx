@@ -57,6 +57,9 @@ export const POLYNET_JOIN_REQUESTS_DIRECTORY_PATH = "/builder/join-requests/";
 export const POLYNET_BUILDER_COMMUNITY_PATH = "/builder/community.json";
 // Its numbers, as the Analytics page shows them to its owners and admins.
 export const POLYNET_BUILDER_ANALYTICS_PATH = "/builder/analytics.json";
+// Its acquisition sources, activation, 30/90-day retention, LTV by source,
+// and Chief of Staff verified saves, for owners and admins.
+export const POLYNET_BUILDER_ATTRIBUTION_PATH = "/builder/attribution.json";
 // Its latest Daily Founder Brief, for owners and admins.
 export const POLYNET_BUILDER_BRIEF_PATH = "/builder/brief.md";
 // Its waiting Home suggestions ("Your guide suggests"), for owners and admins
@@ -480,6 +483,7 @@ export function parsePolynetSemanticPath(value: unknown) {
     value === POLYNET_JOIN_REQUESTS_DIRECTORY_PATH ||
     value === POLYNET_BUILDER_COMMUNITY_PATH ||
     value === POLYNET_BUILDER_ANALYTICS_PATH ||
+    value === POLYNET_BUILDER_ATTRIBUTION_PATH ||
     value === POLYNET_BUILDER_JOURNEY_PATH ||
     value === POLYNET_BUILDER_BRIEF_PATH ||
     value === POLYNET_BUILDER_SUGGESTIONS_PATH ||
@@ -625,6 +629,7 @@ export function validateCommunitySemanticOperationInput(args: {
     /^\/integrations\/hubspot\/contacts\/[0-9]{1,32}$/.test(parsed.path) ||
     parsed.path === POLYNET_BUILDER_COMMUNITY_PATH ||
     parsed.path === POLYNET_BUILDER_ANALYTICS_PATH ||
+    parsed.path === POLYNET_BUILDER_ATTRIBUTION_PATH ||
     parsed.path === POLYNET_BUILDER_JOURNEY_PATH ||
     parsed.path === POLYNET_BUILDER_BRIEF_PATH ||
     parsed.path === POLYNET_BUILDER_SUGGESTIONS_PATH ||
