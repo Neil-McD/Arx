@@ -1585,7 +1585,8 @@ export async function handlePolynetWebhook(request: Request): Promise<Response> 
   const body = await request.text();
   const secret = process.env.POLYNET_WEBHOOK_SECRET ?? "";
   if (!id || !timestamp || !secret) return new Response(null, { status: 400 });
-  if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return new Response(null, { status: 400 });
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) return new Response(null, { status: 400 });
   const key = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
   const expected = `v1,${createHmac("sha256", key).update(`${id}.${timestamp}.${body}`).digest("base64")}`;
   const valid = signatures.some((candidate) =>

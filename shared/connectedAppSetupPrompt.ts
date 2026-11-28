@@ -260,7 +260,7 @@ Implement these 6 parts in this codebase following its conventions:
    - If a signed-in user is already a member (\`access.allowed === true\`) and needs a higher tier's grant, send them to \`${args.communityUrl}/settings\` so they can switch plans under "Your plan".
 
 3. **${args.hasWebhook ? "Standard Webhooks receiver (access invalidation + member outcomes):" : "(Optional) Standard Webhooks receiver (access invalidation + member outcomes):"}**
-   - Verify \`webhook-id\`, \`webhook-timestamp\` (within 5 minutes), and \`webhook-signature\` (\`v1,\` + base64 HMAC-SHA256 of \`\${id}.\${timestamp}.\${rawBody}\` using \`POLYNET_WEBHOOK_SECRET\` without \`whsec_\`).
+   - Verify \`webhook-id\`, numeric \`webhook-timestamp\` (reject non-numeric or >5 minutes old), and space-delimited \`webhook-signature\` entries in constant time: compute \`v1,\` + base64 HMAC-SHA256 of \`\${id}.\${timestamp}.\${rawBody}\` keyed with \`Buffer.from(POLYNET_WEBHOOK_SECRET.replace(/^whsec_/, ""), "base64")\` (base64-decoded bytes, NOT the raw UTF-8 string).
    - On \`access.changed\`, drop any cached access for \`data.email\`.
    - Polynet also emits universal, deduplicated member outcome events over the same signed webhook: \`member.joined\`, \`member.activated\`, \`member.retained_30d\`, \`member.retained_90d\`, \`member.saved\`, and \`member.churned\` — each carrying \`data.community_slug\`, \`data.email\`, \`data.user_id\` (\`pusr_...\`), \`data.attribution\` (\`source\`, \`anonymous_id\`, \`click_id\`, \`utm_*\`, \`referrer_host\`, \`referral_code\`), and \`data.outcome\`. Use them to close the loop in your own analytics or attribution tools, or read \`/communities/<slug>/builder/attribution.json\` via the Official Polynet MCP.
 

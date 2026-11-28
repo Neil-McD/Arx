@@ -599,6 +599,11 @@ export const readCommunityAttributionForTrustedManagerInternal = internalQuery({
         .collect(),
     ]);
     const activeAppsWithWebhooks = apps.filter((row) => !row.revokedAt && Boolean(row.webhookUrl));
+    // Bound by_source to top 25 sources so builder/attribution.json always fits
+    // cleanly within the 24 KB canonical MCP JSON document limit.
+    const MAX_MCP_ATTRIBUTION_SOURCES = 25;
+    const totalSources = analytics.by_source.length;
+    const boundedSources = analytics.by_source.slice(0, MAX_MCP_ATTRIBUTION_SOURCES);
     return {
       as_of: new Date(nowMs).toISOString(),
       window: analytics.range,
@@ -609,7 +614,10 @@ export const readCommunityAttributionForTrustedManagerInternal = internalQuery({
       currency_decimals: analytics.currency_decimals,
       mixed_currency: analytics.mixed_currency,
       activation: analytics.activation,
-      by_source: analytics.by_source,
+      by_source: boundedSources,
+      ...(totalSources > MAX_MCP_ATTRIBUTION_SOURCES
+        ? { sources_truncated: true, total_sources: totalSources }
+        : {}),
       milestone_lift: analytics.milestone_lift,
       saved_revenue: analytics.saved_revenue,
       webhook_outcomes: {

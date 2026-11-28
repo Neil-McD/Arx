@@ -101,7 +101,9 @@ export async function activateCommunityMembershipCore(args: {
     };
   }
 
-  const activationSequence = Math.max(0, Math.floor(Number(existing?.activationSequence ?? 0))) + 1;
+  const activationSequence = existing
+    ? Math.max(1, Math.floor(Number(existing.activationSequence ?? 1))) + 1
+    : 1;
   // Coming back after leaving, removal or a ban starts as a member: a role
   // held before is never restored by rejoining.
   const role = args.role ?? "member";

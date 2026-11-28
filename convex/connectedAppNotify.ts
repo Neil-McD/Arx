@@ -10,6 +10,7 @@
 import { internal } from "./_generated/api";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { resolveAcquisitionSource } from "../shared/distributionAttribution";
+import { getActiveCommunityBlock } from "./communityCore";
 import { extractCommunityAcquisitionAttributionFromRow } from "./distributionAttributionCore";
 
 export const CONNECTED_APP_OUTCOME_EVENT_TYPES = [
@@ -87,12 +88,20 @@ export async function notifyConnectedAppsMemberOutcome(args: {
   ).filter((row: any) => !row.revokedAt && row.webhookUrl);
   if (!apps.length) return { enqueued: 0 };
 
-  const [community, user] = await Promise.all([
+  const [community, user, activeBlock] = await Promise.all([
     args.ctx.db.get(args.communityId) as Promise<any>,
     args.ctx.db.get(args.userId) as Promise<any>,
+    args.type === "member.churned"
+      ? Promise.resolve(null)
+      : getActiveCommunityBlock({
+          ctx: args.ctx,
+          communityId: args.communityId,
+          userId: args.userId,
+        }),
   ]);
   if (!community || !communityIsActive(community)) return { enqueued: 0 };
   if (String(args.userId) === String(community.ownerId)) return { enqueued: 0 };
+  if (activeBlock) return { enqueued: 0 };
 
   // Privacy & identity fail-closed guard: only emit for verified emails.
   const email = user?.emailVerifiedAt
@@ -183,7 +192,7 @@ export async function notifyConnectedAppsMemberOutcome(args: {
       status: "pending",
       attempts: 0,
       nextAttemptAt: nowMs,
-      createdAt: occurredAtMs,
+      createdAt: nowMs,
       updatedAt: nowMs,
     });
     if (args.ctx.scheduler) {

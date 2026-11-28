@@ -331,18 +331,39 @@ describe("Universal connected-app member outcome webhooks & MCP builder/attribut
       } as any);
     });
 
-    const firstSweep = await t.mutation(
+    const orchestrator = await t.mutation(
       internal.connectedAppOutcomes.sweepConnectedAppMemberOutcomesInternal,
       { nowMs },
     );
-    expect(firstSweep.communitiesScanned).toBe(2);
+    expect(orchestrator.communitiesScheduled).toBe(2);
+
+    const firstSweep = await t.mutation(
+      internal.connectedAppOutcomes.sweepCommunityMemberOutcomesBatchInternal,
+      { communityId: ids.communityId, nowMs },
+    );
+    expect(firstSweep.membersProcessed).toBe(2); // alice + unverified (unverified fails closed inside notify)
     expect(firstSweep.enqueued).toBe(6); // 3 outcomes (retained_30d, retained_90d, saved) x 2 apps
 
     const secondSweep = await t.mutation(
-      internal.connectedAppOutcomes.sweepConnectedAppMemberOutcomesInternal,
-      { nowMs },
+      internal.connectedAppOutcomes.sweepCommunityMemberOutcomesBatchInternal,
+      { communityId: ids.communityId, nowMs },
     );
     expect(secondSweep.enqueued).toBe(0);
+
+    // Next monthly Stripe renewal (30 days later) for the SAME at-risk check-in must NOT fire a duplicate member.saved.
+    await t.run(async (ctx) => {
+      const sub = await ctx.db.query("communitySubscriptions").first();
+      await ctx.db.patch(sub!._id, {
+        currentPeriodStartAt: renewedAt + 30 * DAY_MS,
+        currentPeriodEndAt: renewedAt + 60 * DAY_MS,
+        updatedAt: renewedAt + 30 * DAY_MS,
+      });
+    });
+    const nextRenewalSweep = await t.mutation(
+      internal.connectedAppOutcomes.sweepCommunityMemberOutcomesBatchInternal,
+      { communityId: ids.communityId, nowMs: nowMs + 30 * DAY_MS },
+    );
+    expect(nextRenewalSweep.enqueued).toBe(0);
 
     const appADeliveries = (
       await t.run((ctx) => ctx.db.query("connectedAppDeliveries").collect())
@@ -372,6 +393,170 @@ describe("Universal connected-app member outcome webhooks & MCP builder/attribut
     expect(JSON.parse(appAChurned[0]!.payloadJson!).data.outcome).toMatchObject({
       reason: "left",
       activation_sequence: 1,
+    });
+  });
+
+  test("handles legacy rejoin sequence increment, cycle-2 post activation without cycle-1 bleed, blocked-member fail-closed, and earliest-signal matching", async () => {
+    const t = convexTest(schema, modules);
+    const nowMs = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const cycle1Start = nowMs - 40 * DAY_MS;
+    const cycle2Start = nowMs - 5 * DAY_MS;
+
+    const ids = await t.run(async (ctx) => {
+      const ownerId = await seedUser(ctx, { handle: "owner3", nowMs: cycle1Start });
+      const memberId = await seedUser(ctx, { handle: "bob", nowMs: cycle1Start });
+      const blockedId = await seedUser(ctx, { handle: "blocked", nowMs: cycle1Start });
+      const communityId = await ctx.db.insert("communities", {
+        ownerId,
+        slug: "rejoin-guild",
+        name: "Rejoin Guild",
+        lifecycleStatus: "active",
+        lifecycleGeneration: 0,
+        visibility: "published",
+        inferenceFundingPolicy: "managed_required",
+        entryPolicy: "open",
+        activeMemberCount: 2,
+        createdAt: cycle1Start - 10 * DAY_MS,
+        updatedAt: cycle1Start,
+      } as any);
+      const channelId = await ctx.db.insert("communityChannels", {
+        communityId,
+        slug: "general",
+        name: "General",
+        accessMode: "all_members",
+        postingPolicy: "members",
+        status: "active",
+        position: 0,
+        createdAt: cycle1Start,
+        updatedAt: cycle1Start,
+      } as any);
+      // Legacy membership (activationSequence omitted) that left after cycle 1.
+      await ctx.db.insert("communityMemberships", {
+        communityId,
+        userId: memberId,
+        role: "member",
+        accessSource: "free_grant",
+        state: "left",
+        activatedAt: cycle1Start,
+        revokedAt: cycle1Start + 10 * DAY_MS,
+        revokedReason: "left_by_member",
+        createdAt: cycle1Start,
+        updatedAt: cycle1Start + 10 * DAY_MS,
+      } as any);
+      // Cycle-1 post (must NOT trigger cycle-2 activation).
+      await ctx.db.insert("communityInteractionRoots", {
+        communityId,
+        channelId,
+        actorType: "human",
+        actorUserId: memberId,
+        kind: "discussion",
+        status: "live",
+        visibilityScope: "community",
+        contentSummary: "Cycle 1 post",
+        replyCount: 0,
+        reactionSummary: [],
+        idempotencyKey: "post-cycle-1",
+        createdAt: cycle1Start + DAY_MS,
+        updatedAt: cycle1Start + DAY_MS,
+      } as any);
+      // Blocked member (active row + active block) must NEVER emit positive outcomes.
+      await ctx.db.insert("communityMemberships", {
+        communityId,
+        userId: blockedId,
+        role: "member",
+        accessSource: "free_grant",
+        state: "active",
+        activationSequence: 1,
+        activatedAt: cycle1Start,
+        createdAt: cycle1Start,
+        updatedAt: cycle1Start,
+      } as any);
+      await ctx.db.insert("communityBlocks", {
+        communityId,
+        userId: blockedId,
+        createdByUserId: ownerId,
+        reason: "spam",
+        createdAt: cycle1Start + DAY_MS,
+        updatedAt: cycle1Start + DAY_MS,
+      } as any);
+      return { ownerId, memberId, blockedId, communityId, channelId };
+    });
+
+    const app = await t
+      .withIdentity({ subject: "owner3-subject" })
+      .mutation(api.connectedApps.registerConnectedApp, {
+        communityId: ids.communityId,
+        name: "Rejoin App",
+        webhookUrl: "https://rejoin.example.com/webhooks/polynet",
+      });
+
+    // Legacy member rejoins -> activationSequence MUST become 2 (never collide on 1).
+    const rejoined = await t.run(async (ctx) =>
+      activateCommunityMembershipCore({
+        ctx,
+        communityId: ids.communityId,
+        userId: ids.memberId,
+        accessSource: "free_grant",
+        activationReason: "public_join",
+        nowMs: cycle2Start,
+      }),
+    );
+    expect(rejoined.membership.activationSequence).toBe(2);
+
+    // Before posting in cycle 2, sweep must NOT activate Bob from his cycle-1 post and must skip blocked user.
+    const beforeCycle2Post = await t.mutation(
+      internal.connectedAppOutcomes.sweepCommunityMemberOutcomesBatchInternal,
+      { communityId: ids.communityId, nowMs },
+    );
+    expect(beforeCycle2Post.enqueued).toBe(0);
+
+    // Bob posts on Day 1 of cycle 2 AND completes a milestone on Day 3 -> earliest signal MUST be first_post.
+    const postAt = cycle2Start + DAY_MS;
+    const milestoneAt = cycle2Start + 3 * DAY_MS;
+    await t.run(async (ctx) => {
+      await ctx.db.insert("communityInteractionRoots", {
+        communityId: ids.communityId,
+        channelId: ids.channelId,
+        actorType: "human",
+        actorUserId: ids.memberId,
+        kind: "discussion",
+        status: "live",
+        visibilityScope: "community",
+        contentSummary: "Cycle 2 post",
+        replyCount: 0,
+        reactionSummary: [],
+        idempotencyKey: "post-cycle-2",
+        createdAt: postAt,
+        updatedAt: postAt,
+      } as any);
+      await ctx.db.insert("communityMemberJourneyCards", {
+        communityId: ids.communityId,
+        userId: ids.memberId,
+        stageKey: "getting_started",
+        completedMilestones: [{ key: "step_1", completedAt: milestoneAt, source: "app" }],
+        updatedByUserId: ids.ownerId,
+        createdAt: milestoneAt,
+        updatedAt: milestoneAt,
+      } as any);
+    });
+
+    const afterCycle2Post = await t.mutation(
+      internal.connectedAppOutcomes.sweepCommunityMemberOutcomesBatchInternal,
+      { communityId: ids.communityId, nowMs },
+    );
+    expect(afterCycle2Post.enqueued).toBe(1);
+
+    const activated = (
+      await t.run((ctx) => ctx.db.query("connectedAppDeliveries").collect())
+    ).filter((d) => d.appId === app.app_id && d.type === "member.activated");
+    expect(activated).toHaveLength(1);
+    expect(activated[0]!.dedupeKey).toBe(`member.activated:${String(ids.memberId)}:2`);
+    const payload = JSON.parse(activated[0]!.payloadJson!);
+    expect(payload.occurred_at).toBe(new Date(postAt).toISOString());
+    expect(payload.data.outcome).toMatchObject({
+      signal: "first_post",
+      days_to_activate: 1,
+      activation_sequence: 2,
     });
   });
 

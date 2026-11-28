@@ -2827,6 +2827,7 @@ export const updateMemberJourneyCard = mutation({
     }
 
     let nextOutcomes = Array.isArray(existing?.outcomes) ? [...existing.outcomes] : undefined;
+    let addedOutcomeText: string | null = null;
     if (args.removeOutcomeId) {
       nextOutcomes = (nextOutcomes ?? []).filter(
         (item: any) => String(item.id) !== String(args.removeOutcomeId),
@@ -2843,6 +2844,7 @@ export const updateMemberJourneyCard = mutation({
           { id, text, at: nowMs, source: "founder" as const },
           ...(nextOutcomes ?? []),
         ].slice(0, MAX_CARD_OUTCOMES);
+        addedOutcomeText = text;
       }
     }
 
@@ -2907,6 +2909,31 @@ export const updateMemberJourneyCard = mutation({
         createdAt: nowMs,
         updatedAt: nowMs,
       });
+    }
+
+    if (args.toggleMilestone?.completed === true || Boolean(addedOutcomeText)) {
+      try {
+        const activationSequence = Math.max(1, Math.floor(Number(membership.activationSequence ?? 1)));
+        const joinedAtMs = Number(membership.activatedAt ?? membership.createdAt ?? nowMs);
+        await notifyConnectedAppsMemberOutcome({
+          ctx,
+          communityId: args.communityId,
+          userId: membership.userId,
+          type: "member.activated",
+          dedupeKey: `member.activated:${String(membership.userId)}:${activationSequence}`,
+          occurredAtMs: nowMs,
+          outcome: {
+            signal: args.toggleMilestone?.completed === true ? "milestone" : "outcome",
+            source: "founder",
+            ...(args.toggleMilestone?.completed === true ? { milestone_key: args.toggleMilestone.key } : {}),
+            ...(addedOutcomeText ? { win: addedOutcomeText } : {}),
+            days_to_activate: Math.max(0, Math.floor((nowMs - joinedAtMs) / (24 * 60 * 60_000))),
+            activation_sequence: activationSequence,
+          },
+        });
+      } catch {
+        // Best-effort: never block Studio Member Board updates.
+      }
     }
 
     return {

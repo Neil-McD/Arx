@@ -628,7 +628,7 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       ...(nextAccessSource ? { accessSource: nextAccessSource } : {}),
       ...stateFields,
       activationSequence: reactivated
-        ? Math.max(0, Math.floor(Number(membership.activationSequence ?? 0))) + 1
+        ? Math.max(1, Math.floor(Number(membership.activationSequence ?? 1))) + 1
         : membership.activationSequence,
       activatedAt: reactivated ? nowMs : membership.activatedAt,
       updatedAt: nowMs,
