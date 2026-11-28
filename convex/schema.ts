@@ -1485,6 +1485,67 @@ export default defineSchema({
     updatedAt: v.number(),
   }).index("by_community", ["communityId"]),
 
+  // Per-community onboarding configuration (docs/specs/community-onboarding-v1.md):
+  // Optional founder overrides on top of zero-setup automatic defaults.
+  communityOnboardingConfig: defineTable({
+    communityId: v.id("communities"),
+    welcomeNote: v.optional(v.string()),
+    introChannelId: v.optional(v.id("communityChannels")),
+    introPostEnabled: v.optional(v.boolean()),
+    customQuestions: v.optional(
+      v.array(
+        v.object({
+          key: v.string(),
+          kind: v.string(),
+          prompt: v.string(),
+          chips: v.array(v.string()),
+          optional: v.optional(v.boolean()),
+        }),
+      ),
+    ),
+    updatedByUserId: v.id("users"),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_community", ["communityId"]),
+
+  // Per-member onboarding state scoped to (communityId, userId, activationSequence)
+  // so leaving and rejoining gets a fresh arrival without nagging active members.
+  communityMemberOnboarding: defineTable({
+    communityId: v.id("communities"),
+    userId: v.id("users"),
+    activationSequence: v.number(),
+    status: v.union(
+      v.literal("not_started"),
+      v.literal("completed"),
+      v.literal("skipped"),
+      v.literal("dismissed"),
+    ),
+    dismissedAt: v.optional(v.number()),
+    completedAt: v.optional(v.number()),
+    introPostedAt: v.optional(v.number()),
+    startingPlanSteps: v.optional(
+      v.array(
+        v.object({
+          key: v.string(),
+          kind: v.string(),
+          title: v.string(),
+          detail: v.string(),
+          targetKind: v.string(),
+          targetValue: v.optional(v.string()),
+          completedAt: v.optional(v.number()),
+        }),
+      ),
+    ),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_community_user", ["communityId", "userId"])
+    .index("by_community_user_activation", [
+      "communityId",
+      "userId",
+      "activationSequence",
+    ]),
+
   // Member Journey Board card state per active member: current stage, optional
   // manual health status override, founder instruction read by the proactive
   // Chief of Staff on its next check-in, completed custom milestones, logged

@@ -25,6 +25,12 @@ import { BriefText, usePlaceBriefRead } from "../v1/KitBrief";
 import { dismissOwnerMoment, fetchOwnerNoticed } from "../../../../shared/cloudCommunityOwnerMomentsGateway";
 import type { OwnerNoticed } from "../../../../shared/communityOwnerMoments";
 import { fetchMemberHomeSteps } from "../../../../shared/cloudCommunityHomeMomentsGateway";
+import {
+  dismissMemberOnboardingArrival,
+  fetchMemberOnboardingArrival,
+} from "../../../../shared/cloudCommunityOnboardingGateway";
+import type { CommunityOnboardingArrival } from "../../../../shared/communityOnboarding";
+import { KitOnboardingWelcome } from "../v1/KitOnboardingWelcome";
 import { formatMomentWhen, type MemberNextStep } from "../../../../shared/communityHomeMoments";
 import { briefAge } from "../../../../shared/communityBriefs";
 import type { CommunityPresenceSummary } from "../../../../shared/communityTypes";
@@ -85,7 +91,13 @@ export type WebCommunityHomeSectionProps = {
   // The dock supplies the conversation and whether it is open.
   // `hasConversation`: the one thread has something to read, so a quiet Home
   // still offers a way back into it.
-  kit?: { talking: boolean; talk: ReactNode; onTalkItOver: (options?: { fromBrief?: boolean }) => void; hasConversation?: boolean } | null;
+  kit?: {
+    talking: boolean;
+    talk: ReactNode;
+    onTalkItOver: (options?: { fromBrief?: boolean }) => void;
+    onAskPrompt?: (prompt: string) => void;
+    hasConversation?: boolean;
+  } | null;
   // Whether the community's agent is on (docs/specs/community-agent-gateway-v0.md).
   // Off: no brief and nothing "for you"; a host's noticed rows say what a
   // guide would do, and the first offers to turn it on.
@@ -300,6 +312,8 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
   // What was noticed (a host) or what is for them (a member). null: not read yet.
   const [noticed, setNoticed] = useState<OwnerNoticed[] | null>(null);
   const [steps, setSteps] = useState<MemberNextStep[] | null>(null);
+  const [onboardingArrival, setOnboardingArrival] = useState<CommunityOnboardingArrival | null>(null);
+  const [onboardingSettled, setOnboardingSettled] = useState(false);
   // What the guide drafted and offers to post/send (a host with a guide).
   const [drafts, setDrafts] = useState<ReplyDraftView[] | null>(null);
   const [coachDrafts, setCoachDrafts] = useState<MemberCoachDraftView[] | null>(null);
@@ -343,6 +357,8 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
       setSnapshot(null);
       setNoticed(null);
       setSteps(null);
+      setOnboardingArrival(null);
+      setOnboardingSettled(false);
       setDrafts(null);
       setCoachDrafts(null);
       setStageProposals(null);
@@ -360,6 +376,26 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
           ? fetchMemberHomeSteps({ session, communityId: props.communityId }).then((rows) => { if (!cancelled) setSteps(rows); })
             .catch(() => { if (!cancelled) setSteps([]); })
           : Promise.resolve().then(() => { if (!cancelled) setSteps([]); });
+      const onboarding = isHost
+        ? Promise.resolve().then(() => {
+            if (!cancelled) {
+              setOnboardingArrival(null);
+              setOnboardingSettled(true);
+            }
+          })
+        : fetchMemberOnboardingArrival({ session, communityId: props.communityId })
+            .then((arrival) => {
+              if (!cancelled) {
+                setOnboardingArrival(arrival);
+                setOnboardingSettled(true);
+              }
+            })
+            .catch(() => {
+              if (!cancelled) {
+                setOnboardingArrival(null);
+                setOnboardingSettled(true);
+              }
+            });
       // The guide's suggestions are extra too.
       const suggested = isHost && agentOn
         ? Promise.all([
@@ -386,7 +422,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
       } catch {
         if (!cancelled) setFailed(true);
       }
-      await Promise.all([list, suggested]);
+      await Promise.all([list, onboarding, suggested]);
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -398,6 +434,21 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
       const session = await props.ensureSession(props.session).catch(() => null);
       // If it isn't saved it shows again next time; nothing is lost.
       if (session) await dismissOwnerMoment({ session, communityId: props.communityId, key }).catch(() => undefined);
+    })();
+  };
+
+  const dismissOnboarding = () => {
+    setOnboardingArrival((current) =>
+      current ? { ...current, show: false, status: "dismissed" } : null,
+    );
+    void (async () => {
+      const session = await props.ensureSession(props.session).catch(() => null);
+      if (session) {
+        await dismissMemberOnboardingArrival({
+          session,
+          communityId: props.communityId,
+        }).catch(() => undefined);
+      }
     })();
   };
 
@@ -550,9 +601,12 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
   const effectiveNoticed = snapshot?.proactiveAgentActive
     ? []
     : noticedWithoutDrafted(noticed ?? [], drafts ?? [], coachDrafts ?? []);
+  const showOnboardingCard = !isHost && Boolean(onboardingArrival?.show);
   const things = isHost
     ? hostThingsFor(effectiveNoticed, { agentOn, actions: props, onNotNow: notNow })
-    : memberThingsFor(steps ?? [], props);
+    : showOnboardingCard
+      ? []
+      : memberThingsFor(steps ?? [], props);
   const tagThings = tagThingsFor(shownTags, (channelSlug, rootId) => {
     setHeldTags(null);
     props.onOpenTag?.(channelSlug, rootId);
@@ -564,7 +618,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
   // The page draws as one piece once its parts have answered, so the list is
   // never drawn and then pushed down by the brief (docs/specs/web-architecture
   // -end-state.md: nothing moves after it is drawn).
-  const ready = Boolean(snapshot) && briefSettled && tagsSettled && (isHost ? noticed !== null && drafts !== null && coachDrafts !== null && stageProposals !== null : steps !== null);
+  const ready = Boolean(snapshot) && briefSettled && tagsSettled && (isHost ? noticed !== null && drafts !== null && coachDrafts !== null && stageProposals !== null : steps !== null && onboardingSettled);
 
   const showDesktopRail = wide && Boolean(props.asideContainer);
   const showInlineRail = showsInlineHomeRail({ wide, ready, talking: kit.talking, hasSnapshot: Boolean(snapshot) });
@@ -596,8 +650,21 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
         onPointerEnter={() => { if (liveTags) setHeldTags({ refreshKey: props.refreshKey, tags: liveTags }); }}
         onPointerLeave={() => setHeldTags(null)}>
         <Eyebrow community={props.communityName} time={homeClockFor(now)} plain={!agentOn} />
-        <Hello greeting={greeting} line={!ready ? (failed ? "" : " ") : hasAnyBrief ? "" : homeSentenceFor(snapshot!, props.audience, needs, homeTagsTotal(shownTags))} />
+        <Hello greeting={greeting} line={!ready ? (failed ? "" : " ") : (hasAnyBrief || showOnboardingCard) ? "" : homeSentenceFor(snapshot!, props.audience, needs, homeTagsTotal(shownTags))} />
         {!ready && !failed ? <PanelBlockSkeleton label="Loading home…" rows={2} compact /> : null}
+        {ready && showOnboardingCard && !kit.talking && onboardingArrival ? (
+          <KitOnboardingWelcome
+            arrival={onboardingArrival}
+            onOpenChannelByName={props.onOpenChannelByName}
+            onOpenKnowledge={props.onOpenKnowledge}
+            onOpenEvents={props.onOpenEvents}
+            onAskPrompt={(prompt) => {
+              if (kit.onAskPrompt) kit.onAskPrompt(prompt);
+              else kit.onTalkItOver();
+            }}
+            onDismiss={dismissOnboarding}
+          />
+        ) : null}
         {ready && founderBrief ? (
           <div className={cx("hbrief", "hbrief-founder")}>
             <p className={cx("hbrief-head")}>{founderBrief.headline}</p>
