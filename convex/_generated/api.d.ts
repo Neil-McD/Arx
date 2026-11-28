@@ -152,6 +152,7 @@ import type * as communityWeeklyDigestValidators from "../communityWeeklyDigestV
 import type * as communityWeeklyDigestWorker from "../communityWeeklyDigestWorker.js";
 import type * as communityWikiArchitect from "../communityWikiArchitect.js";
 import type * as connectedAppNotify from "../connectedAppNotify.js";
+import type * as connectedAppOutcomes from "../connectedAppOutcomes.js";
 import type * as connectedApps from "../connectedApps.js";
 import type * as creatorCommerce from "../creatorCommerce.js";
 import type * as criticalAudit from "../criticalAudit.js";
@@ -403,6 +404,7 @@ declare const fullApi: ApiFromModules<{
   communityWeeklyDigestWorker: typeof communityWeeklyDigestWorker;
   communityWikiArchitect: typeof communityWikiArchitect;
   connectedAppNotify: typeof connectedAppNotify;
+  connectedAppOutcomes: typeof connectedAppOutcomes;
   connectedApps: typeof connectedApps;
   creatorCommerce: typeof creatorCommerce;
   criticalAudit: typeof criticalAudit;

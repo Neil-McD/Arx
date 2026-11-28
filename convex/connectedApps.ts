@@ -528,7 +528,9 @@ export const getDeliveryInternal = internalQuery({
     const delivery = await ctx.db.get(args.deliveryId);
     if (!delivery || delivery.status !== "pending") return null;
     const app = await ctx.db.query("connectedApps").withIndex("by_appId", (q: any) => q.eq("appId", delivery.appId)).first();
-    if (!app || app.revokedAt || !app.webhookUrl) return { delivery, app: null };
+    if (!app || app.revokedAt || !app.webhookUrl || String(app.communityId) !== String(delivery.communityId)) {
+      return { delivery, app: null };
+    }
     return { delivery, app: { webhookUrl: app.webhookUrl as string, signingSecret: app.signingSecret as string } };
   },
 });
@@ -580,7 +582,14 @@ export const deliverConnectedAppWebhookInternal = internalAction({
     if (!found) return { skipped: true };
     if (!found.app) { await ctx.runMutation(internal.connectedApps.dropDeliveryInternal, { deliveryId: args.deliveryId }); return { skipped: true }; }
     const { delivery, app } = found;
-    const body = JSON.stringify({ type: delivery.type, data: { email: delivery.email }, occurred_at: new Date(delivery.createdAt).toISOString() });
+    const body =
+      typeof delivery.payloadJson === "string" && delivery.payloadJson.trim()
+        ? delivery.payloadJson
+        : JSON.stringify({
+            type: delivery.type,
+            data: { email: delivery.email },
+            occurred_at: new Date(delivery.createdAt).toISOString(),
+          });
     // A fresh timestamp and signature on every attempt; the id stays the same (the app's duplicate guard).
     const timestamp = Math.floor(Date.now() / 1000);
     let ok = false;

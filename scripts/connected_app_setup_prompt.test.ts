@@ -181,5 +181,10 @@ test("both setup prompts dynamically include configured Member Board custom mile
   expect(existing).toContain('"active": true');
   expect(existing).toContain("polynet_community");
   expect(existing).toContain("amount_base_units");
+  expect(existing).toContain("member.retained_30d");
+  expect(existing).toContain("builder/attribution.json");
   expect(unified).toContain("Preserve marketing & Distribution Engineer attribution");
+  expect(unified).toContain("member.retained_30d");
+  expect(unified).toContain("builder/attribution.json");
+  expect(unified).toContain('Buffer.from(POLYNET_WEBHOOK_SECRET.replace(/^whsec_/, ""), "base64")');
 });

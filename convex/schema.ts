@@ -1621,7 +1621,8 @@ export default defineSchema({
   })
     .index("by_community", ["communityId"])
     .index("by_appId", ["appId"])
-    .index("by_secretHash", ["secretHash"]),
+    .index("by_secretHash", ["secretHash"])
+    .index("by_revokedAt", ["revokedAt"]),
   // Short-lived one-time OAuth 2.1 + PKCE authorization codes for connected apps
   // ("Sign in with Polynet", connectedApps.ts). Only the SHA-256 hash is stored.
   connectedAppAuthCodes: defineTable({
@@ -1698,13 +1699,27 @@ export default defineSchema({
     .index("by_app_email", ["appId", "email"])
     .index("by_community_user", ["communityId", "userId"])
     .index("by_email", ["email"]),
-  // access.changed webhooks to connected apps, retried until delivered.
+  // Signed Standard Webhooks deliveries to connected apps (`access.changed` and
+  // universal `member.*` outcome events), retried until delivered.
   connectedAppDeliveries: defineTable({
     appId: v.string(),
     communityId: v.id("communities"),
     eventId: v.string(),
-    type: v.literal("access.changed"),
+    type: v.union(
+      v.literal("access.changed"),
+      v.literal("member.joined"),
+      v.literal("member.activated"),
+      v.literal("member.retained_30d"),
+      v.literal("member.retained_90d"),
+      v.literal("member.saved"),
+      v.literal("member.churned"),
+    ),
     email: v.string(),
+    // Optional full JSON body for structured outcome events (`access.changed` omits it
+    // and delivers the original `{ type, data: { email }, occurred_at }` shape).
+    payloadJson: v.optional(v.string()),
+    // Optional per-app idempotency key so outcome milestones fire at most once per cycle.
+    dedupeKey: v.optional(v.string()),
     status: v.union(v.literal("pending"), v.literal("delivered"), v.literal("failed")),
     attempts: v.number(),
     nextAttemptAt: v.number(),
@@ -1712,7 +1727,8 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
-    .index("by_app_status", ["appId", "status"]),
+    .index("by_app_status", ["appId", "status"])
+    .index("by_app_dedupeKey", ["appId", "dedupeKey"]),
 
   communitySubscriptions: defineTable({
     communityId: v.id("communities"),

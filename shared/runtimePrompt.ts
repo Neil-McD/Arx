@@ -312,6 +312,7 @@ function buildCommunityMapPrompt(params: {
     ...(host ? [
       "- builder/community.json (settings & AI plan), builder/brief.md (Daily Brief), builder/suggestions.json (Home suggestions), builder/pods.json (Pods), builder/resources/ (courses & drafts).",
       "- builder/analytics.json : the community's numbers, as the Analytics page shows them.",
+      "- builder/attribution.json : acquisition sources, activation, 30/90-day retention, LTV by source, and Chief of Staff saves.",
       "- builder/journey.json : the Member Board (builder/journey/ for slices); each member's file also shows their course progress.",
     ] : []),
     "- /messages/ : this person's own direct messages. Private to this talk.",

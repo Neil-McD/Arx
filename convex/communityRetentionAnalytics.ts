@@ -3,8 +3,9 @@
 // Distribution Engineer origin, Chief of Staff check-in, and Stripe billing
 // records and delegates all math to shared/retentionAnalytics.ts.
 import { v } from "convex/values";
-import { query } from "./_generated/server";
+import { internalQuery, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
+import { CONNECTED_APP_OUTCOME_EVENT_TYPES } from "./connectedAppNotify";
 import {
   normalizeAnalyticsRange,
   resolveAnalyticsWindowStartMs,
@@ -40,134 +41,133 @@ const DAY_MS = 24 * 60 * 60_000;
 const MAX_RETENTION_MEMBERS = 200;
 const MAX_AUX_ROWS = 1_000;
 
-export const getCommunityRetentionAnalytics = query({
+export async function loadCommunityRetentionSignals(
+  ctx: any,
   args: {
-    userId: v.optional(v.id("users")),
-    authSubject: v.optional(v.string()),
-    communityId: v.id("communities"),
-    range: v.optional(v.string()),
+    communityId: any;
+    community: any;
+    range?: string;
+    nowMs?: number;
   },
-  handler: async (ctx, args): Promise<CommunityRetentionAnalytics> => {
-    const actorUserId = await resolveUserIdForAuthenticatedRequest({
-      ctx,
-      userId: args.userId,
-      authSubject: args.authSubject ?? null,
-    });
-    const { community } = await requireCommunityManager({
-      ctx,
-      communityId: args.communityId,
-      userId: actorUserId,
-    });
+): Promise<{
+  analytics: CommunityRetentionAnalytics;
+  memberInputs: RetentionMemberInput[];
+  membershipsByUserId: Map<string, any>;
+}> {
+  const community = args.community;
+  const nowMs = args.nowMs ?? Date.now();
+  const range = normalizeAnalyticsRange(args.range);
+  const windowStartMs = resolveAnalyticsWindowStartMs({
+    range,
+    nowMs,
+    communityCreatedAt: community.createdAt,
+  });
+  const ninetyDaysAgoMs = nowMs - 90 * DAY_MS;
+  const thirtyDaysAgoMs = nowMs - 30 * DAY_MS;
 
-    const nowMs = Date.now();
-    const range = normalizeAnalyticsRange(args.range);
-    const windowStartMs = resolveAnalyticsWindowStartMs({
-      range,
-      nowMs,
-      communityCreatedAt: community.createdAt,
-    });
-    const ninetyDaysAgoMs = nowMs - 90 * DAY_MS;
-    const thirtyDaysAgoMs = nowMs - 30 * DAY_MS;
+  const [
+    rawMemberships,
+    stageConfig,
+    journeyCards,
+    subscriptions,
+    podPayments,
+    appGrants,
+    sentCoachDrafts90d,
+    presenceRows,
+    courseRows,
+    goalFacts,
+    communityDeliveries,
+    auditRows,
+    hasProactiveAgent,
+  ] = await Promise.all([
+    ctx.db
+      .query("communityMemberships")
+      .withIndex("by_community_createdAt", (q: any) => q.eq("communityId", args.communityId))
+      .order("desc")
+      .take(MAX_RETENTION_MEMBERS + 1),
+    readStagesForCommunity(ctx, args.communityId),
+    ctx.db
+      .query("communityMemberJourneyCards")
+      .withIndex("by_community_user", (q: any) => q.eq("communityId", args.communityId))
+      .take(MAX_AUX_ROWS),
+    ctx.db
+      .query("communitySubscriptions")
+      .withIndex("by_community_status", (q: any) => q.eq("communityId", args.communityId))
+      .take(MAX_AUX_ROWS),
+    ctx.db
+      .query("communityPodPayments")
+      .withIndex("by_community", (q: any) => q.eq("communityId", args.communityId))
+      .take(MAX_AUX_ROWS),
+    ctx.db
+      .query("communityAppGrants")
+      .withIndex("by_community_user", (q: any) => q.eq("communityId", args.communityId))
+      .take(MAX_AUX_ROWS),
+    ctx.db
+      .query("communityMemberCoachDrafts")
+      .withIndex("by_community_status_sentAt", (q: any) =>
+        q
+          .eq("communityId", args.communityId)
+          .eq("status", "sent")
+          .gte("sentAt", ninetyDaysAgoMs),
+      )
+      .take(MAX_AUX_ROWS),
+    ctx.db
+      .query("communityPresence")
+      .withIndex("by_community_lastSeenAt", (q: any) => q.eq("communityId", args.communityId))
+      .take(MAX_AUX_ROWS),
+    ctx.db
+      .query("communityCourseProgress")
+      .withIndex("by_community_user", (q: any) => q.eq("communityId", args.communityId))
+      .take(MAX_AUX_ROWS),
+    ctx.db
+      .query("memberFacts")
+      .withIndex("by_community_kind", (q: any) =>
+        q.eq("communityId", args.communityId).eq("kind", "goal"),
+      )
+      .take(MAX_AUX_ROWS),
+    ctx.db
+      .query("distributionAttributionDeliveries")
+      .withIndex("by_community_user", (q: any) => q.eq("communityId", args.communityId))
+      .take(MAX_AUX_ROWS),
+    ctx.db
+      .query("criticalAuditEvents")
+      .withIndex("by_community_createdAt", (q: any) => q.eq("communityId", args.communityId))
+      .order("desc")
+      .take(800),
+    communityHasProactiveAgentTier(ctx, args.communityId, nowMs),
+  ]);
 
-    const [
-      rawMemberships,
-      stageConfig,
-      journeyCards,
-      subscriptions,
-      podPayments,
-      appGrants,
-      sentCoachDrafts90d,
-      presenceRows,
-      courseRows,
-      goalFacts,
-      communityDeliveries,
-      auditRows,
-      hasProactiveAgent,
-    ] = await Promise.all([
-      ctx.db
-        .query("communityMemberships")
-        .withIndex("by_community_createdAt", (q) => q.eq("communityId", args.communityId))
-        .order("desc")
-        .take(MAX_RETENTION_MEMBERS + 1),
-      readStagesForCommunity(ctx, args.communityId),
-      ctx.db
-        .query("communityMemberJourneyCards")
-        .withIndex("by_community_user", (q) => q.eq("communityId", args.communityId))
-        .take(MAX_AUX_ROWS),
-      ctx.db
-        .query("communitySubscriptions")
-        .withIndex("by_community_status", (q) => q.eq("communityId", args.communityId))
-        .take(MAX_AUX_ROWS),
-      ctx.db
-        .query("communityPodPayments")
-        .withIndex("by_community", (q) => q.eq("communityId", args.communityId))
-        .take(MAX_AUX_ROWS),
-      ctx.db
-        .query("communityAppGrants")
-        .withIndex("by_community_user", (q) => q.eq("communityId", args.communityId))
-        .take(MAX_AUX_ROWS),
-      ctx.db
-        .query("communityMemberCoachDrafts")
-        .withIndex("by_community_status_sentAt", (q) =>
-          q
-            .eq("communityId", args.communityId)
-            .eq("status", "sent")
-            .gte("sentAt", ninetyDaysAgoMs),
-        )
-        .take(MAX_AUX_ROWS),
-      ctx.db
-        .query("communityPresence")
-        .withIndex("by_community_lastSeenAt", (q) => q.eq("communityId", args.communityId))
-        .take(MAX_AUX_ROWS),
-      ctx.db
-        .query("communityCourseProgress")
-        .withIndex("by_community_user", (q) => q.eq("communityId", args.communityId))
-        .take(MAX_AUX_ROWS),
-      ctx.db
-        .query("memberFacts")
-        .withIndex("by_community_kind", (q) =>
-          q.eq("communityId", args.communityId).eq("kind", "goal"),
-        )
-        .take(MAX_AUX_ROWS),
-      ctx.db
-        .query("distributionAttributionDeliveries")
-        .withIndex("by_community_user", (q) => q.eq("communityId", args.communityId))
-        .take(MAX_AUX_ROWS),
-      ctx.db
-        .query("criticalAuditEvents")
-        .withIndex("by_community_createdAt", (q) => q.eq("communityId", args.communityId))
-        .order("desc")
-        .take(800),
-      communityHasProactiveAgentTier(ctx, args.communityId, nowMs),
-    ]);
+  const ownerKey = String(community.ownerId);
+  const nonOwnerMemberships = rawMemberships.filter((row: any) => String(row.userId) !== ownerKey);
+  const isCapped = nonOwnerMemberships.length > MAX_RETENTION_MEMBERS;
+  const memberships = nonOwnerMemberships.slice(0, MAX_RETENTION_MEMBERS);
+  const membershipsByUserId = new Map<string, any>();
+  for (const membership of memberships) {
+    membershipsByUserId.set(String(membership.userId), membership);
+  }
+  const sampledUserIds = memberships.map((m: any) => m.userId);
 
-    const ownerKey = String(community.ownerId);
-    const nonOwnerMemberships = rawMemberships.filter((row) => String(row.userId) !== ownerKey);
-    const isCapped = nonOwnerMemberships.length > MAX_RETENTION_MEMBERS;
-    const memberships = nonOwnerMemberships.slice(0, MAX_RETENTION_MEMBERS);
-    const sampledUserIds = memberships.map((m) => m.userId);
-
-    // Per-member indexed reads for historical post signals and canonical first lesson completions,
-    // so large communities never lose older posts or overwrite first-lesson timestamps with later ones.
-    const [postSignalsByUser, firstLessonByUserEntries] = await Promise.all([
-      readMemberFirstPostSignalsForAnalytics(ctx, args.communityId, sampledUserIds),
-      Promise.all(
-        sampledUserIds.map(async (userId) => {
-          const earliest = await ctx.db
-            .query("communityLessonProgress")
-            .withIndex("by_community_user_completedAt", (q) =>
-              q.eq("communityId", args.communityId).eq("userId", userId),
-            )
-            .order("asc")
-            .first();
-          return [
-            String(userId),
-            typeof earliest?.completedAt === "number" && Number.isFinite(earliest.completedAt)
-              ? earliest.completedAt
-              : null,
-          ] as const;
-        }),
-      ),
+  // Per-member indexed reads for historical post signals and canonical first lesson completions,
+  // so large communities never lose older posts or overwrite first-lesson timestamps with later ones.
+  const [postSignalsByUser, firstLessonByUserEntries] = await Promise.all([
+    readMemberFirstPostSignalsForAnalytics(ctx, args.communityId, sampledUserIds),
+    Promise.all(
+      sampledUserIds.map(async (userId: any) => {
+        const earliest = await ctx.db
+          .query("communityLessonProgress")
+          .withIndex("by_community_user_completedAt", (q: any) =>
+            q.eq("communityId", args.communityId).eq("userId", userId),
+          )
+          .order("asc")
+          .first();
+        return [
+          String(userId),
+          typeof earliest?.completedAt === "number" && Number.isFinite(earliest.completedAt)
+            ? earliest.completedAt
+            : null,
+        ] as const;
+      }),
+    ),
     ]);
     const firstLessonAtByUser = new Map<string, number | null>(firstLessonByUserEntries);
 
@@ -333,7 +333,7 @@ export const getCommunityRetentionAnalytics = query({
     );
 
     const memberInputs: RetentionMemberInput[] = await Promise.all(
-      memberships.map(async (membership) => {
+      memberships.map(async (membership: any) => {
         const userKey = String(membership.userId);
         const card = cardByUser.get(userKey) ?? null;
         const posts = postSignalsByUser.get(userKey) ?? {
@@ -524,10 +524,10 @@ export const getCommunityRetentionAnalytics = query({
     const hasPaidPlans =
       resolveCommunityEntryPolicy(community) === "paid_subscription" ||
       subscriptions.length > 0 ||
-      podPayments.some((p) => typeof p.grantedAt === "number") ||
-      appGrants.some((g) => typeof g.amountBaseUnits === "number" && g.amountBaseUnits > 0);
+      podPayments.some((p: any) => typeof p.grantedAt === "number") ||
+      appGrants.some((g: any) => typeof g.amountBaseUnits === "number" && g.amountBaseUnits > 0);
 
-    return computeCommunityRetentionAnalytics({
+    const analytics = computeCommunityRetentionAnalytics({
       range,
       windowStartMs,
       nowMs,
@@ -537,5 +537,93 @@ export const getCommunityRetentionAnalytics = query({
       hasProactiveAgent,
       isCapped,
     });
+    return {
+      analytics,
+      memberInputs,
+      membershipsByUserId,
+    };
+}
+
+export const getCommunityRetentionAnalytics = query({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    range: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<CommunityRetentionAnalytics> => {
+    const actorUserId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    const { community } = await requireCommunityManager({
+      ctx,
+      communityId: args.communityId,
+      userId: actorUserId,
+    });
+    const { analytics } = await loadCommunityRetentionSignals(ctx, {
+      communityId: args.communityId,
+      community,
+      range: args.range,
+    });
+    return analytics;
+  },
+});
+
+// Canonical owner/admin read surface for Official Polynet MCP & Studio Guide:
+// `/communities/<slug>/builder/attribution.json`. Strictly fail-closed to
+// community managers (owners & admins); regular members and moderators are denied.
+export const readCommunityAttributionForTrustedManagerInternal = internalQuery({
+  args: {
+    userId: v.id("users"),
+    communityId: v.id("communities"),
+  },
+  handler: async (ctx, args) => {
+    const { community } = await requireCommunityManager({
+      ctx,
+      communityId: args.communityId,
+      userId: args.userId,
+    });
+    const nowMs = Date.now();
+    const [{ analytics }, apps] = await Promise.all([
+      loadCommunityRetentionSignals(ctx, {
+        communityId: args.communityId,
+        community,
+        range: "90d",
+        nowMs,
+      }),
+      ctx.db
+        .query("connectedApps")
+        .withIndex("by_community", (q) => q.eq("communityId", args.communityId))
+        .collect(),
+    ]);
+    const activeAppsWithWebhooks = apps.filter((row) => !row.revokedAt && Boolean(row.webhookUrl));
+    // Bound by_source to top 25 sources so builder/attribution.json always fits
+    // cleanly within the 24 KB canonical MCP JSON document limit.
+    const MAX_MCP_ATTRIBUTION_SOURCES = 25;
+    const totalSources = analytics.by_source.length;
+    const boundedSources = analytics.by_source.slice(0, MAX_MCP_ATTRIBUTION_SOURCES);
+    return {
+      as_of: new Date(nowMs).toISOString(),
+      window: analytics.range,
+      sampled_members: analytics.sampled_members,
+      is_capped: analytics.is_capped,
+      has_paid_plans: analytics.has_paid_plans,
+      currency: analytics.currency,
+      currency_decimals: analytics.currency_decimals,
+      mixed_currency: analytics.mixed_currency,
+      activation: analytics.activation,
+      by_source: boundedSources,
+      ...(totalSources > MAX_MCP_ATTRIBUTION_SOURCES
+        ? { sources_truncated: true, total_sources: totalSources }
+        : {}),
+      milestone_lift: analytics.milestone_lift,
+      saved_revenue: analytics.saved_revenue,
+      webhook_outcomes: {
+        events: [...CONNECTED_APP_OUTCOME_EVENT_TYPES],
+        configured_apps_with_webhooks: activeAppsWithWebhooks.length,
+      },
+    };
   },
 });
