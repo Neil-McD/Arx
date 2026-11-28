@@ -241,6 +241,34 @@ export async function buildSnapshot(
   const nameList = async (rows: any[]) =>
     await Promise.all(rows.slice(0, LIST_LIMIT).map((row) => displayName(ctx, row.userId, names)));
 
+  // For Chief of Staff Morning Briefs, enrich newly joined member names with
+  // their explicitly consented community-scoped goal fact (if shared during
+  // Day-0 onboarding). Strictly People Facts only — never private chat words.
+  const newMemberNameList = async (rows: any[]) =>
+    await Promise.all(
+      rows.slice(0, LIST_LIMIT).map(async (row) => {
+        const name = await displayName(ctx, row.userId, names);
+        if (!includeChiefOfStaff) return name;
+        const facts = await ctx.db
+          .query("memberFacts")
+          .withIndex("by_user_community", (q: any) =>
+            q.eq("userId", row.userId).eq("communityId", community._id),
+          )
+          .order("desc")
+          .take(12);
+        const goalFact = facts.find(
+          (fact: any) =>
+            fact.kind === "goal" &&
+            fact.consentState === "approved" &&
+            (fact.provenance === "stated_interview" ||
+              fact.provenance === "stated_bridge" ||
+              fact.provenance === "form_answer"),
+        );
+        const goalBody = goalFact ? clip(String(goalFact.body ?? ""), 64) : "";
+        return goalBody ? `${name} (goal: ${goalBody})` : name;
+      }),
+    );
+
   const pendingJoinRequests: any[] = [];
   if (includeFounderOnly) {
     const nonOwnerRequests = joinRequests.filter((request: any) => String(request.userId) !== ownerId);
@@ -265,7 +293,7 @@ export async function buildSnapshot(
 
   const [newMemberNames, quietNewcomerNames, chiefOfStaff] = includeFounderOnly
     ? await Promise.all([
-        nameList(joined),
+        newMemberNameList(joined),
         nameList(quiet),
         includeChiefOfStaff
           ? readFounderChiefOfStaffSignals(ctx, { community, windowStartMs, nowMs })

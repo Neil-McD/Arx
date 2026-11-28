@@ -1040,6 +1040,33 @@ export const readNextMemberCoachCandidateInternal = internalQuery({
   },
 });
 
+async function hasCompletedLiveOnboardingForActivation(
+  ctx: any,
+  args: {
+    communityId: any;
+    memberUserId: any;
+    reason: string;
+    dedupeKey?: string | null;
+    membership?: any;
+  },
+): Promise<boolean> {
+  if (args.reason !== "member_onboarding") return false;
+  const match = /^member_onboarding:act:(\d+)$/.exec(String(args.dedupeKey ?? "").trim());
+  const fromDedupe = match ? Number(match[1]) : 0;
+  const fromMembership = Math.max(0, Math.floor(Number(args.membership?.activationSequence ?? 0)));
+  const effectiveSeq = fromDedupe > 0 ? fromDedupe : fromMembership > 0 ? fromMembership : 1;
+  const liveOnboarding = await ctx.db
+    .query("communityMemberOnboarding")
+    .withIndex("by_community_user_activation", (q: any) =>
+      q
+        .eq("communityId", args.communityId)
+        .eq("userId", args.memberUserId)
+        .eq("activationSequence", effectiveSeq),
+    )
+    .first();
+  return liveOnboarding?.status === "completed";
+}
+
 export const recordMemberCoachJudgeOutcomeInternal = internalMutation({
   args: {
     communityId: v.id("communities"),
@@ -1067,6 +1094,21 @@ export const recordMemberCoachJudgeOutcomeInternal = internalMutation({
     }
     const eligibility = await checkMemberEligibleForCoach(ctx, community, args.memberUserId);
     if (!eligibility.ok) return { ok: false as const, code: eligibility.code };
+
+    // Revalidate live Chief of Staff concierge onboarding completion right at
+    // delivery time so a background Day-0 run claimed before completion never
+    // sends a redundant welcome after the member finishes the pop-up.
+    if (
+      await hasCompletedLiveOnboardingForActivation(ctx, {
+        communityId: args.communityId,
+        memberUserId: args.memberUserId,
+        reason: args.reason,
+        dedupeKey: args.dedupeKey,
+        membership: eligibility.membership,
+      })
+    ) {
+      return { ok: true as const, outcome: "skipped" as const, reason: "live_onboarding_completed" };
+    }
 
     const [lastChannelAt, lastUserAgentAt, recentHistory, courseProgress, tz, settingsRow, touchedToday, journeyCardRow] = await Promise.all([
       readLatestMemberChannelActivityAt(ctx, args.communityId, args.memberUserId),
@@ -1565,7 +1607,21 @@ export const claimNewMemberOnboardingCandidateInternal = internalMutation({
     const currentSeq = Math.max(0, Math.floor(Number(eligibility.membership?.activationSequence ?? 0)));
     if (currentSeq > 0 && actSeq > 0 && currentSeq !== actSeq) return null;
 
-    const dedupeKey = `member_onboarding:act:${actSeq || currentSeq || 1}`;
+    const effectiveSeq = actSeq || currentSeq || 1;
+    const dedupeKey = `member_onboarding:act:${effectiveSeq}`;
+    // Never double-welcome a member who already completed live Chief of Staff
+    // Welcome Concierge onboarding for this membership cycle.
+    if (
+      await hasCompletedLiveOnboardingForActivation(ctx, {
+        communityId: args.communityId,
+        memberUserId: args.memberUserId,
+        reason: "member_onboarding",
+        dedupeKey,
+        membership: eligibility.membership,
+      })
+    ) {
+      return null;
+    }
     const [
       lastChannelAt,
       lastUserAgentAt,
@@ -1953,6 +2009,24 @@ export const sendMemberCoachDraft = mutation({
       });
       throw new Error("community_member_coach_no_longer_needed");
     }
+    if (
+      await hasCompletedLiveOnboardingForActivation(ctx, {
+        communityId: args.communityId,
+        memberUserId: draft.memberUserId,
+        reason: draft.reason,
+        dedupeKey: draft.dedupeKey,
+        membership: eligibility.membership,
+      })
+    ) {
+      await ctx.db.patch(draft._id, {
+        status: "skipped",
+        skipReason: "live_onboarding_completed",
+        decidedByUserId: userId,
+        decidedAt: nowMs,
+        updatedAt: nowMs,
+      });
+      throw new Error("community_member_coach_no_longer_needed");
+    }
     // Revalidate the interruption budget right at delivery time (excluding this
     // draft itself) so an owner never sends into an active member conversation
     // or over the weekly/cooldown caps.
@@ -2124,6 +2198,17 @@ export const describeCoachDraftForTrustedOwnerInternal = internalQuery({
     if (!eligibility.ok) {
       return { ok: false as const, code: "community_member_coach_no_longer_needed" };
     }
+    if (
+      await hasCompletedLiveOnboardingForActivation(ctx, {
+        communityId: args.communityId,
+        memberUserId: draft.memberUserId,
+        reason: draft.reason,
+        dedupeKey: draft.dedupeKey,
+        membership: eligibility.membership,
+      })
+    ) {
+      return { ok: false as const, code: "community_member_coach_no_longer_needed" };
+    }
     const [lastUserAgentAt, recentHistory] = await Promise.all([
       readLastUserAgentMessageAt(ctx, args.communityId, draft.memberUserId),
       readRecentCoachHistoryForMember(ctx, args.communityId, draft.memberUserId, draft._id),
@@ -2214,6 +2299,24 @@ export const decideCoachDraftForTrustedOwnerInternal = internalMutation({
       await ctx.db.patch(draft._id, {
         status: "skipped",
         skipReason: eligibility.code,
+        decidedByUserId: args.userId,
+        decidedAt: nowMs,
+        updatedAt: nowMs,
+      });
+      throw new Error("community_member_coach_no_longer_needed");
+    }
+    if (
+      await hasCompletedLiveOnboardingForActivation(ctx, {
+        communityId: args.communityId,
+        memberUserId: draft.memberUserId,
+        reason: draft.reason,
+        dedupeKey: draft.dedupeKey,
+        membership: eligibility.membership,
+      })
+    ) {
+      await ctx.db.patch(draft._id, {
+        status: "skipped",
+        skipReason: "live_onboarding_completed",
         decidedByUserId: args.userId,
         decidedAt: nowMs,
         updatedAt: nowMs,

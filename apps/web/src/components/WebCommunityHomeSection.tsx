@@ -26,11 +26,23 @@ import { dismissOwnerMoment, fetchOwnerNoticed } from "../../../../shared/cloudC
 import type { OwnerNoticed } from "../../../../shared/communityOwnerMoments";
 import { fetchMemberHomeSteps } from "../../../../shared/cloudCommunityHomeMomentsGateway";
 import {
+  completeMemberConciergeOnboarding,
   dismissMemberOnboardingArrival,
   fetchMemberOnboardingArrival,
+  skipMemberConciergeOnboarding,
+  toggleMemberOnboardingStep,
 } from "../../../../shared/cloudCommunityOnboardingGateway";
-import type { CommunityOnboardingArrival } from "../../../../shared/communityOnboarding";
-import { KitOnboardingWelcome } from "../v1/KitOnboardingWelcome";
+import type {
+  CommunityOnboardingArrival,
+  OnboardingFactDraft,
+  OnboardingPersistedPlanStep,
+} from "../../../../shared/communityOnboarding";
+import { KitConciergeOnboardingModal } from "../v1/KitConciergeOnboardingModal";
+import {
+  KitOnboardingActivePlan,
+  KitOnboardingSkippedPrompt,
+  KitOnboardingWelcome,
+} from "../v1/KitOnboardingWelcome";
 import { formatMomentWhen, type MemberNextStep } from "../../../../shared/communityHomeMoments";
 import { briefAge } from "../../../../shared/communityBriefs";
 import type { CommunityPresenceSummary } from "../../../../shared/communityTypes";
@@ -314,6 +326,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
   const [steps, setSteps] = useState<MemberNextStep[] | null>(null);
   const [onboardingArrival, setOnboardingArrival] = useState<CommunityOnboardingArrival | null>(null);
   const [onboardingSettled, setOnboardingSettled] = useState(false);
+  const [conciergeReopened, setConciergeReopened] = useState(false);
   // What the guide drafted and offers to post/send (a host with a guide).
   const [drafts, setDrafts] = useState<ReplyDraftView[] | null>(null);
   const [coachDrafts, setCoachDrafts] = useState<MemberCoachDraftView[] | null>(null);
@@ -359,6 +372,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
       setSteps(null);
       setOnboardingArrival(null);
       setOnboardingSettled(false);
+      setConciergeReopened(false);
       setDrafts(null);
       setCoachDrafts(null);
       setStageProposals(null);
@@ -438,8 +452,9 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
   };
 
   const dismissOnboarding = () => {
+    setConciergeReopened(false);
     setOnboardingArrival((current) =>
-      current ? { ...current, show: false, status: "dismissed" } : null,
+      current ? { ...current, show: false, mode: "none", status: current.status === "completed" ? "completed" : "dismissed" } : null,
     );
     void (async () => {
       const session = await props.ensureSession(props.session).catch(() => null);
@@ -447,6 +462,87 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
         await dismissMemberOnboardingArrival({
           session,
           communityId: props.communityId,
+        }).catch(() => undefined);
+      }
+    })();
+  };
+
+  const skipConcierge = () => {
+    setConciergeReopened(false);
+    setOnboardingArrival((current) =>
+      current
+        ? {
+            ...current,
+            show: true,
+            mode: "skipped_prompt",
+            status: "skipped",
+          }
+        : null,
+    );
+    void (async () => {
+      const session = await props.ensureSession(props.session).catch(() => null);
+      if (session) {
+        await skipMemberConciergeOnboarding({
+          session,
+          communityId: props.communityId,
+        }).catch(() => undefined);
+      }
+    })();
+  };
+
+  const completeConcierge = async (payload: {
+    facts: OnboardingFactDraft[];
+    startingPlanSteps: OnboardingPersistedPlanStep[];
+    postIntro: boolean;
+    introPostText: string | null;
+  }) => {
+    const session = await props.ensureSession(props.session);
+    if (!session) throw new Error("not_signed_in");
+    const result = await completeMemberConciergeOnboarding({
+      session,
+      communityId: props.communityId,
+      facts: payload.facts.map((f) => ({ kind: f.kind, body: f.body })),
+      startingPlanSteps: payload.startingPlanSteps,
+      postIntro: payload.postIntro,
+      introPostText: payload.introPostText,
+    });
+    setConciergeReopened(false);
+    setOnboardingArrival((current) =>
+      current
+        ? {
+            ...current,
+            show: payload.startingPlanSteps.length > 0,
+            mode: payload.startingPlanSteps.length > 0 ? "active_plan" : "none",
+            status: "completed",
+            intro_posted: current.intro_posted || result.intro_posted,
+            starting_plan_steps: payload.startingPlanSteps,
+          }
+        : null,
+    );
+  };
+
+  const toggleOnboardingStep = (stepKey: string, completed: boolean) => {
+    const nowMs = Date.now();
+    setOnboardingArrival((current) =>
+      current
+        ? {
+            ...current,
+            starting_plan_steps: current.starting_plan_steps.map((step) =>
+              step.key === stepKey
+                ? { ...step, completed_at: completed ? nowMs : null }
+                : step,
+            ),
+          }
+        : null,
+    );
+    void (async () => {
+      const session = await props.ensureSession(props.session).catch(() => null);
+      if (session) {
+        await toggleMemberOnboardingStep({
+          session,
+          communityId: props.communityId,
+          stepKey,
+          completed,
         }).catch(() => undefined);
       }
     })();
@@ -601,7 +697,12 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
   const effectiveNoticed = snapshot?.proactiveAgentActive
     ? []
     : noticedWithoutDrafted(noticed ?? [], drafts ?? [], coachDrafts ?? []);
-  const showOnboardingCard = !isHost && Boolean(onboardingArrival?.show);
+  const onboardingMode = !isHost && onboardingArrival?.show ? onboardingArrival.mode : "none";
+  const showOnboardingCard = onboardingMode === "inline_welcome" || onboardingMode === "active_plan";
+  const showConciergeModal =
+    !isHost &&
+    Boolean(onboardingArrival) &&
+    (onboardingMode === "concierge_popup" || conciergeReopened);
   const things = isHost
     ? hostThingsFor(effectiveNoticed, { agentOn, actions: props, onNotNow: notNow })
     : showOnboardingCard
@@ -652,7 +753,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
         <Eyebrow community={props.communityName} time={homeClockFor(now)} plain={!agentOn} />
         <Hello greeting={greeting} line={!ready ? (failed ? "" : " ") : (hasAnyBrief || showOnboardingCard) ? "" : homeSentenceFor(snapshot!, props.audience, needs, homeTagsTotal(shownTags))} />
         {!ready && !failed ? <PanelBlockSkeleton label="Loading home…" rows={2} compact /> : null}
-        {ready && showOnboardingCard && !kit.talking && onboardingArrival ? (
+        {ready && onboardingMode === "inline_welcome" && !kit.talking && onboardingArrival ? (
           <KitOnboardingWelcome
             arrival={onboardingArrival}
             onOpenChannelByName={props.onOpenChannelByName}
@@ -663,6 +764,29 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
               else kit.onTalkItOver();
             }}
             onDismiss={dismissOnboarding}
+          />
+        ) : null}
+        {ready && onboardingMode === "skipped_prompt" && !kit.talking ? (
+          <KitOnboardingSkippedPrompt
+            onStart={() => setConciergeReopened(true)}
+            onDismiss={dismissOnboarding}
+          />
+        ) : null}
+        {ready && onboardingMode === "active_plan" && !kit.talking && onboardingArrival ? (
+          <KitOnboardingActivePlan
+            steps={onboardingArrival.starting_plan_steps}
+            onToggleStep={toggleOnboardingStep}
+            onOpenChannelByName={props.onOpenChannelByName}
+            onOpenKnowledge={props.onOpenKnowledge}
+            onOpenEvents={props.onOpenEvents}
+            onDismiss={dismissOnboarding}
+          />
+        ) : null}
+        {ready && showConciergeModal && !kit.talking && onboardingArrival ? (
+          <KitConciergeOnboardingModal
+            arrival={onboardingArrival}
+            onComplete={completeConcierge}
+            onSkip={skipConcierge}
           />
         ) : null}
         {ready && founderBrief ? (

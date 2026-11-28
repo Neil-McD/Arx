@@ -1,12 +1,16 @@
 import { convexTest } from "convex-test";
 import { describe, expect, test } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
+import { readPersonFacts } from "./communityPersonFacts";
+import { buildSnapshot } from "./communityFounderBrief";
+import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
 import {
   buildDefaultWelcomeNote,
   MAX_ONBOARDING_WELCOME_NOTE_LENGTH,
   normalizeOnboardingWelcomeNote,
   normalizeSafeConnectedAppUrl,
+  synthesizeMemberOnboardingPlan,
 } from "../shared/communityOnboarding";
 
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
@@ -49,10 +53,21 @@ async function seedCommunityFixture(
     await ctx.db.insert("userProfileDetails", {
       userId: memberId,
       displayName: "Maya Member",
+      avatarUrl: "https://example.com/maya.png",
       onboardingCompletedAt: nowMs - 5_000,
       createdAt: nowMs - 5_000,
       updatedAt: nowMs - 5_000,
     });
+    for (const document of PLATFORM_LEGAL_DOCUMENTS) {
+      await ctx.db.insert("legalAcceptances", {
+        userId: memberId,
+        documentKey: document.key,
+        documentVersion: document.version,
+        acceptedAt: nowMs - 5_000,
+        source: "test",
+        createdAt: nowMs - 5_000,
+      });
+    }
 
     const adminId = await ctx.db.insert("users", {
       authSubject: `admin-${tier}`,
@@ -462,5 +477,295 @@ describe("communityOnboarding Slice 1", () => {
       },
     );
     expect(reset.welcome_note).toBeNull();
+  });
+
+  test("Chief of Staff concierge onboarding writes approved facts across all 3 lenses, posts optional intro, enriches Board & Brief, and suppresses duplicate Day-0 coach touches", async () => {
+    const t = convexTest(schema, modules);
+    const ids = await seedCommunityFixture(t, "chief_of_staff");
+    const asMember = t.withIdentity({ subject: "member-chief_of_staff" });
+
+    // 1) Initial arrival opens concierge_popup with 3 community-tailored questions.
+    const arrival = await asMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: ids.communityId },
+    );
+    expect(arrival.show).toBe(true);
+    expect(arrival.mode).toBe("concierge_popup");
+    expect(arrival.questions).toHaveLength(3);
+    expect(arrival.intro_channel_name).toBe("Introductions");
+    expect(arrival.intro_post_enabled).toBe(true);
+
+    // 2) Deterministic Beat 2 synthesis creates tailored plan, facts, and intro draft.
+    const synthesized = synthesizeMemberOnboardingPlan({
+      memberFirstName: arrival.member_first_name,
+      communityName: arrival.community_name,
+      answers: [
+        { key: "goal", kind: "goal", answer: "Launch my first funnel in 30 days" },
+        { key: "situation", kind: "situation", answer: "Just getting started from scratch" },
+        { key: "interest", kind: "interest", answer: "Feedback on what I'm building" },
+      ],
+      startingPoints: arrival.starting_points,
+      introChannelName: arrival.intro_channel_name,
+      introPostEnabled: true,
+    });
+    expect(synthesized.facts.map((f) => f.kind)).toEqual(["goal", "situation", "interest"]);
+    expect(synthesized.starting_plan.length).toBeGreaterThanOrEqual(2);
+    expect(synthesized.intro_draft).toContain("Maya");
+    expect(synthesized.intro_draft).toContain("launch my first funnel");
+
+    // 2.5) Insert a waiting Day-0 coach draft BEFORE completion to prove live
+    //      concierge completion immediately expires it in the same transaction.
+    const preExistingDraftId = await t.run(async (ctx) => {
+      const now = Date.now();
+      return await ctx.db.insert("communityMemberCoachDrafts", {
+        communityId: ids.communityId,
+        memberUserId: ids.memberId,
+        reason: "member_onboarding",
+        dedupeKey: "member_onboarding:act:1",
+        signalSummary: "New member joined",
+        status: "waiting",
+        text: "Pre-existing Day-0 draft",
+        createdAt: now,
+        updatedAt: now,
+      } as any);
+    });
+
+    // 3) Complete concierge onboarding with explicit intro post confirmation.
+    const completed = await asMember.mutation(
+      api.communityOnboarding.completeMemberConciergeOnboarding,
+      {
+        communityId: ids.communityId,
+        facts: synthesized.facts.map((f) => ({ kind: f.kind, body: f.body })),
+        startingPlanSteps: synthesized.starting_plan.map((step) => ({
+          key: step.key,
+          kind: step.kind,
+          title: step.title,
+          detail: step.detail,
+          targetKind: step.target_kind,
+          ...(step.target_value ? { targetValue: step.target_value } : {}),
+        })),
+        postIntro: true,
+        introPostText: synthesized.intro_draft ?? "Hey everyone, Maya here!",
+      },
+    );
+    expect(completed).toMatchObject({
+      ok: true,
+      facts_saved: 3,
+      intro_posted: true,
+      intro_channel_name: "Introductions",
+    });
+
+    // 4) All 3 lenses immediately see the member-approved People Facts.
+    await t.run(async (ctx) => {
+      for (const lens of ["member", "self", "builder"] as const) {
+        const person = await readPersonFacts(ctx, {
+          communityId: ids.communityId,
+          subjectUserId: ids.memberId,
+          lens,
+        });
+        expect(person?.shared.some((f) => f.kind === "goal" && f.body.includes("Launch my first funnel"))).toBe(true);
+        expect(person?.shared.some((f) => f.kind === "situation" && f.body.includes("Just getting started"))).toBe(true);
+      }
+
+      // Optional intro landed cleanly in Introductions once.
+      const roots = await ctx.db
+        .query("communityInteractionRoots")
+        .withIndex("by_community_actorUser_createdAt", (q) =>
+          q.eq("communityId", ids.communityId).eq("actorUserId", ids.memberId),
+        )
+        .collect();
+      expect(roots).toHaveLength(1);
+
+      // Member Board card records privacy-safe onboarding outcome note.
+      const card = await ctx.db
+        .query("communityMemberJourneyCards")
+        .withIndex("by_community_user", (q) =>
+          q.eq("communityId", ids.communityId).eq("userId", ids.memberId),
+        )
+        .unique();
+      expect(card?.agentOutcomeNote).toContain("Completed Day-0 onboarding");
+      expect(card?.agentOutcomeNote).toContain("Launch my first funnel");
+
+      // Daily Founder Brief includes Maya's consented goal in newMembers.
+      const community = await ctx.db.get(ids.communityId);
+      const briefNow = Date.now();
+      const briefSnapshot = await buildSnapshot(
+        ctx,
+        community,
+        briefNow - 86_400_000,
+        briefNow,
+        {
+          includeFounderOnly: true,
+          includeChiefOfStaff: true,
+        },
+      );
+      expect(
+        briefSnapshot.newMembers.names.some((name: string) =>
+          name.includes("Maya") && name.includes("Launch my first funnel"),
+        ),
+      ).toBe(true);
+    });
+
+    // 5) Background Day-0 coach does NOT claim, deliver late, or allow owner
+    //    approval of a redundant welcome after live concierge completion.
+    const coachClaim = await t.mutation(
+      internal.communityMemberCoach.claimNewMemberOnboardingCandidateInternal,
+      {
+        communityId: ids.communityId,
+        memberUserId: ids.memberId,
+        activationSequence: 1,
+        isLiveJoin: true,
+        nowMs: Date.now(),
+      },
+    );
+    expect(coachClaim).toBeNull();
+
+    // Even if a background run claimed BEFORE completion and tries to deliver AFTER:
+    const lateDelivery = await t.mutation(
+      internal.communityMemberCoach.recordMemberCoachJudgeOutcomeInternal,
+      {
+        communityId: ids.communityId,
+        memberUserId: ids.memberId,
+        reason: "member_onboarding",
+        dedupeKey: "member_onboarding:act:1",
+        signalSummary: "New member joined",
+        decision: "send",
+        text: "Welcome to the club!",
+        requestedMode: "auto",
+        isLiveJoin: true,
+        nowMs: Date.now(),
+      },
+    );
+    expect(lateDelivery).toMatchObject({
+      ok: true,
+      outcome: "skipped",
+      reason: "live_onboarding_completed",
+    });
+
+    // Pre-existing waiting Day-0 draft was automatically expired on completion:
+    await t.run(async (ctx) => {
+      const expired = await ctx.db.get(preExistingDraftId);
+      expect(expired?.status).toBe("skipped");
+      expect(expired?.skipReason).toBe("live_onboarding_completed");
+    });
+
+    // Even if a waiting Day-0 draft somehow existed later, owner approval refuses delivery:
+    const staleDraftId = await t.run(async (ctx) => {
+      const now = Date.now();
+      return await ctx.db.insert("communityMemberCoachDrafts", {
+        communityId: ids.communityId,
+        memberUserId: ids.memberId,
+        reason: "member_onboarding",
+        dedupeKey: "member_onboarding:act:1",
+        signalSummary: "New member joined",
+        status: "waiting",
+        text: "Stale welcome draft",
+        createdAt: now,
+        updatedAt: now,
+      } as any);
+    });
+    const asOwner = t.withIdentity({ subject: "owner-chief_of_staff" });
+    await expect(
+      asOwner.mutation(api.communityMemberCoach.sendMemberCoachDraft, {
+        communityId: ids.communityId,
+        draftId: staleDraftId,
+      }),
+    ).rejects.toThrow("community_member_coach_no_longer_needed");
+
+    // 6) Home continuity: transitions to active_plan checklist, step toggle works, dismiss hides cleanly.
+    const homePlan = await asMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: ids.communityId },
+    );
+    expect(homePlan.mode).toBe("active_plan");
+    expect(homePlan.show).toBe(true);
+    expect(homePlan.intro_posted).toBe(true);
+    const firstStepKey = homePlan.starting_plan_steps[0]!.key;
+
+    const toggled = await asMember.mutation(
+      api.communityOnboarding.toggleMemberOnboardingStep,
+      {
+        communityId: ids.communityId,
+        stepKey: firstStepKey,
+        completed: true,
+      },
+    );
+    expect(toggled.steps[0]?.completed_at).not.toBeNull();
+
+    await asMember.mutation(api.communityOnboarding.dismissMemberOnboardingArrival, {
+      communityId: ids.communityId,
+    });
+    const afterHide = await asMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: ids.communityId },
+    );
+    expect(afterHide.show).toBe(false);
+    expect(afterHide.mode).toBe("none");
+    expect(afterHide.status).toBe("completed");
+  });
+
+  test("skipping Chief of Staff pop-up never reopens it, enforces tier & host boundaries, and Settings preview writes nothing", async () => {
+    const tCos = convexTest(schema, modules);
+    const cosIds = await seedCommunityFixture(tCos, "chief_of_staff");
+    const asCosMember = tCos.withIdentity({ subject: "member-chief_of_staff" });
+    const asCosOwner = tCos.withIdentity({ subject: "owner-chief_of_staff" });
+
+    // Skip -> moves cleanly to skipped_prompt (never pops up again).
+    await asCosMember.mutation(api.communityOnboarding.skipMemberConciergeOnboarding, {
+      communityId: cosIds.communityId,
+    });
+    const afterSkip = await asCosMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: cosIds.communityId },
+    );
+    expect(afterSkip.show).toBe(true);
+    expect(afterSkip.mode).toBe("skipped_prompt");
+    expect(afterSkip.status).toBe("skipped");
+
+    // Owner cannot run member completion directly (must use preview).
+    await expect(
+      asCosOwner.mutation(api.communityOnboarding.completeMemberConciergeOnboarding, {
+        communityId: cosIds.communityId,
+        facts: [{ kind: "goal", body: "Host test" }],
+        startingPlanSteps: [],
+      }),
+    ).rejects.toThrow("onboarding_member_only");
+
+    // Settings preview with custom draft questions returns concierge_popup and writes zero facts.
+    const preview = await asCosOwner.query(
+      api.communityOnboarding.previewCommunityOnboardingArrival,
+      {
+        communityId: cosIds.communityId,
+        customQuestionsOverride: [
+          {
+            key: "goal",
+            kind: "goal",
+            prompt: "What are you shipping this month?",
+            chips: ["My first product", "A new funnel"],
+          },
+        ],
+      },
+    );
+    expect(preview.is_preview).toBe(true);
+    expect(preview.mode).toBe("concierge_popup");
+    expect(preview.questions[0]?.prompt).toBe("What are you shipping this month?");
+    await tCos.run(async (ctx) => {
+      expect(await ctx.db.query("memberFacts").collect()).toHaveLength(0);
+    });
+
+    // Guide tier fails closed on Chief of Staff concierge completion.
+    const tGuide = convexTest(schema, modules);
+    const guideIds = await seedCommunityFixture(tGuide, "guide");
+    const asGuideMember = tGuide.withIdentity({ subject: "member-guide" });
+    await expect(
+      asGuideMember.mutation(api.communityOnboarding.completeMemberConciergeOnboarding, {
+        communityId: guideIds.communityId,
+        facts: [{ kind: "goal", body: "Should be blocked on Guide" }],
+        startingPlanSteps: [],
+      }),
+    ).rejects.toThrow("onboarding_chief_of_staff_required");
+    await tGuide.run(async (ctx) => {
+      expect(await ctx.db.query("memberFacts").collect()).toHaveLength(0);
+    });
   });
 });
