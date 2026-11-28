@@ -40,6 +40,9 @@ const CommunityFounderBriefSection = lazy(() =>
 const CommunityMemberCoachSettingsSection = lazy(() =>
   import("./CommunityMemberCoachSettingsSection").then((m) => ({ default: m.CommunityMemberCoachSettingsSection })),
 );
+const CommunityOnboardingSettingsSection = lazy(() =>
+  import("./CommunityOnboardingSettingsSection").then((m) => ({ default: m.CommunityOnboardingSettingsSection })),
+);
 const CommunityWeeklyDigestGroup = lazy(() =>
   import("./CommunityMemberCoachSettingsSection").then((m) => ({ default: m.CommunityWeeklyDigestGroup })),
 );
@@ -371,6 +374,13 @@ function CommunityGeneralSettingsV1({
           />
         </Suspense>
       ) : null}
+      <Suspense fallback={null}>
+        <CommunityOnboardingSettingsSection
+          communityId={activeCommunity.id}
+          session={session}
+          ensureSession={ensureSession}
+        />
+      </Suspense>
       {isOwner ? (
         <SettingsGroup label="Danger zone" tone="danger">
           <SettingsRow

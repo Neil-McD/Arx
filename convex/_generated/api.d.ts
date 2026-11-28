@@ -109,6 +109,7 @@ import type * as communityMentionLifecycle from "../communityMentionLifecycle.js
 import type * as communityNotes from "../communityNotes.js";
 import type * as communityNotesStore from "../communityNotesStore.js";
 import type * as communityNotificationAccess from "../communityNotificationAccess.js";
+import type * as communityOnboarding from "../communityOnboarding.js";
 import type * as communityOntologyCards from "../communityOntologyCards.js";
 import type * as communityOperations from "../communityOperations.js";
 import type * as communityOwnerApprovals from "../communityOwnerApprovals.js";
@@ -361,6 +362,7 @@ declare const fullApi: ApiFromModules<{
   communityNotes: typeof communityNotes;
   communityNotesStore: typeof communityNotesStore;
   communityNotificationAccess: typeof communityNotificationAccess;
+  communityOnboarding: typeof communityOnboarding;
   communityOntologyCards: typeof communityOntologyCards;
   communityOperations: typeof communityOperations;
   communityOwnerApprovals: typeof communityOwnerApprovals;

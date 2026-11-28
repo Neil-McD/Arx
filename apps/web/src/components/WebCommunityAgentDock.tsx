@@ -1295,6 +1295,7 @@ function WebCommunityAgentDock(props, ref) {
                   openTalk(options);
                   kitInputRef.current?.focus();
                 },
+                onAskPrompt: sendSuggestion,
               }}
             />
           </Scroll>

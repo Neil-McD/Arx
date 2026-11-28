@@ -1,0 +1,163 @@
+/* Design System v1 — Per-community Day-0 Welcome & Orientation card
+   (docs/specs/community-onboarding-v1.md, Slice 1). */
+
+.kit-honb {
+  margin-top: 20px;
+  padding: 18px;
+  border: 1px solid var(--line2);
+  border-radius: 14px;
+  background: var(--s1);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.kit-honb.is-preview {
+  margin-top: 0;
+}
+
+.kit-honb-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.kit-honb-av {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  flex: none;
+  object-fit: cover;
+}
+
+.kit-honb-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.kit-honb-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.kit-honb-sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--ink3);
+  line-height: 1.35;
+}
+
+.kit-honb-badge {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line2);
+  background: var(--s2);
+  color: var(--ink2);
+}
+
+.kit-honb-body {
+  margin: 14px 0 0;
+  font-size: 14.5px;
+  line-height: 1.58;
+  color: var(--ink1);
+  white-space: pre-line;
+}
+
+.kit-honb-section {
+  margin-top: 16px;
+}
+
+.kit-honb-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink3);
+}
+
+.kit-honb-arrow {
+  color: var(--ink3);
+  display: grid;
+  place-items: center;
+  transition: transform 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+button:hover .kit-honb-arrow {
+  color: var(--ink);
+  transform: translateX(2px);
+}
+
+.kit-honb-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.kit-honb-prompt {
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line2);
+  background: var(--s2);
+  color: var(--ink1);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.kit-honb-prompt:hover {
+  background: var(--pop);
+  border-color: var(--line3, var(--line2));
+  color: var(--ink);
+}
+
+.kit-honb-prompt:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.kit-honb-notice {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  color: var(--ink2);
+}
+
+.kit-honb-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.kit-honb-dismiss {
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink3);
+  cursor: pointer;
+  transition: color 0.15s var(--ease);
+}
+
+.kit-honb-dismiss:hover {
+  color: var(--ink);
+}
+
+.kit-honb-dismiss:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
