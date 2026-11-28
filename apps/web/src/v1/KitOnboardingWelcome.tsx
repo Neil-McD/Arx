@@ -4,15 +4,17 @@
 // Reused identically on Member Home and in Founder Settings preview so what
 // founders preview is pixel-identical to what new members see.
 import { useState } from "react";
-import { ArrowRight, BookOpen, CalendarDays, ExternalLink, MessageSquare, Sparkles } from "lucide-react";
+import { ArrowRight, BookOpen, CalendarDays, Check, ExternalLink, MessageSquare, Sparkles } from "lucide-react";
 import { UserAvatar } from "../../../../shared/UserAvatar";
 import { formatMomentWhen } from "../../../../shared/communityHomeMoments";
 import type {
   CommunityOnboardingArrival,
+  OnboardingPersistedPlanStep,
   OnboardingStartingPoint,
 } from "../../../../shared/communityOnboarding";
 import { cx } from "./kit";
 import "./KitOnboardingWelcome.css";
+import "./KitConciergeOnboardingModal.css";
 
 function StartingPointIcon({ kind }: { kind: OnboardingStartingPoint["kind"] }) {
   if (kind === "course") return <BookOpen size={15} strokeWidth={1.7} aria-hidden="true" />;
@@ -173,6 +175,117 @@ export function KitOnboardingWelcome(props: {
           </button>
         </div>
       ) : null}
+    </section>
+  );
+}
+
+// Calm one-line Home prompt shown only if a Chief of Staff member skipped the
+// one-time Welcome Concierge Pop-Up. Reopens on demand or hides permanently.
+export function KitOnboardingSkippedPrompt(props: {
+  onStart: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div className="kit-honb-skipped" role="region" aria-label="Finish getting oriented">
+      <span className="kit-honb-skipped-text">
+        <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+        Set your goal so Guide can tailor your starting plan — 30 sec
+      </span>
+      <div className="kit-honb-skipped-actions">
+        <button type="button" className="kit-honb-prompt" onClick={props.onStart}>
+          Start
+        </button>
+        <button type="button" className="kit-honb-dismiss" onClick={props.onDismiss}>
+          Hide
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Live "Your starting plan" checklist on Home after completing Chief of Staff
+// onboarding so the pop-up and Home form one continuous path.
+export function KitOnboardingActivePlan(props: {
+  steps: OnboardingPersistedPlanStep[];
+  onToggleStep: (stepKey: string, completed: boolean) => void;
+  onOpenChannelByName?: (channelName: string) => void;
+  onOpenKnowledge?: () => void;
+  onOpenEvents?: () => void;
+  onDismiss: () => void;
+}) {
+  if (props.steps.length === 0) return null;
+  const doneCount = props.steps.filter((s) => Boolean(s.completed_at)).length;
+
+  const openStep = (step: OnboardingPersistedPlanStep) => {
+    if (step.target_kind === "channel" && step.target_value) {
+      props.onOpenChannelByName?.(step.target_value);
+      return;
+    }
+    if (step.target_kind === "knowledge") {
+      props.onOpenKnowledge?.();
+      return;
+    }
+    if (step.target_kind === "events") {
+      props.onOpenEvents?.();
+      return;
+    }
+    if (step.target_kind === "app" && step.target_value) {
+      window.open(step.target_value, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  return (
+    <section className="kit-honb" aria-label="Your starting plan">
+      <div className="kit-honb-head">
+        <div className="kit-honb-meta">
+          <p className="kit-honb-title">Your starting plan</p>
+          <p className="kit-honb-sub">
+            {doneCount === props.steps.length
+              ? "All starting steps checked off"
+              : `${doneCount} of ${props.steps.length} done`}
+          </p>
+        </div>
+      </div>
+
+      <div className="kit-honb-section">
+        <div className={cx("nlist")}>
+          {props.steps.map((step) => {
+            const done = Boolean(step.completed_at);
+            return (
+              <div className={cx("nrow")} key={step.key}>
+                <div className="kit-honb-plan-row">
+                  <button
+                    type="button"
+                    className={`kit-honb-check${done ? " is-done" : ""}`}
+                    aria-pressed={done}
+                    aria-label={done ? `Mark ${step.title} incomplete` : `Mark ${step.title} done`}
+                    onClick={() => props.onToggleStep(step.key, !done)}
+                  >
+                    {done ? <Check size={13} strokeWidth={2.4} aria-hidden="true" /> : null}
+                  </button>
+                  <button
+                    type="button"
+                    className={`kit-honb-plan-btn${done ? " is-done" : ""}`}
+                    onClick={() => openStep(step)}
+                  >
+                    <b>{step.title}</b>
+                    <span>{step.detail}</span>
+                  </button>
+                  <span className="kit-honb-arrow" aria-hidden="true">
+                    <ArrowRight size={15} strokeWidth={1.7} />
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="kit-honb-foot">
+        <button type="button" className="kit-honb-dismiss" onClick={props.onDismiss}>
+          Hide starting plan
+        </button>
+      </div>
     </section>
   );
 }

@@ -1,6 +1,6 @@
 # Per-Community Onboarding (v1 Spec)
 
-Status: draft for Neil's review (2026-11-28).  
+Status: approved by Neil (2026-11-28). Slice 1 shipped in PR #932; Slice 2 implemented in this PR.  
 Companion to [design-principles-v0.md](design-principles-v0.md), [proactive-community-agent-v0.md](proactive-community-agent-v0.md), [agent-pricing-and-overage-v1.md](agent-pricing-and-overage-v1.md), and [../community-lens-contract-v1.md](../community-lens-contract-v1.md).
 
 ---

@@ -1,0 +1,461 @@
+/* Design System v1 — Chief of Staff Welcome Concierge Pop-Up
+   (docs/specs/community-onboarding-v1.md, Slice 2). */
+
+.kit-concierge-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  background: rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.kit-concierge-sheet {
+  width: 100%;
+  max-width: 580px;
+  max-height: min(88vh, 760px);
+  overflow-y: auto;
+  border-radius: 16px;
+  border: 1px solid var(--line2);
+  background: var(--s1);
+  box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.72);
+  padding: 24px;
+  box-sizing: border-box;
+  color: var(--ink);
+}
+
+.kit-concierge-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.kit-concierge-av {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  flex: none;
+  object-fit: cover;
+}
+
+.kit-concierge-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.kit-concierge-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.28;
+  color: var(--ink);
+}
+
+.kit-concierge-sub {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--ink3);
+}
+
+.kit-concierge-close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink3);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.kit-concierge-close:hover {
+  background: var(--s2);
+  color: var(--ink);
+}
+
+.kit-concierge-lead {
+  margin: 14px 0 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--ink1);
+  white-space: pre-line;
+}
+
+.kit-concierge-questions {
+  margin-top: 20px;
+  display: grid;
+  gap: 18px;
+}
+
+.kit-concierge-q {
+  display: grid;
+  gap: 8px;
+}
+
+.kit-concierge-q-label {
+  font-size: 13.5px;
+  font-weight: 560;
+  color: var(--ink);
+  line-height: 1.38;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.kit-concierge-optional {
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--ink3);
+}
+
+.kit-concierge-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.kit-concierge-chip {
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line2);
+  background: var(--s2);
+  color: var(--ink1);
+  font-size: 13px;
+  font-weight: 480;
+  line-height: 1.3;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.kit-concierge-chip:hover {
+  background: var(--pop);
+  color: var(--ink);
+}
+
+.kit-concierge-chip.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--s2));
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.kit-concierge-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line2);
+  background: var(--bg, var(--s2));
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.4;
+  font-family: inherit;
+}
+
+.kit-concierge-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.kit-concierge-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line2);
+  background: var(--bg, var(--s2));
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.5;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.kit-concierge-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.kit-concierge-section {
+  margin-top: 18px;
+}
+
+.kit-concierge-eyebrow {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink3);
+}
+
+.kit-concierge-memory {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.kit-concierge-memory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink3);
+}
+
+.kit-concierge-memory-edit {
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink2);
+  cursor: pointer;
+}
+
+.kit-concierge-memory-edit:hover {
+  color: var(--ink);
+}
+
+.kit-concierge-pills {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.kit-concierge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line2);
+  background: var(--s2);
+  font-size: 12.5px;
+  color: var(--ink1);
+  max-width: 100%;
+}
+
+.kit-concierge-pill b {
+  font-weight: 560;
+  color: var(--ink);
+}
+
+.kit-concierge-pill-x {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--ink3);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.kit-concierge-pill-x:hover {
+  color: var(--ink);
+}
+
+.kit-concierge-edit-facts {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.kit-concierge-edit-row {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink2);
+}
+
+.kit-concierge-foot {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.kit-concierge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.kit-concierge-btn {
+  padding: 9px 15px;
+  border-radius: 10px;
+  border: 1px solid var(--line2);
+  background: var(--s2);
+  color: var(--ink1);
+  font-size: 13.5px;
+  font-weight: 550;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease), opacity 0.15s var(--ease);
+}
+
+.kit-concierge-btn:hover:not(:disabled) {
+  background: var(--pop);
+  color: var(--ink);
+}
+
+.kit-concierge-btn.is-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+
+.kit-concierge-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  color: #fff;
+}
+
+.kit-concierge-btn.is-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink3);
+  padding-inline: 8px;
+}
+
+.kit-concierge-btn.is-quiet:hover:not(:disabled) {
+  background: transparent;
+  color: var(--ink);
+}
+
+.kit-concierge-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kit-concierge-error {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: #f87171;
+}
+
+.kit-concierge-status {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--ink2);
+}
+
+/* Calm Home skipped prompt + active starting plan checklist */
+.kit-honb-skipped {
+  margin-top: 18px;
+  padding: 12px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--line2);
+  background: var(--s1);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.kit-honb-skipped-text {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.5px;
+  color: var(--ink1);
+  min-width: 0;
+}
+
+.kit-honb-skipped-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.kit-honb-plan-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 14px;
+}
+
+.kit-honb-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid var(--line2);
+  background: var(--s2);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+
+.kit-honb-check.is-done {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.kit-honb-plan-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.kit-honb-plan-btn b {
+  display: block;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.kit-honb-plan-btn.is-done b {
+  text-decoration: line-through;
+  color: var(--ink3);
+}
+
+.kit-honb-plan-btn span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--ink2);
+  margin-top: 2px;
+}
+
+@media (max-width: 640px) {
+  .kit-concierge-backdrop {
+    padding: 0;
+    align-items: end;
+  }
+  .kit-concierge-sheet {
+    max-width: none;
+    border-radius: 18px 18px 0 0;
+    max-height: 92vh;
+    padding: 20px 18px 24px;
+  }
+  .kit-concierge-edit-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}

@@ -1565,7 +1565,21 @@ export const claimNewMemberOnboardingCandidateInternal = internalMutation({
     const currentSeq = Math.max(0, Math.floor(Number(eligibility.membership?.activationSequence ?? 0)));
     if (currentSeq > 0 && actSeq > 0 && currentSeq !== actSeq) return null;
 
-    const dedupeKey = `member_onboarding:act:${actSeq || currentSeq || 1}`;
+    const effectiveSeq = actSeq || currentSeq || 1;
+    // Never double-welcome a member who already completed live Chief of Staff
+    // Welcome Concierge onboarding for this membership cycle.
+    const liveOnboarding = await ctx.db
+      .query("communityMemberOnboarding")
+      .withIndex("by_community_user_activation", (q) =>
+        q
+          .eq("communityId", args.communityId)
+          .eq("userId", args.memberUserId)
+          .eq("activationSequence", effectiveSeq),
+      )
+      .first();
+    if (liveOnboarding?.status === "completed") return null;
+
+    const dedupeKey = `member_onboarding:act:${effectiveSeq}`;
     const [
       lastChannelAt,
       lastUserAgentAt,
