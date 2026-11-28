@@ -911,7 +911,30 @@ export const completeMemberConciergeOnboarding = mutation({
       });
     }
 
-    // 5) Enrich the Member Board card immediately with a strictly privacy-safe
+    // 5) Expire any already-waiting Day-0 member_onboarding coach draft for this
+    //    activation sequence so founders never see or send a redundant welcome.
+    const onboardingDedupeKey = `member_onboarding:act:${activationSequence}`;
+    const waitingDrafts = await ctx.db
+      .query("communityMemberCoachDrafts")
+      .withIndex("by_community_member_dedupe", (q: any) =>
+        q
+          .eq("communityId", community._id)
+          .eq("memberUserId", userId)
+          .eq("dedupeKey", onboardingDedupeKey),
+      )
+      .take(10);
+    for (const draft of waitingDrafts) {
+      if (draft.status === "waiting" && draft.reason === "member_onboarding") {
+        await ctx.db.patch(draft._id, {
+          status: "skipped",
+          skipReason: "live_onboarding_completed",
+          decidedAt: nowMs,
+          updatedAt: nowMs,
+        });
+      }
+    }
+
+    // 6) Enrich the Member Board card immediately with a strictly privacy-safe
     //    outcome note (using only consented goal fact, never private words).
     const goalDraft = factDrafts.find((f) => f.kind === "goal")?.body ?? null;
     const outcomeParts = ["Completed Day-0 onboarding"];

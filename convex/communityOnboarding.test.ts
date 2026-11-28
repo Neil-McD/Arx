@@ -513,6 +513,23 @@ describe("communityOnboarding Slice 1", () => {
     expect(synthesized.intro_draft).toContain("Maya");
     expect(synthesized.intro_draft).toContain("launch my first funnel");
 
+    // 2.5) Insert a waiting Day-0 coach draft BEFORE completion to prove live
+    //      concierge completion immediately expires it in the same transaction.
+    const preExistingDraftId = await t.run(async (ctx) => {
+      const now = Date.now();
+      return await ctx.db.insert("communityMemberCoachDrafts", {
+        communityId: ids.communityId,
+        memberUserId: ids.memberId,
+        reason: "member_onboarding",
+        dedupeKey: "member_onboarding:act:1",
+        signalSummary: "New member joined",
+        status: "waiting",
+        text: "Pre-existing Day-0 draft",
+        createdAt: now,
+        updatedAt: now,
+      } as any);
+    });
+
     // 3) Complete concierge onboarding with explicit intro post confirmation.
     const completed = await asMember.mutation(
       api.communityOnboarding.completeMemberConciergeOnboarding,
@@ -589,7 +606,8 @@ describe("communityOnboarding Slice 1", () => {
       ).toBe(true);
     });
 
-    // 5) Background Day-0 coach does NOT send a duplicate welcome after live onboarding.
+    // 5) Background Day-0 coach does NOT claim, deliver late, or allow owner
+    //    approval of a redundant welcome after live concierge completion.
     const coachClaim = await t.mutation(
       internal.communityMemberCoach.claimNewMemberOnboardingCandidateInternal,
       {
@@ -601,6 +619,58 @@ describe("communityOnboarding Slice 1", () => {
       },
     );
     expect(coachClaim).toBeNull();
+
+    // Even if a background run claimed BEFORE completion and tries to deliver AFTER:
+    const lateDelivery = await t.mutation(
+      internal.communityMemberCoach.recordMemberCoachJudgeOutcomeInternal,
+      {
+        communityId: ids.communityId,
+        memberUserId: ids.memberId,
+        reason: "member_onboarding",
+        dedupeKey: "member_onboarding:act:1",
+        signalSummary: "New member joined",
+        decision: "send",
+        text: "Welcome to the club!",
+        requestedMode: "auto",
+        isLiveJoin: true,
+        nowMs: Date.now(),
+      },
+    );
+    expect(lateDelivery).toMatchObject({
+      ok: true,
+      outcome: "skipped",
+      reason: "live_onboarding_completed",
+    });
+
+    // Pre-existing waiting Day-0 draft was automatically expired on completion:
+    await t.run(async (ctx) => {
+      const expired = await ctx.db.get(preExistingDraftId);
+      expect(expired?.status).toBe("skipped");
+      expect(expired?.skipReason).toBe("live_onboarding_completed");
+    });
+
+    // Even if a waiting Day-0 draft somehow existed later, owner approval refuses delivery:
+    const staleDraftId = await t.run(async (ctx) => {
+      const now = Date.now();
+      return await ctx.db.insert("communityMemberCoachDrafts", {
+        communityId: ids.communityId,
+        memberUserId: ids.memberId,
+        reason: "member_onboarding",
+        dedupeKey: "member_onboarding:act:1",
+        signalSummary: "New member joined",
+        status: "waiting",
+        text: "Stale welcome draft",
+        createdAt: now,
+        updatedAt: now,
+      } as any);
+    });
+    const asOwner = t.withIdentity({ subject: "owner-chief_of_staff" });
+    await expect(
+      asOwner.mutation(api.communityMemberCoach.sendMemberCoachDraft, {
+        communityId: ids.communityId,
+        draftId: staleDraftId,
+      }),
+    ).rejects.toThrow("community_member_coach_no_longer_needed");
 
     // 6) Home continuity: transitions to active_plan checklist, step toggle works, dismiss hides cleanly.
     const homePlan = await asMember.query(
