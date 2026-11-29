@@ -32,6 +32,7 @@ import {
   featuredEventLabel,
 } from "../components/communityEventsList";
 import { Btn, cx, Icon, KitApp, Rail, useMinWidth, usePhoneLayout } from "./kit";
+import { KitCallMemoryPanel } from "./KitCallMemoryPanel";
 import { PanelAction, PanelPart } from "./KitPanel";
 
 // "1:00 pm", as the mock has it (the reader's own time).
@@ -206,7 +207,10 @@ export function KitEventsList(props: {
   skeleton?: ReactNode;
   now: number;
   canManage: boolean;
+  communityId?: string | null;
   communityName: string | null;
+  session?: unknown;
+  ensureSession?: (session: any) => Promise<any | null>;
   // The reader's time first, then the event's own when they differ.
   timeLabel: (event: CloudCommunityEvent) => { primary: string; secondary: string | null };
   calendarUrl: (event: CloudCommunityEvent) => string;
@@ -330,6 +334,19 @@ export function KitEventsList(props: {
           </div>
         ) : null}
       </PanelPart>
+      {!pickedCancelled &&
+      props.communityId &&
+      props.ensureSession &&
+      Number.isFinite(Date.parse(picked.starts_at)) ? (
+        <KitCallMemoryPanel
+          communityId={props.communityId}
+          eventId={picked.parent_event_id}
+          occurrenceStartsAt={Date.parse(picked.starts_at)}
+          isPodCall={Boolean(picked.pod_channel_id)}
+          session={props.session ?? null}
+          ensureSession={props.ensureSession}
+        />
+      ) : null}
       {pickedCancelled ? (
         props.canManage && props.onRestore ? (
           <div className={cx("evp-foot")}>

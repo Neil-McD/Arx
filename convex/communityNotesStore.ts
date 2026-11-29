@@ -104,6 +104,38 @@ export async function writeBrief(ctx: any, scopeKey: ScopeKey, doc: Record<strin
   return await ctx.db.insert("communityBriefs", { ...doc, scopeKey, createdAt: doc.updatedAt });
 }
 
+// ---------- call memories (Chief of Staff, strictly scoped)
+
+export async function callMemoryForOccurrence(
+  ctx: any,
+  scopeKey: ScopeKey,
+  eventId: any,
+  occurrenceStartsAt: number,
+) {
+  return await ctx.db
+    .query("communityCallMemories")
+    .withIndex("by_scope_event_occurrence", (q: any) =>
+      q
+        .eq("scopeKey", scopeKey)
+        .eq("eventId", eventId)
+        .eq("occurrenceStartsAt", occurrenceStartsAt),
+    )
+    .first();
+}
+
+export function callMemoriesByUpdated(ctx: any, scopeKey: ScopeKey, sinceMs?: number) {
+  return ctx.db
+    .query("communityCallMemories")
+    .withIndex("by_scope_updatedAt", (q: any) => {
+      const scoped = q.eq("scopeKey", scopeKey);
+      return sinceMs === undefined ? scoped : scoped.gte("updatedAt", sinceMs);
+    });
+}
+
+export async function insertCallMemory(ctx: any, scopeKey: ScopeKey, doc: Record<string, unknown>) {
+  return await ctx.db.insert("communityCallMemories", { ...doc, scopeKey });
+}
+
 // ---------- work the guide does with nobody present
 
 export type AgentWorkKind = "memory_review" | "brief" | "reply_draft";

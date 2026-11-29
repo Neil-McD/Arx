@@ -231,6 +231,7 @@
 .app .date{display:flex;flex-direction:column;align-items:center;justify-content:center;width:52px;height:48px;border-radius:10px;border:1px solid var(--line2);background:var(--s1)}
 .app .date b{font-size:17px;font-weight:600;line-height:1.1}.app .date span{font-size:11px;color:var(--ink3)}
 .app .date.past{border-color:var(--line);background:none}.app .date.past b{color:var(--ink2);font-weight:500}
+.app .recap{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--aurora-ink)}.app .recap .ic{width:13px;height:13px}
 .app .ppl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 8px;margin:14px -12px 0}
 .app .p{display:grid;grid-template-columns:40px 1fr;gap:1px 12px;align-items:center;padding:12px;border-radius:12px;transition:background .16s var(--ease)}
 .app .p:hover{background:var(--s1)}.app .p.sel{background:var(--s2)}

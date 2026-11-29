@@ -10,16 +10,21 @@ export const MEMORY_NEW_NOTES_PER_RUN = 5;
 export const MEMORY_EVIDENCE_MAX_REFS = 20;
 export const MEMORY_INDEX_MAX_CHARS = 2_200;
 
-export type MemoryEvidenceRef = { kind: "post" | "reply"; id: string; raw: string };
+export type MemoryEvidenceRef = { kind: "post" | "reply" | "call"; id: string; raw: string };
 
-// "post:<id>" or "reply:<id>", or the folder's own names for them
-// ("interaction:root:<id>", "interaction:reply:<id>"). Anything else is not
-// evidence. Stored as post:/reply:.
+// "post:<id>", "reply:<id>", or "call:<id>", or the folder's own names for
+// posts/replies ("interaction:root:<id>", "interaction:reply:<id>"). Anything
+// else is not evidence. Stored as post:/reply:/call:.
 export function parseMemoryEvidenceRef(raw: unknown): MemoryEvidenceRef | null {
   const text = typeof raw === "string" ? raw.trim().replace(/\.md$/, "") : "";
-  const match = /^(post|reply|interaction:root|interaction:reply):([A-Za-z0-9_-]{1,64})$/.exec(text);
+  const match = /^(post|reply|call|interaction:root|interaction:reply):([A-Za-z0-9_-]{1,64})$/.exec(text);
   if (!match) return null;
-  const kind = match[1] === "post" || match[1] === "interaction:root" ? "post" : "reply";
+  const kind =
+    match[1] === "post" || match[1] === "interaction:root"
+      ? "post"
+      : match[1] === "call"
+        ? "call"
+        : "reply";
   return { kind, id: match[2], raw: `${kind}:${match[2]}` };
 }
 

@@ -1,6 +1,7 @@
 import { internal } from "./_generated/api";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { eventViewer, requirePodEventManager, visibleEvents } from "./communityEventAudience";
+import { readCallRecapForOccurrence } from "./communityCallMemory";
 import { v } from "convex/values";
 import { DEFAULT_COMMUNITY_EVENT_DURATION_MS } from "../shared/communityEventLifecycle";
 import {
@@ -473,7 +474,15 @@ export const readCommunityEventForSemanticRepositoryInternal = internalQuery({
     if (!occurrenceStarts.includes(args.occurrenceStartsAt)) {
       throw new Error("community_event_occurrence_not_found");
     }
-    return mapCommunityEventRow(row, args.occurrenceStartsAt);
+    const callRecap = await readCallRecapForOccurrence(
+      ctx,
+      row,
+      args.occurrenceStartsAt,
+    );
+    return {
+      ...mapCommunityEventRow(row, args.occurrenceStartsAt),
+      ...(callRecap ? { call_recap: callRecap } : {}),
+    };
   },
 });
 

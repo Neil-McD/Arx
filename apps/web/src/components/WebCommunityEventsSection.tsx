@@ -366,7 +366,10 @@ export function WebCommunityEventsSection(props: WebCommunityEventsSectionProps)
             skeleton={<EventListSkeleton />}
             now={listNow}
             canManage={capabilities.hasActiveCommunity && capabilities.canManageEvents}
+            communityId={capabilities.activeCommunityId ?? null}
             communityName={capabilities.activeCommunityName}
+            session={capabilities.session ?? null}
+            ensureSession={capabilities.ensureSession}
             timeLabel={formatEventTime}
             calendarUrl={buildGoogleCalendarUrl}
             form={eventForm}

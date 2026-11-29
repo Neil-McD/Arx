@@ -3616,6 +3616,38 @@ export default defineSchema({
     .index("by_pod_status_startsAt", ["podChannelId", "status", "startsAt"])
     .index("by_createdBy", ["createdByUserId"]),
 
+  // Chief of Staff call memories (Slice 1): host-consented transcripts turned
+  // into member-safe recaps and cited living notes, strictly isolated by
+  // scopeKey ("community:<communityId>" or "pod:<podChannelId>"). Only
+  // communityNotesStore.ts queries or inserts this table.
+  communityCallMemories: defineTable({
+    communityId: v.id("communities"),
+    scopeKey: v.string(),
+    eventId: v.id("communityEvents"),
+    occurrenceStartsAt: v.number(),
+    podChannelId: v.optional(v.id("communityChannels")),
+    title: v.string(),
+    replayUrl: v.optional(v.string()),
+    consentConfirmedAt: v.number(),
+    consentConfirmedByUserId: v.id("users"),
+    transcriptText: v.string(),
+    summaryMd: v.string(),
+    takeaways: v.array(v.string()),
+    decisions: v.array(v.string()),
+    actionItems: v.array(v.string()),
+    openQuestions: v.array(v.string()),
+    status: v.union(v.literal("processing"), v.literal("ready"), v.literal("failed")),
+    errorMessage: v.optional(v.string()),
+    learnedNoteSlugs: v.optional(v.array(v.string())),
+    createdByUserId: v.id("users"),
+    updatedByUserId: v.id("users"),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_scope_event_occurrence", ["scopeKey", "eventId", "occurrenceStartsAt"])
+    .index("by_scope_updatedAt", ["scopeKey", "updatedAt"])
+    .index("by_scope_occurrence", ["scopeKey", "occurrenceStartsAt"]),
+
   communityEvidenceRetrievalLogs: defineTable({
     communityId: v.id("communities"),
     userId: v.id("users"),

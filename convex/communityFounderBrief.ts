@@ -1,4 +1,5 @@
 import { communityWideEvents } from "./communityEventAudience";
+import { readRecentCommunityCallRecaps } from "./communityCallMemory";
 import { readFounderChiefOfStaffSignals, type FounderChiefOfStaffSignals } from "./communityChiefOfStaff";
 // The founder's daily brief: each morning, in the founder's time zone, the
 // community agent reads the community's last day (public activity and counts
@@ -63,6 +64,9 @@ export type FounderBriefSnapshot = {
   quietNewcomers: { count: number; names: string[] };
   joinRequestsPending: number;
   upcomingEvents: Array<{ title: string; startsAt: string }>;
+  // Recent open-community call recaps saved by a host (Chief of Staff only;
+  // never pod calls and never raw transcripts).
+  recentCallRecaps?: Array<{ title: string; summary: string; openQuestions: string[] }>;
   // Founder-only Chief of Staff intelligence (populated for the daily Founder
   // Brief; never included on member Home snapshots).
   chiefOfStaff?: FounderChiefOfStaffSignals;
@@ -291,15 +295,18 @@ export async function buildSnapshot(
     }
   }
 
-  const [newMemberNames, quietNewcomerNames, chiefOfStaff] = includeFounderOnly
+  const [newMemberNames, quietNewcomerNames, chiefOfStaff, recentCallRecaps] = includeFounderOnly
     ? await Promise.all([
         newMemberNameList(joined),
         nameList(quiet),
         includeChiefOfStaff
           ? readFounderChiefOfStaffSignals(ctx, { community, windowStartMs, nowMs })
           : Promise.resolve(undefined),
+        includeChiefOfStaff
+          ? readRecentCommunityCallRecaps(ctx, community._id, windowStartMs, nowMs)
+          : Promise.resolve([]),
       ])
-    : [[], [], undefined];
+    : [[], [], undefined, []];
 
   return {
     communityName: String(community.name ?? community.slug ?? "your community"),
@@ -325,6 +332,7 @@ export async function buildSnapshot(
         startsAt: timeZone ? formatEventStartInTimeZone(startsAtMs, timeZone) : new Date(startsAtMs).toISOString(),
       };
     }),
+    ...(recentCallRecaps.length > 0 ? { recentCallRecaps } : {}),
     ...(chiefOfStaff ? { chiefOfStaff } : {}),
   };
 }
@@ -332,17 +340,18 @@ export async function buildSnapshot(
 export function snapshotIsQuiet(snapshot: FounderBriefSnapshot): boolean {
   const cos = snapshot.chiefOfStaff;
   const hasChiefOfStaffActivity = Boolean(
-    cos &&
-      (cos.proactiveGuide.coachDraftsWaiting > 0 ||
-        cos.proactiveGuide.replyDraftsWaiting > 0 ||
-        cos.proactiveGuide.coachSentInWindow > 0 ||
-        cos.proactiveGuide.repliesAutoPostedInWindow > 0 ||
-        cos.stalledLearners.length > 0 ||
-        cos.quietPayingMembers.count > 0 ||
-        cos.risingContributors.length > 0 ||
-        (cos.journeyPulse?.readyToAdvanceCount ?? 0) > 0 ||
-        (cos.journeyPulse?.needsAttentionCount ?? 0) > 0 ||
-        (cos.journeyPulse?.recentWins.length ?? 0) > 0),
+    (snapshot.recentCallRecaps?.length ?? 0) > 0 ||
+      (cos &&
+        (cos.proactiveGuide.coachDraftsWaiting > 0 ||
+          cos.proactiveGuide.replyDraftsWaiting > 0 ||
+          cos.proactiveGuide.coachSentInWindow > 0 ||
+          cos.proactiveGuide.repliesAutoPostedInWindow > 0 ||
+          cos.stalledLearners.length > 0 ||
+          cos.quietPayingMembers.count > 0 ||
+          cos.risingContributors.length > 0 ||
+          (cos.journeyPulse?.readyToAdvanceCount ?? 0) > 0 ||
+          (cos.journeyPulse?.needsAttentionCount ?? 0) > 0 ||
+          (cos.journeyPulse?.recentWins.length ?? 0) > 0)),
   );
   return snapshot.newMembers.count === 0 && snapshot.activity.posts === 0 && snapshot.activity.replies === 0
     && snapshot.unanswered.length === 0 && snapshot.joinRequestsPending === 0 && snapshot.upcomingEvents.length === 0
@@ -440,6 +449,12 @@ export function deterministicBrief(snapshot: FounderBriefSnapshot): FounderBrief
       .join("; ");
     activityItems.push(`Pods: ${podSummary}.`);
   }
+  if (snapshot.recentCallRecaps?.length) {
+    for (const recap of snapshot.recentCallRecaps.slice(0, 2)) {
+      const openQ = recap.openQuestions[0] ? ` Open question: ${recap.openQuestions[0]}` : "";
+      activityItems.push(`Call recap — ${recap.title}: ${recap.summary}${openQ}`);
+    }
+  }
   if (activityItems.length) sections.push({ title: "Activity", items: activityItems });
 
   if (snapshot.upcomingEvents.length) {
@@ -470,7 +485,7 @@ export const FOUNDER_BRIEF_PROMPT = [
   "HARD RULE — NEVER REPORT ZEROS OR ABSENT ITEMS: never write sentences OR trailing clauses like 'No pending join requests', 'No unanswered posts', 'No recent wins', 'No quiet paying members', 'No stalled learners', 'No reply drafts waiting', 'None were sent', or 'No upcoming events'. If a category has nothing real to report, omit it completely.",
   "HARD RULE — PLAIN FOUNDER LANGUAGE ONLY: never use internal jargon like 'coach draft', 'in the window', or 'seats'. Say 'check-in draft', 'over the last 24 hours', and 'members'.",
   "The founder reads this brief directly on Home. Never tell them to 'Open Home' or 'Go to Home' — speak directly to the actions right below (e.g., 'Approve the waiting stage moves below' or 'Review Josh's check-in draft').",
-  "Lead with what needs the founder (join requests, waiting check-in or reply drafts, ready Member Board stage moves, unanswered posts), then what the guide handled, then people signals (recent wins, Member Board needs-attention highlights, quiet paying members at churn risk, stalled learners, rising contributors, new and quiet newcomers), then activity/pods and upcoming events (only when present).",
+  "Lead with what needs the founder (join requests, waiting check-in or reply drafts, ready Member Board stage moves, unanswered posts), then what the guide handled, then people signals (recent wins, Member Board needs-attention highlights, quiet paying members at churn risk, stalled learners, rising contributors, new and quiet newcomers), then activity/pods, recent call recaps (highlighting takeaways and open questions when present), and upcoming events (only when present).",
   "Name people. Event start times are already formatted in the founder's local time (e.g. \"Sat 7:00 AM\"); include them naturally without raw UTC timestamps.",
   "End with one concrete next step the founder can act on right away (or ask you to run right here in chat).",
   "Reply with JSON only: {\"headline\": string (max 90 chars), \"sections\": [{\"title\": string (max 30 chars), \"items\": [string (max 220 chars)]}] (1-4 sections, 1-4 items each), \"next_step\": string (max 160 chars)}.",

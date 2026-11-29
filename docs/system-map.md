@@ -213,11 +213,14 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 ### 6. Events — Keep
 
 - **Code:** `communityEvents` (create, edit, single-date or whole-series cancel,
-  and restore), `eventReminders` (cron: 24-hour reminder emails skipping
+  and restore), `communityCallMemory` (Chief of Staff call memory: host-consented
+  call transcripts/audio turned into clean member-safe recaps, scope-locked
+  community or pod living notes, Guide/MCP event context, and open-call Morning
+  Brief highlights), `eventReminders` (cron: 24-hour reminder emails skipping
   cancelled dates, plus automatic `event_cancelled` email fanout on upcoming
   community-wide cancellations), no "I'll be there" (removed Nov 14; its table
   and rows went Nov 16).
-- **Tables:** `communityEvents`.
+- **Tables:** `communityEvents`, `communityCallMemories`.
 
 ### 7. Community notes — Keep (protected)
 
