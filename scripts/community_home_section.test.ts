@@ -493,13 +493,12 @@ test("a member's quiet day with a tag says so; the host's sentence counts tags a
   expect(homeSentenceFor(quiet, "host", 2, 2)).toBe("2 things need you today.");
 });
 
-test("Home shows its Today glanceables inline on narrow screens when at rest, and hides them on desktop or during guide talk", async () => {
-  const { showsInlineHomeRail } = await import("../apps/web/src/components/WebCommunityHomeSection");
-  expect(showsInlineHomeRail({ wide: false, ready: true, talking: false, hasSnapshot: true })).toBe(true);
-  expect(showsInlineHomeRail({ wide: true, ready: true, talking: false, hasSnapshot: true })).toBe(false);
-  expect(showsInlineHomeRail({ wide: false, ready: true, talking: true, hasSnapshot: true })).toBe(false);
-  expect(showsInlineHomeRail({ wide: false, ready: false, talking: false, hasSnapshot: true })).toBe(false);
-  expect(showsInlineHomeRail({ wide: false, ready: true, talking: false, hasSnapshot: false })).toBe(false);
+test("Home shows its right-hand column only on wide windows and keeps it collapsed when narrow", async () => {
+  const { showsDesktopHomeRail } = await import("../apps/web/src/components/WebCommunityHomeSection");
+  expect(showsDesktopHomeRail({ wide: true, hasAsideContainer: true })).toBe(true);
+  expect(showsDesktopHomeRail({ wide: false, hasAsideContainer: true })).toBe(false);
+  expect(showsDesktopHomeRail({ wide: true, hasAsideContainer: false })).toBe(false);
+  expect(showsDesktopHomeRail({ wide: false, hasAsideContainer: false })).toBe(false);
 });
 
 test("a tag's message has one address: its thread in its room", async () => {

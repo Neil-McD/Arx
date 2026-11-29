@@ -313,11 +313,11 @@ export function summarizeBatchStageMoveOutcome(args: {
   return "Couldn't move them right now. Try again.";
 }
 
-// Below 1024px Home has no right-hand column, so the glanceable "Today"
-// panels (Next Event, Community Brain, Who's here) flow cleanly under Home's
-// brief and action rows, stepping aside the moment you enter a guide chat.
-export function showsInlineHomeRail(args: { wide: boolean; ready: boolean; talking: boolean; hasSnapshot: boolean }): boolean {
-  return !args.wide && args.ready && !args.talking && args.hasSnapshot;
+// The right-hand column ("The community today") lives beside Home on wide
+// windows (>= 1024px) and stays collapsed below 1024px — never dropped under
+// Home's main content.
+export function showsDesktopHomeRail(args: { wide: boolean; hasAsideContainer: boolean }): boolean {
+  return args.wide && args.hasAsideContainer;
 }
 
 export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
@@ -737,9 +737,8 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
   // -end-state.md: nothing moves after it is drawn).
   const ready = Boolean(snapshot) && briefSettled && tagsSettled && (isHost ? noticed !== null && drafts !== null && coachDrafts !== null && stageProposals !== null : steps !== null && onboardingSettled);
 
-  const showDesktopRail = wide && Boolean(props.asideContainer);
-  const showInlineRail = showsInlineHomeRail({ wide, ready, talking: kit.talking, hasSnapshot: Boolean(snapshot) });
-  const panel = (showDesktopRail || showInlineRail) ? (snapshot ? (
+  const showDesktopRail = showsDesktopHomeRail({ wide, hasAsideContainer: Boolean(props.asideContainer) });
+  const panel = showDesktopRail ? (snapshot ? (
     <KitHomeRail session={props.session} communityId={props.communityId} snapshot={snapshot}
       presence={props.presence} now={now.getTime()} onOpenEvents={props.onOpenEvents}
       onOpenKnowledge={props.onOpenKnowledge} />
@@ -890,11 +889,6 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
         ) : null}
         {offersConversation({ agentOn, talking: kit.talking, hasConversation: Boolean(kit.hasConversation), drawn: ready || failed }) ? (
           <TextLink style={{ marginTop: 20 }} onClick={kit.onTalkItOver}>Continue your conversation</TextLink>
-        ) : null}
-        {showInlineRail && panel ? (
-          <section className={cx("hmobile-rail")} aria-label="The community today">
-            {panel}
-          </section>
         ) : null}
         {kit.talk}
       </HomeBody>
