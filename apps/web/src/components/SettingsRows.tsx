@@ -1,5 +1,13 @@
 import type { ButtonHTMLAttributes, KeyboardEvent, ReactNode, SelectHTMLAttributes } from "react";
 
+// First meaningful line of a longer note or markdown block, stripped of
+// Markdown marks, for single-line row previews in Settings.
+export function settingsFirstLinePreview(markdown: string): string {
+  const lines = markdown.split("\n").map((entry) => entry.trim()).filter(Boolean);
+  const body = lines.find((entry) => !entry.startsWith("#")) ?? lines[0] ?? "";
+  return body.replace(/^[#>*\-\s]+/, "").replace(/[*_`]/g, "").trim();
+}
+
 // One Settings page (design v1), after Linear's settings: plain groups with a
 // small label, and rows with the name (and at most one short line) on the left
 // and the control on the right. No cards inside cards, no repeated titles.

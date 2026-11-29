@@ -1,10 +1,17 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { clearPlanOffer, readPlanOffer } from "../../../../shared/landingPlanChoice";
 import {
   WebCommunityAiAgentInstructionsEditor,
   type WebCommunityAiAgentInstructionsEditorProps,
 } from "./WebCommunityAiAgentInstructionsEditor";
 import { WebCommunityHandbookEditor, type WebCommunityHandbookEditorProps } from "./WebCommunityHandbookEditor";
+import { WebCommunityAiRulesEditor } from "./WebCommunityAiRulesEditor";
+import { CommunityFounderBriefSection } from "./CommunityFounderBriefSection";
+import {
+  CommunityCreditsRows,
+  CommunityProactiveCoachRows,
+  useCommunityMemberCoachSettings,
+} from "./CommunityMemberCoachSettingsSection";
 import type { CloudFounderBillingCommunity } from "../../../../shared/cloudFounderBillingGateway";
 import {
   POLYNET_FOUNDER_CHIEF_OF_STAFF_MONTHLY_PRICE_BASE_UNITS,
@@ -67,20 +74,18 @@ function ChosenPlanOffer(props: {
   );
 }
 
-function AgentPlanGroup({ plan }: { plan: WebCommunityAgentPlanProps }) {
+function renderAgentPlanRows(plan: WebCommunityAgentPlanProps): ReactNode | null {
   const community = plan.community;
   if (!community) {
     // Couldn't load: say so and offer a retry, rather than dropping the group.
     if (plan.error && !plan.isLoading) {
       return (
-        <SettingsGroup label="Plan">
-          <SettingsRow label="Community plan" help={<span className="settings-v1-error">{plan.error}</span>}>
-            <SettingsButton onClick={() => void plan.refresh()}>Retry</SettingsButton>
-          </SettingsRow>
-        </SettingsGroup>
+        <SettingsRow label="Community plan" help={<span className="settings-v1-error">{plan.error}</span>}>
+          <SettingsButton onClick={() => void plan.refresh()}>Retry</SettingsButton>
+        </SettingsRow>
       );
     }
-    return plan.isLoading ? <SettingsGroup label="Plan"><SettingsRow label="Community plan" help="Loading…" /></SettingsGroup> : null;
+    return plan.isLoading ? <SettingsRow label="Community plan" help="Loading…" /> : null;
   }
 
   const action = resolveBuilderOfferPrimaryAction({
@@ -99,14 +104,12 @@ function AgentPlanGroup({ plan }: { plan: WebCommunityAgentPlanProps }) {
 
   if (comped) {
     return (
-      <SettingsGroup label="Plan">
-        <SettingsRow
-          label="Chief of Staff"
-          help="Included by Polynet (20,000 AI credits/month & full proactive suite). The community itself is free."
-        >
-          <span className="settings-v1-value">Included</span>
-        </SettingsRow>
-      </SettingsGroup>
+      <SettingsRow
+        label="Chief of Staff"
+        help="Included by Polynet (20,000 AI credits/month & full proactive suite). The community itself is free."
+      >
+        <span className="settings-v1-value">Included</span>
+      </SettingsRow>
     );
   }
 
@@ -131,7 +134,7 @@ function AgentPlanGroup({ plan }: { plan: WebCommunityAgentPlanProps }) {
         : `${periodNote} ${currentPriceLabel}${isGrandfatheredLegacy ? " (grandfathered)" : ""} · 20,000 AI credits/month included · Full proactive Chief of Staff suite & optional $30 boosts (+20,000 credits).`;
 
     return (
-      <SettingsGroup label="Plan">
+      <>
         <SettingsRow
           label={founderPlanTierDisplayName(currentTier)}
           help={
@@ -182,39 +185,37 @@ function AgentPlanGroup({ plan }: { plan: WebCommunityAgentPlanProps }) {
             </SettingsButton>
           </SettingsRow>
         ) : null}
-      </SettingsGroup>
+      </>
     );
   }
 
   // Past due or inactive subscription: direct to Stripe Billing Portal to fix payment.
   if (action === "manage_builder") {
     return (
-      <SettingsGroup label="Plan">
-        <SettingsRow
-          label={currentTier ? founderPlanTierDisplayName(currentTier) : "Community plan"}
-          help={
-            plan.error ? (
-              <span className="settings-v1-error">{plan.error}</span>
-            ) : (
-              `${builderFundingStateLabel(community.funding_state)}. ${formatBuilderOfferPrice(community.monthly_price_base_units)}; the community itself stays free.`
-            )
-          }
+      <SettingsRow
+        label={currentTier ? founderPlanTierDisplayName(currentTier) : "Community plan"}
+        help={
+          plan.error ? (
+            <span className="settings-v1-error">{plan.error}</span>
+          ) : (
+            `${builderFundingStateLabel(community.funding_state)}. ${formatBuilderOfferPrice(community.monthly_price_base_units)}; the community itself stays free.`
+          )
+        }
+      >
+        <SettingsButton
+          variant="primary"
+          disabled={plan.isActing}
+          onClick={() => void plan.openPortal(community.community_id)}
         >
-          <SettingsButton
-            variant="primary"
-            disabled={plan.isActing}
-            onClick={() => void plan.openPortal(community.community_id)}
-          >
-            {plan.isActing
-              ? "Opening…"
-              : builderFundingActionLabel({
-                  action,
-                  state: community.funding_state,
-                  includePrice: false,
-                })}
-          </SettingsButton>
-        </SettingsRow>
-      </SettingsGroup>
+          {plan.isActing
+            ? "Opening…"
+            : builderFundingActionLabel({
+                action,
+                state: community.funding_state,
+                includePrice: false,
+              })}
+        </SettingsButton>
+      </SettingsRow>
     );
   }
 
@@ -226,7 +227,7 @@ function AgentPlanGroup({ plan }: { plan: WebCommunityAgentPlanProps }) {
   };
 
   return (
-    <SettingsGroup label="Plan">
+    <>
       <ChosenPlanOffer
         communityId={community.community_id}
         guideTierAvailable={guideTierAvailable}
@@ -281,7 +282,7 @@ function AgentPlanGroup({ plan }: { plan: WebCommunityAgentPlanProps }) {
               : `Start Chief of Staff — ${chiefOfStaffPriceLabel}`}
         </SettingsButton>
       </SettingsRow>
-    </SettingsGroup>
+    </>
   );
 }
 
@@ -295,8 +296,15 @@ type WebCommunityAiAgentSectionProps = {
   instructionsEditorProps: WebCommunityAiAgentInstructionsEditorProps;
   handbookEditorProps?: WebCommunityHandbookEditorProps<any>;
   agentPlan?: WebCommunityAgentPlanProps;
+  communityId?: string | null;
+  isOwner?: boolean;
+  session?: unknown;
+  ensureSession?: (session: any) => Promise<any | null>;
+  soulMemoryRows?: ReactNode;
   embedded?: boolean;
 };
+
+const NOOP_ENSURE_SESSION = async () => null;
 
 export function WebCommunityAiAgentSection(props: WebCommunityAiAgentSectionProps) {
   const {
@@ -310,6 +318,29 @@ export function WebCommunityAiAgentSection(props: WebCommunityAiAgentSectionProp
     handbookEditorProps,
   } = props;
 
+  const planCommunity = props.agentPlan?.community ?? null;
+  const isComped = planCommunity?.funding_mode === "operator_comp";
+  const hasGrantingSubscription =
+    planCommunity?.funding_state === "builder_active" ||
+    planCommunity?.funding_state === "builder_canceling";
+  const isFundedCommunity = Boolean(isComped || hasGrantingSubscription);
+  const effectivePlanTier: FounderPlanTier | null = isComped
+    ? "chief_of_staff"
+    : hasGrantingSubscription
+      ? planCommunity?.plan_tier ?? null
+      : null;
+  const isChiefOfStaffFunded = Boolean(
+    isFundedCommunity && effectivePlanTier === "chief_of_staff",
+  );
+
+  const coach = useCommunityMemberCoachSettings({
+    communityId: props.communityId ?? null,
+    session: props.session ?? null,
+    ensureSession: props.ensureSession ?? NOOP_ENSURE_SESSION,
+    planTier: effectivePlanTier,
+    enabled: Boolean(props.isOwner && props.communityId && props.ensureSession && isFundedCommunity),
+  });
+
   const ready =
     activeCommunity &&
     hasSession &&
@@ -317,16 +348,47 @@ export function WebCommunityAiAgentSection(props: WebCommunityAiAgentSectionProp
     !isLoadingCommunityAgentConfig &&
     !communityAgentConfigError;
 
+  const planRows = props.agentPlan ? renderAgentPlanRows(props.agentPlan) : null;
+  const showCreditsRows = Boolean(props.isOwner && isFundedCommunity);
+  const hasCreditsContent = Boolean(
+    showCreditsRows &&
+      ((coach.impact && coach.spendSummary) || (coach.error && coach.isGuideTier)),
+  );
+  const showPlanAndCreditsGroup = planRows !== null || hasCreditsContent;
+  const showProactiveGroup = Boolean(
+    props.isOwner &&
+      props.communityId &&
+      props.ensureSession &&
+      isChiefOfStaffFunded,
+  );
+
   return (
     <>
-      {props.agentPlan ? <AgentPlanGroup plan={props.agentPlan} /> : null}
-      {ready ? (
-        <>
-          <WebCommunityAiAgentInstructionsEditor {...instructionsEditorProps} />
-          {handbookEditorProps ? <WebCommunityHandbookEditor {...handbookEditorProps} /> : null}
-        </>
-      ) : (
-        <SettingsGroup>
+      {showPlanAndCreditsGroup ? (
+        <SettingsGroup label="Plan & credits">
+          {planRows}
+          {showCreditsRows ? <CommunityCreditsRows coach={coach} /> : null}
+        </SettingsGroup>
+      ) : null}
+
+      <SettingsGroup label="Voice & knowledge">
+        {ready ? (
+          <>
+            <WebCommunityAiAgentInstructionsEditor
+              key={`instructions:${props.communityId ?? "none"}`}
+              {...instructionsEditorProps}
+              bare
+            />
+            {handbookEditorProps ? (
+              <WebCommunityHandbookEditor
+                key={`handbook:${props.communityId ?? "none"}`}
+                {...handbookEditorProps}
+                bare
+              />
+            ) : null}
+            {props.soulMemoryRows ?? null}
+          </>
+        ) : (
           <SettingsRow
             label="The guide"
             help={
@@ -345,8 +407,29 @@ export function WebCommunityAiAgentSection(props: WebCommunityAiAgentSectionProp
               <SettingsButton onClick={onRequireSignIn}>Sign in</SettingsButton>
             ) : null}
           </SettingsRow>
+        )}
+      </SettingsGroup>
+
+      {showProactiveGroup && props.communityId && props.ensureSession ? (
+        <SettingsGroup label="Proactive work">
+          <CommunityFounderBriefSection
+            bare
+            communityId={props.communityId}
+            session={props.session ?? null}
+            ensureSession={props.ensureSession}
+            planTier={effectivePlanTier}
+          />
+          <CommunityProactiveCoachRows coach={coach} />
         </SettingsGroup>
-      )}
+      ) : null}
+
+      {props.communityId && props.ensureSession ? (
+        <WebCommunityAiRulesEditor
+          communityId={props.communityId}
+          session={props.session ?? null}
+          ensureSession={props.ensureSession}
+        />
+      ) : null}
     </>
   );
 }

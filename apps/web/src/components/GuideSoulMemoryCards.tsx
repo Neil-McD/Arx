@@ -9,13 +9,14 @@ import {
   type MyGuideSoulMemoryView,
 } from "../../../../shared/cloudGuideSoulMemoryGateway";
 import type { PersonalMemoryCategory } from "../../../../shared/personalMemory";
-import { SettingsButton, SettingsGroup, SettingsRow, SettingsTextBox } from "./SettingsRows";
+import { SettingsButton, SettingsGroup, SettingsRow, SettingsTextBox, settingsFirstLinePreview } from "./SettingsRows";
 
 type Props = {
   mode: "personal" | "community";
   communityId: string;
   session: unknown;
   ensureSession: (session: any) => Promise<any | null>;
+  bare?: boolean;
 };
 
 const GROUPS: Array<{ key: PersonalMemoryCategory; label: string }> = [
@@ -27,13 +28,6 @@ const GROUPS: Array<{ key: PersonalMemoryCategory; label: string }> = [
 function shortDate(ms: number | null, fallback: string): string {
   if (!ms || !Number.isFinite(ms)) return fallback;
   return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-// The first line of the Soul, without Markdown marks, as a one-line preview.
-function firstLine(markdown: string): string {
-  const lines = markdown.split("\n").map((entry) => entry.trim()).filter(Boolean);
-  const body = lines.find((entry) => !entry.startsWith("#")) ?? lines[0] ?? "";
-  return body.replace(/^[#>*\-\s]+/, "").replace(/[*_`]/g, "").trim();
 }
 
 export function GuideSoulMemoryCards(props: Props) {
@@ -150,13 +144,13 @@ export function GuideSoulMemoryCards(props: Props) {
         ? `${community.memory_note_count} ${community.memory_note_count === 1 ? "note" : "notes"}`
         : "Empty";
 
-  return (
-    <SettingsGroup label={groupLabel}>
+  const rows = (
+    <>
         <SettingsRow
           label="Voice and habits"
           help={
             <span className="guide-sm-peek">
-              {active ? firstLine(active.soul_md) || "How your guide talks and works here." : "Loading…"}
+              {active ? settingsFirstLinePreview(active.soul_md) || "How your guide talks and works here." : "Loading…"}
             </span>
           }
         >
@@ -319,6 +313,9 @@ export function GuideSoulMemoryCards(props: Props) {
             </div>
           </div>
         ) : null}
-    </SettingsGroup>
+    </>
   );
+
+  if (props.bare) return rows;
+  return <SettingsGroup label={groupLabel}>{rows}</SettingsGroup>;
 }

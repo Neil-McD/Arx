@@ -123,27 +123,37 @@ export function CommunityWeeklyDigestGroup(props: {
   );
 }
 
-export function CommunityMemberCoachSettingsSection(props: {
-  communityId: string;
+export function useCommunityMemberCoachSettings(props: {
+  communityId: string | null;
   session: unknown;
   ensureSession: (session: any) => Promise<any | null>;
   planTier?: FounderPlanTier | null;
-  isUpgradingPlan?: boolean;
-  onUpgradeToChiefOfStaff?: () => void;
+  enabled?: boolean;
 }) {
   const [settings, setSettings] = useState<MemberCoachSettingsView | null>(null);
   const [saving, setSaving] = useState(false);
   const [buyingBoost, setBuyingBoost] = useState(false);
   const [boostNotice, setBoostNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const enabled = props.enabled !== false && Boolean(props.communityId);
 
   useEffect(() => {
+    if (!enabled || !props.communityId) {
+      setSettings(null);
+      setError(null);
+      setBoostNotice(null);
+      return;
+    }
+    const communityId = props.communityId;
     let cancelled = false;
     const timers: number[] = [];
     setSettings(null);
     setError(null);
-    const returnState = consumeBoostCheckoutReturnStatus(window.location.href);
-    if (returnState.cleanedRelativeUrl) {
+    const returnState =
+      typeof window !== "undefined"
+        ? consumeBoostCheckoutReturnStatus(window.location.href)
+        : { status: null, cleanedRelativeUrl: null, previousPaidBoostMicros: null };
+    if (returnState.cleanedRelativeUrl && typeof window !== "undefined") {
       try {
         window.history.replaceState(window.history.state, "", returnState.cleanedRelativeUrl);
       } catch {
@@ -159,11 +169,11 @@ export function CommunityMemberCoachSettingsSection(props: {
     void (async () => {
       try {
         const session = await props.ensureSession(props.session);
-        const loaded = session ? await getCloudMemberCoachSettings({ session, communityId: props.communityId }) : null;
+        const loaded = session ? await getCloudMemberCoachSettings({ session, communityId }) : null;
         if (cancelled) return;
         setSettings(loaded);
 
-        if (returnState.status === "success" && session) {
+        if (returnState.status === "success" && session && typeof window !== "undefined") {
           const loadedBoostMicros = loaded?.impact?.paid_boost_micros ?? 0;
           if (
             returnState.previousPaidBoostMicros !== null &&
@@ -177,7 +187,7 @@ export function CommunityMemberCoachSettingsSection(props: {
           const scheduleRefresh = (delayMs: number) => {
             const id = window.setTimeout(() => {
               if (cancelled || applied) return;
-              void getCloudMemberCoachSettings({ session, communityId: props.communityId })
+              void getCloudMemberCoachSettings({ session, communityId })
                 .then((refreshed) => {
                   if (cancelled) return;
                   setSettings(refreshed);
@@ -199,16 +209,18 @@ export function CommunityMemberCoachSettingsSection(props: {
     })();
     return () => {
       cancelled = true;
-      for (const id of timers) window.clearTimeout(id);
+      if (typeof window !== "undefined") {
+        for (const id of timers) window.clearTimeout(id);
+      }
     };
-  }, [props.communityId, props.planTier]);
+  }, [enabled, props.communityId, props.planTier]);
 
   const save = async (next: {
     autoReasons: MemberCoachReason[];
     autoReplyEnabled: boolean;
     usageBoostCapCents?: number;
   }) => {
-    if (saving) return;
+    if (saving || !props.communityId) return;
     setSaving(true);
     setError(null);
     try {
@@ -237,7 +249,7 @@ export function CommunityMemberCoachSettingsSection(props: {
   };
 
   const handleBuyBoost = async () => {
-    if (buyingBoost || saving) return;
+    if (buyingBoost || saving || !props.communityId) return;
     setBuyingBoost(true);
     setError(null);
     try {
@@ -322,42 +334,95 @@ export function CommunityMemberCoachSettingsSection(props: {
         ? " is-warn"
         : "";
 
-  // On Guide tier, show only the monthly credits meter (no duplicate upgrade prompt).
-  if (isGuideTier && (!impact || !spendSummary)) {
+  return {
+    settings,
+    saving,
+    buyingBoost,
+    boostNotice,
+    error,
+    save,
+    handleBuyBoost,
+    autoReasons,
+    checkInPosture,
+    autoReplyEnabled,
+    statusNote,
+    impact,
+    isGuideTier,
+    includedLabel,
+    usageBoostCapCents,
+    firstCycleCapActive,
+    spendSummary,
+    reserveNote,
+    winBackSummary,
+    fillTone,
+  };
+}
+
+export type CommunityMemberCoachSettingsState = ReturnType<typeof useCommunityMemberCoachSettings>;
+
+export function CommunityCreditsRows({ coach }: { coach: CommunityMemberCoachSettingsState }) {
+  const {
+    settings,
+    saving,
+    buyingBoost,
+    boostNotice,
+    error,
+    save,
+    handleBuyBoost,
+    autoReasons,
+    autoReplyEnabled,
+    impact,
+    isGuideTier,
+    includedLabel,
+    usageBoostCapCents,
+    firstCycleCapActive,
+    spendSummary,
+    reserveNote,
+    winBackSummary,
+    fillTone,
+  } = coach;
+
+  if (!impact || !spendSummary) {
+    if (error && isGuideTier) {
+      return (
+        <SettingsRow
+          label="Credits used this cycle"
+          help={<span className="settings-v1-error" role="alert">{error}</span>}
+        />
+      );
+    }
     return null;
   }
 
   return (
-    <SettingsGroup label={isGuideTier ? "Monthly AI credits" : "Chief of Staff & credits"}>
-      {impact && spendSummary ? (
-        <SettingsRow
-          label={isGuideTier ? "Credits used this cycle" : "Monthly AI credits & impact"}
-          help={
-            <div className="guide-allowance-meter">
+    <>
+      <SettingsRow
+        label={isGuideTier ? "Credits used this cycle" : "Monthly AI credits & impact"}
+        help={
+          <div className="guide-allowance-meter">
+            <div
+              className="guide-allowance-track"
+              role="progressbar"
+              aria-label="Monthly AI credits used"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={impact.percent_used}
+            >
               <div
-                className="guide-allowance-track"
-                role="progressbar"
-                aria-label="Monthly AI credits used"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={impact.percent_used}
-              >
-                <div
-                  className={`guide-allowance-fill${fillTone}`}
-                  style={{ width: `${Math.min(100, Math.max(0, impact.percent_used))}%` }}
-                />
-              </div>
-              <div className="guide-allowance-meta">
-                {boostNotice ? <strong>{boostNotice} </strong> : null}
-                {spendSummary} {reserveNote ? `${reserveNote} ` : ""}{winBackSummary ?? ""}
-              </div>
+                className={`guide-allowance-fill${fillTone}`}
+                style={{ width: `${Math.min(100, Math.max(0, impact.percent_used))}%` }}
+              />
             </div>
-          }
-        >
-          <span className="settings-v1-value">{impact.percent_used}%</span>
-        </SettingsRow>
-      ) : null}
-      {!isGuideTier && impact ? (
+            <div className="guide-allowance-meta">
+              {boostNotice ? <strong>{boostNotice} </strong> : null}
+              {spendSummary} {reserveNote ? `${reserveNote} ` : ""}{winBackSummary ?? ""}
+            </div>
+          </div>
+        }
+      >
+        <span className="settings-v1-value">{impact.percent_used}%</span>
+      </SettingsRow>
+      {!isGuideTier ? (
         <SettingsRow
           label="Extra credit safety cap"
           htmlFor="usage-boost-cap"
@@ -396,7 +461,7 @@ export function CommunityMemberCoachSettingsSection(props: {
           </SettingsSelect>
         </SettingsRow>
       ) : null}
-      {!isGuideTier && impact && usageBoostCapCents > 0 && impact.can_buy_usage_boost ? (
+      {!isGuideTier && usageBoostCapCents > 0 && impact.can_buy_usage_boost ? (
         <SettingsRow
           label="Add extra AI credits"
           help={`Prepaid $30 boost adds +20,000 AI credits for this billing cycle (${impact.usage_boost_remaining_this_cycle ?? 0} remaining under your safety cap).`}
@@ -410,56 +475,96 @@ export function CommunityMemberCoachSettingsSection(props: {
           </SettingsButton>
         </SettingsRow>
       ) : null}
-      {!isGuideTier ? (
-        <>
-          <SettingsRow
-            label="Member check-ins"
-            htmlFor="member-checkin-posture"
-            help={
-              error ? (
-                <span className="settings-v1-error" role="alert">{error}</span>
-              ) : checkInPosture === "auto" ? (
-                `Always on — sends Day-0 welcomes, quiet newcomer check-ins, course nudges, Board coaching, and event nudges automatically during daytime hours (max 2 per member per week, never during active chats).${statusNote}`
-              ) : (
-                `Always on — prepares drafts on Home for your one-click OK before messaging members. Private member goal follow-ups stay private and automatic.${statusNote}`
-              )
-            }
-          >
-            <SettingsSelect
-              id="member-checkin-posture"
-              value={checkInPosture}
-              disabled={!settings || saving}
-              onChange={(event) => {
-                const nextPosture = event.target.value as MemberCheckInPosture;
-                void save({
-                  autoReasons: nextPosture === "auto" ? ROUTINE_AUTO_REASONS : REVIEW_FIRST_AUTO_REASONS,
-                  autoReplyEnabled,
-                });
-              }}
-            >
-              <option value="review">Review on Home first</option>
-              <option value="auto">Send routine check-ins automatically</option>
-            </SettingsSelect>
-          </SettingsRow>
-          <SettingsRow
-            label="Auto-reply to unanswered questions"
-            help={
-              autoReplyEnabled
-                ? "Cited replies from lessons and community or pod notes post automatically during daytime hours (up to 3 per day community-wide, 1 per pod)."
-                : "Drafts wait on Home until you post them. Turn on to post cited replies automatically during daytime hours."
-            }
-          >
-            <SettingsSwitch
-              label="Auto-reply to unanswered questions"
-              checked={autoReplyEnabled}
-              disabled={!settings || saving}
-              onChange={(checked) =>
-                void save({ autoReasons, autoReplyEnabled: checked })
-              }
-            />
-          </SettingsRow>
-        </>
-      ) : null}
+    </>
+  );
+}
+
+export function CommunityProactiveCoachRows({ coach }: { coach: CommunityMemberCoachSettingsState }) {
+  const {
+    settings,
+    saving,
+    error,
+    save,
+    autoReasons,
+    checkInPosture,
+    autoReplyEnabled,
+    statusNote,
+    isGuideTier,
+  } = coach;
+
+  if (isGuideTier) return null;
+
+  return (
+    <>
+      <SettingsRow
+        label="Member check-ins"
+        htmlFor="member-checkin-posture"
+        help={
+          error ? (
+            <span className="settings-v1-error" role="alert">{error}</span>
+          ) : checkInPosture === "auto" ? (
+            `Always on — sends Day-0 welcomes, quiet newcomer check-ins, course nudges, Board coaching, and event nudges automatically during daytime hours (max 2 per member per week, never during active chats).${statusNote}`
+          ) : (
+            `Always on — prepares drafts on Home for your one-click OK before messaging members. Private member goal follow-ups stay private and automatic.${statusNote}`
+          )
+        }
+      >
+        <SettingsSelect
+          id="member-checkin-posture"
+          value={checkInPosture}
+          disabled={!settings || saving}
+          onChange={(event) => {
+            const nextPosture = event.target.value as MemberCheckInPosture;
+            void save({
+              autoReasons: nextPosture === "auto" ? ROUTINE_AUTO_REASONS : REVIEW_FIRST_AUTO_REASONS,
+              autoReplyEnabled,
+            });
+          }}
+        >
+          <option value="review">Review on Home first</option>
+          <option value="auto">Send routine check-ins automatically</option>
+        </SettingsSelect>
+      </SettingsRow>
+      <SettingsRow
+        label="Auto-reply to unanswered questions"
+        help={
+          autoReplyEnabled
+            ? "Cited replies from lessons and community or pod notes post automatically during daytime hours (up to 3 per day community-wide, 1 per pod)."
+            : "Drafts wait on Home until you post them. Turn on to post cited replies automatically during daytime hours."
+        }
+      >
+        <SettingsSwitch
+          label="Auto-reply to unanswered questions"
+          checked={autoReplyEnabled}
+          disabled={!settings || saving}
+          onChange={(checked) =>
+            void save({ autoReasons, autoReplyEnabled: checked })
+          }
+        />
+      </SettingsRow>
+    </>
+  );
+}
+
+export function CommunityMemberCoachSettingsSection(props: {
+  communityId: string;
+  session: unknown;
+  ensureSession: (session: any) => Promise<any | null>;
+  planTier?: FounderPlanTier | null;
+  isUpgradingPlan?: boolean;
+  onUpgradeToChiefOfStaff?: () => void;
+}) {
+  const coach = useCommunityMemberCoachSettings(props);
+
+  // On Guide tier, show only the monthly credits meter (no duplicate upgrade prompt).
+  if (coach.isGuideTier && (!coach.impact || !coach.spendSummary)) {
+    return null;
+  }
+
+  return (
+    <SettingsGroup label={coach.isGuideTier ? "Monthly AI credits" : "Chief of Staff & credits"}>
+      <CommunityCreditsRows coach={coach} />
+      <CommunityProactiveCoachRows coach={coach} />
     </SettingsGroup>
   );
 }
