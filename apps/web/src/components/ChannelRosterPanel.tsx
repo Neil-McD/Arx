@@ -7,6 +7,7 @@ import { KitMembersDirectory } from "../v1/KitMembersDirectory";
 import type { CommunityPresenceSummary } from "../../../../shared/communityTypes";
 import { resolveAuthSubject, type AuthSessionLike } from "../../../../shared/authSession";
 import { goToMembersPage } from "../../../../shared/routeDetails";
+import { registerMobilePageBack } from "./CommunityPageHeader";
 
 // The host's Members table: only the people who run a community ever open
 // it, so it is fetched when they do, not shipped to every member.
@@ -73,6 +74,12 @@ function ChannelRosterWorkspace(props: RosterProps) {
   );
   const backRef = useRef<HTMLButtonElement | null>(null);
   const narrowOpen = props.isPodRoom ? Boolean(props.narrowOpen) : false;
+  const closeNarrowRef = useRef(props.onCloseNarrow);
+  closeNarrowRef.current = props.onCloseNarrow;
+  useEffect(() => {
+    if (!narrowOpen || !closeNarrowRef.current) return;
+    return registerMobilePageBack(() => closeNarrowRef.current?.());
+  }, [narrowOpen]);
   useEffect(() => {
     if (narrowOpen && backRef.current?.getClientRects().length) {
       backRef.current.focus();

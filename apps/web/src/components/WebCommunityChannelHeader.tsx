@@ -288,7 +288,7 @@ export function WebCommunityChannelHeader({
       <header className="community-channel-header" aria-label={`Channel ${channel.name}`}>
         {channel.access_mode === "restricted" ? (
           <button type="button" className="community-channel-header-back community-page-header-back" aria-label="All pods" title="All pods"
-            onClick={() => goToPodsPath(channel.slug)}><ArrowLeft size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+            onClick={() => goToPodsPath()}><ArrowLeft size={16} strokeWidth={1.8} aria-hidden="true" /></button>
         ) : null}
         {canOpenChannelMenu ? (
           <div className="community-channel-header-actions is-title" ref={menuRef}>

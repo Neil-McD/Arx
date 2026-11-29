@@ -8,7 +8,7 @@
 import { courseProgressWord } from "../../../../shared/communityMemberWords";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { usePageHeaderEnd } from "../components/CommunityPageHeader";
+import { registerMobilePageBack, usePageHeaderEnd } from "../components/CommunityPageHeader";
 import { goToMembersPage, useRouteDetail, writeRouteDetail } from "../../../../shared/routeDetails";
 import {
   isPlainLeftClick,
@@ -805,6 +805,11 @@ export function KitClassroom(props: {
   // there is room for both (1200px), and under it where there is not.
   const wide = useMinWidth(1024);
   const roomForList = useMinWidth(1200);
+  const noteLayerOpen = Boolean(!wide && noteRail);
+  useEffect(() => {
+    if (!noteLayerOpen) return;
+    return registerMobilePageBack(() => setNote(null));
+  }, [noteLayerOpen]);
   let page: ReactNode;
   if (!wide && noteRail) {
     page = <div className={cx("page")} style={{ padding: 0, overflow: "visible" }}><div className={cx("evlayer")} style={{ marginTop: 0 }}>{noteRail}</div></div>;

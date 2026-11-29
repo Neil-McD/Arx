@@ -68,7 +68,7 @@ export function WebShellChromeHost(props: WebShellChromeHostProps) {
         hasCommunityRail={showMobileGlobalShell}
       />
     )
-  ) : (
+  ) : props.showMobilePublicFunnel ? null : (
     <WebDesktopShellHeader {...props.desktopHeader} />
   );
 

@@ -19,7 +19,7 @@ export function buildWebCommunityContentProjectionBindings(params: {
   communityTab: CommunityTab;
   communityPodSlug: string | null;
   selectedActiveCommunitySlug: string | null;
-  navigateTo: (path: string) => void;
+  navigateTo: (path: string, options?: { replace?: boolean }) => void;
   createRoom: BuildWebCommunitySurfaceProjectionParams["podsProps"]["createRoom"];
   roomAttention: BuildWebCommunitySurfaceProjectionParams["podsProps"]["roomAttention"];
 }): Pick<
@@ -43,7 +43,24 @@ export function buildWebCommunityContentProjectionBindings(params: {
     },
     resourcesActions: {
       retryRead: communityContent.retryResourceRead,
-      handleSelectModule: params.setCommunityResourceModuleId,
+      handleSelectModule: (nextModuleId) => {
+        const slug = String(params.selectedActiveCommunitySlug ?? "").trim();
+        if (!slug) {
+          params.setCommunityResourceModuleId(nextModuleId);
+          return;
+        }
+        const path = buildCommunityTabPath(slug, "resources", nextModuleId);
+        if (!path) {
+          params.setCommunityResourceModuleId(nextModuleId);
+          return;
+        }
+        // Opening a course from the shelf pushes a history step so browser Back
+        // returns to the Knowledge shelf; closing back to the shelf replaces in
+        // place so browser Back never re-opens the closed course.
+        const shouldReplace =
+          nextModuleId === null || params.communityResourceModuleId === nextModuleId;
+        params.navigateTo(path, shouldReplace ? { replace: true } : {});
+      },
       openNewModuleModal: communityContent.openNewModuleModal,
       handleEditModule: communityContent.handleEditModule,
       handleSetModuleStatus: communityContent.handleSetModuleStatus,

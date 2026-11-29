@@ -192,11 +192,13 @@ export function buildWebShellChromeHostProps(params: {
           ? params.handleExitMobileSettings
           : isMobileSettingsPage
             ? params.handleOpenGlobalSettings
-          : isMobileCommunityDetail && isMobilePodRoom
-            ? () => goToPodsPath()
           : isMobileCommunityDetail
             ? () => {
                 if (runActiveMobilePageBack()) return;
+                if (isMobilePodRoom) {
+                  goToPodsPath();
+                  return;
+                }
                 const slug = String(params.activeCommunity?.slug ?? "").trim();
                 if (slug) params.openCommunityHome(slug);
               }

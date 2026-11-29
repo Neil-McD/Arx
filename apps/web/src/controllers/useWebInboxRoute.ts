@@ -61,16 +61,24 @@ export function useWebInboxRoute(params: {
   };
 
   // Arriving on Inbox with a conversation in the address (refresh, back, a
-  // link): open that one, unless it is the one Inbox already shows.
+  // link): open that one, unless it is the one Inbox already shows. When
+  // browser Back drops the conversation back to /inbox, clear our tracker so
+  // re-opening the same conversation works cleanly.
   const conversationInAddress = useRouteDetail("conversation");
   useEffect(() => {
-    if (!isInboxRoute || !conversationInAddress) return;
+    if (!isInboxRoute) return;
+    if (!conversationInAddress) {
+      shownConversationRef.current = null;
+      return;
+    }
     if (conversationInAddress === shownConversationRef.current) return;
     latest.current.openConversationById(conversationInAddress);
   }, [isInboxRoute, conversationInAddress]);
 
-  // Inbox's shown conversation goes in the address; one opened for you only
-  // fills it in, picking another is a step back can return from.
+  // Inbox's shown conversation goes in the address: on wide desktop the
+  // auto-opened first conversation fills in the address with replaceState; on
+  // layered narrow/phone views picking a conversation pushes a step so
+  // swipe-back / browser Back returns to the Inbox list.
   const onActiveConversationChange = (conversationId: string | null) => {
     // Nothing shown yet is not a close: the address's conversation is on its way.
     if (!conversationId && !shownConversationRef.current) return;
@@ -78,7 +86,12 @@ export function useWebInboxRoute(params: {
     if (!isInboxRouteRef.current) return;
     const inAddress = readRouteDetail("conversation");
     if (conversationId === inAddress) return;
-    writeRouteDetail("conversation", conversationId, { replace: !inAddress || !conversationId });
+    const isLayeredInbox =
+      document.documentElement.dataset.layout === "phone" ||
+      (typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches);
+    writeRouteDetail("conversation", conversationId, {
+      replace: !conversationId || (!inAddress && !isLayeredInbox),
+    });
   };
 
   // Open exactly while the address is Inbox's; in place only when there is no

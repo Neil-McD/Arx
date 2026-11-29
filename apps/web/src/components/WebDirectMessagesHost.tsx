@@ -530,6 +530,17 @@ export function WebDirectMessagesHost<SessionT>(props: WebDirectMessagesHostProp
     if (first) openConversationRef.current?.(first, { deferRead: true });
   }, [activeConversationId, conversations, inboxIsPage, isLoadingInbox, isOpen, openConversationRequest, openRequest, props.addressConversationId]);
 
+  const prevAddressConversationIdRef = useRef<string | null>(props.addressConversationId ?? null);
+  useEffect(() => {
+    const prev = prevAddressConversationIdRef.current;
+    const next = props.addressConversationId ?? null;
+    prevAddressConversationIdRef.current = next;
+    if (prev && !next && directMessagePanel) {
+      void clearDirectTypingForConversation(directMessagePanel.conversation.id);
+      setDirectMessagePanel(null);
+    }
+  }, [clearDirectTypingForConversation, directMessagePanel, props.addressConversationId]);
+
   useEffect(() => {
     if (!isOpen || (activeConversationId && !listStaysVisible)) return;
     const timeoutId = window.setTimeout(
