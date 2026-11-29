@@ -3031,21 +3031,19 @@
   color: var(--text-ink-primary);
   white-space: nowrap;
 }
-:root[data-design="v1"] .settings-v1-row:has(.ai-harness-strip) .settings-v1-row-control {
-  flex: 0 0 auto;
-}
 :root[data-design="v1"] .ai-harness-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   color: var(--text-ink-primary);
-  opacity: 0.84;
+  opacity: 1;
 }
 :root[data-design="v1"] .ai-harness-icon svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 
 /* One Settings page (design v1): a narrow centred column, a large page title,
@@ -3129,7 +3127,7 @@
 }
 :root[data-design="v1"] .settings-v1-row + .settings-v1-row { border-top: 1px solid var(--surface-raised-edge); }
 :root[data-design="v1"] .settings-v1-row.is-stacked { flex-direction: column; align-items: stretch; gap: 8px; }
-:root[data-design="v1"] .settings-v1-row-text { min-width: 0; flex: 0 1 auto; }
+:root[data-design="v1"] .settings-v1-row-text { min-width: 0; flex: 1 1 auto; }
 :root[data-design="v1"] .settings-v1-row-label {
   display: block;
   font-size: 14px;
@@ -3147,8 +3145,11 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  flex: 0 1 300px;
+  flex: 0 0 auto;
   min-width: 0;
+}
+:root[data-design="v1"]:where(:not([data-layout="phone"])) .settings-v1-row:not(.is-stacked) .settings-v1-row-control:has(.settings-v1-input, .settings-v1-select) {
+  flex: 0 1 280px;
 }
 :root[data-design="v1"] .settings-v1-row.is-stacked .settings-v1-row-control { flex: 1 1 auto; justify-content: stretch; }
 :root[data-design="v1"] .settings-v1-input {
