@@ -1,9 +1,11 @@
-// The guide's first proposal (docs/specs/agent-access-v0.md, "The guide's
-// own work"): when a member's question in an open channel has had no answer
-// for a day, the guide drafts a reply from the community's lessons and brings
-// it to the host's Home. Nothing is posted without the host's click. This
-// file is the rules, pure: the limits, what the guide is told, how its one
-// write is checked, and how lessons are picked for it to read.
+// The guide's unanswered-question reply engine (docs/specs/agent-access-v0.md,
+// "The guide's own work"; docs/specs/proactive-community-agent-v0.md, slice 2):
+// when a member's question in an open channel or seated pod has had no answer
+// for a day, the guide drafts a cited reply from the community's lessons and
+// scoped notes. On Chief of Staff it auto-posts during daytime by default
+// (quiet hours or Draft mode queue it on the host's Home). This file is the
+// rules, pure: the limits, what the guide is told, how its one write is
+// checked, and how sources are picked for it to read.
 
 export const REPLY_DRAFT_OPERATION = "reply.draft";
 const HOUR_MS = 60 * 60_000;

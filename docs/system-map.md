@@ -260,9 +260,10 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   matching published lessons and strictly scoped notes (community notes in open
   channels; community notes plus that pod's own notes in a seated pod — never
   another pod's notes or private member data), and with one `reply.draft` writes
-  a cited reply or nothing. Draft mode by default in Home's "Your guide
-  suggests"; when the owner turns on `autoReplyEnabled`, daytime cited replies
-  post automatically within caps: 3/day community-wide, 1/day per pod); `communityMemberCoach` (tables
+  a cited reply or nothing. `autoReplyEnabled` defaults to ON for Chief of Staff
+  communities so daytime cited replies post automatically within caps (3/day
+  community-wide, 1/day per pod); during quiet hours or when turned off, drafts
+  wait in Home's "Your guide suggests"); `communityMemberCoach` (tables
   `communityMemberCoachSettings`, `communityMemberCoachDrafts`: Proactive Member
   Coach, slice 1 of `proactive-community-agent-v0.md`. Hourly bounded scan spots
   quiet newcomers, stalled course learners, and quiet members before an event,

@@ -2389,8 +2389,9 @@ export default defineSchema({
     .index("by_community_createdAt", ["communityId", "createdAt"]),
 
   // Proactive Member Coach & community reply auto-post settings per community
-  // (docs/specs/proactive-community-agent-v0.md). Starts in draft mode
-  // (autoReasons: [], autoReplyEnabled: false); owners enable auto-send per lane.
+  // (docs/specs/proactive-community-agent-v0.md). Member check-ins start in
+  // draft mode (autoReasons: []); autoReplyEnabled defaults to ON for Chief of
+  // Staff (owners can toggle OFF to review drafts on Home instead).
   communityMemberCoachSettings: defineTable({
     communityId: v.id("communities"),
     enabled: v.boolean(),
@@ -2404,6 +2405,7 @@ export default defineSchema({
         v.literal("quiet_member"),
       ),
     ),
+    // Automatic daytime replies to unanswered questions on Chief of Staff (absent means enabled).
     autoReplyEnabled: v.optional(v.boolean()),
     // Automatic thread follow-up after the guide replies (absent means enabled).
     threadFollowupEnabled: v.optional(v.boolean()),

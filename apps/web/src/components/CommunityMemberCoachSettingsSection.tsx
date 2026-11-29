@@ -86,7 +86,7 @@ export function CommunityWeeklyDigestGroup(props: {
           communityId: props.communityId,
           enabled: settings.enabled,
           autoReasons: settings.auto_reasons,
-          autoReplyEnabled: Boolean(settings.auto_reply_enabled),
+          autoReplyEnabled: settings.auto_reply_enabled,
           threadFollowupEnabled: settings.thread_followup_enabled,
           weeklyDigestEnabled: checked,
         }),
@@ -264,7 +264,7 @@ export function CommunityMemberCoachSettingsSection(props: {
 
   const autoReasons = settings?.auto_reasons ?? REVIEW_FIRST_AUTO_REASONS;
   const checkInPosture: MemberCheckInPosture = deriveMemberCheckInPosture(autoReasons);
-  const autoReplyEnabled = Boolean(settings?.auto_reply_enabled);
+  const autoReplyEnabled = settings ? settings.auto_reply_enabled : true;
   const statusNote = settings && settings.sent_this_week > 0
     ? ` ${settings.sent_this_week} sent this week.`
     : "";

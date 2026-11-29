@@ -2742,7 +2742,7 @@ async function buildCoachSettingsView(
   return {
     enabled: row ? Boolean(row.enabled) : true,
     auto_reasons: normalizeMemberCoachReasons(row?.autoReasons ?? []),
-    auto_reply_enabled: Boolean(row?.autoReplyEnabled),
+    auto_reply_enabled: row?.autoReplyEnabled !== false,
     thread_followup_enabled: true,
     weekly_digest_enabled: row?.weeklyDigestEnabled !== false,
     sent_this_week: sentWeek.length,
@@ -2826,7 +2826,9 @@ export const setMemberCoachSettings = mutation({
       .withIndex("by_community", (q) => q.eq("communityId", args.communityId))
       .first();
     const nextAutoReply =
-      args.autoReplyEnabled !== undefined ? args.autoReplyEnabled : Boolean(existing?.autoReplyEnabled);
+      args.autoReplyEnabled !== undefined
+        ? args.autoReplyEnabled
+        : existing?.autoReplyEnabled !== false;
     const nextThreadFollowup =
       args.threadFollowupEnabled !== undefined
         ? args.threadFollowupEnabled
