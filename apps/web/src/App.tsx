@@ -933,7 +933,6 @@ export default function App() {
   const { resumePendingAuthIntent } =
     useWebPendingAuthIntentController({
       session,
-      showToast: showAppToastMessage,
       openCreateCommunity: openNewCommunityPurchaseFlow,
       routeTryPolynetFree,
     });
@@ -1434,12 +1433,14 @@ export default function App() {
     });
   const emailPreferences = useWebEmailPreferencesController({
     session,
+    ensureSession: ensureUsableAuthSession,
     isEnabled: activePage === "settings" && settingsGroup === "account",
   });
   const settingsPanelsProps: WebSettingsPanelsProps = buildWebSettingsPanelsProps({
     settingsGroup: settingsGroup as SettingsGroup,
     session: session,
     sessionRef,
+    ensureSession: ensureUsableAuthSession,
     cloudProfile,
     profileUi,
     loadSelfProfile,

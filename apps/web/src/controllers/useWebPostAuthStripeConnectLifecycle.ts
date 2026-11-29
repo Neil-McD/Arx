@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { StripeConnectReturn } from "../../../../shared/accountCommerce";
+import { resolveAuthPresentationIdentity, type AuthSessionLike } from "../../../../shared/authSession";
 import { refreshCloudConnectAccount } from "../../../../shared/cloudAccountCommerceGateway";
 
 type SessionLike = {
@@ -19,10 +20,14 @@ export function useWebPostAuthStripeConnectLifecycle<TSession extends SessionLik
     communitySlug?: string | null;
   }) => Promise<void>;
 }) {
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
+  const sessionIdentity = resolveAuthPresentationIdentity(params.session as AuthSessionLike);
+
   useEffect(() => {
-    const session = params.session;
+    const session = sessionRef.current;
     const connectReturn = params.stripeConnectReturn;
-    if (!session || !connectReturn) return;
+    if (!sessionIdentity || !session || !connectReturn) return;
 
     let cancelled = false;
     const run = async () => {
@@ -37,7 +42,15 @@ export function useWebPostAuthStripeConnectLifecycle<TSession extends SessionLik
         params.setAccountCommerceError(null);
         // Stripe's notice can lag: ask Stripe directly before showing the status.
         await refreshCloudConnectAccount({ session }).catch(() => undefined);
-        await params.loadAccountCommerceStatus(session);
+        if (cancelled) return;
+        const latestSession = sessionRef.current;
+        if (
+          !latestSession ||
+          resolveAuthPresentationIdentity(latestSession as AuthSessionLike) !== sessionIdentity
+        ) {
+          return;
+        }
+        await params.loadAccountCommerceStatus(latestSession);
       } finally {
         if (!cancelled) {
           params.clearStripeConnectReturn();
@@ -48,5 +61,5 @@ export function useWebPostAuthStripeConnectLifecycle<TSession extends SessionLik
     return () => {
       cancelled = true;
     };
-  }, [params.session, params.stripeConnectReturn]);
+  }, [sessionIdentity, params.stripeConnectReturn]);
 }

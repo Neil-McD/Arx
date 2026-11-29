@@ -30,9 +30,6 @@ import {
   readPublicRouteFromLocation,
   resolveInitialAppShellVariant,
 } from "../../../../shared/webAppRouteState";
-import {
-  readOAuthCallbackShellVariantFromLocation,
-} from "../../../../shared/cloudPkce";
 import { appLayoutForShell, isPhoneViewport, isStandaloneWebApp } from "../../../../shared/browserRuntimeMode";
 import type {
   MobileOverlay,
@@ -50,7 +47,6 @@ export function useWebShellState() {
       : resolveInitialAppShellVariant({
           pathname: window.location.pathname || "/",
           search: window.location.search,
-          oauthShellVariant: readOAuthCallbackShellVariantFromLocation(),
           standalone: isStandaloneWebApp(),
           phone: isPhoneViewport(),
         });

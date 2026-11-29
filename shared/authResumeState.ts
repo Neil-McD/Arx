@@ -8,14 +8,6 @@ const AUTH_RESUME_STATE_TTL_MS = 24 * 60 * 60 * 1000;
 
 export type PendingAuthIntent =
   | {
-      reason: "select_model";
-      payload: { model_id: string };
-    }
-  | {
-      reason: "connect_provider";
-      payload: { provider: "chatgpt" | "openai" };
-    }
-  | {
       reason: "create_community";
       payload: { draft: CreateCommunityIntentDraft | null };
     }
@@ -46,18 +38,6 @@ function normalizePendingAuthIntent(
 
   const reason = reasonRaw;
   const payload = payloadRaw as Record<string, unknown>;
-
-  if (reason === "select_model") {
-    const model_id = typeof payload.model_id === "string" ? payload.model_id.trim() : "";
-    if (!model_id) return null;
-    return { reason, payload: { model_id } };
-  }
-
-  if (reason === "connect_provider") {
-    const provider = payload.provider;
-    if (provider !== "chatgpt" && provider !== "openai") return null;
-    return { reason, payload: { provider } };
-  }
 
   if (reason === "create_community") {
     const draft =

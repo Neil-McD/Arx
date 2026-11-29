@@ -12,7 +12,6 @@ import type { AuthSession } from "../auth";
 
 export function useWebPendingAuthIntentController(params: {
   session: AuthSession | null;
-  showToast: (message: string) => void;
   openCreateCommunity: (
     draft: CreateCommunityIntentDraft | null,
   ) => void;
@@ -21,27 +20,23 @@ export function useWebPendingAuthIntentController(params: {
   ) => Promise<"entered" | "onboarding" | "unavailable" | "unauthenticated">;
 }) {
   const resumeInFlightRef = useRef(false);
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
 
   const resumePendingAuthIntent = useCallback(async (): Promise<boolean> => {
-    if (!params.session || resumeInFlightRef.current) return false;
+    const activeSession = sessionRef.current;
+    if (!activeSession || resumeInFlightRef.current) return false;
     const resumeState = readAuthResumeState();
     if (!resumeState) return false;
     resumeInFlightRef.current = true;
     try {
       const handled = await routePendingAuthIntent(resumeState.intent, {
-        select_model: () => true,
-        connect_provider: () => {
-          params.showToast(
-            "Each community brings its own AI now, so there's nothing to connect.",
-          );
-          return true;
-        },
         create_community: (payload) => {
           params.openCreateCommunity(payload.draft);
           return true;
         },
         try_polynet_free: async () => {
-          const outcome = await params.routeTryPolynetFree(params.session as AuthSession);
+          const outcome = await params.routeTryPolynetFree(activeSession);
           return outcome === "entered" || outcome === "onboarding";
         },
       });
@@ -55,8 +50,6 @@ export function useWebPendingAuthIntentController(params: {
   }, [
     params.openCreateCommunity,
     params.routeTryPolynetFree,
-    params.session,
-    params.showToast,
   ]);
 
   return { resumePendingAuthIntent };

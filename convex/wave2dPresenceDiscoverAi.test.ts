@@ -310,6 +310,13 @@ describe("Wave 2D: pre-computed Discover activity stats", () => {
     );
     expect(batch).toEqual({ done: true, updated: 1 });
 
+    // A second immediate sweep with no new activity skips redundant db.patch writes.
+    const unchangedBatch = await t.mutation(
+      internalRefs.communityAnalyticsRollups.refreshDiscoverActivityStatsBatchInternal,
+      {},
+    );
+    expect(unchangedBatch).toEqual({ done: true, updated: 0 });
+
     const stored = await t.run((ctx) => ctx.db.get(communityId));
     expect((stored as any).discoverPosts7dCount).toBe(2);
     expect((stored as any).discoverLastActiveAt).toBe(nowMs - HOUR_MS);

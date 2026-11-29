@@ -280,6 +280,8 @@ export function useWebShellNavigationController(params: {
     [navigateTo, readCurrentRoutePath],
   );
 
+  const sessionIdentity = resolveAuthSubject(params.session);
+
   useEffect(() => {
     const current = paramsRef.current;
     if (
@@ -291,7 +293,7 @@ export function useWebShellNavigationController(params: {
     const pathname = window.location.pathname || "/";
     const legacyContext = readLegacyWorkspaceRouteContext(pathname);
     if (!legacyContext) return;
-    const redirectKey = `${resolveAuthSubject(current.session) ?? "signed-out"}:${pathname}`;
+    const redirectKey = `${sessionIdentity ?? "signed-out"}:${pathname}`;
     if (legacyWorkspaceRedirectRef.current === redirectKey) return;
     legacyWorkspaceRedirectRef.current = redirectKey;
 
@@ -304,6 +306,7 @@ export function useWebShellNavigationController(params: {
       );
       return;
     }
+    let cancelled = false;
     void memberEntryActionsRef.current
       .resolveAndEnter({
         session: current.session,
@@ -311,7 +314,7 @@ export function useWebShellNavigationController(params: {
         replace: true,
       })
       .then((entered) => {
-        if (entered) return;
+        if (cancelled || entered) return;
         navigateTo(
           legacyContext.communitySlug
             ? buildCommunityFunnelPath(legacyContext.communitySlug) ??
@@ -320,11 +323,14 @@ export function useWebShellNavigationController(params: {
           { replace: true },
         );
       });
+    return () => {
+      cancelled = true;
+    };
   }, [
     navigateTo,
     params.isAuthBootstrapComplete,
     params.publicRoute.kind,
-    params.session,
+    sessionIdentity,
   ]);
 
   // A phone that opened an ordinary link: its address says /m/..., like every

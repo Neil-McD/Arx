@@ -87,6 +87,8 @@ export function useWebFounderBillingController(params: {
   const onCommunityReadyRef = useRef(params.onCommunityReady);
   onCommunityReadyRef.current = params.onCommunityReady;
   const refreshGenerationRef = useRef(0);
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
   const accountId = resolveAuthSubject(params.session);
   const accountRef = useRef(accountId);
   if (accountRef.current !== accountId) {
@@ -123,35 +125,45 @@ export function useWebFounderBillingController(params: {
     setOverview(EMPTY_FOUNDER_BILLING_OVERVIEW);
     setOverviewAccount(accountId);
     setError(null);
-    if (!params.session) {
+    const activeSession = sessionRef.current;
+    if (!accountId || !activeSession) {
       setIsLoading(false);
       setActionCommunityId(null);
       return;
     }
-    void refresh(params.session);
-  }, [params.session?.user.id, refresh]);
+    void refresh(activeSession);
+  }, [accountId, refresh]);
 
   useEffect(() => () => { refreshGenerationRef.current += 1; }, []);
 
   useEffect(() => {
-    const activeSession = params.session;
-    if (!activeSession || typeof window === "undefined") return;
+    if (!accountId || typeof window === "undefined") return;
     const search = new URLSearchParams(window.location.search);
     const returningCommunityId = String(search.get("founder_community") ?? "").trim();
     if (!returningCommunityId) return;
     let canceled = false;
     let attempt = 0;
+    let timeoutId: number | null = null;
+    const scheduleNext = () => {
+      if (canceled) return;
+      timeoutId = window.setTimeout(() => {
+        timeoutId = null;
+        void poll();
+      }, 1_500);
+    };
     const poll = async () => {
       if (canceled) return;
+      const activeSession = sessionRef.current;
+      if (!activeSession || resolveAuthSubject(activeSession) !== accountId) return;
       attempt += 1;
       const next = await refresh(activeSession);
-      if (canceled || accountRef.current !== resolveAuthSubject(activeSession)) return;
+      if (canceled || accountRef.current !== accountId) return;
       if (!next) {
         if (attempt >= 12) {
           scrubCurrentRouteSearchParams(["founder_community", "session_id"]);
           return;
         }
-        window.setTimeout(() => void poll(), 1_500);
+        scheduleNext();
         return;
       }
       const row = next.communities.find(
@@ -167,7 +179,9 @@ export function useWebFounderBillingController(params: {
           if (row.status === "active") {
             captureProductAnalyticsEvent("agent_plan_activated", { community_id: returningCommunityId });
           }
-          await onCommunityReadyRef.current?.(returningCommunityId, activeSession);
+          const latestSession = sessionRef.current ?? activeSession;
+          await onCommunityReadyRef.current?.(returningCommunityId, latestSession);
+          if (canceled || accountRef.current !== accountId) return;
         }
         scrubCurrentRouteSearchParams(["founder_community", "session_id"]);
         return;
@@ -176,20 +190,23 @@ export function useWebFounderBillingController(params: {
         scrubCurrentRouteSearchParams(["founder_community", "session_id"]);
         return;
       }
-      window.setTimeout(() => void poll(), 1_500);
+      scheduleNext();
     };
     void poll();
     return () => {
       canceled = true;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
     };
-  }, [params.session, refresh]);
+  }, [accountId, refresh]);
 
   const startCheckout = useCallback(async (
     communityId: string,
     planTier?: FounderPlanTier,
   ): Promise<void> => {
-    const usableSession = await ensureSessionRef.current(params.session);
-    if (!usableSession) return;
+    const startedAccount = accountRef.current;
+    if (!startedAccount) return;
+    const usableSession = await ensureSessionRef.current(sessionRef.current);
+    if (!usableSession || accountRef.current !== startedAccount) return;
     if (params.operatorComplimentaryAccess) {
       await refresh(usableSession);
       return;
@@ -218,19 +235,23 @@ export function useWebFounderBillingController(params: {
         successUrl: returnUrl,
         cancelUrl: returnUrl,
       });
+      if (accountRef.current !== startedAccount) return;
       window.location.assign(result.checkout_url);
     } catch (checkoutError) {
+      if (accountRef.current !== startedAccount) return;
       setError(messageForError(checkoutError));
       setActionCommunityId(null);
     }
-  }, [params.operatorComplimentaryAccess, params.session, refresh]);
+  }, [params.operatorComplimentaryAccess, refresh]);
 
   const switchTier = useCallback(async (
     communityId: string,
     targetTier: FounderPlanTier,
   ): Promise<boolean> => {
-    const usableSession = await ensureSessionRef.current(params.session);
-    if (!usableSession) return false;
+    const startedAccount = accountRef.current;
+    if (!startedAccount) return false;
+    const usableSession = await ensureSessionRef.current(sessionRef.current);
+    if (!usableSession || accountRef.current !== startedAccount) return false;
     if (params.operatorComplimentaryAccess) {
       await refresh(usableSession);
       return false;
@@ -243,22 +264,27 @@ export function useWebFounderBillingController(params: {
         communityId,
         targetTier,
       });
+      if (accountRef.current !== startedAccount) return false;
       await Promise.all([
         refresh(usableSession),
         onCommunityReadyRef.current?.(communityId, usableSession),
       ]);
-      return true;
+      return accountRef.current === startedAccount;
     } catch (switchError) {
-      setError(messageForError(switchError));
+      if (accountRef.current === startedAccount) {
+        setError(messageForError(switchError));
+      }
       return false;
     } finally {
-      setActionCommunityId(null);
+      if (accountRef.current === startedAccount) setActionCommunityId(null);
     }
-  }, [params.operatorComplimentaryAccess, params.session, refresh]);
+  }, [params.operatorComplimentaryAccess, refresh]);
 
   const openPortal = useCallback(async (communityId: string): Promise<void> => {
-    const usableSession = await ensureSessionRef.current(params.session);
-    if (!usableSession) return;
+    const startedAccount = accountRef.current;
+    if (!startedAccount) return;
+    const usableSession = await ensureSessionRef.current(sessionRef.current);
+    if (!usableSession || accountRef.current !== startedAccount) return;
     setActionCommunityId(communityId);
     setError(null);
     try {
@@ -277,20 +303,28 @@ export function useWebFounderBillingController(params: {
         communityId,
         returnUrl,
       });
+      if (accountRef.current !== startedAccount) return;
       window.location.assign(result.portal_url);
     } catch (portalError) {
+      if (accountRef.current !== startedAccount) return;
       setError(messageForError(portalError));
       setActionCommunityId(null);
     }
-  }, [params.session]);
+  }, []);
 
   const watchArchiveCleanup = useCallback(async (communityId: string): Promise<void> => {
     if (typeof window === "undefined") return;
+    const startedAccount = accountRef.current;
+    if (!startedAccount) return;
     for (let attempt = 0; attempt < 8; attempt += 1) {
       if (attempt > 0) {
         await new Promise<void>((resolve) => window.setTimeout(resolve, 1_500));
       }
-      const next = await refresh(params.session);
+      if (accountRef.current !== startedAccount) return;
+      const activeSession = sessionRef.current;
+      if (!activeSession || resolveAuthSubject(activeSession) !== startedAccount) return;
+      const next = await refresh(activeSession);
+      if (accountRef.current !== startedAccount) return;
       if (!next) continue;
       const row = next?.communities.find(
         (community) => community.community_id === communityId,
@@ -303,29 +337,36 @@ export function useWebFounderBillingController(params: {
         return;
       }
     }
-  }, [params.session, refresh]);
+  }, [refresh]);
 
   const retryArchiveCleanup = useCallback(async (communityId: string): Promise<void> => {
-    const usableSession = await ensureSessionRef.current(params.session);
-    if (!usableSession) return;
+    const startedAccount = accountRef.current;
+    if (!startedAccount) return;
+    const usableSession = await ensureSessionRef.current(sessionRef.current);
+    if (!usableSession || accountRef.current !== startedAccount) return;
     setActionCommunityId(communityId);
     setError(null);
     try {
       await archiveCloudCommunity({ session: usableSession, communityId });
+      if (accountRef.current !== startedAccount) return;
       void watchArchiveCleanup(communityId);
     } catch (archiveError) {
-      setError(messageForError(archiveError));
+      if (accountRef.current === startedAccount) {
+        setError(messageForError(archiveError));
+      }
     } finally {
-      setActionCommunityId(null);
+      if (accountRef.current === startedAccount) setActionCommunityId(null);
     }
-  }, [params.session, watchArchiveCleanup]);
+  }, [watchArchiveCleanup]);
 
   const restoreCommunityWithoutPayment = useCallback(async (
     communityId: string,
     lifecycleGeneration: number,
   ): Promise<void> => {
-    const usableSession = await ensureSessionRef.current(params.session);
-    if (!usableSession) return;
+    const startedAccount = accountRef.current;
+    if (!startedAccount) return;
+    const usableSession = await ensureSessionRef.current(sessionRef.current);
+    if (!usableSession || accountRef.current !== startedAccount) return;
     setActionCommunityId(communityId);
     setError(null);
     try {
@@ -334,16 +375,19 @@ export function useWebFounderBillingController(params: {
         communityId,
         lifecycleGeneration,
       });
+      if (accountRef.current !== startedAccount) return;
       await Promise.all([
         refresh(usableSession),
         onCommunityReadyRef.current?.(communityId, usableSession),
       ]);
     } catch (restoreError) {
-      setError(messageForError(restoreError));
+      if (accountRef.current === startedAccount) {
+        setError(messageForError(restoreError));
+      }
     } finally {
-      setActionCommunityId(null);
+      if (accountRef.current === startedAccount) setActionCommunityId(null);
     }
-  }, [params.session, refresh]);
+  }, [refresh]);
 
   const visibleOverview = overviewAccount === accountId ? overview : EMPTY_FOUNDER_BILLING_OVERVIEW;
   return {

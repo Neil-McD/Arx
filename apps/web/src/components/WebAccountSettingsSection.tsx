@@ -32,10 +32,12 @@ export function WebAccountSettingsSection(
   const [isSubmittingSignOut, setIsSubmittingSignOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
 
+  const hasSession = Boolean(props.session);
+
   useEffect(() => {
-    if (props.session) return;
+    if (hasSession) return;
     setIsSubmittingSignOut(false);
-  }, [props.session]);
+  }, [hasSession]);
 
   const handleConfirmSignOut = async (): Promise<void> => {
     if (isSubmittingSignOut) return;

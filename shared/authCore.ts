@@ -3,6 +3,7 @@ import {
   type ConvexAuthenticatedSessionProbeResult,
 } from "./convexAuthSessionProbe";
 import { APP_ADMISSION_TIMEOUT_MS } from "./asyncDeadline";
+import { decodeJwtPayload } from "./authSession";
 
 export type AuthUser = {
   id: string;
@@ -55,22 +56,6 @@ export type AuthSessionEnsureResult =
     }
   | { status: "terminal_failure"; reason: string };
 
-export class VoiceTranscriptionRequestError extends Error {
-  readonly status: number;
-  readonly code: string | null;
-
-  constructor(args: {
-    message: string;
-    status: number;
-    code?: string | null;
-  }) {
-    super(args.message);
-    this.name = "VoiceTranscriptionRequestError";
-    this.status = args.status;
-    this.code = args.code ?? null;
-  }
-}
-
 function readFirstNonEmptyEnv(keys: readonly string[]): string | null {
   for (const key of keys) {
     const value = (import.meta.env?.[key as keyof ImportMetaEnv] as string | undefined) ?? "";
@@ -103,28 +88,6 @@ export async function readAuthError(response: Response): Promise<string> {
     // ignore
   }
   return `Cloud error (${response.status})`;
-}
-
-export function decodeAuthJwtPayload(token: string): unknown | null {
-  try {
-    const parts = token.split(".");
-    if (parts.length < 2) return null;
-    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
-    const json = atob(padded);
-    return JSON.parse(json) as unknown;
-  } catch {
-    return null;
-  }
-}
-
-export function getAuthUid(session: AuthSession): string {
-  const payload = decodeAuthJwtPayload(session.id_token ?? session.access_token);
-  const sub =
-    payload && typeof payload === "object" && "sub" in payload && typeof (payload as any).sub === "string"
-      ? String((payload as any).sub)
-      : null;
-  return sub ?? session.user.id;
 }
 
 const AUTH_GATEWAY_BEGIN_PATH = "/api/auth/google/start";
@@ -258,7 +221,7 @@ function findNestedObjectCandidate(
   return null;
 }
 
-function findSessionPayload(payload: unknown, requireRefreshToken = true): Record<string, unknown> | null {
+function findSessionPayload(payload: unknown): Record<string, unknown> | null {
   const initial = asObject(payload);
   if (!initial) return null;
   const queue: Record<string, unknown>[] = [initial];
@@ -270,8 +233,7 @@ function findSessionPayload(payload: unknown, requireRefreshToken = true): Recor
     visited.add(current);
 
     const accessToken = readObjectString(current, ["access_token", "accessToken"]);
-    const refreshToken = readObjectString(current, ["refresh_token", "refreshToken"]);
-    if (accessToken && (!requireRefreshToken || refreshToken)) return current;
+    if (accessToken) return current;
 
     const nested = findNestedObjectCandidate(current, ["session", "data", "result", "payload"]);
     if (nested) queue.push(nested);
@@ -280,10 +242,9 @@ function findSessionPayload(payload: unknown, requireRefreshToken = true): Recor
 }
 
 function readJwtExp(accessToken: string): number | null {
-  const payload = decodeAuthJwtPayload(accessToken);
-  if (!payload || typeof payload !== "object") return null;
-  const exp = readEpochSeconds((payload as Record<string, unknown>).exp);
-  return exp;
+  const payload = decodeJwtPayload(accessToken);
+  if (!payload) return null;
+  return readEpochSeconds(payload.exp);
 }
 
 const MAX_RELATIVE_EXPIRES_IN_SEC = 30 * 24 * 60 * 60;
@@ -307,9 +268,8 @@ function coerceSessionExpiresAt(
 }
 
 function decodeAuthUserFromIdentityToken(token: string): AuthUser | null {
-  const payload = decodeAuthJwtPayload(token);
-  if (!payload || typeof payload !== "object") return null;
-  const record = payload as Record<string, unknown>;
+  const record = decodeJwtPayload(token);
+  if (!record) return null;
   const id = readString(record.sub);
   if (!id) return null;
   const user: AuthUser = { id };
@@ -337,24 +297,12 @@ function coerceAuthUser(value: unknown): AuthUser | null {
   return user;
 }
 
-type PersistedAuthSessionRecord = AuthSession & {
-  refresh_token: string;
-};
-
-function toPersistedAuthSessionRecord(
-  payload: unknown,
-  options: {
-    requireRefreshToken?: boolean;
-  } = {},
-): PersistedAuthSessionRecord | null {
-  const requireRefreshToken = options.requireRefreshToken !== false;
-  const sessionPayload = findSessionPayload(payload, requireRefreshToken);
+function coerceAuthSession(payload: unknown): AuthSession | null {
+  const sessionPayload = findSessionPayload(payload);
   if (!sessionPayload) return null;
   const accessToken = readObjectString(sessionPayload, ["access_token", "accessToken"]);
   const idToken = readObjectString(sessionPayload, ["id_token", "idToken"]);
-  const refreshToken = readObjectString(sessionPayload, ["refresh_token", "refreshToken"]);
   if (!accessToken) return null;
-  if (requireRefreshToken && !refreshToken) return null;
   const expiresAt = coerceSessionExpiresAt(sessionPayload, accessToken);
   if (!expiresAt) return null;
   const user =
@@ -363,25 +311,8 @@ function toPersistedAuthSessionRecord(
   return {
     access_token: accessToken,
     ...(idToken ? { id_token: idToken } : null),
-    refresh_token: refreshToken ?? "",
     expires_at: expiresAt,
     user,
-  };
-}
-
-function coerceAuthSession(
-  payload: unknown,
-  options: {
-    requireRefreshToken?: boolean;
-  } = {},
-): AuthSession | null {
-  const record = toPersistedAuthSessionRecord(payload, options);
-  if (!record) return null;
-  return {
-    access_token: record.access_token,
-    ...(record.id_token ? { id_token: record.id_token } : null),
-    expires_at: record.expires_at,
-    user: record.user,
   };
 }
 
@@ -424,17 +355,13 @@ export async function bootstrapSessionDetailed(): Promise<AuthSessionBootstrapRe
       if (!response.ok) throw new Error(await readAuthError(response));
       const payload = (await response.json()) as Record<string, unknown>;
       return {
-        session: coerceAuthSession(payload?.session ?? null, { requireRefreshToken: false }),
+        session: coerceAuthSession(payload?.session ?? null),
         trace: coerceAuthBridgeBootstrapTrace(payload?.trace ?? null),
       };
     },
   });
   if (!result) throw new Error("Auth gateway is unavailable.");
   return result;
-}
-
-export async function bootstrapSession(): Promise<AuthSession | null> {
-  return (await bootstrapSessionDetailed()).session;
 }
 
 export async function logoutAuthSessionRemote(): Promise<void> {
@@ -509,18 +436,6 @@ export function isLikelyAuthJwt(value: string): boolean {
   if (!token) return false;
   const parts = token.split(".");
   return parts.length === 3 && parts.every((part) => part.length > 0);
-}
-
-export async function ensureAuthSessionForRequest(
-  session: AuthSession,
-  refreshLocked: () => Promise<AuthSession | null>,
-): Promise<AuthSession | null> {
-  const ensured = await ensureAuthSessionForRequestResult(session, async () => {
-    const refreshed = await refreshLocked();
-    if (!refreshed) return { status: "terminal_failure", reason: "refresh_failed" } as const;
-    return { status: "refreshed", session: refreshed } as const;
-  });
-  return ensured.status === "ready" ? ensured.session : null;
 }
 
 export async function ensureAuthSessionForRequestResult(
@@ -603,9 +518,7 @@ export async function refreshAuthSessionResult(options?: {
       }
       try {
         const payload = (await response.json()) as Record<string, unknown>;
-        const refreshed = coerceAuthSession(payload?.session ?? null, {
-          requireRefreshToken: false,
-        });
+        const refreshed = coerceAuthSession(payload?.session ?? null);
         if (!refreshed) {
           return { status: "transient_failure", reason: "invalid_refresh_response" };
         }

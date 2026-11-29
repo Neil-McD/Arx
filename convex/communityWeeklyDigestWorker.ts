@@ -292,37 +292,44 @@ export const processDueCommunityWeeklyDigestsInternal = internalAction({
     enrollCursor: v.optional(v.union(v.string(), v.null())),
     enrollOnly: v.optional(v.boolean()),
     enrollRound: v.optional(v.number()),
+    includeEnrollmentScan: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const nowMs = Number.isFinite(args.nowMs) ? Math.floor(args.nowMs as number) : Date.now();
     // Ensure pre-existing active communities (including free ones) have a schedule.
-    // If more than 500 communities exist, continue asynchronously with the exact
-    // pagination cursor so communities past the initial prefix are always reached.
+    // The hourly due-digest cron skips this full-table enrollment scan because
+    // new communities enroll transactionally and a daily cron covers backfills.
+    const includeEnrollmentScan = args.includeEnrollmentScan !== false || Boolean(args.enrollOnly || args.enrollCursor);
     let enrollCursor: string | null = args.enrollCursor ?? null;
     let enrollDone = true;
-    const enrollRound = Math.max(0, Math.floor(Number(args.enrollRound ?? 0)));
-    for (let page = 0; page < MAX_COMMUNITY_ENROLLMENT_PAGES_PER_RUN; page += 1) {
-      const enrolled: { enrolled: number; isDone: boolean; continueCursor: string | null } =
-        await ctx.runMutation(
-          (internal as any).communityWeeklyDigestSchedule
-            .enrollActiveCommunitiesForWeeklyDigestPageInternal,
-          { cursor: enrollCursor, nowMs },
+    let scheduledContinuation = false;
+    if (includeEnrollmentScan) {
+      const enrollRound = Math.max(0, Math.floor(Number(args.enrollRound ?? 0)));
+      for (let page = 0; page < MAX_COMMUNITY_ENROLLMENT_PAGES_PER_RUN; page += 1) {
+        const enrolled: { enrolled: number; isDone: boolean; continueCursor: string | null } =
+          await ctx.runMutation(
+            (internal as any).communityWeeklyDigestSchedule
+              .enrollActiveCommunitiesForWeeklyDigestPageInternal,
+            { cursor: enrollCursor, nowMs },
+          );
+        enrollDone = enrolled.isDone || !enrolled.continueCursor;
+        enrollCursor = enrolled.continueCursor;
+        if (enrollDone) break;
+      }
+      if (!enrollDone && enrollCursor && enrollRound < MAX_COMMUNITY_ENROLLMENT_CONTINUATION_ROUNDS) {
+        await ctx.scheduler.runAfter(
+          2_000,
+          (internal as any).communityWeeklyDigestWorker.processDueCommunityWeeklyDigestsInternal,
+          {
+            nowMs,
+            enrollCursor,
+            enrollOnly: true,
+            enrollRound: enrollRound + 1,
+            includeEnrollmentScan: true,
+          },
         );
-      enrollDone = enrolled.isDone || !enrolled.continueCursor;
-      enrollCursor = enrolled.continueCursor;
-      if (enrollDone) break;
-    }
-    if (!enrollDone && enrollCursor && enrollRound < MAX_COMMUNITY_ENROLLMENT_CONTINUATION_ROUNDS) {
-      await ctx.scheduler.runAfter(
-        2_000,
-        (internal as any).communityWeeklyDigestWorker.processDueCommunityWeeklyDigestsInternal,
-        {
-          nowMs,
-          enrollCursor,
-          enrollOnly: true,
-          enrollRound: enrollRound + 1,
-        },
-      );
+        scheduledContinuation = true;
+      }
     }
     if (args.enrollOnly) {
       return {
@@ -332,7 +339,7 @@ export const processDueCommunityWeeklyDigestsInternal = internalAction({
         enqueued: 0,
         deduped: 0,
         suppressed: 0,
-        continued: enrollDone ? 0 : 1,
+        continued: scheduledContinuation ? 1 : 0,
         completed: 0,
         failed: 0,
       };

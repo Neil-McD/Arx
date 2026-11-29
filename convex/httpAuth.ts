@@ -117,20 +117,9 @@ function isLikelyWorkOsAuthConfiguration(params: {
   return candidates.some((value) => isLikelyWorkOsAuthUrl(String(value ?? "")));
 }
 
-function buildAuthProxyHeaders(params: {
-  req: Request;
-  contentType?: "json" | "form";
-  includeJsonContentType?: boolean;
-  accessToken?: string | null;
-}): Headers {
+function buildAuthFormHeaders(): Headers {
   const headers = new Headers();
-  if (params.contentType === "form") {
-    headers.set("Content-Type", "application/x-www-form-urlencoded");
-  } else if (params.includeJsonContentType !== false) {
-    headers.set("Content-Type", "application/json");
-  }
-  const bearer = String(params.accessToken ?? "").trim();
-  if (bearer) headers.set("Authorization", `Bearer ${bearer}`);
+  headers.set("Content-Type", "application/x-www-form-urlencoded");
   return headers;
 }
 
@@ -180,7 +169,6 @@ async function forwardAuthFormRequest(params: {
   req: Request;
   upstreamUrl: string;
   formData: URLSearchParams;
-  accessToken?: string | null;
   buildCorsHeaders: RegisterRuntimeAuthRoutesArgs["buildCorsHeaders"];
   jsonResponse: RegisterRuntimeAuthRoutesArgs["jsonResponse"];
 }): Promise<Response> {
@@ -195,11 +183,7 @@ async function forwardAuthFormRequest(params: {
   try {
     upstream = await fetch(upstreamUrl.toString(), {
       method: "POST",
-      headers: buildAuthProxyHeaders({
-        req: params.req,
-        contentType: "form",
-        accessToken: params.accessToken ?? null,
-      }),
+      headers: buildAuthFormHeaders(),
       body: params.formData.toString(),
     });
   } catch (error) {

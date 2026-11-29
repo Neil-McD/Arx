@@ -137,6 +137,9 @@ export function useWebActiveCommunityShellController<SessionT>(params: {
     }
     let cancelled = false;
     let inFlight = false;
+    const IDLE_PAUSE_MS = 3 * 60_000;
+    let lastInteractionAt = Date.now();
+    let pausedForIdle = false;
     const communityId = String(params.activeCommunityId ?? "").trim();
     setActiveCommunityPresenceSummaryState({
       communityId,
@@ -144,12 +147,17 @@ export function useWebActiveCommunityShellController<SessionT>(params: {
       summary: null,
       status: "pending",
     });
-    const tick = async () => {
+    const tick = async (reason: "initial" | "interval" | "resume" | "interaction") => {
       if (cancelled || inFlight || document.visibilityState !== "visible") return;
+      if (reason === "interval" && Date.now() - lastInteractionAt > IDLE_PAUSE_MS) {
+        pausedForIdle = true;
+        return;
+      }
+      pausedForIdle = false;
       inFlight = true;
       try {
         const usableSession = await params.ensureSession(sessionRef.current);
-        if (!usableSession) return;
+        if (cancelled || !usableSession) return;
         const summary = await refreshCloudCommunityPresence<SessionT, CommunityPresenceSummary>({
           session: usableSession,
           communityId,
@@ -180,27 +188,43 @@ export function useWebActiveCommunityShellController<SessionT>(params: {
         inFlight = false;
       }
     };
-    refreshPresenceRef.current = () => {
-      void tick();
+    const markUserActive = () => {
+      const wasIdle = pausedForIdle || Date.now() - lastInteractionAt > IDLE_PAUSE_MS;
+      lastInteractionAt = Date.now();
+      if (wasIdle && document.visibilityState === "visible") {
+        void tick("interaction");
+      }
     };
-    void tick();
+    const bubbleActivityEvents = ["pointerdown", "keydown", "touchstart"] as const;
+    for (const eventName of bubbleActivityEvents) {
+      window.addEventListener(eventName, markUserActive, { passive: true });
+    }
+    // `scroll` does not bubble from inner overflow containers (chat feed, courses, tables),
+    // so listen in the capture phase so active readers stay marked online.
+    // Tab visibility/focus returns are owned centrally via `resumeEpoch` below.
+    window.addEventListener("scroll", markUserActive, { passive: true, capture: true });
+    refreshPresenceRef.current = () => {
+      lastInteractionAt = Date.now();
+      void tick("resume");
+    };
+    void tick("initial");
     const intervalId = window.setInterval(() => {
-      void tick();
+      void tick("interval");
     }, COMMUNITY_PRESENCE_HEARTBEAT_INTERVAL_MS);
     return () => {
       cancelled = true;
       refreshPresenceRef.current = () => {};
       window.clearInterval(intervalId);
+      for (const eventName of bubbleActivityEvents) {
+        window.removeEventListener(eventName, markUserActive);
+      }
+      window.removeEventListener("scroll", markUserActive, { capture: true });
     };
   }, [params.activeCommunityId, params.ensureSession, sessionIdentity]);
 
   useResumeEpochEffect(params.resumeEpoch, () => {
     refreshPresenceRef.current();
   });
-
-  useEffect(() => {
-    setActiveCommunityPresenceSummaryState(null);
-  }, [params.activeCommunityId]);
 
   const scopedCommunityAccessResolution = useMemo(
     () => scopeCommunityAccessResolution(

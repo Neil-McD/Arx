@@ -12,6 +12,7 @@ export function buildWebSettingsPanelsProps(params: {
   settingsGroup: SettingsGroup;
   session: AuthSession | null;
   sessionRef: MutableRefObject<AuthSession | null>;
+  ensureSession?: (session?: AuthSession | null) => Promise<AuthSession | null>;
   cloudProfile: WebSettingsPanelsProps["profile"]["cloudProfile"];
   profileUi: WebSettingsPanelsProps["profile"]["profileUi"];
   loadSelfProfile: (session: AuthSession) => Promise<unknown> | void;
@@ -54,6 +55,7 @@ export function buildWebSettingsPanelsProps(params: {
       retryCommunityArchive: founderBilling.retryArchiveCleanup,
       restoreCommunityWithoutPayment: founderBilling.restoreCommunityWithoutPayment,
     },
+    ensureSession: params.ensureSession,
     emailPreferences: {
       isVisible: Boolean(params.session),
       weeklyDigestEnabled: emailPreferences.weeklyDigestEnabled,
