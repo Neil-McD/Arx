@@ -41,6 +41,8 @@ import {
   buildDefaultLearningFocus,
   buildDefaultWelcomeNote,
   buildFallbackOnboardingChatReply,
+  buildOnboardingChatSystemPrompt,
+  finalizeOnboardingChatTurn,
   isOnboardingFactKind,
   MAX_ONBOARDING_CHAT_MESSAGE_LENGTH,
   MAX_ONBOARDING_FACT_BODY_LENGTH,
@@ -49,7 +51,6 @@ import {
   normalizeOnboardingWelcomeNote,
   normalizeSafeConnectedAppUrl,
   parseOnboardingChatModelResponse,
-  rankStartingPlanFromText,
   resolveOnboardingDisplayMode,
   type CommunityOnboardingArrival,
   type CommunityOnboardingSettingsView,
@@ -726,32 +727,18 @@ export const sendMemberOnboardingChatTurn = action({
       ? renderCommunityHandbook(handbook).slice(0, HANDBOOK_EXCERPT_CHARS)
       : "";
 
-    const startingPointsText = context.startingPoints.length
-      ? context.startingPoints
-          .map((p: any) => `- ${p.title} (${p.detail})`)
-          .join("\n")
-      : "- Community rooms and discussions";
-
-    const systemPrompt = [
-      `You are the warm, sharp human-feeling Chief of Staff welcoming ${context.memberFirstName ?? "a new member"} to ${context.communityName}.`,
-      "Talk like a real human host at the door: concise (2-3 natural sentences), warm, concrete, zero corporate fluff, never a bulleted survey.",
-      `What the founder wants to learn naturally from new members: ${context.learningFocus}`,
-      `Real starting points in ${context.communityName}:\n${startingPointsText}`,
-      ...(context.communityOneLiner ? [`Community summary: ${context.communityOneLiner}`] : []),
-      ...(handbookExcerpt ? [`Community handbook (excerpt):\n${handbookExcerpt}`] : []),
-      [
-        `Conversation rules (this is member message #${userMessages.length}):`,
-        "- Listen carefully and respond directly to what they actually said.",
-        "- Quietly extract concise, accurate structured profile notes ONLY from what the member explicitly stated (never invent facts, and never save filler like 'hi' or 'just looking'). Allowed kinds: goal, situation, interest, skill, preference.",
-        "- If this is message #1 AND their reply is broad or vague (for example 'hi', 'just looking', 'grow my business', 'want to learn more', or 'not sure yet' without naming what they're working on or a concrete 30-day win/bottleneck): ask ONE warm, specific follow-up question to get real context you and the founder can act on, and set ready_to_save: false with facts: [].",
-        "- If message #1 already gave concrete context (what they're building/doing or a clear 30-day target/challenge), OR on message #2+: set ready_to_save: true, recommend ONE specific real starting point from the list above, extract their structured facts, and let them know you jotted down quick notes below to confirm.",
-        "- Never drag past 2-3 total member replies. Always wrap up warmly with ready_to_save: true by turn 2 or 3.",
-        context.introPostEnabled && context.introChannelName
-          ? `- When ready_to_save is true, also write intro_draft: a natural, warm 2-sentence introduction in their voice for #${context.introChannelName}.`
-          : "- Set intro_draft to null.",
-        'Return ONLY valid JSON with keys: {"reply": string, "ready_to_save": boolean, "facts": [{"kind": "goal"|"situation"|"interest"|"skill"|"preference", "body": string}], "intro_draft": string|null}.',
-      ].join("\n"),
-    ].join("\n\n");
+    const systemPrompt = buildOnboardingChatSystemPrompt({
+      communityName: context.communityName,
+      memberFirstName: context.memberFirstName,
+      founderName: context.founderName,
+      learningFocus: context.learningFocus,
+      startingPoints: context.startingPoints,
+      communityOneLiner: context.communityOneLiner,
+      handbookExcerpt,
+      introChannelName: context.introChannelName,
+      introPostEnabled: context.introPostEnabled,
+      userTurnNumber: userMessages.length,
+    });
 
     const modelMessages = [
       { role: "system" as const, content: systemPrompt },
@@ -777,29 +764,15 @@ export const sendMemberOnboardingChatTurn = action({
       const parsed = parseOnboardingChatModelResponse(response.assistantText);
       if (!parsed) return fallback();
 
-      const combinedText = [
-        ...userMessages,
-        ...parsed.facts.map((f) => f.body),
-      ].join(" ");
-      const startingPlan = rankStartingPlanFromText(
-        combinedText,
-        context.startingPoints,
-      );
-      const readyToSave =
-        parsed.ready_to_save ||
-        (userMessages.length >= 2 && parsed.facts.length > 0) ||
-        userMessages.length >= 3;
-
-      return {
-        reply: parsed.reply,
-        ready_to_save: readyToSave,
-        facts: parsed.facts,
-        starting_plan: startingPlan,
-        intro_draft:
-          readyToSave && context.introPostEnabled && context.introChannelName
-            ? parsed.intro_draft
-            : null,
-      };
+      return finalizeOnboardingChatTurn({
+        parsed,
+        memberFirstName: context.memberFirstName,
+        communityName: context.communityName,
+        userMessages,
+        startingPoints: context.startingPoints,
+        introChannelName: context.introChannelName,
+        introPostEnabled: context.introPostEnabled,
+      });
     } catch (error) {
       await run
         .fail(
