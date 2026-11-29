@@ -8,6 +8,33 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function readJsonBody(req) {
+  let raw;
+  try {
+    raw = req.body;
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  if (Buffer.isBuffer(raw)) {
+    try {
+      const parsed = JSON.parse(raw.toString("utf8"));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof raw === "object" ? raw : null;
+}
+
 export default async function handler(req, res) {
   if (req.method === "OPTIONS") {
     res.statusCode = 204;
@@ -32,10 +59,16 @@ export default async function handler(req, res) {
     return;
   }
 
+  const body = readJsonBody(req);
+  const forceRefresh = body?.force_refresh === true;
+
   let response;
   try {
     response = await callAuthBridgeJson("/runtime/auth_bridge_session_refresh", {
-      payload: { session_id: sessionId },
+      payload: {
+        session_id: sessionId,
+        ...(forceRefresh ? { force_refresh: true } : null),
+      },
     });
   } catch (error) {
     sendJson(res, 503, {

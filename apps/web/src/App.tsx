@@ -841,6 +841,7 @@ export default function App() {
     });
 
   const { loadAccountCommerceStatus } = useWebAccountCommerceStatus({
+    sessionUserId: session?.user?.id ?? null,
     ensureSession: ensureUsableAuthSession,
     setIsLoadingAccountCommerce,
     setAccountCommerceError,

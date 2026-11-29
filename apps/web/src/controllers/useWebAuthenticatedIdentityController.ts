@@ -11,23 +11,26 @@ export function useWebAuthenticatedIdentityController(
     () => resolveAuthSubject(session),
     [session?.access_token, session?.id_token, session?.user?.id],
   );
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   const lastIdentifiedBusinessVisitorSubjectRef = useRef<string | null>(null);
 
   useEffect(() => {
+    const currentSession = sessionRef.current;
     const subject = String(canonicalUserId ?? "").trim();
-    if (!session || !subject) {
+    if (!currentSession || !subject) {
       lastIdentifiedBusinessVisitorSubjectRef.current = null;
       return;
     }
     if (lastIdentifiedBusinessVisitorSubjectRef.current === subject) return;
     lastIdentifiedBusinessVisitorSubjectRef.current = subject;
-    void identifyCloudBusinessVisitor({ session }).catch((error) => {
+    void identifyCloudBusinessVisitor({ session: currentSession }).catch((error) => {
       if (lastIdentifiedBusinessVisitorSubjectRef.current === subject) {
         lastIdentifiedBusinessVisitorSubjectRef.current = null;
       }
       console.warn("Failed to identify business visitor:", error);
     });
-  }, [canonicalUserId, session]);
+  }, [canonicalUserId]);
 
   return { canonicalUserId };
 }

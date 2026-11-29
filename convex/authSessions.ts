@@ -531,10 +531,13 @@ async function logoutUpstream(accessToken: string): Promise<void> {
 }
 
 function toPublicSession(stored: StoredAuthSessionV1) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiresAt = stored.accessTokenExpiresAt ?? nowSec + 300;
   return {
     access_token: stored.accessToken,
     ...(stored.idToken ? { id_token: stored.idToken } : null),
-    expires_at: stored.accessTokenExpiresAt ?? Math.floor(Date.now() / 1000) + 60,
+    expires_at: expiresAt,
+    expires_in: Math.max(0, expiresAt - nowSec),
     user: {
       id: stored.user.id,
       ...(stored.user.email ? { email: stored.user.email } : null),
@@ -863,11 +866,15 @@ export const claimAuthSessionRefreshInternal = internalMutation({
       args.forceRefresh !== true &&
       typeof row.lastRefreshAt === "number" &&
       row.lastRefreshAt >= args.nowMs - AUTH_SESSION_REFRESH_COALESCE_MS;
+    // Proactive (non-forced) refreshes only coalesce into a recently refreshed
+    // token when it clears the client's 90s proactive lead window (95s margin),
+    // preventing tight client/server refresh loops on short-lived tokens.
+    const minReuseHeadroomSec = forcedRefreshAlreadyCompleted ? 5 : 95;
     if (
       typeof row.revokedAt !== "number" &&
       (forcedRefreshAlreadyCompleted || recentRefreshCanBeReused) &&
       typeof row.accessTokenExpiresAt === "number" &&
-      row.accessTokenExpiresAt > Math.floor(args.nowMs / 1_000) + 5
+      row.accessTokenExpiresAt > Math.floor(args.nowMs / 1_000) + minReuseHeadroomSec
     ) {
       const lifetime = resolveAuthSessionLifetime(row, args.nowMs);
       if (!lifetime.ok) {
@@ -1111,6 +1118,7 @@ type StableRefreshResult =
       status: "refreshed";
       session: ReturnType<typeof toPublicSession>;
       sessionId: string;
+      userId?: string;
       generation: number;
       waited: boolean;
       leaseTakeover: boolean;
@@ -1120,6 +1128,7 @@ type StableRefreshResult =
       status: "ready";
       session: ReturnType<typeof toPublicSession>;
       sessionId: string;
+      userId?: string;
       generation: number;
       waited: boolean;
       chainDepth: number;
@@ -1208,6 +1217,7 @@ async function refreshAuthSessionWithServerLease(
         status: "ready",
         session: toPublicSession(current.stored),
         sessionId,
+        ...(current.row.userId ? { userId: String(current.row.userId) } : null),
         generation: normalizeAuthSessionRefreshGeneration(claim.generation),
         waited: false,
         chainDepth: Number(claim.chainDepth ?? 0),
@@ -1262,6 +1272,7 @@ async function refreshAuthSessionWithServerLease(
             status: "refreshed",
             session: toPublicSession(current.stored),
             sessionId,
+            ...(current.row.userId ? { userId: String(current.row.userId) } : null),
             generation,
             waited: true,
             leaseTakeover: false,
@@ -1354,6 +1365,7 @@ async function refreshAuthSessionWithServerLease(
           status: "refreshed",
           session: toPublicSession(refreshed),
           sessionId,
+          ...(current.row.userId ? { userId: String(current.row.userId) } : null),
           generation: normalizeAuthSessionRefreshGeneration(
             finalized.generation,
           ),
@@ -1379,6 +1391,7 @@ async function refreshAuthSessionWithServerLease(
           status: "refreshed",
           session: toPublicSession(winner.stored),
           sessionId,
+          ...(winner.row.userId ? { userId: String(winner.row.userId) } : null),
           generation: normalizeAuthSessionRefreshGeneration(
             winner.row.refreshGeneration,
           ),
@@ -1593,23 +1606,20 @@ export const bootstrapAuthSessionInternal = internalAction({
 export const refreshAuthSessionInternal = internalAction({
   args: {
     sessionId: v.string(),
+    forceRefresh: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<StableRefreshResult> => {
     const startedAt = Date.now();
     const refreshed = await refreshAuthSessionWithServerLease(
       ctx,
       args.sessionId,
-      { forceRefresh: true },
+      { forceRefresh: args.forceRefresh === true },
     );
     if (refreshed.status === "refreshed" || refreshed.status === "ready") {
-      const current = await ctx.runQuery(
-        internal.authSessions.getAuthSessionBySessionIdInternal as any,
-        { sessionId: refreshed.sessionId },
-      );
       await recordAuthSessionDiagnostic(ctx, {
         eventType: "auth.session_refreshed",
         status: "succeeded",
-        ...(current?.userId ? { userId: current.userId } : null),
+        ...(refreshed.userId ? { userId: refreshed.userId } : null),
         surface: "auth_bridge_refresh",
         latencyMs: Date.now() - startedAt,
         metadata: {

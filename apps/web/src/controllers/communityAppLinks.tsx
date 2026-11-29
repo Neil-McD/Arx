@@ -1,6 +1,7 @@
 // One door: the community's own apps (Manage → Your app, with an address),
 // which members open from the community's left column.
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { resolveAuthSubject, type AuthSessionLike } from "../../../../shared/authSession";
 import { fetchCloudCommunityAppLinks, type CloudCommunityAppLink } from "../../../../shared/cloudConnectedAppsGateway";
 
 const CommunityAppLinksContext = createContext<CloudCommunityAppLink[]>([]);
@@ -32,8 +33,17 @@ export function useCommunityAppLinksState(args: {
   ensureSession: (session: any) => Promise<any | null>;
   communityId: string | null;
 }): CloudCommunityAppLink[] {
-  const [state, setState] = useState<{ communityId: string; apps: CloudCommunityAppLink[] } | null>(null);
+  const [state, setState] = useState<{
+    communityId: string;
+    sessionIdentity: string;
+    apps: CloudCommunityAppLink[];
+  } | null>(null);
   const [version, setVersion] = useState(0);
+  const argsRef = useRef(args);
+  argsRef.current = args;
+  const sessionIdentity = args.session
+    ? resolveAuthSubject(args.session as AuthSessionLike)
+    : null;
   useEffect(() => {
     const bump = () => setVersion((value) => value + 1);
     window.addEventListener(CHANGED_EVENT, bump);
@@ -41,18 +51,25 @@ export function useCommunityAppLinksState(args: {
   }, []);
   useEffect(() => {
     const communityId = args.communityId;
-    if (!communityId) return;
+    if (!communityId || !sessionIdentity) {
+      setState(null);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
-        const session = await args.ensureSession(args.session);
-        if (!session) return;
+        const latest = argsRef.current;
+        const session = await latest.ensureSession(latest.session);
+        if (!session || cancelled) return;
         const apps = await fetchCloudCommunityAppLinks({ session, communityId });
-        if (!cancelled) setState({ communityId, apps });
+        if (!cancelled) setState({ communityId, sessionIdentity, apps });
       } catch { /* No links rather than a broken column. */ }
     })();
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [args.communityId, args.session, version]);
-  return state && state.communityId === args.communityId ? state.apps : [];
+  }, [args.communityId, sessionIdentity, version]);
+  return state &&
+    state.communityId === args.communityId &&
+    state.sessionIdentity === sessionIdentity
+    ? state.apps
+    : [];
 }

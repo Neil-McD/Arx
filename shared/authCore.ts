@@ -41,6 +41,7 @@ export type AuthSessionRefreshResult =
 export type AuthSessionRefreshResultInFlightRef = {
   current: {
     lockKey: number;
+    forceRefresh?: boolean;
     promise: Promise<AuthSessionRefreshResult>;
   } | null;
 };
@@ -285,15 +286,21 @@ function readJwtExp(accessToken: string): number | null {
   return exp;
 }
 
+const MAX_RELATIVE_EXPIRES_IN_SEC = 30 * 24 * 60 * 60;
+
 function coerceSessionExpiresAt(
   sessionPayload: Record<string, unknown>,
   accessToken: string,
 ): number | null {
   const nowSec = Math.floor(Date.now() / 1000);
+  // Prefer server-computed relative `expires_in` when present so client/server
+  // clock skew can never make a freshly issued token appear already expired.
+  const expiresIn = readEpochSeconds(sessionPayload.expires_in ?? sessionPayload.expiresIn);
+  if (expiresIn && expiresIn <= MAX_RELATIVE_EXPIRES_IN_SEC) {
+    return nowSec + Math.max(1, expiresIn);
+  }
   const direct = readEpochSeconds(sessionPayload.expires_at ?? sessionPayload.expiresAt);
   if (direct) return direct;
-  const expiresIn = readEpochSeconds(sessionPayload.expires_in ?? sessionPayload.expiresIn);
-  if (expiresIn) return nowSec + Math.max(1, expiresIn);
   const jwtExp = readJwtExp(accessToken);
   if (jwtExp) return jwtExp;
   return null;
@@ -535,7 +542,7 @@ export async function ensureAuthSessionForRequestResult(
 export async function ensureAuthSessionForAuthenticatedSendResult(params: {
   session: AuthSession;
   sessionRef?: AuthSessionRef;
-  refreshLockedResult: () => Promise<AuthSessionRefreshResult>;
+  refreshLockedResult: (options?: { forceRefresh?: boolean }) => Promise<AuthSessionRefreshResult>;
 }): Promise<AuthSessionEnsureResult> {
   const { session, sessionRef, refreshLockedResult } = params;
   const sameSession = (a: AuthSession | null | undefined, b: AuthSession | null | undefined): boolean => {
@@ -545,7 +552,7 @@ export async function ensureAuthSessionForAuthenticatedSendResult(params: {
 
   // Step 1: ensure not expiring imminently.
   const base = sessionRef?.current ?? session;
-  const ensuredBase = await ensureAuthSessionForRequestResult(base, refreshLockedResult);
+  const ensuredBase = await ensureAuthSessionForRequestResult(base, () => refreshLockedResult());
   if (ensuredBase.status !== "ready") return ensuredBase;
   let current = ensuredBase.session;
 
@@ -565,8 +572,8 @@ export async function ensureAuthSessionForAuthenticatedSendResult(params: {
     current = latest;
   }
 
-  // Step 4: one locked refresh + one verification retry.
-  const refreshed = await refreshLockedResult();
+  // Step 4: one forced locked refresh + one verification retry.
+  const refreshed = await refreshLockedResult({ forceRefresh: true });
   if (refreshed.status !== "refreshed") return ensureResultFromRefreshFailure(refreshed);
   const refreshedAccepted = await isAuthSessionAcceptedForRuntime(refreshed.session);
   if (!refreshedAccepted.accepted) {
@@ -579,11 +586,13 @@ export async function ensureAuthSessionForAuthenticatedSendResult(params: {
   return { status: "ready", session: refreshed.session, runtimeAcceptance: refreshedAccepted };
 }
 
-export async function refreshAuthSessionResult(): Promise<AuthSessionRefreshResult> {
+export async function refreshAuthSessionResult(options?: {
+  forceRefresh?: boolean;
+}): Promise<AuthSessionRefreshResult> {
   const result = await callSameOriginAuthEndpoint<AuthSessionRefreshResult>({
     path: AUTH_GATEWAY_REFRESH_PATH,
     method: "POST",
-    payload: {},
+    payload: options?.forceRefresh ? { force_refresh: true } : {},
     consume: async (response) => {
       if (!response.ok) {
         return {
@@ -618,6 +627,8 @@ async function isAuthSessionAcceptedForRuntime(
 export async function refreshAuthSessionWithLockResult(params: {
   inFlightRef: AuthSessionRefreshResultInFlightRef;
   lockKey: number;
+  forceRefresh?: boolean;
+  baselineAccessToken?: string | null;
   isLockKeyCurrent: (lockKey: number) => boolean;
   refreshSession: () => Promise<AuthSessionRefreshResult>;
   onRefreshed: (session: AuthSession) => void | Promise<void>;
@@ -625,12 +636,29 @@ export async function refreshAuthSessionWithLockResult(params: {
   const {
     inFlightRef,
     lockKey,
+    forceRefresh = false,
+    baselineAccessToken = null,
     isLockKeyCurrent,
     refreshSession,
     onRefreshed,
   } = params;
-  if (inFlightRef.current?.lockKey === lockKey) {
-    return await inFlightRef.current.promise;
+  const active = inFlightRef.current;
+  if (active && active.lockKey === lockKey) {
+    const shared = await active.promise;
+    // If a forced 401 recovery joined an in-flight non-forced refresh that
+    // returned the same rejected token, run a dedicated forced refresh next.
+    if (
+      forceRefresh &&
+      !active.forceRefresh &&
+      isLockKeyCurrent(lockKey) &&
+      shared.status === "refreshed" &&
+      baselineAccessToken &&
+      shared.session.access_token === baselineAccessToken
+    ) {
+      // fall through to run the forced refresh
+    } else {
+      return shared;
+    }
   }
   const promise = (async (): Promise<AuthSessionRefreshResult> => {
     const refreshed = await refreshSession();
@@ -644,7 +672,7 @@ export async function refreshAuthSessionWithLockResult(params: {
     }
     return refreshed;
   })();
-  inFlightRef.current = { lockKey, promise };
+  inFlightRef.current = { lockKey, forceRefresh, promise };
   try {
     return await promise;
   } finally {
@@ -659,8 +687,8 @@ export async function fetchWithAuthShared(params: {
   init: RequestInit;
   session: AuthSession;
   sessionRef: AuthSessionRef;
-  refreshLocked: () => Promise<AuthSession | null>;
-  refreshLockedResult?: () => Promise<AuthSessionRefreshResult>;
+  refreshLocked: (options?: { forceRefresh?: boolean }) => Promise<AuthSession | null>;
+  refreshLockedResult?: (options?: { forceRefresh?: boolean }) => Promise<AuthSessionRefreshResult>;
   onSessionExpired: () => void | Promise<void>;
   sessionExpiredMessage?: string;
   transientFailureMessage?: string;
@@ -690,8 +718,8 @@ export async function fetchWithAuthShared(params: {
 
   const refreshResult = refreshLockedResult
     ? refreshLockedResult
-    : async (): Promise<AuthSessionRefreshResult> => {
-        const refreshed = await refreshLocked();
+    : async (options?: { forceRefresh?: boolean }): Promise<AuthSessionRefreshResult> => {
+        const refreshed = await refreshLocked(options);
         if (!refreshed) return { status: "terminal_failure", reason: transientFailureMessage };
         return { status: "refreshed", session: refreshed };
       };
@@ -716,7 +744,7 @@ export async function fetchWithAuthShared(params: {
   };
 
   const tryRefreshAndFetch = async (): Promise<Response | null> => {
-    const refreshed = await refreshResult();
+    const refreshed = await refreshResult({ forceRefresh: true });
     if (refreshed.status === "refreshed") {
       const refreshedSession = refreshed.session;
       requestSession = refreshedSession;
@@ -741,7 +769,7 @@ export async function fetchWithAuthShared(params: {
 
   const baseSession = sessionRef.current ?? session;
   let requestSession = baseSession;
-  const opportunisticEnsure = await ensureAuthSessionForRequestResult(baseSession, refreshResult);
+  const opportunisticEnsure = await ensureAuthSessionForRequestResult(baseSession, () => refreshResult());
   if (opportunisticEnsure.status === "ready") {
     requestSession = opportunisticEnsure.session;
   } else if (opportunisticEnsure.status === "terminal_failure") {

@@ -429,18 +429,55 @@ test("a cross-tab refresh swarm performs one provider refresh and one row update
       (result) => result.status === "refreshed" || result.status === "ready",
     ),
   ).toBe(true);
-  expect(
-    results.every(
-      (result) => result.session.access_token === "new-access-token",
-    ),
-  ).toBe(true);
+  expect(results.every((result) => result.session.access_token === "new-access-token")).toBe(true);
+  expect(results[0]?.session.expires_in).toBeGreaterThan(3_000);
+
+  // A routine proactive refresh immediately after reuses the fresh session instead of hitting WorkOS again.
+  const coalesced = await t.action(
+    (internal as any).authSessions.refreshAuthSessionInternal,
+    { sessionId: "action-stable" },
+  );
+  expect(coalesced.status).toBe("ready");
+  expect(upstreamFetch).toHaveBeenCalledTimes(1);
+
+  // An explicit forced refresh (e.g. 401 recovery) still calls upstream.
+  const forced = await t.action(
+    (internal as any).authSessions.refreshAuthSessionInternal,
+    { sessionId: "action-stable", forceRefresh: true },
+  );
+  expect(forced.status).toBe("refreshed");
+  expect(upstreamFetch).toHaveBeenCalledTimes(2);
   await t.run(async (ctx) => {
     const rows = await ctx.db.query("authSessions").collect();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       sessionId: "action-stable",
-      refreshGeneration: 1,
+      refreshGeneration: 2,
     });
+  });
+});
+
+test("routine refresh does not coalesce into a token already inside the client's 90s refresh window", async () => {
+  const t = convexTest(schema, modules);
+  await insertSessionFixture(t, {
+    sessionId: "short-headroom",
+    refreshGeneration: 4,
+    accessTokenExpiresAt: Math.floor(NOW / 1_000) + 60,
+    lastRefreshAt: NOW - 1_000,
+  });
+
+  await expect(
+    t.mutation(
+      (internal as any).authSessions.claimAuthSessionRefreshInternal,
+      {
+        sessionId: "short-headroom",
+        leaseId: "short-leader",
+        nowMs: NOW,
+      },
+    ),
+  ).resolves.toMatchObject({
+    status: "leader",
+    generation: 4,
   });
 });
 

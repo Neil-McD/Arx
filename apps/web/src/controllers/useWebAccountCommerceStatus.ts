@@ -7,6 +7,7 @@ import {
 import type { AuthSession } from "../auth";
 
 type UseWebAccountCommerceStatusArgs = {
+  sessionUserId?: string | null;
   ensureSession?: () => Promise<AuthSession | null>;
   setIsLoadingAccountCommerce: Dispatch<SetStateAction<boolean>>;
   setAccountCommerceError: Dispatch<SetStateAction<string | null>>;
@@ -16,6 +17,8 @@ type UseWebAccountCommerceStatusArgs = {
 // The signed-in account's billing status (tier, connected payouts), loaded on
 // sign-in and after billing changes.
 export function useWebAccountCommerceStatus(args: UseWebAccountCommerceStatusArgs) {
+  const argsRef = useRef(args);
+  argsRef.current = args;
   const accountCommerceLoadRequestIdRef = useRef(0);
   const accountCommerceLoadPendingCountRef = useRef(0);
 
@@ -38,27 +41,36 @@ export function useWebAccountCommerceStatus(args: UseWebAccountCommerceStatusArg
 
   const loadAccountCommerceStatus = useCallback(
     async (session: AuthSession): Promise<AccountCommerceStatus | null> => {
+      const latest = argsRef.current;
+      const startedUserId = String(session.user?.id ?? "").trim() || null;
+      const isStillActiveSession = () => {
+        if (argsRef.current.sessionUserId === undefined) return true;
+        return argsRef.current.sessionUserId === startedUserId;
+      };
       const requestId = ++accountCommerceLoadRequestIdRef.current;
       accountCommerceLoadPendingCountRef.current += 1;
-      args.setIsLoadingAccountCommerce(true);
-      args.setAccountCommerceError((prev) => (prev === "Failed to fetch" ? null : prev));
+      latest.setIsLoadingAccountCommerce(true);
+      latest.setAccountCommerceError((prev) => (prev === "Failed to fetch" ? null : prev));
       try {
-        const usableSession = await resolveCurrentSession(() => session, args.ensureSession);
+        const usableSession = await resolveCurrentSession(() => session, latest.ensureSession);
+        if (!isStillActiveSession()) return null;
         if (!usableSession) {
           if (requestId === accountCommerceLoadRequestIdRef.current) {
-            args.setAccountCommerceStatus(null);
+            argsRef.current.setAccountCommerceStatus(null);
           }
           return null;
         }
         const row = await loadAccountCommerceStatusCanonical({
           session: usableSession,
         });
+        if (!isStillActiveSession()) return null;
         if (requestId === accountCommerceLoadRequestIdRef.current) {
-          args.setAccountCommerceStatus(row);
-          args.setAccountCommerceError((prev) => (prev === "Failed to fetch" ? null : prev));
+          argsRef.current.setAccountCommerceStatus(row);
+          argsRef.current.setAccountCommerceError((prev) => (prev === "Failed to fetch" ? null : prev));
         }
         return row;
       } catch (error) {
+        if (!isStillActiveSession()) return null;
         const message =
           typeof error === "string"
             ? error
@@ -68,8 +80,8 @@ export function useWebAccountCommerceStatus(args: UseWebAccountCommerceStatusArg
 
         // Background billing refresh should not nuke working UI state or leak raw transport noise.
         if (!isTransportBillingStatusError(error) && requestId === accountCommerceLoadRequestIdRef.current) {
-          args.setAccountCommerceError(message);
-          args.setAccountCommerceStatus(null);
+          argsRef.current.setAccountCommerceError(message);
+          argsRef.current.setAccountCommerceStatus(null);
         } else {
           console.warn("Account commerce status refresh failed:", error);
         }
@@ -79,10 +91,10 @@ export function useWebAccountCommerceStatus(args: UseWebAccountCommerceStatusArg
           0,
           accountCommerceLoadPendingCountRef.current - 1,
         );
-        args.setIsLoadingAccountCommerce(accountCommerceLoadPendingCountRef.current > 0);
+        argsRef.current.setIsLoadingAccountCommerce(accountCommerceLoadPendingCountRef.current > 0);
       }
     },
-    [args],
+    [],
   );
 
   return { loadAccountCommerceStatus };

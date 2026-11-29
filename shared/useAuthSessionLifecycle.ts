@@ -1,6 +1,9 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
 import {
+  AUTO_REFRESH_MIN_COOLDOWN_MS,
   clearRefreshTimer,
+  computeAutoRefreshBackoffMs,
+  computeRefreshDelayMs,
   refreshSessionIfNearExpiry,
   scheduleRefreshTimeout,
   scheduleRefreshTimer,
@@ -46,23 +49,54 @@ function useSessionAutoRefresh<TSession extends ExpiringSessionLike>(params: {
   retryIfNotExpired?: boolean;
 }) {
   const refreshLockedRef = useLatestRef(params.refreshLocked);
+  const consecutiveShortRefreshesRef = useRef(0);
 
   useEffect(() => {
     clearRefreshTimer(params.timeoutRef);
-    if (!params.session) return;
+    if (!params.session) {
+      consecutiveShortRefreshesRef.current = 0;
+      return;
+    }
+
+    let cancelled = false;
+    const rawDelayMs = computeRefreshDelayMs({ expiresAtSec: params.session.expires_at });
+    if (rawDelayMs >= AUTO_REFRESH_MIN_COOLDOWN_MS) {
+      consecutiveShortRefreshesRef.current = 0;
+    }
+    const minDelayMs =
+      consecutiveShortRefreshesRef.current > 0
+        ? computeAutoRefreshBackoffMs(consecutiveShortRefreshesRef.current)
+        : 0;
 
     const attemptRefresh = async () => {
+      if (cancelled) return;
       const current = params.sessionRef.current;
       if (!current) return;
+      consecutiveShortRefreshesRef.current += 1;
       const refreshed = await refreshLockedRef.current();
-      if (refreshed) return;
+      if (cancelled) return;
+
+      if (refreshed) {
+        // If adoptAuthSession skipped setAuthSession (identical session returned),
+        // reschedule with backoff instead of either spinning or going silent.
+        if (params.sessionRef.current === current) {
+          scheduleRefreshTimeout({
+            timeoutRef: params.timeoutRef,
+            delayMs: computeAutoRefreshBackoffMs(consecutiveShortRefreshesRef.current),
+            triggerRefresh: () => {
+              void attemptRefresh();
+            },
+          });
+        }
+        return;
+      }
 
       if (!params.retryIfNotExpired || !params.retryDelayMs) return;
       const now = Math.floor(Date.now() / 1000);
       if (current.expires_at > now) {
         scheduleRefreshTimeout({
           timeoutRef: params.timeoutRef,
-          delayMs: params.retryDelayMs,
+          delayMs: Math.max(params.retryDelayMs, computeAutoRefreshBackoffMs(consecutiveShortRefreshesRef.current)),
           triggerRefresh: () => {
             void attemptRefresh();
           },
@@ -73,12 +107,14 @@ function useSessionAutoRefresh<TSession extends ExpiringSessionLike>(params: {
     scheduleRefreshTimer({
       timeoutRef: params.timeoutRef,
       expiresAtSec: params.session.expires_at,
+      minDelayMs,
       triggerRefresh: () => {
         void attemptRefresh();
       },
     });
 
     return () => {
+      cancelled = true;
       clearRefreshTimer(params.timeoutRef);
     };
   }, [

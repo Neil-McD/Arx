@@ -78,10 +78,13 @@ function toPublicSession(stored: {
     avatarUrl?: string | null;
   };
 }) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiresAt = stored.accessTokenExpiresAt ?? nowSec + 300;
   return {
     access_token: stored.accessToken,
     ...(stored.idToken ? { id_token: stored.idToken } : null),
-    expires_at: stored.accessTokenExpiresAt ?? Math.floor(Date.now() / 1000) + 60,
+    expires_at: expiresAt,
+    expires_in: Math.max(0, expiresAt - nowSec),
     user: {
       id: stored.user.id,
       ...(stored.user.email ? { email: stored.user.email } : null),
@@ -403,8 +406,10 @@ export function registerRuntimeAuthBridgeRoutes(args: RegisterRuntimeAuthBridgeR
           message: "Session id is required.",
         });
       }
+      const forceRefresh = bodyResult.body.force_refresh === true;
       const result = await ctx.runAction(internal.authSessions.refreshAuthSessionInternal as any, {
         sessionId,
+        ...(forceRefresh ? { forceRefresh: true } : null),
       });
       return mapBridgeSessionActionResult(req, jsonResponse, result);
     }),
