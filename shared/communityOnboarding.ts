@@ -129,6 +129,10 @@ export const MAX_ONBOARDING_LEARNING_FOCUS_LENGTH = 400;
 export const MAX_ONBOARDING_FACT_BODY_LENGTH = 240;
 export const MAX_ONBOARDING_INTRO_LENGTH = 600;
 export const MAX_ONBOARDING_CHAT_MESSAGE_LENGTH = 800;
+// Strict two-question cap: Question #1 is in the opening greeting; the guide
+// may ask at most ONE follow-up question after member turn #1, and must wrap
+// up with zero further questions on member turn #2.
+export const MAX_ONBOARDING_USER_TURNS = 2;
 
 const ALLOWED_FACT_KINDS = new Set<OnboardingFactKind>([
   "goal",
@@ -557,6 +561,264 @@ export function isVagueOnboardingFirstReply(raw: string): boolean {
   return false;
 }
 
+const PURE_FILLER_PATTERN =
+  /^(hi|hey|hello|yo|sup|howdy|thanks|thank you|thx|ok|okay|sure|nope|no|none|nothing|nothing yet|nothing specific|nothing specific yet|not sure|not sure yet|idk|i don'?t know|no idea|just browsing|just looking|just checking it out)$/i;
+
+const QUICK_SITUATION_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /^just getting started$/i, label: "Just getting started" },
+  { pattern: /^already building something$/i, label: "Already building something" },
+];
+
+function clipAtWordBoundary(raw: string, max: number): string {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= max) return cleaned;
+  const sliced = cleaned.slice(0, max - 1);
+  const lastSpace = sliced.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(max * 0.6) ? sliced.slice(0, lastSpace) : sliced;
+  return `${cut.trimEnd()}…`;
+}
+
+function lowerFirstIfNotAcronym(text: string): string {
+  if (/^[A-Z][a-z]/.test(text)) {
+    return text.charAt(0).toLowerCase() + text.slice(1);
+  }
+  return text;
+}
+
+function swapFirstPersonToSecond(text: string): string {
+  return text
+    .replace(/\bI['’]m\b/gi, "you're")
+    .replace(/\bI am\b/gi, "you're")
+    .replace(/\bI was\b/gi, "you were")
+    .replace(/\bI['’]ve\b/gi, "you've")
+    .replace(/\bI['’]d\b/gi, "you'd")
+    .replace(/\bI['’]ll\b/gi, "you'll")
+    .replace(/\bmyself\b/gi, "yourself")
+    .replace(/\bmine\b/gi, "yours")
+    .replace(/\bmy\b/gi, "your")
+    .replace(/\bI\b/g, "you")
+    .replace(/\bi\b/g, "you")
+    .replace(/\bme\b/gi, "you");
+}
+
+// Turns a member's own words into a short, natural second-person mirror so the
+// guide repeats back what it heard instead of replying with generic filler.
+export function reflectMemberAnswer(raw: string): string | null {
+  const cleaned = String(raw ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!?]+$/, "")
+    .trim();
+  if (!cleaned || PURE_FILLER_PATTERN.test(cleaned)) {
+    return null;
+  }
+
+  const clipped = clipAtWordBoundary(cleaned, 110);
+  if (/^just getting started$/i.test(clipped)) return "you're just getting started";
+  if (/^already building something$/i.test(clipped)) return "you're already building something";
+  if (/^mostly looking around$/i.test(clipped)) return "you're mostly looking around";
+
+  const swapped = swapFirstPersonToSecond(clipped);
+  if (
+    /^you\b/i.test(swapped) ||
+    /^your\s+\w+\s+(is|are|was|were|will|has|have|can|needs?)\b/i.test(swapped)
+  ) {
+    return swapped.charAt(0).toLowerCase() + swapped.slice(1);
+  }
+  if (/^(want|need|hope|plan|aim)\s+to\b/i.test(swapped)) {
+    return `you ${lowerFirstIfNotAcronym(swapped)}`;
+  }
+  if (/^(hoping|looking|trying|working|building|starting|running|launching|growing|learning|scaling|exploring)\b/i.test(swapped)) {
+    return `you're ${lowerFirstIfNotAcronym(swapped)}`;
+  }
+  if (/^(launch|grow|build|start|scale|get|find|learn|make|ship|create|land|close|reach|hit|fix|automate|move|migrate)\b/i.test(swapped)) {
+    return `you want to ${lowerFirstIfNotAcronym(swapped)}`;
+  }
+  return `you're focused on ${lowerFirstIfNotAcronym(swapped)}`;
+}
+
+// Enforces the guide's two-question cap on any reply text:
+// - allowQuestion: false -> strips any accidental question sentences (zero `?` on wrap-up).
+// - allowQuestion: true  -> keeps at most ONE question sentence (never stacked double-questions).
+export function enforceOnboardingReplyQuestionCap(
+  reply: string,
+  options: { allowQuestion: boolean; fallbackClosing?: string },
+): string {
+  const normalized = String(reply ?? "").replace(/\s+/g, " ").trim();
+  if (!normalized) return options.fallbackClosing ?? "";
+
+  const sentences = normalized
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (!options.allowQuestion) {
+    const kept = sentences.filter((sentence) => !sentence.includes("?"));
+    if (kept.length > 0) {
+      return kept.join(" ");
+    }
+    return options.fallbackClosing ?? normalized.replace(/\?/g, ".");
+  }
+
+  const kept: string[] = [];
+  let questionsSeen = 0;
+  for (const sentence of sentences) {
+    if (sentence.includes("?")) {
+      if (questionsSeen >= 1) continue;
+      questionsSeen += 1;
+    }
+    kept.push(sentence);
+  }
+  return kept.join(" ") || normalized;
+}
+
+function extractSubstantiveFallbackFacts(cleanedMessages: string[]): OnboardingFactDraft[] {
+  const userTurns = cleanedMessages.length;
+  const first = cleanedMessages[0] ?? "";
+  const second = cleanedMessages[1] ?? "";
+
+  if (userTurns === 1) {
+    const quickSituation = QUICK_SITUATION_PATTERNS.find((entry) => entry.pattern.test(first));
+    if (quickSituation) {
+      return [
+        {
+          kind: "situation",
+          label: ONBOARDING_FACT_LABELS.situation,
+          body: quickSituation.label,
+        },
+      ];
+    }
+    if (isVagueOnboardingFirstReply(first)) {
+      return [];
+    }
+    return [
+      {
+        kind: "goal",
+        label: ONBOARDING_FACT_LABELS.goal,
+        body: clipText(first, MAX_ONBOARDING_FACT_BODY_LENGTH),
+      },
+    ];
+  }
+
+  // Two or more turns: drop a vague Turn 1 opener when Turn 2 gave real detail;
+  // preserve structured starting-point chips (e.g. "Just getting started") as
+  // situation alongside a concrete Turn 2 goal, and never save pure filler.
+  const firstQuickSituation = QUICK_SITUATION_PATTERNS.find((entry) => entry.pattern.test(first));
+  const firstIsVague = isVagueOnboardingFirstReply(first);
+  const secondIsFiller = PURE_FILLER_PATTERN.test(second.replace(/[.!?]+$/, "").trim());
+  const substantiveMessages =
+    firstIsVague && !secondIsFiller
+      ? cleanedMessages.slice(1)
+      : secondIsFiller
+        ? cleanedMessages.slice(0, 1).filter((msg) => !PURE_FILLER_PATTERN.test(msg.replace(/[.!?]+$/, "").trim()))
+        : cleanedMessages;
+
+  const facts: OnboardingFactDraft[] = [];
+  if (substantiveMessages.length === 1 && QUICK_SITUATION_PATTERNS.some((entry) => entry.pattern.test(substantiveMessages[0]!))) {
+    facts.push({
+      kind: "situation",
+      label: ONBOARDING_FACT_LABELS.situation,
+      body: clipText(substantiveMessages[0], MAX_ONBOARDING_FACT_BODY_LENGTH),
+    });
+    return facts;
+  }
+
+  if (substantiveMessages[0] && !/^mostly looking around$/i.test(substantiveMessages[0])) {
+    facts.push({
+      kind: "goal",
+      label: ONBOARDING_FACT_LABELS.goal,
+      body: clipText(substantiveMessages[0], MAX_ONBOARDING_FACT_BODY_LENGTH),
+    });
+  }
+  if (substantiveMessages[1]) {
+    facts.push({
+      kind: "situation",
+      label: ONBOARDING_FACT_LABELS.situation,
+      body: clipText(substantiveMessages[1], MAX_ONBOARDING_FACT_BODY_LENGTH),
+    });
+  } else if (firstQuickSituation && facts.length === 1 && facts[0]?.kind === "goal") {
+    facts.push({
+      kind: "situation",
+      label: ONBOARDING_FACT_LABELS.situation,
+      body: firstQuickSituation.label,
+    });
+  }
+  return facts;
+}
+
+function buildFallbackIntroDraft(input: {
+  memberFirstName?: string | null;
+  introChannelName?: string | null;
+  introPostEnabled: boolean;
+  facts: OnboardingFactDraft[];
+  latest: string;
+}): string | null {
+  if (!input.introPostEnabled || !input.introChannelName) return null;
+  const source = input.facts[0]?.body ?? "";
+  const goalSnippet = clipText(source || (PURE_FILLER_PATTERN.test(input.latest) ? "" : input.latest), 140).replace(
+    /[.!?]+$/,
+    "",
+  );
+  if (!goalSnippet) return null;
+  const firstName = clipText(input.memberFirstName, 40);
+  return clipText(
+    `${firstName ? `Hey everyone! I'm ${firstName}. ` : "Hey everyone! "}Glad to be here — ${goalSnippet}. Looking forward to connecting with you all!`,
+    MAX_ONBOARDING_INTRO_LENGTH,
+  );
+}
+
+export function buildOnboardingChatSystemPrompt(input: {
+  communityName: string;
+  memberFirstName?: string | null;
+  founderName?: string | null;
+  learningFocus: string;
+  startingPoints: OnboardingStartingPoint[];
+  communityOneLiner?: string | null;
+  handbookExcerpt?: string | null;
+  introChannelName?: string | null;
+  introPostEnabled: boolean;
+  userTurnNumber: number;
+}): string {
+  const founderFirst = clipText(input.founderName, 40).split(/\s+/)[0] || null;
+  const startingPointsText = input.startingPoints.length
+    ? input.startingPoints
+        .map((p) => `- ${p.title} (${p.detail})`)
+        .join("\n")
+    : "- Community rooms and discussions";
+  const isFinalTurn = input.userTurnNumber >= MAX_ONBOARDING_USER_TURNS;
+
+  const turnRule = isFinalTurn
+    ? [
+        `- This is member reply #${input.userTurnNumber} — the FINAL turn of the welcome. DO NOT ask another question (zero question marks).`,
+        "- Briefly repeat back what you heard across their replies in plain, natural words so they feel genuinely understood.",
+        "- Recommend ONE specific real starting point from the list above, extract concise structured notes in facts, and set ready_to_save: true.",
+      ].join("\n")
+    : [
+        "- Question #1 was already asked in your opening greeting. You may ask AT MOST ONE follow-up question in the entire welcome — never two questions in one message, and never a third question.",
+        "- If their first reply is short or broad (for example 'Just getting started', 'Already building something', 'Mostly looking around', 'hi', or 'grow my business' without naming what they're working on or a concrete goal): briefly repeat back what they just told you, ask ONE warm, specific follow-up question, and set ready_to_save: false. If they gave a clear starting point (like 'Just getting started' or 'Already building something'), you may include that single concise situation note in facts; leave facts: [] for pure filler like 'hi'.",
+        "- If their first reply already gave concrete context (what they're building/doing or a clear target/challenge): repeat back what you heard in plain words, recommend ONE specific real starting point from the list above, extract their structured notes in facts, set ready_to_save: true, and DO NOT ask another question (zero question marks).",
+      ].join("\n");
+
+  return [
+    `You are ${input.communityName}'s guide${founderFirst ? ` (set up by ${founderFirst})` : ""}, welcoming ${input.memberFirstName ?? "a new member"} at the door.`,
+    "Speak like a warm, attentive host: 2-3 short, plain sentences, grounded and natural, zero corporate fluff or generic filler ('Love that!', 'Thanks for sharing!'), never a bulleted survey.",
+    `What ${founderFirst ?? "the founder"} wants to learn naturally from new members: ${input.learningFocus}`,
+    `Real starting points in ${input.communityName}:\n${startingPointsText}`,
+    ...(input.communityOneLiner ? [`Community summary: ${input.communityOneLiner}`] : []),
+    ...(input.handbookExcerpt ? [`Community handbook (excerpt):\n${input.handbookExcerpt}`] : []),
+    [
+      `Conversation rules (member reply #${input.userTurnNumber} of max ${MAX_ONBOARDING_USER_TURNS}):`,
+      "- Always begin by naturally repeating back / reflecting what the member just told you in plain words so they know you actually listened.",
+      "- Quietly extract concise, accurate structured profile notes ONLY from what the member explicitly stated (never invent facts, and never save pure filler like 'hi' or 'not sure yet'). Allowed kinds: goal, situation, interest, skill, preference.",
+      turnRule,
+      input.introPostEnabled && input.introChannelName
+        ? `- When ready_to_save is true and you have real context from them, also write intro_draft: a natural, warm 2-sentence hello in their voice for #${input.introChannelName}.`
+        : "- Set intro_draft to null.",
+      'Return ONLY valid JSON with keys: {"reply": string, "ready_to_save": boolean, "facts": [{"kind": "goal"|"situation"|"interest"|"skill"|"preference", "body": string}], "intro_draft": string|null}.',
+    ].join("\n"),
+  ].join("\n\n");
+}
+
 // Graceful fallback when AI allowance is exhausted, provider fails, or founder
 // is testing inside Settings preview mode ($0 AI spend).
 export function buildFallbackOnboardingChatReply(input: {
@@ -576,71 +838,156 @@ export function buildFallbackOnboardingChatReply(input: {
 
   const startingPlan = rankStartingPlanFromText(combined, input.startingPoints);
   const topStep = startingPlan[0] ?? null;
+  const firstName = clipText(input.memberFirstName, 40);
+  const nameTag = firstName ? `, ${firstName}` : "";
 
-  // If the first reply is short or very broad/vague, ask one warm, specific
-  // follow-up question before summarizing notes so the builder gets real context.
+  // Turn 1 vague/broad reply -> mirror back what they said and ask AT MOST ONE
+  // focused follow-up question (Question #2 of the two-question cap).
   if (userTurns === 1 && isVagueOnboardingFirstReply(latest)) {
-    const mentionsBusiness = /\b(grow|business|scale|money|revenue|clients?|sales?)\b/i.test(
-      latest,
-    );
-    const followUp = mentionsBusiness
-      ? `Love that${input.memberFirstName ? `, ${input.memberFirstName}` : ""} — what kind of business or project are you working on right now, and what's the #1 bottleneck you'd love to crack in the next 30 days?`
-      : `Glad you're here${input.memberFirstName ? `, ${input.memberFirstName}` : ""}! To point you to the most useful corner of ${input.communityName} first — what are you working on right now, or what's one win you'd love to make happen over the next month?`;
+    const provisionalFacts = extractSubstantiveFallbackFacts(cleanedMessages);
+    let followUp: string;
+    if (/^just getting started$/i.test(latest)) {
+      followUp = `Got it${nameTag} — you're just getting started. What's the one thing you're hoping to get off the ground first?`;
+    } else if (/^already building something$/i.test(latest)) {
+      followUp = `Nice${nameTag} — sounds like you're already building something. What are you working on right now?`;
+    } else if (/^mostly looking around$/i.test(latest)) {
+      followUp = `Totally fair${nameTag} — you're mostly looking around for now. Is there one topic or question that caught your eye?`;
+    } else if (/\b(grow|business|scale|money|revenue|clients?|sales?)\b/i.test(latest)) {
+      const mirrored = reflectMemberAnswer(latest);
+      followUp = mirrored
+        ? `Got it${nameTag} — sounds like ${mirrored}. What kind of business or work are you doing right now?`
+        : `Got it${nameTag} — what kind of business or project are you working on right now?`;
+    } else {
+      const mirrored = reflectMemberAnswer(latest);
+      followUp = mirrored
+        ? `Got it${nameTag} — sounds like ${mirrored}. What's the one win you'd love to make happen first?`
+        : `Glad you're here${nameTag}. What are you hoping to work on or figure out first in ${input.communityName}?`;
+    }
+
     return {
-      reply: followUp,
+      reply: enforceOnboardingReplyQuestionCap(followUp, { allowQuestion: true }),
       ready_to_save: false,
-      facts: [],
+      facts: provisionalFacts,
       starting_plan: startingPlan,
       intro_draft: null,
       used_fallback: true,
     };
   }
 
-  // Drop a vague Turn 1 opener (like "hi" or "grow my business") when Turn 2
-  // gave the real concrete detail so profile notes stay sharp and useful.
-  const substantiveMessages =
-    userTurns >= 2 && isVagueOnboardingFirstReply(cleanedMessages[0] ?? "")
-      ? cleanedMessages.slice(1)
-      : cleanedMessages;
-
-  const facts: OnboardingFactDraft[] = [];
-  if (substantiveMessages[0]) {
-    facts.push({
-      kind: "goal",
-      label: ONBOARDING_FACT_LABELS.goal,
-      body: clipText(substantiveMessages[0], MAX_ONBOARDING_FACT_BODY_LENGTH),
-    });
-  }
-  if (substantiveMessages[1]) {
-    facts.push({
-      kind: "situation",
-      label: ONBOARDING_FACT_LABELS.situation,
-      body: clipText(substantiveMessages[1], MAX_ONBOARDING_FACT_BODY_LENGTH),
-    });
-  }
+  // Concrete Turn 1 OR Turn 2+ (strict two-question cap) -> repeat back what
+  // they shared, recommend one real starting point, and wrap up with zero `?`.
+  const facts = extractSubstantiveFallbackFacts(cleanedMessages);
+  const mirrorSource =
+    facts[0]?.body ??
+    [...cleanedMessages].reverse().find((msg) => reflectMemberAnswer(msg) !== null) ??
+    "";
+  const mirrored = reflectMemberAnswer(mirrorSource);
 
   const firstStepLine = topStep
-    ? `Your best first move is ${topStep.title} (${topStep.detail}).`
+    ? `A great first step here is ${topStep.title} (${topStep.detail}).`
     : `You're all set to jump into ${input.communityName}.`;
-  const reply = `Love that — thanks for sharing${input.memberFirstName ? `, ${input.memberFirstName}` : ""}. ${firstStepLine} I've noted what you told me below, so change anything before you go in.`;
 
-  const firstName = clipText(input.memberFirstName, 40);
-  const goalSnippet = clipText(facts[0]?.body ?? latest, 140).replace(/[.!?]+$/, "");
-  const introDraft =
-    input.introPostEnabled && input.introChannelName && goalSnippet
-      ? clipText(
-          `${firstName ? `Hey everyone! I'm ${firstName}. ` : "Hey everyone! "}Excited to be here — ${goalSnippet}. Looking forward to connecting with you all!`,
-          MAX_ONBOARDING_INTRO_LENGTH,
-        )
-      : null;
+  const openingMirror = mirrored
+    ? `Got it${nameTag} — sounds like ${mirrored}.`
+    : `No rush at all${nameTag} — take it at your own pace.`;
+  const closingNote =
+    facts.length > 0
+      ? "I've jotted down what I'll remember below, so tweak or remove anything before you go in."
+      : "Whenever you're ready, head on in — I'm in the Guide tab anytime.";
+
+  const reply = enforceOnboardingReplyQuestionCap(
+    `${openingMirror} ${firstStepLine} ${closingNote}`,
+    { allowQuestion: false },
+  );
+
+  const introDraft = buildFallbackIntroDraft({
+    memberFirstName: firstName,
+    introChannelName: input.introChannelName,
+    introPostEnabled: input.introPostEnabled,
+    facts,
+    latest,
+  });
 
   return {
     reply,
-    ready_to_save: facts.length > 0,
+    ready_to_save: true,
     facts,
     starting_plan: startingPlan,
     intro_draft: introDraft,
     used_fallback: true,
+  };
+}
+
+// Deterministic post-processor for live model responses: enforces the strict
+// two-question cap, strips unanswerable wrap-up questions, ensures single-question
+// follow-ups on Turn 1, and preserves useful facts/intro drafts on wrap-up.
+export function finalizeOnboardingChatTurn(input: {
+  parsed: {
+    reply: string;
+    ready_to_save: boolean;
+    facts: OnboardingFactDraft[];
+    intro_draft: string | null;
+  };
+  memberFirstName?: string | null;
+  communityName: string;
+  userMessages: string[];
+  startingPoints: OnboardingStartingPoint[];
+  introChannelName?: string | null;
+  introPostEnabled: boolean;
+}): OnboardingChatTurnResult {
+  const cleanedMessages = input.userMessages
+    .map((m) => m.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  const userTurns = cleanedMessages.length;
+  const readyToSave =
+    userTurns >= MAX_ONBOARDING_USER_TURNS || input.parsed.ready_to_save;
+
+  const facts =
+    input.parsed.facts.length > 0
+      ? input.parsed.facts
+      : readyToSave
+        ? extractSubstantiveFallbackFacts(cleanedMessages)
+        : [];
+
+  const combinedText = [
+    ...cleanedMessages,
+    ...facts.map((f) => f.body),
+  ].join(" ");
+  const startingPlan = rankStartingPlanFromText(combinedText, input.startingPoints);
+
+  const fallback = buildFallbackOnboardingChatReply({
+    memberFirstName: input.memberFirstName,
+    communityName: input.communityName,
+    userMessages: cleanedMessages,
+    startingPoints: input.startingPoints,
+    introChannelName: input.introChannelName,
+    introPostEnabled: input.introPostEnabled,
+  });
+
+  const reply = enforceOnboardingReplyQuestionCap(input.parsed.reply, {
+    allowQuestion: !readyToSave,
+    fallbackClosing: fallback.reply,
+  });
+
+  const latest = cleanedMessages[cleanedMessages.length - 1] ?? "";
+  const introDraft =
+    readyToSave && input.introPostEnabled && input.introChannelName
+      ? input.parsed.intro_draft ??
+        buildFallbackIntroDraft({
+          memberFirstName: input.memberFirstName,
+          introChannelName: input.introChannelName,
+          introPostEnabled: input.introPostEnabled,
+          facts,
+          latest,
+        })
+      : null;
+
+  return {
+    reply,
+    ready_to_save: readyToSave,
+    facts,
+    starting_plan: startingPlan,
+    intro_draft: introDraft,
   };
 }
 

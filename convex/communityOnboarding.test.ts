@@ -1,5 +1,5 @@
 import { convexTest } from "convex-test";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import { readPersonFacts } from "./communityPersonFacts";
@@ -9,16 +9,26 @@ import {
   buildConciergeOpeningMessage,
   buildConciergeQuickReplies,
   buildDefaultWelcomeNote,
+  buildOnboardingChatSystemPrompt,
   CONCIERGE_FIRST_QUESTION,
   CONCIERGE_GUIDE_PROMISE,
   buildFallbackOnboardingChatReply,
+  enforceOnboardingReplyQuestionCap,
+  finalizeOnboardingChatTurn,
   isVagueOnboardingFirstReply,
+  MAX_ONBOARDING_USER_TURNS,
   MAX_ONBOARDING_WELCOME_NOTE_LENGTH,
   normalizeOnboardingLearningFocus,
   normalizeOnboardingWelcomeNote,
   normalizeSafeConnectedAppUrl,
   parseOnboardingChatModelResponse,
+  reflectMemberAnswer,
 } from "../shared/communityOnboarding";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 describe("the guide's hello", () => {
   test("introduces the guide, says what it does, then asks one question", () => {
@@ -52,6 +62,152 @@ describe("the guide's hello", () => {
     const replies = buildConciergeQuickReplies();
     expect(new Set(replies).size).toBe(replies.length);
     for (const reply of replies) expect(reply.length).toBeLessThanOrEqual(30);
+  });
+
+  test("mirrors back what the member actually said in natural plain English", () => {
+    expect(reflectMemberAnswer("Just getting started")).toBe("you're just getting started");
+    expect(reflectMemberAnswer("Already building something")).toBe("you're already building something");
+    expect(reflectMemberAnswer("Mostly looking around")).toBe("you're mostly looking around");
+    expect(reflectMemberAnswer("I run a B2B agency and want 5 inbound clients this month")).toBe(
+      "you run a B2B agency and want 5 inbound clients this month",
+    );
+    expect(reflectMemberAnswer("I'm building a SaaS for dentists")).toBe(
+      "you're building a SaaS for dentists",
+    );
+    expect(reflectMemberAnswer("Launch my first funnel in 30 days")).toBe(
+      "you want to launch your first funnel in 30 days",
+    );
+    expect(reflectMemberAnswer("My goal is to hit 1,000 subscribers")).toBe(
+      "your goal is to hit 1,000 subscribers",
+    );
+    expect(reflectMemberAnswer("My B2B agency")).toBe("you're focused on your B2B agency");
+    expect(reflectMemberAnswer("B2B SaaS onboarding")).toBe("you're focused on B2B SaaS onboarding");
+    expect(reflectMemberAnswer("hi")).toBeNull();
+    expect(reflectMemberAnswer("not sure yet")).toBeNull();
+  });
+
+  test("enforces the strict two-question cap and repeats back answers across quick replies, fallback, and live model turns", () => {
+    const startingPoints = [
+      {
+        key: "course",
+        kind: "course" as const,
+        title: "Start Quickstart",
+        detail: "Lesson 1 of 3 · Day 1 Setup",
+        target: { kind: "knowledge" as const },
+      },
+    ];
+
+    // 1) Each quick-reply chip mirrors back what the member picked and asks exactly ONE follow-up question.
+    for (const chip of buildConciergeQuickReplies()) {
+      const turn1 = buildFallbackOnboardingChatReply({
+        memberFirstName: "Maya",
+        communityName: "The Build Club",
+        userMessages: [chip],
+        startingPoints,
+        introChannelName: "introductions",
+        introPostEnabled: true,
+      });
+      expect(turn1.ready_to_save).toBe(false);
+      expect(turn1.reply.match(/\?/g)).toHaveLength(1);
+      expect(turn1.reply.toLowerCase()).toContain(chip.toLowerCase());
+    }
+
+    // 2) Turn 1 quick-reply + concrete Turn 2 repeats back what they shared, keeps both notes, and asks ZERO further questions.
+    const quickThenConcrete = buildFallbackOnboardingChatReply({
+      memberFirstName: "Maya",
+      communityName: "The Build Club",
+      userMessages: ["Just getting started", "I want to launch my first paid workshop in 30 days"],
+      startingPoints,
+      introChannelName: "introductions",
+      introPostEnabled: true,
+    });
+    expect(quickThenConcrete.ready_to_save).toBe(true);
+    expect(quickThenConcrete.reply).not.toContain("?");
+    expect(quickThenConcrete.reply).toContain("launch your first paid workshop in 30 days");
+    expect(quickThenConcrete.facts.map((f) => f.kind)).toEqual(["goal", "situation"]);
+    expect(quickThenConcrete.facts[1]?.body).toBe("Just getting started");
+
+    // 3) Even two vague/filler replies ALWAYS wrap up at Turn 2 with zero `?` and no bogus filler facts.
+    const twoVagueTurns = buildFallbackOnboardingChatReply({
+      memberFirstName: "Maya",
+      communityName: "The Build Club",
+      userMessages: ["Mostly looking around", "not sure yet"],
+      startingPoints,
+      introChannelName: "introductions",
+      introPostEnabled: true,
+    });
+    expect(twoVagueTurns.ready_to_save).toBe(true);
+    expect(twoVagueTurns.reply).not.toContain("?");
+    expect(twoVagueTurns.facts).toEqual([]);
+
+    // 4) Question-cap helper trims stacked Turn 1 questions to 1 and removes all `?` on wrap-up.
+    expect(
+      enforceOnboardingReplyQuestionCap(
+        "Sounds like you're building a SaaS. What are you launching first? And what's your 30-day goal?",
+        { allowQuestion: true },
+      ),
+    ).toBe("Sounds like you're building a SaaS. What are you launching first?");
+    expect(
+      enforceOnboardingReplyQuestionCap(
+        "Got it — you're launching a paid workshop. Start with Quickstart. Does that sound good?",
+        { allowQuestion: false },
+      ),
+    ).toBe("Got it — you're launching a paid workshop. Start with Quickstart.");
+    expect(
+      enforceOnboardingReplyQuestionCap("What else can I ask you?", {
+        allowQuestion: false,
+        fallbackClosing: "Got it, Maya. Start with Quickstart.",
+      }),
+    ).toBe("Got it, Maya. Start with Quickstart.");
+
+    // 5) Code-level finalizer overrides a misbehaving model that tries to ask a 3rd question on Turn 2.
+    const cappedTurn2 = finalizeOnboardingChatTurn({
+      parsed: {
+        reply: "Got it — you're launching a podcast for founders. Start with Quickstart. What microphone do you use?",
+        ready_to_save: false,
+        facts: [],
+        intro_draft: null,
+      },
+      memberFirstName: "Maya",
+      communityName: "The Build Club",
+      userMessages: ["Just getting started", "Launching a podcast for founders"],
+      startingPoints,
+      introChannelName: "introductions",
+      introPostEnabled: true,
+    });
+    expect(MAX_ONBOARDING_USER_TURNS).toBe(2);
+    expect(cappedTurn2.ready_to_save).toBe(true);
+    expect(cappedTurn2.reply).not.toContain("?");
+    expect(cappedTurn2.reply).toContain("launching a podcast for founders");
+    expect(cappedTurn2.facts.length).toBeGreaterThanOrEqual(1);
+    expect(cappedTurn2.intro_draft).toContain("Maya");
+
+    // 6) System prompt explicitly instructs mirroring and enforces Turn 1 vs Turn 2 question rules.
+    const turn1Prompt = buildOnboardingChatSystemPrompt({
+      communityName: "The Build Club",
+      memberFirstName: "Maya",
+      founderName: "Neil McDevitt",
+      learningFocus: "Learn what they're building.",
+      startingPoints,
+      introChannelName: "introductions",
+      introPostEnabled: true,
+      userTurnNumber: 1,
+    });
+    expect(turn1Prompt).toContain("AT MOST ONE follow-up question");
+    expect(turn1Prompt).toContain("repeating back");
+
+    const turn2Prompt = buildOnboardingChatSystemPrompt({
+      communityName: "The Build Club",
+      memberFirstName: "Maya",
+      founderName: "Neil McDevitt",
+      learningFocus: "Learn what they're building.",
+      startingPoints,
+      introChannelName: "introductions",
+      introPostEnabled: true,
+      userTurnNumber: 2,
+    });
+    expect(turn2Prompt).toContain("FINAL turn");
+    expect(turn2Prompt).toContain("DO NOT ask another question");
   });
 });
 
@@ -524,6 +680,31 @@ describe("communityOnboarding Slice 1", () => {
   test("Chief of Staff concierge onboarding writes approved facts across all 3 lenses, posts optional intro, enriches Board & Brief, and suppresses duplicate Day-0 coach touches", async () => {
     const t = convexTest(schema, modules);
     const ids = await seedCommunityFixture(t, "chief_of_staff");
+    await t.run(async (ctx) => {
+      const sub = await ctx.db
+        .query("founderSubscriptions")
+        .withIndex("by_community", (q) => q.eq("communityId", ids.communityId))
+        .first();
+      if (!sub) throw new Error("missing_sub");
+      const now = Date.now();
+      await ctx.db.insert("founderUsageCycles", {
+        founderSubscriptionId: sub._id,
+        communityId: ids.communityId,
+        cycleKey: `cycle:${String(sub._id)}:1`,
+        cycleStartAt: sub.currentPeriodStartAt ?? now - 5 * 86_400_000,
+        cycleEndAt: sub.currentPeriodEndAt ?? now + 25 * 86_400_000,
+        includedCostMicros: 20_000_000,
+        reservedCostMicros: 0,
+        settledCostMicros: 0,
+        pricingVersion: "v1",
+        inputCostMicrosPerMillionTokens: 1_000_000,
+        outputCostMicrosPerMillionTokens: 2_000_000,
+        maxRunReservationCostMicros: 1_000_000,
+        status: "open",
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
     const asMember = t.withIdentity({ subject: "member-chief_of_staff" });
 
     // 1) Initial arrival opens chat-centric concierge_popup with warm opening + quick replies.
@@ -980,5 +1161,104 @@ describe("communityOnboarding Slice 1", () => {
         `onboarding_welcome:${String(secondCommunityId)}:act:1:0`,
       );
     });
+  });
+
+  test("live sendMemberOnboardingChatTurn enforces the two-question cap even if the model tries to keep asking", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "test-key");
+    vi.stubEnv("POLYNET_LUNA_INPUT_COST_MICROS_PER_MILLION_TOKENS", "1000000");
+    vi.stubEnv("POLYNET_LUNA_OUTPUT_COST_MICROS_PER_MILLION_TOKENS", "2000000");
+    vi.stubEnv("POLYNET_FOUNDER_MAX_RUN_RESERVATION_COST_MICROS", "1000000");
+
+    const t = convexTest(schema, modules);
+    const ids = await seedCommunityFixture(t, "chief_of_staff");
+    await t.run(async (ctx) => {
+      const sub = await ctx.db
+        .query("founderSubscriptions")
+        .withIndex("by_community", (q) => q.eq("communityId", ids.communityId))
+        .first();
+      if (!sub) throw new Error("missing_sub");
+      const now = Date.now();
+      await ctx.db.insert("founderUsageCycles", {
+        founderSubscriptionId: sub._id,
+        communityId: ids.communityId,
+        cycleKey: `cycle:${String(sub._id)}:1`,
+        cycleStartAt: sub.currentPeriodStartAt ?? now - 5 * 86_400_000,
+        cycleEndAt: sub.currentPeriodEndAt ?? now + 25 * 86_400_000,
+        includedCostMicros: 20_000_000,
+        reservedCostMicros: 0,
+        settledCostMicros: 0,
+        pricingVersion: "v1",
+        inputCostMicrosPerMillionTokens: 1_000_000,
+        outputCostMicrosPerMillionTokens: 2_000_000,
+        maxRunReservationCostMicros: 1_000_000,
+        status: "open",
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+    const asMember = t.withIdentity({ subject: "member-chief_of_staff" });
+
+    const seenPayloads: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: any, options: any) => {
+        seenPayloads.push(JSON.parse(options.body));
+        return new Response(
+          JSON.stringify({
+            id: "resp_onboard_turn2",
+            model: "gpt-6-luna",
+            service_tier: "default",
+            usage: {
+              input_tokens: 900,
+              output_tokens: 95,
+              input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+            },
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [
+                  {
+                    type: "output_text",
+                    text: JSON.stringify({
+                      reply:
+                        "Got it, Maya — sounds like you're launching a paid AI workshop for designers this month. Start with Quickstart Lesson 1. What price point are you thinking?",
+                      ready_to_save: false,
+                      facts: [{ kind: "goal", body: "Launch a paid AI workshop for designers this month" }],
+                      intro_draft: null,
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const turn2 = await asMember.action(api.communityOnboarding.sendMemberOnboardingChatTurn, {
+      communityId: ids.communityId,
+      messages: [
+        { role: "assistant", text: "Hey Maya, welcome in. To start, what brought you here?" },
+        { role: "user", text: "Just getting started" },
+        { role: "assistant", text: "Got it, Maya — you're just getting started. What are you hoping to get off the ground first?" },
+        { role: "user", text: "I want to launch a paid AI workshop for designers this month" },
+      ],
+    });
+
+    expect(seenPayloads).toHaveLength(1);
+    expect(JSON.stringify(seenPayloads[0])).toContain("DO NOT ask another question");
+    expect(turn2.ready_to_save).toBe(true);
+    expect(turn2.reply).not.toContain("?");
+    expect(turn2.reply).toContain("paid AI workshop for designers");
+    expect(turn2.facts).toEqual([
+      {
+        kind: "goal",
+        label: "Goal",
+        body: "Launch a paid AI workshop for designers this month",
+      },
+    ]);
+    expect(turn2.intro_draft).toContain("Maya");
   });
 });

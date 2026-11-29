@@ -128,6 +128,9 @@ export function KitConciergeOnboardingModal(props: {
       setMessages((prev) => [...prev, { role: "assistant", text: result.reply }]);
       if (result.facts.length > 0) {
         setFacts((prev) => {
+          if (result.ready_to_save) {
+            return result.facts.slice(0, 3);
+          }
           const byKind = new Map(prev.map((f) => [f.kind, f]));
           for (const next of result.facts) {
             byKind.set(next.kind, next);
