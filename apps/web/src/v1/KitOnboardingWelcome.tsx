@@ -106,7 +106,9 @@ export function KitOnboardingWelcome(props: {
 
       {arrival.starting_points.length > 0 ? (
         <div className="kit-honb-section">
-          <h3 className="kit-honb-eyebrow">Start here</h3>
+          {!arrival.is_returning_member ? (
+            <h3 className="kit-honb-eyebrow">Start here</h3>
+          ) : null}
           <div className={cx("nlist")}>
             {arrival.starting_points.map((point) => {
               const detail = point.when
@@ -179,9 +181,10 @@ export function KitOnboardingWelcome(props: {
   );
 }
 
-// Calm one-line Home prompt shown only if a Chief of Staff member skipped the
-// one-time Welcome Concierge Pop-Up. Reopens on demand or hides permanently.
+// Calm one-line Home prompt shown if a Chief of Staff member skipped the
+// Day-0 pop-up OR is an existing member who hasn't given the Guide context yet.
 export function KitOnboardingSkippedPrompt(props: {
+  returning?: boolean;
   onStart: () => void;
   onDismiss: () => void;
 }) {
@@ -189,7 +192,9 @@ export function KitOnboardingSkippedPrompt(props: {
     <div className="kit-honb-skipped" role="region" aria-label="Finish getting oriented">
       <span className="kit-honb-skipped-text">
         <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
-        Chat 30 sec with Guide so we can tailor your start
+        {props.returning
+          ? "Tell your guide what you're working on — 30 sec"
+          : "Chat 30 sec with Guide so we can tailor your start"}
       </span>
       <div className="kit-honb-skipped-actions">
         <button type="button" className="kit-honb-prompt" onClick={props.onStart}>

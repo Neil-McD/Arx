@@ -74,8 +74,9 @@ No pop-up. Calm, inline, right at the top of **Home** on the member's first visi
 ```
 
 - **Zero extra AI spend on load:** The orientation block is assembled deterministically from the community's description/handbook, live starter course, general/intro channel, next visible event, and connected app (or the founder's custom welcome note if set). AI only runs if the member clicks a starter question or types into Guide.
+- **No duplicate name & honest returning-member framing:** Because Home already greets the member by name above ("Good morning, Maya."), the inline welcome header uses `"Welcome to [Community]"` without repeating their name. For existing zero-activity members who already visited on earlier days, it uses a clean `"Start here"` heading instead of pretending they just joined.
+- **Context-based auto-retirement:** Automatically retires without needing a "Hide" click as soon as the member has real community or Guide context (saved profile notes, personal Guide memory, a 1:1 Guide chat, or any post, reply, or completed lesson)—or when they click **Got it · Hide**.
 - **Seamless Q&A transition:** Clicking any starter chip opens the member's 1:1 Guide conversation right there and answers with full community context.
-- **Natural retirement:** Clicking **Got it · Hide** (or once the member has oriented and returns on a later visit) transitions Home calmly into its normal daily state.
 - **Respects Guide tier boundaries:** Strictly reactive—no proactive pop-up, no automated background follow-ups, no Chief of Staff check-ins.
 
 ### Tier 3: Chief of Staff ($100/month) — Chat-Centric Welcome Pop-Up
@@ -93,7 +94,8 @@ A **one-time, skippable, centered Welcome Chat Pop-Up** over a softly dimmed Hom
   - Clear **"Maybe later"** exit at all times.
 - **Seamless Guide thread & Home continuity:**
   - Clicking **Go in** writes the confirmed facts to `memberFacts` (`stated_interview` → `approved`, immediately lighting up all 3 lenses), carries the actual welcome chat exchange into the member's private 1:1 Guide thread with community-namespaced idempotency keys, saves their tailored starting steps on Home, updates their Member Board card and Daily Founder Brief, and expires/suppresses redundant background Day-0 welcome touches.
-  - **If skipped:** The pop-up **never interrupts them again.** Instead, one quiet, dismissible row sits on Home (*"Set your goal so Guide can tailor your starting plan — 30 sec"*). Chief of Staff also knows they skipped and may gently offer a single check-in later within existing caps and quiet hours.
+  - **Context-based retirement & zero ambushes on existing members:** If the Guide already has context on the member in this community (saved profile notes, personal Guide memory, or a prior 1:1 Guide chat), onboarding retires automatically (`mode: "none"`). If an existing member already visited on an earlier day (or already posted/replied/completed a lesson) and simply hasn't talked to the Guide yet, the pop-up **never** ambushes them—instead they see one quiet, dismissible Home line (*"Tell your guide what you're working on — 30 sec"*) that opens with an honest *"we haven't properly met yet"* opener.
+  - **If skipped:** The pop-up **never interrupts them again.** Instead, one quiet, dismissible row sits on Home (*"Chat 30 sec with Guide so we can tailor your start"*), which also auto-retires as soon as the Guide gains context on them. Chief of Staff also knows they skipped and may gently offer a single check-in later within existing caps and quiet hours.
 
 ---
 

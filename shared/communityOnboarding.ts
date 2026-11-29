@@ -83,6 +83,7 @@ export type CommunityOnboardingArrival = {
   show: boolean;
   mode: MemberOnboardingDisplayMode;
   is_preview: boolean;
+  is_returning_member?: boolean;
   tier: OnboardingTier;
   agent_on: boolean;
   status: MemberOnboardingStatus;
@@ -253,17 +254,33 @@ export function buildDefaultWelcomeNote(input: {
 export const CONCIERGE_GUIDE_PROMISE =
   "I'll get to know what you're working on, point you to the right lessons and people, and you can ask me anything, any time.";
 export const CONCIERGE_FIRST_QUESTION = "To start, what brought you here?";
+export const CONCIERGE_RETURNING_FIRST_QUESTION = "What are you working on right now?";
 
 export function buildConciergeOpeningMessage(input: {
   communityName: string;
   memberFirstName?: string | null;
   founderName?: string | null;
   customWelcomeNote?: string | null;
+  isReturningMember?: boolean;
 }): string {
   const name = clipText(input.communityName, 70) || "this community";
   const firstName = clipText(input.memberFirstName, 40);
   const founderFirst = clipText(input.founderName, 40).split(/\s+/)[0] || "";
   const custom = normalizeOnboardingWelcomeNote(input.customWelcomeNote);
+
+  if (input.isReturningMember) {
+    const hi = firstName
+      ? `Hey ${firstName} — we haven't properly met yet.`
+      : "Hey — we haven't properly met yet.";
+    const who = founderFirst
+      ? `I'm the guide here, set up by ${founderFirst} to help around ${name}.`
+      : `I'm the guide here, set up to help around ${name}.`;
+    return [
+      `${hi} ${who}`,
+      CONCIERGE_GUIDE_PROMISE,
+      CONCIERGE_RETURNING_FIRST_QUESTION,
+    ].join("\n\n");
+  }
 
   const hi = firstName ? `Hey ${firstName}, welcome in.` : "Welcome in.";
   const who = founderFirst
@@ -999,6 +1016,10 @@ export function resolveOnboardingDisplayMode(input: {
   status: MemberOnboardingStatus;
   dismissedAt?: number | null;
   hasActivePlanSteps: boolean;
+  // Context-based retirement & honest returning-member handling:
+  hasGuideContext?: boolean;
+  hasCommunityParticipation?: boolean;
+  isReturningMember?: boolean;
 }): MemberOnboardingDisplayMode {
   if (input.isPreview) {
     return input.tier === "chief_of_staff" && input.agentOn
@@ -1010,10 +1031,24 @@ export function resolveOnboardingDisplayMode(input: {
   const isConciergeEligible = input.tier === "chief_of_staff" && input.agentOn;
   if (input.status === "dismissed") return "none";
   if (input.status === "not_started") {
-    return isConciergeEligible ? "concierge_popup" : "inline_welcome";
+    // Once the Guide already knows this member (saved notes, memory, or prior
+    // 1:1 Guide chat), onboarding's job is done across every tier.
+    if (input.hasGuideContext) return "none";
+    if (isConciergeEligible) {
+      // Never ambush an already-visiting or already-participating member with a
+      // surprise pop-up: offer one quiet, dismissible Home line instead.
+      if (input.isReturningMember || input.hasCommunityParticipation) {
+        return "skipped_prompt";
+      }
+      return "concierge_popup";
+    }
+    // On Free & Guide, any real community participation retires the inline
+    // "Start here" card automatically.
+    if (input.hasCommunityParticipation) return "none";
+    return "inline_welcome";
   }
   if (input.status === "skipped") {
-    if (input.dismissedAt) return "none";
+    if (input.dismissedAt || input.hasGuideContext) return "none";
     return isConciergeEligible ? "skipped_prompt" : "none";
   }
   if (input.status === "completed") {
@@ -1031,6 +1066,7 @@ export function buildCommunityOnboardingArrival(input: {
   show: boolean;
   mode?: MemberOnboardingDisplayMode;
   isPreview: boolean;
+  isReturningMember?: boolean;
   tier: OnboardingTier;
   agentOn: boolean;
   status: MemberOnboardingStatus;
@@ -1103,11 +1139,14 @@ export function buildCommunityOnboardingArrival(input: {
       stageOneGoal: input.stageOneGoal,
     });
 
+  const isReturningMember = Boolean(input.isReturningMember && !input.isPreview);
+
   const conciergeOpening = buildConciergeOpeningMessage({
     communityName,
     memberFirstName: firstName,
     founderName: input.founderName,
     customWelcomeNote: customNote,
+    isReturningMember,
   });
 
   const conciergeQuickReplies =
@@ -1127,6 +1166,7 @@ export function buildCommunityOnboardingArrival(input: {
     show: input.show && mode !== "none",
     mode,
     is_preview: input.isPreview,
+    is_returning_member: isReturningMember,
     tier: input.tier,
     agent_on: input.agentOn,
     status: input.status,
@@ -1138,8 +1178,11 @@ export function buildCommunityOnboardingArrival(input: {
     founder_name: clipText(input.founderName, 80) || null,
     founder_avatar_url: cleanUrl(input.founderAvatarUrl),
     active_member_count: Math.max(1, Number(input.activeMemberCount || 1)),
-    welcome_headline: firstName
-      ? `Welcome to ${communityName}, ${firstName}`
+    // Home already greets the member by name above ("Good morning, Neil."), so
+    // never repeat their name here; returning zero-activity members see an
+    // honest "Start here" heading rather than a Day-0 "Welcome to..." line.
+    welcome_headline: isReturningMember
+      ? "Start here"
       : `Welcome to ${communityName}`,
     welcome_body: customNote ?? defaultNote,
     using_default_welcome: !customNote,

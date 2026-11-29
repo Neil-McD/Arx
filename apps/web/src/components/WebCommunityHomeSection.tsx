@@ -783,6 +783,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
         ) : null}
         {ready && onboardingMode === "skipped_prompt" && !kit.talking ? (
           <KitOnboardingSkippedPrompt
+            returning={Boolean(onboardingArrival?.is_returning_member)}
             onStart={() => setConciergeReopened(true)}
             onDismiss={dismissOnboarding}
           />

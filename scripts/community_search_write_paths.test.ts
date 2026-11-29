@@ -21,6 +21,7 @@ const NOT_POST_WRITES: Record<string, string> = {
   "communityGuideQuestions.ts": "patches the guide's question rows' status, not posts; a yes runs the saved call through the executor, which keeps search in step",
   "communityReplyDrafts.ts": "patches its own draft rows' status, not posts; a posted draft goes into the thread through communityInteractions, which keeps search in step",
   "communityMemberCoach.ts": "patches its own coach draft rows' status, not posts; reads posts only to detect recent member activity",
+  "communityOnboarding.ts": "patches onboarding and coach draft rows' status, not posts; reads posts only to detect member participation; intro posts go through communityInteractions, which keeps search in step",
 };
 
 function sources(): string[] {
