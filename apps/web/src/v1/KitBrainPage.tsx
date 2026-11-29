@@ -9,6 +9,7 @@ import { brainCanDrawMap, type BrainMap, type BrainPoint } from "../../../../sha
 import { fetchBrainNote, moveBrainNote, type BrainNoteView } from "../../../../shared/cloudCommunityBrainGateway";
 import { deleteCommunityNote, fetchNoteSources, updateCommunityNote, type NoteSourceView } from "../../../../shared/cloudCommunityNotesGateway";
 import { askGuide } from "../components/guideSearch";
+import { registerMobilePageBack } from "../components/CommunityPageHeader";
 import { goToCommunityPage, goToCourseLesson } from "../../../../shared/routeDetails";
 import { getCloudCommunityHomeSnapshot } from "../../../../shared/cloudCommunityAdminGateway";
 import type { CommunityResource, CommunityResourceModule } from "../components/communityResourcesContracts";
@@ -409,6 +410,10 @@ export function KitBrainPageView(props: PageProps & { map: BrainMap; version?: n
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [picked]);
+  useEffect(() => {
+    if (wide || !picked) return;
+    return registerMobilePageBack(() => setPicked(null));
+  }, [wide, picked]);
 
   const readings: Array<[BrainReading, string]> = [["community", "Community"], ["yours", "Yours"], ...(props.canManage ? [["gaps", "Gaps"] as [BrainReading, string]] : [])];
   const counts = `${map.counts.courses} ${map.counts.courses === 1 ? "course" : "courses"} · ${map.counts.lessons} ${map.counts.lessons === 1 ? "lesson" : "lessons"} · ${map.counts.learned} learned · ${map.counts.this_week} this week`;

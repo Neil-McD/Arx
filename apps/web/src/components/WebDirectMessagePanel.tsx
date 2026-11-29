@@ -500,6 +500,17 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
   const canShowProfile = Boolean(props.session && profileCommunityId && peer?.user_id);
 
   useEffect(() => {
+    if (!showingProfile || !canShowProfile) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setShowingProfile(false);
+    };
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => document.removeEventListener("keydown", handleKeyDown, true);
+  }, [canShowProfile, showingProfile]);
+
+  useEffect(() => {
     if (!isMenuOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;

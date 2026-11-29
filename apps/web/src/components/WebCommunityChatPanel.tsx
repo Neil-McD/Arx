@@ -13,6 +13,7 @@ import type {
 } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommunityChannelSessionContext } from "./CommunityChannelSessionContext";
+import { registerMobilePageBack } from "./CommunityPageHeader";
 import type { CommunityChatMediaImage } from "../../../../shared/CommunityChatMediaGrid";
 import type {
   UserProfile as SharedUserProfile,
@@ -750,6 +751,11 @@ export function WebCommunityChatPanel(props: WebCommunityChatPanelProps) {
   useEffect(() => {
     setProfilePanelUserId(null);
   }, [activeCommunity?.id]);
+
+  useEffect(() => {
+    if (!profilePanelUserId) return;
+    return registerMobilePageBack(() => setProfilePanelUserId(null));
+  }, [profilePanelUserId]);
 
   useEffect(() => {
     if (!communityComposerFocusTargetKey) {

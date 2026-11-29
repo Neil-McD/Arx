@@ -306,3 +306,55 @@ describe("unified Settings back navigation", () => {
     expect(stack).toHaveLength(0);
   });
 });
+
+describe("mobile page back stack (LIFO)", () => {
+  it("runs inner overlay back handler first and restores the outer page handler on cleanup", async () => {
+    const { registerMobilePageBack, runActiveMobilePageBack } = await import(
+      "../apps/web/src/components/CommunityPageHeader"
+    );
+    const calls: string[] = [];
+    const unregisterPage = registerMobilePageBack(() => calls.push("page"));
+    const unregisterOverlay = registerMobilePageBack(() => calls.push("overlay"));
+
+    expect(runActiveMobilePageBack()).toBe(true);
+    expect(calls).toEqual(["overlay"]);
+
+    unregisterOverlay();
+    expect(runActiveMobilePageBack()).toBe(true);
+    expect(calls).toEqual(["overlay", "page"]);
+
+    unregisterPage();
+    expect(runActiveMobilePageBack()).toBe(false);
+  });
+});
+
+describe("Knowledge course selection history", () => {
+  it("pushes when opening a course from the shelf and replaces when returning to the shelf", async () => {
+    const { buildWebCommunityContentProjectionBindings } = await import(
+      "../apps/web/src/controllers/buildWebCommunityContentBindings"
+    );
+    const navCalls: Array<{ path: string; replace: boolean }> = [];
+    const bindings = buildWebCommunityContentProjectionBindings({
+      communityContent: {} as any,
+      communityResourceModuleId: null,
+      setCommunityResourceModuleId: () => {},
+      session: null,
+      ensureSession: async () => null,
+      activeCommunity: { id: "c1", name: "Kiln" },
+      memberPreviewActive: false,
+      communityTab: "resources",
+      communityPodSlug: null,
+      selectedActiveCommunitySlug: "kiln",
+      navigateTo: (path, options) => navCalls.push({ path, replace: Boolean(options?.replace) }),
+      createRoom: async () => null,
+      roomAttention: () => false,
+    });
+
+    bindings.resourcesActions.handleSelectModule("mod1");
+    bindings.resourcesActions.handleSelectModule(null);
+    expect(navCalls).toEqual([
+      { path: "/c/kiln/knowledge/mod1", replace: false },
+      { path: "/c/kiln/knowledge", replace: true },
+    ]);
+  });
+});

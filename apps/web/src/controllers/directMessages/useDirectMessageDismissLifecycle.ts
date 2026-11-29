@@ -24,6 +24,9 @@ export function useDirectMessageDismissLifecycle(params: {
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // When Inbox is a full page (not a floating drawer), Escape closes inner
+      // sub-views (menus, profile, search) rather than leaving the whole page.
+      if (inboxIsPage) return;
       // A control disabling itself (for example Next on the last PDF page) can
       // move focus to body. The native modal still owns this Escape's default action.
       if (document.querySelector(".web-direct-messages-host dialog[open]")) return;

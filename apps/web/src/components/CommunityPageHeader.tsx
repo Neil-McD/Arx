@@ -4,23 +4,25 @@ import { ArrowLeft, Search } from "lucide-react";
 import { openGuideFromSearch } from "./guideSearch";
 import { useCommunityAgentOn } from "../controllers/communityAgentOn";
 
-// On phones, the top bar owns the Back arrow while nested pages (a course in
-// Knowledge, a pod preview, an event detail) register a one-step back handler
-// so Back returns to the parent page instead of jumping to the community menu.
-let activeMobilePageBackHandler: (() => void) | null = null;
+// On phones, the top bar owns the Back arrow while nested pages and inner
+// overlays (a course in Knowledge, a Guide Memory note, a Brain card, a pod
+// roster, a chat profile card, an event detail) register on a LIFO stack so
+// Back closes the innermost layer first instead of jumping to the menu.
+const mobilePageBackStack: Array<() => void> = [];
 
 export function registerMobilePageBack(handler: (() => void) | null): () => void {
-  activeMobilePageBackHandler = handler;
+  if (!handler) return () => {};
+  mobilePageBackStack.push(handler);
   return () => {
-    if (activeMobilePageBackHandler === handler) {
-      activeMobilePageBackHandler = null;
-    }
+    const idx = mobilePageBackStack.lastIndexOf(handler);
+    if (idx >= 0) mobilePageBackStack.splice(idx, 1);
   };
 }
 
 export function runActiveMobilePageBack(): boolean {
-  if (!activeMobilePageBackHandler) return false;
-  activeMobilePageBackHandler();
+  const top = mobilePageBackStack[mobilePageBackStack.length - 1];
+  if (!top) return false;
+  top();
   return true;
 }
 

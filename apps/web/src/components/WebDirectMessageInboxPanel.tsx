@@ -263,7 +263,7 @@ function KitInboxPage(props: WebDirectMessageInboxPanelProps & { kitPage: { acti
                 <label className="community-dm-recipient-search community-dm-inbox-search">
                   <Search aria-hidden="true" />
                   <input autoFocus value={props.searchValue} onChange={(event) => props.onSearchValueChange(event.target.value)}
-                    onKeyDown={(event) => { if (event.key === "Escape") closeFindSomeone(); }} aria-label="Find someone" placeholder="Find someone" />
+                    onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeFindSomeone(); } }} aria-label="Find someone" placeholder="Find someone" />
                 </label>
               ) : (
                 <>
