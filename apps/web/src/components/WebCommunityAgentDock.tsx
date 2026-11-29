@@ -1238,9 +1238,21 @@ function WebCommunityAgentDock(props, ref) {
   const closeTalk = () => {
     followConversationRef.current = false;
     setTalkFromBrief(false);
+    setLocalError(null);
+    setInferenceIssue(null);
     writeRouteDetail("homeView", null);
     scrollRef.current?.scrollTo({ top: 0 });
   };
+  // If browser Back leaves /home/talk while an error or limit notice is showing,
+  // clear it so Home doesn't stay trapped in the conversation view.
+  const prevKitTalkingRef = useRef(kitTalking);
+  useEffect(() => {
+    if (prevKitTalkingRef.current && !kitTalking && !turnIsActive) {
+      setLocalError(null);
+      setInferenceIssue(null);
+    }
+    prevKitTalkingRef.current = kitTalking;
+  }, [kitTalking, turnIsActive]);
   const kitSubmit = (event: FormEvent) => {
     if (draftTextRef.current.trim() || attachmentsRef.current.length > 0) {
       setTalkFromBrief(false);
@@ -1270,7 +1282,7 @@ function WebCommunityAgentDock(props, ref) {
             titleView={0}
             title={
               kitTalking || conversationNeedsYou ? (
-                <button type="button" className="kit-home-back" onClick={closeTalk} disabled={conversationNeedsYou} aria-label="Back to Home" title={conversationNeedsYou ? "Your guide is still on this" : "Back to Home"}>
+                <button type="button" className="kit-home-back" onClick={closeTalk} disabled={turnIsActive} aria-label="Back to Home" title={turnIsActive ? "Your guide is still on this" : "Back to Home"}>
                   <ArrowLeft size={16} strokeWidth={1.8} aria-hidden="true" />Home
                 </button>
               ) : (

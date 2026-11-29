@@ -117,7 +117,7 @@ export function useWebPathRouteLifecycle(params: {
 
     const currentPath = `${window.location.pathname}${window.location.search}`;
     if (currentPath === nextPath) return;
-    window.history.replaceState({}, "", nextPath);
+    window.history.replaceState(window.history.state ?? {}, "", nextPath);
   }, [
     params.publicRouteKind,
     params.activePage,

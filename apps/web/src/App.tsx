@@ -14,6 +14,7 @@ import {
   type AuthSession,
 } from "./auth";
 import { isLikelyImageFile } from "../../../shared/attachmentHelpers";
+import { isSettingsNavSnapshot } from "../../../shared/navSnapshot";
 import { formatChatTime } from "../../../shared/contentFormatting";
 import { useWebCommunityUiController } from "./controllers/useWebCommunityUiController";
 import {
@@ -1195,6 +1196,7 @@ export default function App() {
       setMobileRootPage,
       setMobileSettingsView,
       openCommunityHome,
+      goBack,
       handleOpenDiscover,
       openHomePage: () => {
         const path = buildCommunityTabPath(selectedActiveCommunitySlug, "agent");
@@ -1211,6 +1213,9 @@ export default function App() {
     handleSelectCommunityTab,
     handleSelectCommunityTabFromMobile,
   } = useWebCommunityNavigationActions({
+    activePage,
+    communityTab,
+    mobileSettingsView,
     activeCommunity,
     selectedActiveCommunityId,
     selectedActiveCommunitySlug,
@@ -1676,7 +1681,17 @@ export default function App() {
     setCommunityRailListElement,
     getCommunityRailItemBindings,
     handleOpenGlobalSettings: shellVariant === "mobile"
-      ? () => navigateTo(buildSettingsIndexPath())
+      ? () => {
+          const alreadyInSettings = isSettingsNavSnapshot({
+            page: activePage,
+            communityTab,
+          });
+          if (!alreadyInSettings) pushNavSnapshot();
+          navigateTo(
+            buildSettingsIndexPath(),
+            alreadyInSettings ? { replace: true } : {},
+          );
+        }
       : () => openGlobalSettings("profile"),
     openGlobalSettings,
     openMobileSettingsPage: (page) => navigateTo(buildSettingsPath(page)),
@@ -1751,7 +1766,7 @@ export default function App() {
           onTurnOnAgent: () => {
             if (selectedActiveCommunitySlug) {
               leavePhoneHome();
-              navigateTo(`/c/${encodeURIComponent(selectedActiveCommunitySlug)}/settings/agent`);
+              handleSelectCommunitySettingsPane("agent");
               return;
             }
             openGlobalSettings("account");
@@ -1787,10 +1802,9 @@ export default function App() {
         onOpenSoulAndMemory: activeCommunity
           ? () => {
               leavePhoneHome();
-              handleSelectCommunityTab("settings");
-              if (canManageCommunitySettings) {
-                handleSelectCommunitySettingsPane("agent");
-              }
+              handleSelectCommunitySettingsPane(
+                canManageCommunitySettings ? "agent" : "community",
+              );
             }
           : undefined,
       }}

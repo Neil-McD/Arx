@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildAppRoutePath, eventAddressKey, eventIdFromAddressKey, parseAppRouteFromPathname } from "../shared/webAppRouteState";
-import { carryRouteDetails, pathWithRouteDetail, readRouteDetailAt } from "../shared/routeDetails";
+import { carryRouteDetails, pathWithRouteDetail, readRouteDetailAt, writeRouteDetail } from "../shared/routeDetails";
+import { isSettingsNavSnapshot, popDistinctNavSnapshot } from "../shared/navSnapshot";
 
 const roundTrip = (path: string) => buildAppRoutePath(parseAppRouteFromPathname(path)!);
 
@@ -164,5 +165,144 @@ describe("Board is part of Members' address", () => {
     expect(carryRouteDetails("/c/a/members", "/c/a/members/board/m1")).toBe("/c/a/members/board/m1");
     expect(carryRouteDetails("/m/c/a/members", "/c/a/members/board")).toBe("/m/c/a/members/board");
     expect(carryRouteDetails("/c/a/events", "/c/a/members/board")).toBe("/c/a/events");
+  });
+});
+
+describe("closing URL-backed details never pushes a duplicate parent URL", () => {
+  function withFakeHistory(initialPath: string, fn: (api: {
+    entries: Array<{ path: string; state: unknown }>;
+    index: () => number;
+    pushes: string[];
+    replaces: string[];
+    backs: () => number;
+  }) => void) {
+    const entries: Array<{ path: string; state: unknown }> = [{ path: initialPath, state: {} }];
+    let idx = 0;
+    const pushes: string[] = [];
+    const replaces: string[] = [];
+    let backCalls = 0;
+    const previous = (globalThis as any).window;
+    const syncLocation = () => {
+      const parsed = new URL(entries[idx]!.path, "http://local.arx");
+      (globalThis as any).window.location = {
+        pathname: parsed.pathname,
+        search: parsed.search,
+        hash: parsed.hash,
+      };
+      (globalThis as any).window.history.state = entries[idx]!.state;
+    };
+    (globalThis as any).window = {
+      location: { pathname: "/", search: "", hash: "" },
+      history: {
+        state: {},
+        pushState(state: unknown, _title: string, path: string) {
+          entries.splice(idx + 1);
+          entries.push({ path, state });
+          idx = entries.length - 1;
+          pushes.push(path);
+          syncLocation();
+        },
+        replaceState(state: unknown, _title: string, path: string) {
+          entries[idx] = { path, state };
+          replaces.push(path);
+          syncLocation();
+        },
+        back() {
+          backCalls += 1;
+          if (idx > 0) idx -= 1;
+          syncLocation();
+        },
+      },
+      dispatchEvent: () => true,
+    };
+    syncLocation();
+    try {
+      fn({ entries, index: () => idx, pushes, replaces, backs: () => backCalls });
+    } finally {
+      (globalThis as any).window = previous;
+    }
+  }
+
+  it("pops the exact history entry when closing a detail opened from its parent", () => {
+    withFakeHistory("/c/kiln/home", (h) => {
+      writeRouteDetail("homeView", "talk");
+      expect(h.entries.map((e) => e.path)).toEqual(["/c/kiln/home", "/c/kiln/home/talk"]);
+
+      writeRouteDetail("homeView", null);
+      expect(h.backs()).toBe(1);
+      expect(h.index()).toBe(0);
+      expect(h.pushes).toEqual(["/c/kiln/home/talk"]);
+    });
+  });
+
+  it("replaces in place (never pushes) when closing a direct-linked or multi-hop detail", () => {
+    withFakeHistory("/c/kiln/members/m1", (h) => {
+      writeRouteDetail("member", null);
+      expect(h.backs()).toBe(0);
+      expect(h.pushes).toEqual([]);
+      expect(h.replaces).toEqual(["/c/kiln/members"]);
+      expect(h.entries.map((e) => e.path)).toEqual(["/c/kiln/members"]);
+    });
+
+    withFakeHistory("/c/kiln/members", (h) => {
+      writeRouteDetail("member", "m1");
+      writeRouteDetail("member", "m2");
+      writeRouteDetail("member", null);
+      expect(h.backs()).toBe(0);
+      expect(h.pushes).toEqual(["/c/kiln/members/m1", "/c/kiln/members/m2"]);
+      expect(h.replaces).toEqual(["/c/kiln/members"]);
+    });
+  });
+
+  it("closes chat threads synchronously with replaceState so browser Back never re-opens them", () => {
+    withFakeHistory("/c/kiln/chat/beta", (h) => {
+      writeRouteDetail("thread", "root123");
+      writeRouteDetail("thread", null);
+      expect(h.backs()).toBe(0);
+      expect(h.pushes).toEqual(["/c/kiln/chat/beta/root123"]);
+      expect(h.replaces).toEqual(["/c/kiln/chat/beta"]);
+    });
+  });
+});
+
+describe("unified Settings back navigation", () => {
+  it("recognizes both Personal and Community Settings and skips any Settings snapshots when exiting", () => {
+    expect(isSettingsNavSnapshot({ page: "settings", communityTab: "chat" })).toBe(true);
+    expect(isSettingsNavSnapshot({ page: "community", communityTab: "settings" })).toBe(true);
+    expect(isSettingsNavSnapshot({ page: "community", communityTab: "agent" })).toBe(false);
+    expect(isSettingsNavSnapshot({ page: "discover", communityTab: "chat" })).toBe(false);
+
+    const stack = [
+      {
+        page: "community" as const,
+        view: "home" as const,
+        settingsPage: "profile" as const,
+        communitySlug: "kiln",
+        communityTab: "agent" as const,
+        routePath: "/c/kiln/home",
+      },
+      {
+        page: "community" as const,
+        view: "home" as const,
+        settingsPage: "profile" as const,
+        communitySlug: "kiln",
+        communityTab: "settings" as const,
+        routePath: "/c/kiln/settings/community",
+      },
+      {
+        page: "settings" as const,
+        view: "home" as const,
+        settingsPage: "account" as const,
+        communitySlug: "kiln",
+        communityTab: "settings" as const,
+        routePath: "/settings/account",
+      },
+    ];
+
+    const popped = popDistinctNavSnapshot(stack, "/settings/profile", {
+      skip: isSettingsNavSnapshot,
+    });
+    expect(popped?.routePath).toBe("/c/kiln/home");
+    expect(stack).toHaveLength(0);
   });
 });

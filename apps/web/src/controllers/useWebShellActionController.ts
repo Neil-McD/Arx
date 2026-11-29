@@ -11,8 +11,11 @@ export function useWebShellActionController(params: {
   activeCommunitySlug: string | null;
   selectedActiveCommunitySlug: string | null;
   isAuthenticated: boolean;
-  goBack: () => boolean;
-  openCommunityChat: (communitySlug: string) => void;
+  goBack: (options?: { skipSettings?: boolean }) => boolean;
+  openCommunityChat: (
+    communitySlug: string,
+    opts?: { pushSnapshot?: boolean },
+  ) => void;
   resolveAndEnterMemberDestination: (options: {
     replace: true;
   }) => Promise<boolean>;
@@ -24,15 +27,16 @@ export function useWebShellActionController(params: {
   setActivePage: (page: AppPage) => void;
   setActiveView: (view: AppView) => void;
 }) {
-  const handleTopbarBackToCommunity = useCallback(() => {
-    if (params.goBack()) return;
+  const exitToCommunityFallback = useCallback(() => {
     const communitySlug = String(
       params.selectedActiveCommunitySlug ??
         params.activeCommunitySlug ??
         "",
     ).trim();
     if (communitySlug) {
-      params.openCommunityChat(communitySlug);
+      // Backing out must never push the page being left (e.g. Settings) back
+      // onto the navigation stack.
+      params.openCommunityChat(communitySlug, { pushSnapshot: false });
       return;
     }
     if (params.isAuthenticated) {
@@ -48,13 +52,22 @@ export function useWebShellActionController(params: {
     params.navigateTo("/discover", { replace: true });
   }, [
     params.activeCommunitySlug,
-    params.goBack,
     params.isAuthenticated,
     params.navigateTo,
     params.openCommunityChat,
     params.resolveAndEnterMemberDestination,
     params.selectedActiveCommunitySlug,
   ]);
+
+  const handleTopbarBackToCommunity = useCallback(() => {
+    if (params.goBack()) return;
+    exitToCommunityFallback();
+  }, [exitToCommunityFallback, params.goBack]);
+
+  const handleTopbarBackFromSettings = useCallback(() => {
+    if (params.goBack({ skipSettings: true })) return;
+    exitToCommunityFallback();
+  }, [exitToCommunityFallback, params.goBack]);
 
   const handleOpenDiscover = useCallback(() => {
     const transition = deriveOpenDiscoverTransition({
@@ -71,7 +84,7 @@ export function useWebShellActionController(params: {
   ]);
 
   return {
-    handleTopbarBackFromSettings: handleTopbarBackToCommunity,
+    handleTopbarBackFromSettings,
     handleTopbarBackFromPublicFunnel: () => {
       void params.goBack();
     },
