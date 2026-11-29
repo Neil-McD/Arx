@@ -16,7 +16,6 @@ WEB_APP_FILE="apps/web/src/App.tsx"
 AUTH_CONFIG_FILE="convex/auth.config.ts"
 CONVEX_HTTP_FILE="convex/http.ts"
 AUTH_HTTP_FILE="convex/httpAuth.ts"
-AUTH_BRIDGE_HTTP_FILE="convex/httpAuthBridge.ts"
 API_AUTH_DIR="api/auth"
 ROOT_ENV_FILE=".env.example"
 WEB_ENV_FILE="apps/web/.env.example"
@@ -122,35 +121,33 @@ forbid_match_in_file "$AUTH_CONFIG_FILE" '/auth/v1' \
 forbid_match_in_file "$AUTH_CONFIG_FILE" 'ARX_AUTH_BASE_URL|VITE_AUTH_URL' \
   "JWT verifier must not derive issuer from legacy auth base URL vars"
 
-echo "[5/6] Validating same-origin auth bridge surfaces exist and old browser WorkOS path is removed..."
+echo "[5/6] Validating same-origin stateless sealed-cookie auth bridge and old browser WorkOS path removal..."
 require_match_in_file "$CONVEX_HTTP_FILE" 'registerRuntimeAuthRoutes' \
-  "Convex HTTP router mounts the PKCE auth start/exchange routes"
-require_match_in_file "$CONVEX_HTTP_FILE" 'registerRuntimeAuthBridgeRoutes' \
-  "Convex HTTP router mounts the auth continuity bridge routes"
-require_match_in_file "$AUTH_HTTP_FILE" 'auth_begin_google_sign_in|auth_exchange_pkce_code' \
-  "Convex auth helper exposes PKCE start/exchange routes"
+  "Convex HTTP router mounts the stateless WorkOS auth proxy routes"
+require_match_in_file "$AUTH_HTTP_FILE" 'auth_begin_google_sign_in|auth_exchange_pkce_code|auth_refresh_workos_token|auth_revoke_workos_session' \
+  "Convex auth helper exposes stateless PKCE, refresh, and session-revoke routes"
 require_match_in_file "$AUTH_HTTP_FILE" 'hasValidAuthBridgeSecret' \
-  "Convex PKCE start/exchange routes require the auth bridge secret"
-require_match_in_file "$AUTH_BRIDGE_HTTP_FILE" 'auth_bridge_session_create|auth_bridge_session_bootstrap|auth_bridge_session_refresh|auth_bridge_session_logout' \
-  "Convex auth bridge exposes session continuity routes"
+  "Convex stateless auth routes require the auth bridge secret"
 require_match_in_file "$API_AUTH_DIR/_bridge.js" 'callAuthBridgeJson' \
   "same-origin auth bridge helper exists"
 require_match_in_file "$API_AUTH_DIR/_bridge.js" 'buildBridgeHeaders' \
   "same-origin OAuth runtime helper uses bridge-authenticated headers"
 require_match_in_file "$API_AUTH_DIR/_bridge.js" 'X-Arx-Auth-Bridge-Secret' \
   "same-origin auth bridge helper sends the auth bridge secret"
+require_match_in_file "$API_AUTH_DIR/_cookies.js" 'aes-256-gcm' \
+  "same-origin auth session cookie uses authenticated AES-256-GCM sealing"
 require_match_in_file "$API_AUTH_DIR/google/start.js" 'auth_begin_google_sign_in' \
   "same-origin auth start route exists"
-require_match_in_file "$API_AUTH_DIR/google/callback.js" 'auth_exchange_pkce_code|auth_bridge_session_create' \
-  "same-origin auth callback route exchanges PKCE and stores opaque session"
+require_match_in_file "$API_AUTH_DIR/google/callback.js" 'auth_exchange_pkce_code|setSealedAuthSessionCookie' \
+  "same-origin auth callback route exchanges PKCE and seals first-party cookie"
 forbid_match_in_file "$API_AUTH_DIR/google/callback.js" 'clearAuthSessionCookie' \
   "invalid OAuth callbacks must not clear an unrelated auth session"
-require_match_in_file "$API_AUTH_DIR/session.js" 'auth_bridge_session_bootstrap' \
-  "same-origin auth bootstrap route exists"
-require_match_in_file "$API_AUTH_DIR/refresh.js" 'auth_bridge_session_refresh' \
-  "same-origin auth refresh route exists"
-require_match_in_file "$API_AUTH_DIR/logout.js" 'auth_bridge_session_logout' \
-  "same-origin auth logout route exists"
+require_match_in_file "$API_AUTH_DIR/session.js" 'readSealedAuthSession' \
+  "same-origin auth bootstrap route reads sealed first-party cookie"
+require_match_in_file "$API_AUTH_DIR/refresh.js" 'auth_refresh_workos_token' \
+  "same-origin auth refresh route refreshes via stateless WorkOS proxy"
+require_match_in_file "$API_AUTH_DIR/logout.js" 'auth_revoke_workos_session' \
+  "same-origin auth logout route revokes upstream WorkOS session"
 forbid_file_exists "apps/web/src/auth/workosRuntime.tsx" "deleted browser WorkOS runtime stays removed"
 forbid_match_in_file "$WEB_PACKAGE_FILE" '@workos-inc/authkit-react' \
   "web package must not depend on the deleted browser WorkOS SDK runtime"

@@ -501,34 +501,44 @@ export async function ensureAuthSessionForAuthenticatedSendResult(params: {
   return { status: "ready", session: refreshed.session, runtimeAcceptance: refreshedAccepted };
 }
 
+async function withCrossTabAuthRefreshLock<T>(run: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== "undefined" ? (navigator as any)?.locks : null;
+  if (!locks || typeof locks.request !== "function") {
+    return await run();
+  }
+  return await locks.request("polynet-auth-refresh", async () => await run());
+}
+
 export async function refreshAuthSessionResult(options?: {
   forceRefresh?: boolean;
 }): Promise<AuthSessionRefreshResult> {
-  const result = await callSameOriginAuthEndpoint<AuthSessionRefreshResult>({
-    path: AUTH_GATEWAY_REFRESH_PATH,
-    method: "POST",
-    payload: options?.forceRefresh ? { force_refresh: true } : {},
-    consume: async (response) => {
-      if (!response.ok) {
-        return {
-          status: response.status === 401 ? "terminal_failure" : "transient_failure",
-          reason: (await readAuthError(response)).trim() ||
-            (response.status === 401 ? "auth_session_invalid" : `auth_refresh_failed_${response.status}`),
-        };
-      }
-      try {
-        const payload = (await response.json()) as Record<string, unknown>;
-        const refreshed = coerceAuthSession(payload?.session ?? null);
-        if (!refreshed) {
+  return await withCrossTabAuthRefreshLock(async () => {
+    const result = await callSameOriginAuthEndpoint<AuthSessionRefreshResult>({
+      path: AUTH_GATEWAY_REFRESH_PATH,
+      method: "POST",
+      payload: options?.forceRefresh ? { force_refresh: true } : {},
+      consume: async (response) => {
+        if (!response.ok) {
+          return {
+            status: response.status === 401 ? "terminal_failure" : "transient_failure",
+            reason: (await readAuthError(response)).trim() ||
+              (response.status === 401 ? "auth_session_invalid" : `auth_refresh_failed_${response.status}`),
+          };
+        }
+        try {
+          const payload = (await response.json()) as Record<string, unknown>;
+          const refreshed = coerceAuthSession(payload?.session ?? null);
+          if (!refreshed) {
+            return { status: "transient_failure", reason: "invalid_refresh_response" };
+          }
+          return { status: "refreshed", session: refreshed };
+        } catch {
           return { status: "transient_failure", reason: "invalid_refresh_response" };
         }
-        return { status: "refreshed", session: refreshed };
-      } catch {
-        return { status: "transient_failure", reason: "invalid_refresh_response" };
-      }
-    },
+      },
+    });
+    return result ?? { status: "transient_failure", reason: "auth_gateway_unavailable" };
   });
-  return result ?? { status: "transient_failure", reason: "auth_gateway_unavailable" };
 }
 
 async function isAuthSessionAcceptedForRuntime(

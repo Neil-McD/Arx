@@ -37,14 +37,12 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 ### 1. Identity and sign-in — Keep
 
 - **Does:** one Polynet identity everywhere; sessions; profiles.
-- **Code:** `auth`, `authIdentity`, `authActor`, `authSessions`, `authSessionLifecycleCore`,
-  `authSessionMaintenanceCore`, `httpAuth`, `httpAuthBridge`, `workosEmailVerification`,
+- **Code:** `auth`, `authIdentity`, `authActor`, `httpAuth` (stateless WorkOS PKCE, refresh, and session-revoke proxy — zero DB calls), `workosEmailVerification`,
   `profiles`, `profileCore`, `profileRelationshipCore`, `userProfileProjection`,
   `account`, `accountSetupCore`, `starterProfile` (a new account's name, photo and handle; Join's terms acceptance), `secretCrypto` (encryption for stored secrets), `legalAcceptances`; Vercel `api/auth/*`
-  (HttpOnly `__Host-` cookies, return-path checks).
-- **Reached by:** Studio sign-in (WorkOS AuthKit, Google), `/runtime/auth_*`,
-  `/runtime/auth_bridge_session_*`, `/user_management/`.
-- **Tables:** `users`, `authSessions`, `userProfileDetails`, `legalAcceptances`.
+  (stateless AES-256-GCM sealed HttpOnly cookies, return-path checks). Legacy `authSessions` / `httpAuthBridge` stay registered for Release 1 zero-downtime rollout and legacy-cookie logout revocation, then delete in Release 2.
+- **Reached by:** Studio sign-in (WorkOS AuthKit, Google), `/runtime/auth_*`, `/user_management/`.
+- **Tables:** `users`, `userProfileDetails`, `legalAcceptances` (`authSessions` retired with zero writers; kept for one release before drop).
 - **Contracts:** [auth-runtime-setup-workos-authkit.md](auth-runtime-setup-workos-authkit.md),
   [auth-session-target-architecture-v1.md](auth-session-target-architecture-v1.md),
   [auth-money-access-matrix.md](auth-money-access-matrix.md).

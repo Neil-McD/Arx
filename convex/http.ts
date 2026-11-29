@@ -247,6 +247,8 @@ registerRuntimeAuthRoutes({
   parseOptionalString,
 });
 
+// Kept temporarily during Release 1 for zero-downtime Convex-then-Vercel rollout
+// and legacy opaque-cookie logout revocation; deleted in Release 2.
 registerRuntimeAuthBridgeRoutes({
   http,
   httpAction,
