@@ -1,14 +1,10 @@
-import {
-  callAuthBridgeJson,
-  callRuntimeAuthJson,
-  extractAccessTokenFromAuthPayload,
-  readResponseError,
-} from "../_bridge.js";
+import { callRuntimeAuthJson, readResponseError } from "../_bridge.js";
 import {
   buildRedirectUrl,
   clearAuthFlowCookie,
+  extractSealedSessionFromProviderPayload,
   readVerifiedAuthFlow,
-  setAuthSessionCookie,
+  setSealedAuthSessionCookie,
 } from "../_cookies.js";
 
 function redirect(res, location) {
@@ -85,44 +81,13 @@ export default async function handler(req, res) {
     payload = null;
   }
 
-  const accessToken = extractAccessTokenFromAuthPayload(payload);
-  if (!accessToken) {
+  const sealedSession = extractSealedSessionFromProviderPayload(payload);
+  if (!sealedSession) {
     await redirectWithError("Session exchange response was incomplete.");
     return;
   }
 
-  let bridgeResponse;
-  try {
-    bridgeResponse = await callAuthBridgeJson("/runtime/auth_bridge_session_create", {
-      accessToken,
-      payload: {
-        payload,
-      },
-    });
-  } catch (error) {
-    await redirectWithError(error instanceof Error ? error.message : "Auth session creation failed.");
-    return;
-  }
-
-  if (!bridgeResponse.ok) {
-    await redirectWithError(await readResponseError(bridgeResponse));
-    return;
-  }
-
-  let sessionId = null;
-  try {
-    const bridgePayload = await bridgeResponse.json();
-    sessionId = readString(bridgePayload?.session_id);
-  } catch {
-    sessionId = null;
-  }
-
-  if (!sessionId) {
-    await redirectWithError("Opaque auth session id missing.");
-    return;
-  }
-
   clearAuthFlowCookie(res, req);
-  setAuthSessionCookie(res, req, sessionId);
+  setSealedAuthSessionCookie(res, req, sealedSession);
   redirect(res, buildRedirectUrl(req, pending.returnTo));
 }

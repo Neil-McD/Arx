@@ -76,6 +76,9 @@ export default defineSchema({
     updatedAt: v.number(),
   }).index('by_community', ['communityId']),
 
+  // Retired (Option B Slice 1): browser sessions now live in stateless AES-256-GCM
+  // sealed first-party cookies with zero Convex session writes. Retained for one
+  // release with zero writers before data deletion and schema removal with Neil's approval.
   authSessions: defineTable({
     sessionId: v.string(),
     authSubject: v.string(),

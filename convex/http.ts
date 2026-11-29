@@ -2,7 +2,6 @@ import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { httpRouter } from "convex/server";
 import { registerRuntimeAuthRoutes } from "./httpAuth";
-import { registerRuntimeAuthBridgeRoutes } from "./httpAuthBridge";
 import { registerRuntimeBillingRoutes } from "./httpBilling";
 import { registerRuntimeMcpRoutes } from "./httpMcp";
 import { registerEmailRoutes } from "./httpEmail";
@@ -242,14 +241,6 @@ registerRuntimeAuthRoutes({
   http,
   httpAction,
   buildCorsHeaders,
-  jsonResponse,
-  optionsResponse,
-  parseOptionalString,
-});
-
-registerRuntimeAuthBridgeRoutes({
-  http,
-  httpAction,
   jsonResponse,
   optionsResponse,
   parseOptionalString,

@@ -107,46 +107,6 @@ export async function callAuthBridgeJson(routePath, params = {}) {
   });
 }
 
-function asObject(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value;
-}
-
-function readString(value) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed || null;
-}
-
-function findSessionPayload(payload, requireRefreshToken = false) {
-  const initial = asObject(payload);
-  if (!initial) return null;
-  const queue = [initial];
-  const visited = new Set();
-
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (!current || visited.has(current)) continue;
-    visited.add(current);
-
-    const accessToken = readString(current.access_token) ?? readString(current.accessToken);
-    const refreshToken = readString(current.refresh_token) ?? readString(current.refreshToken);
-    if (accessToken && (!requireRefreshToken || refreshToken)) return current;
-
-    for (const key of ["session", "data", "result", "payload"]) {
-      const nested = asObject(current[key]);
-      if (nested) queue.push(nested);
-    }
-  }
-  return null;
-}
-
-export function extractAccessTokenFromAuthPayload(payload) {
-  const sessionPayload = findSessionPayload(payload, false);
-  if (!sessionPayload) return null;
-  return readString(sessionPayload.access_token) ?? readString(sessionPayload.accessToken);
-}
-
 export function getRequestOrigin(req) {
   const proto = String(req.headers["x-forwarded-proto"] ?? "").trim() || "https";
   const host = String(req.headers.host ?? "").trim();

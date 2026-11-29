@@ -1,5 +1,13 @@
 import { callAuthBridgeJson, isSameOriginPost, readResponseError } from "./_bridge.js";
-import { clearAuthSessionCookie, readAuthSessionId, setAuthSessionCookie } from "./_cookies.js";
+import {
+  clearAuthSessionCookie,
+  extractSealedSessionFromProviderPayload,
+  readSealedAuthSession,
+  setSealedAuthSessionCookie,
+  toClientSessionPayload,
+} from "./_cookies.js";
+
+const REFRESH_FRESH_THRESHOLD_SEC = 90;
 
 function sendJson(res, status, payload) {
   res.statusCode = status;
@@ -52,41 +60,64 @@ export default async function handler(req, res) {
     return;
   }
 
-  const sessionId = readAuthSessionId(req);
-  if (!sessionId) {
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const sealedResult = readSealedAuthSession(req, nowMs);
+  if (sealedResult.status !== "ok") {
     clearAuthSessionCookie(res, req);
     sendJson(res, 401, { ok: false, error: "Missing auth session." });
     return;
   }
 
+  const current = sealedResult.session;
   const body = readJsonBody(req);
   const forceRefresh = body?.force_refresh === true;
 
+  // Routine refresh when another tab already updated the cookie (or token still has >90s left):
+  // return directly without calling WorkOS or Convex.
+  if (!forceRefresh && current.exp > nowSec + REFRESH_FRESH_THRESHOLD_SEC) {
+    sendJson(res, 200, {
+      ok: true,
+      session: toClientSessionPayload(current, nowMs),
+    });
+    return;
+  }
+
   let response;
   try {
-    response = await callAuthBridgeJson("/runtime/auth_bridge_session_refresh", {
-      payload: {
-        session_id: sessionId,
-        ...(forceRefresh ? { force_refresh: true } : null),
-      },
+    response = await callAuthBridgeJson("/runtime/auth_refresh_workos_token", {
+      payload: { refresh_token: current.rt },
     });
   } catch (error) {
     sendJson(res, 503, {
       ok: false,
-      error: error instanceof Error ? error.message : "Auth bridge is unavailable.",
+      error: error instanceof Error ? error.message : "Auth refresh is unavailable.",
     });
     return;
   }
 
   if (response.ok) {
-    const payload = await response.json();
-    const nextSessionId = typeof payload?.session_id === "string" ? payload.session_id.trim() : "";
-    if (nextSessionId) {
-      setAuthSessionCookie(res, req, nextSessionId);
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
     }
+    const refreshed = extractSealedSessionFromProviderPayload(payload, {
+      fallback: current,
+      nowMs: Date.now(),
+    });
+    if (!refreshed) {
+      sendJson(res, 503, {
+        ok: false,
+        error: "Auth refresh returned an incomplete session.",
+      });
+      return;
+    }
+    setSealedAuthSessionCookie(res, req, refreshed);
     sendJson(res, 200, {
       ok: true,
-      session: payload?.session ?? null,
+      session: toClientSessionPayload(refreshed),
     });
     return;
   }
