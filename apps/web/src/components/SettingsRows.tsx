@@ -142,7 +142,7 @@ export function SettingsTextBox(props: {
   minRows?: number;
   disabled?: boolean;
   saving?: boolean;
-  // Shown at the right of the footer when there's nothing to save.
+  // Shown at the right of the footer, before Cancel and Save.
   extra?: ReactNode;
 }) {
   const saved = (props.savedValue ?? "").trim();
@@ -180,6 +180,7 @@ export function SettingsTextBox(props: {
         <div className="settings-v1-textbox-foot">
           <div className="settings-v1-textbox-note">{note}</div>
           <div className="settings-v1-textbox-actions">
+            {props.extra ?? null}
             {dirty ? (
               <>
                 <SettingsButton variant="quiet" disabled={props.saving} onClick={() => props.onChange(props.savedValue ?? "")}>
@@ -189,9 +190,7 @@ export function SettingsTextBox(props: {
                   {props.saving ? "Saving…" : "Save"}
                 </SettingsButton>
               </>
-            ) : (
-              props.extra ?? null
-            )}
+            ) : null}
           </div>
         </div>
       ) : null}
