@@ -5,7 +5,11 @@ import {
   computeAutoRefreshBackoffMs,
   computeRefreshDelayMs,
 } from "../shared/authSessionRefreshTimer";
-import { refreshAuthSessionResult } from "../shared/authCore";
+import {
+  refreshAuthSessionResult,
+  refreshAuthSessionWithLockResult,
+  type AuthSessionRefreshResultInFlightRef,
+} from "../shared/authCore";
 import {
   bootstrapConvexAuthenticatedClient,
   clearAuthenticatedBootstrapCache,
@@ -106,5 +110,98 @@ describe("auth refresh spin-loop protections", () => {
     expect(second.authSubject).toBe("user_rotate_1");
     expect(setAuthSpy).toHaveBeenCalledWith("token_v1");
     expect(setAuthSpy).toHaveBeenCalledWith("token_v2");
+  });
+
+  test("clearAuthenticatedBootstrapCache during a pending rotated-token lookup never resurrects signed-out cache", async () => {
+    vi.stubEnv("VITE_CONVEX_URL", "https://example-deployment.convex.cloud");
+    vi.spyOn(ConvexHttpClient.prototype, "setAuth").mockImplementation(() => {});
+
+    let resolveFirst!: (value: any) => void;
+    let callCount = 0;
+    const mutationSpy = vi.spyOn(ConvexHttpClient.prototype, "mutation").mockImplementation(
+      () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve({ authSubject: "user_race_1", dbUserId: "db_user_fresh" } as any);
+      },
+    );
+
+    const p1 = bootstrapConvexAuthenticatedClient({
+      access_token: "tok_a",
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+      user: { id: "user_race_1" },
+    });
+    const p2 = bootstrapConvexAuthenticatedClient({
+      access_token: "tok_b",
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+      user: { id: "user_race_1" },
+    });
+
+    // Sign-out clears the cache while p1/p2 are still in flight.
+    clearAuthenticatedBootstrapCache();
+    resolveFirst({ authSubject: "user_race_1", dbUserId: "db_user_old" });
+    await Promise.all([p1, p2]);
+
+    // Re-signing in MUST re-run auth:bootstrapActor instead of reading a resurrected stale entry.
+    const afterSignIn = await bootstrapConvexAuthenticatedClient({
+      access_token: "tok_c",
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+      user: { id: "user_race_1" },
+    });
+    expect(mutationSpy).toHaveBeenCalledTimes(2);
+    expect(afterSignIn.bootstrap?.dbUserId).toBe("db_user_fresh");
+  });
+
+  test("forced 401 refresh does not settle for an in-flight non-forced refresh returning the same rejected token", async () => {
+    const inFlightRef: AuthSessionRefreshResultInFlightRef = { current: null };
+    let resolveNonForced!: (value: any) => void;
+    const nonForced = refreshAuthSessionWithLockResult({
+      inFlightRef,
+      lockKey: 1,
+      forceRefresh: false,
+      baselineAccessToken: "rejected-tok",
+      isLockKeyCurrent: (k) => k === 1,
+      refreshSession: () => new Promise((resolve) => { resolveNonForced = resolve; }),
+      onRefreshed: () => {},
+    });
+
+    const forcedRefreshSpy = vi.fn(async () => ({
+      status: "refreshed" as const,
+      session: {
+        access_token: "fresh-forced-tok",
+        expires_at: Math.floor(Date.now() / 1000) + 300,
+        user: { id: "user_1" },
+      },
+    }));
+
+    const forced = refreshAuthSessionWithLockResult({
+      inFlightRef,
+      lockKey: 1,
+      forceRefresh: true,
+      baselineAccessToken: "rejected-tok",
+      isLockKeyCurrent: (k) => k === 1,
+      refreshSession: forcedRefreshSpy,
+      onRefreshed: () => {},
+    });
+
+    resolveNonForced({
+      status: "refreshed",
+      session: {
+        access_token: "rejected-tok",
+        expires_at: Math.floor(Date.now() / 1000) + 300,
+        user: { id: "user_1" },
+      },
+    });
+
+    const [nonForcedRes, forcedRes] = await Promise.all([nonForced, forced]);
+    expect(nonForcedRes.status).toBe("refreshed");
+    expect(forcedRefreshSpy).toHaveBeenCalledTimes(1);
+    expect(forcedRes.status === "refreshed" ? forcedRes.session.access_token : null).toBe(
+      "fresh-forced-tok",
+    );
   });
 });

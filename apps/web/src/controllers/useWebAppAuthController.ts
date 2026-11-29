@@ -264,6 +264,8 @@ export function useWebAppAuthController(
     return await refreshAuthSessionWithLockResult({
       inFlightRef: refreshResultInFlightRef,
       lockKey: epochAtRefreshStart,
+      forceRefresh: options?.forceRefresh === true,
+      baselineAccessToken: sessionRef.current?.access_token ?? null,
       isLockKeyCurrent: (lockKey) => authSessionEpochRef.current === lockKey,
       refreshSession: () => refreshAuthSessionResult(options),
       onRefreshed: (refreshed) => {
@@ -574,8 +576,8 @@ export function useWebAppAuthController(
       init,
       session: sessionRef.current ?? currentSession,
       sessionRef,
-      refreshLocked: () => refreshAuthSessionLocked({ forceRefresh: true }),
-      refreshLockedResult: () => refreshAuthSessionLockedResult({ forceRefresh: true }),
+      refreshLocked: refreshAuthSessionLocked,
+      refreshLockedResult: refreshAuthSessionLockedResult,
       onSessionExpired: () => {
         authSessionEpochRef.current += 1;
         authBootstrapAttemptIdRef.current += 1;

@@ -33,7 +33,11 @@ export function useCommunityAppLinksState(args: {
   ensureSession: (session: any) => Promise<any | null>;
   communityId: string | null;
 }): CloudCommunityAppLink[] {
-  const [state, setState] = useState<{ communityId: string; apps: CloudCommunityAppLink[] } | null>(null);
+  const [state, setState] = useState<{
+    communityId: string;
+    sessionIdentity: string;
+    apps: CloudCommunityAppLink[];
+  } | null>(null);
   const [version, setVersion] = useState(0);
   const argsRef = useRef(args);
   argsRef.current = args;
@@ -47,18 +51,25 @@ export function useCommunityAppLinksState(args: {
   }, []);
   useEffect(() => {
     const communityId = args.communityId;
-    if (!communityId || !sessionIdentity) return;
+    if (!communityId || !sessionIdentity) {
+      setState(null);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
         const latest = argsRef.current;
         const session = await latest.ensureSession(latest.session);
-        if (!session) return;
+        if (!session || cancelled) return;
         const apps = await fetchCloudCommunityAppLinks({ session, communityId });
-        if (!cancelled) setState({ communityId, apps });
+        if (!cancelled) setState({ communityId, sessionIdentity, apps });
       } catch { /* No links rather than a broken column. */ }
     })();
     return () => { cancelled = true; };
   }, [args.communityId, sessionIdentity, version]);
-  return state && state.communityId === args.communityId ? state.apps : [];
+  return state &&
+    state.communityId === args.communityId &&
+    state.sessionIdentity === sessionIdentity
+    ? state.apps
+    : [];
 }

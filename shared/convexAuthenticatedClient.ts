@@ -108,8 +108,11 @@ export async function bootstrapConvexAuthenticatedClient(
   const convexUrl = requireConvexUrl();
   const runtimeToken = resolveConvexRuntimeToken(session);
   const subjectKey = buildAuthenticatedBootstrapSubjectKey(convexUrl, session);
-  if (subjectKey && authenticatedBootstrapCache?.subjectKey === subjectKey) {
-    const cached = await authenticatedBootstrapCache.promise;
+  const entry = subjectKey && authenticatedBootstrapCache?.subjectKey === subjectKey
+    ? authenticatedBootstrapCache
+    : null;
+  if (entry) {
+    const cached = await entry.promise;
     if (cached.runtimeToken === runtimeToken) {
       return cached.context;
     }
@@ -123,13 +126,17 @@ export async function bootstrapConvexAuthenticatedClient(
       ...cached.context,
       client: rotatedClient,
     };
-    authenticatedBootstrapCache = {
-      subjectKey,
-      promise: Promise.resolve({
-        runtimeToken,
-        context: rotatedContext,
-      }),
-    };
+    // Guard against resurrecting a signed-out user's cache entry or clobbering
+    // a newer user's bootstrap that started while `entry.promise` was pending.
+    if (authenticatedBootstrapCache === entry) {
+      authenticatedBootstrapCache = {
+        subjectKey: entry.subjectKey,
+        promise: Promise.resolve({
+          runtimeToken,
+          context: rotatedContext,
+        }),
+      };
+    }
     return rotatedContext;
   }
 
@@ -223,7 +230,7 @@ export async function bootstrapConvexAuthenticatedClient(
   try {
     return (await promise).context;
   } catch (error) {
-    if (subjectKey && authenticatedBootstrapCache?.subjectKey === subjectKey) {
+    if (authenticatedBootstrapCache?.promise === promise) {
       authenticatedBootstrapCache = null;
     }
     throw error;

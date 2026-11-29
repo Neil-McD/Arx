@@ -41,6 +41,7 @@ export type AuthSessionRefreshResult =
 export type AuthSessionRefreshResultInFlightRef = {
   current: {
     lockKey: number;
+    forceRefresh?: boolean;
     promise: Promise<AuthSessionRefreshResult>;
   } | null;
 };
@@ -626,6 +627,8 @@ async function isAuthSessionAcceptedForRuntime(
 export async function refreshAuthSessionWithLockResult(params: {
   inFlightRef: AuthSessionRefreshResultInFlightRef;
   lockKey: number;
+  forceRefresh?: boolean;
+  baselineAccessToken?: string | null;
   isLockKeyCurrent: (lockKey: number) => boolean;
   refreshSession: () => Promise<AuthSessionRefreshResult>;
   onRefreshed: (session: AuthSession) => void | Promise<void>;
@@ -633,12 +636,29 @@ export async function refreshAuthSessionWithLockResult(params: {
   const {
     inFlightRef,
     lockKey,
+    forceRefresh = false,
+    baselineAccessToken = null,
     isLockKeyCurrent,
     refreshSession,
     onRefreshed,
   } = params;
-  if (inFlightRef.current?.lockKey === lockKey) {
-    return await inFlightRef.current.promise;
+  const active = inFlightRef.current;
+  if (active && active.lockKey === lockKey) {
+    const shared = await active.promise;
+    // If a forced 401 recovery joined an in-flight non-forced refresh that
+    // returned the same rejected token, run a dedicated forced refresh next.
+    if (
+      forceRefresh &&
+      !active.forceRefresh &&
+      isLockKeyCurrent(lockKey) &&
+      shared.status === "refreshed" &&
+      baselineAccessToken &&
+      shared.session.access_token === baselineAccessToken
+    ) {
+      // fall through to run the forced refresh
+    } else {
+      return shared;
+    }
   }
   const promise = (async (): Promise<AuthSessionRefreshResult> => {
     const refreshed = await refreshSession();
@@ -652,7 +672,7 @@ export async function refreshAuthSessionWithLockResult(params: {
     }
     return refreshed;
   })();
-  inFlightRef.current = { lockKey, promise };
+  inFlightRef.current = { lockKey, forceRefresh, promise };
   try {
     return await promise;
   } finally {
@@ -667,8 +687,8 @@ export async function fetchWithAuthShared(params: {
   init: RequestInit;
   session: AuthSession;
   sessionRef: AuthSessionRef;
-  refreshLocked: () => Promise<AuthSession | null>;
-  refreshLockedResult?: () => Promise<AuthSessionRefreshResult>;
+  refreshLocked: (options?: { forceRefresh?: boolean }) => Promise<AuthSession | null>;
+  refreshLockedResult?: (options?: { forceRefresh?: boolean }) => Promise<AuthSessionRefreshResult>;
   onSessionExpired: () => void | Promise<void>;
   sessionExpiredMessage?: string;
   transientFailureMessage?: string;
@@ -698,8 +718,8 @@ export async function fetchWithAuthShared(params: {
 
   const refreshResult = refreshLockedResult
     ? refreshLockedResult
-    : async (): Promise<AuthSessionRefreshResult> => {
-        const refreshed = await refreshLocked();
+    : async (options?: { forceRefresh?: boolean }): Promise<AuthSessionRefreshResult> => {
+        const refreshed = await refreshLocked(options);
         if (!refreshed) return { status: "terminal_failure", reason: transientFailureMessage };
         return { status: "refreshed", session: refreshed };
       };
@@ -724,7 +744,7 @@ export async function fetchWithAuthShared(params: {
   };
 
   const tryRefreshAndFetch = async (): Promise<Response | null> => {
-    const refreshed = await refreshResult();
+    const refreshed = await refreshResult({ forceRefresh: true });
     if (refreshed.status === "refreshed") {
       const refreshedSession = refreshed.session;
       requestSession = refreshedSession;
@@ -749,7 +769,7 @@ export async function fetchWithAuthShared(params: {
 
   const baseSession = sessionRef.current ?? session;
   let requestSession = baseSession;
-  const opportunisticEnsure = await ensureAuthSessionForRequestResult(baseSession, refreshResult);
+  const opportunisticEnsure = await ensureAuthSessionForRequestResult(baseSession, () => refreshResult());
   if (opportunisticEnsure.status === "ready") {
     requestSession = opportunisticEnsure.session;
   } else if (opportunisticEnsure.status === "terminal_failure") {

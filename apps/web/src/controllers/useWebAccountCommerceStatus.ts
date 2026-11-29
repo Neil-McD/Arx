@@ -7,6 +7,7 @@ import {
 import type { AuthSession } from "../auth";
 
 type UseWebAccountCommerceStatusArgs = {
+  sessionUserId?: string | null;
   ensureSession?: () => Promise<AuthSession | null>;
   setIsLoadingAccountCommerce: Dispatch<SetStateAction<boolean>>;
   setAccountCommerceError: Dispatch<SetStateAction<string | null>>;
@@ -41,12 +42,18 @@ export function useWebAccountCommerceStatus(args: UseWebAccountCommerceStatusArg
   const loadAccountCommerceStatus = useCallback(
     async (session: AuthSession): Promise<AccountCommerceStatus | null> => {
       const latest = argsRef.current;
+      const startedUserId = String(session.user?.id ?? "").trim() || null;
+      const isStillActiveSession = () => {
+        if (argsRef.current.sessionUserId === undefined) return true;
+        return argsRef.current.sessionUserId === startedUserId;
+      };
       const requestId = ++accountCommerceLoadRequestIdRef.current;
       accountCommerceLoadPendingCountRef.current += 1;
       latest.setIsLoadingAccountCommerce(true);
       latest.setAccountCommerceError((prev) => (prev === "Failed to fetch" ? null : prev));
       try {
         const usableSession = await resolveCurrentSession(() => session, latest.ensureSession);
+        if (!isStillActiveSession()) return null;
         if (!usableSession) {
           if (requestId === accountCommerceLoadRequestIdRef.current) {
             argsRef.current.setAccountCommerceStatus(null);
@@ -56,12 +63,14 @@ export function useWebAccountCommerceStatus(args: UseWebAccountCommerceStatusArg
         const row = await loadAccountCommerceStatusCanonical({
           session: usableSession,
         });
+        if (!isStillActiveSession()) return null;
         if (requestId === accountCommerceLoadRequestIdRef.current) {
           argsRef.current.setAccountCommerceStatus(row);
           argsRef.current.setAccountCommerceError((prev) => (prev === "Failed to fetch" ? null : prev));
         }
         return row;
       } catch (error) {
+        if (!isStillActiveSession()) return null;
         const message =
           typeof error === "string"
             ? error

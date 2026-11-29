@@ -9,15 +9,30 @@ function sendJson(res, status, payload) {
 }
 
 function readJsonBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
-  if (typeof req.body === "string") {
+  let raw;
+  try {
+    raw = req.body;
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  if (Buffer.isBuffer(raw)) {
     try {
-      return JSON.parse(req.body);
+      const parsed = JSON.parse(raw.toString("utf8"));
+      return parsed && typeof parsed === "object" ? parsed : null;
     } catch {
       return null;
     }
   }
-  return null;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof raw === "object" ? raw : null;
 }
 
 export default async function handler(req, res) {
