@@ -1159,6 +1159,52 @@ export async function deliverAssistantMessageToMemberCommunityThread(
   return { threadId: conversation.thread_id };
 }
 
+// Carry a member's completed Day-0 onboarding conversation cleanly into their
+// private 1:1 community Guide thread using community-namespaced idempotency keys.
+export async function deliverOnboardingExchangeToMemberCommunityThread(
+  ctx: MutationCtx,
+  args: {
+    communityId: Id<"communities">;
+    memberUserId: Id<"users">;
+    activationSequence: number;
+    messages: Array<{ role: "assistant" | "user"; text: string }>;
+  },
+): Promise<{ threadId: string; deliveredCount: number }> {
+  const cleaned = args.messages
+    .map((m) => ({
+      role: m.role,
+      text: String(m.text ?? "").trim().slice(0, 1200),
+    }))
+    .filter((m) => m.text.length > 0)
+    .slice(-8);
+  if (cleaned.length === 0) {
+    return { threadId: "", deliveredCount: 0 };
+  }
+  const conversation = await ensureCommunityAgentConversationHandler(
+    ctx,
+    { communityId: args.communityId },
+    args.memberUserId,
+  );
+  const nowMs = Date.now();
+  const baseCreatedAt = nowMs - cleaned.length;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const entry = cleaned[i]!;
+    await addCloudThreadMessageHandler(
+      ctx,
+      {
+        threadId: conversation.thread_id as Id<"threads">,
+        messageKey: `onboarding_welcome:${String(args.communityId)}:act:${args.activationSequence}:${i}`,
+        role: entry.role,
+        contentJson: { text: entry.text },
+        createdAt: baseCreatedAt + i,
+        nowMs: baseCreatedAt + i,
+      },
+      args.memberUserId,
+    );
+  }
+  return { threadId: conversation.thread_id, deliveredCount: cleaned.length };
+}
+
 const upsertCloudThreadMessageByMessageKeyArgs = {
     ownerId: v.optional(v.id("users")),
     authSubject: v.optional(v.string()),

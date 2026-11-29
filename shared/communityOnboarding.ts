@@ -511,9 +511,13 @@ export function parseOnboardingChatModelResponse(rawText: string): {
           typeof parsed.intro_draft === "string"
             ? clipText(parsed.intro_draft, MAX_ONBOARDING_INTRO_LENGTH) || null
             : null;
+        const readyToSave =
+          typeof parsed.ready_to_save === "boolean"
+            ? parsed.ready_to_save
+            : facts.length > 0;
         return {
           reply,
-          ready_to_save: Boolean(parsed.ready_to_save) || facts.length > 0,
+          ready_to_save: readyToSave,
           facts,
           intro_draft: introDraft,
         };
@@ -524,6 +528,42 @@ export function parseOnboardingChatModelResponse(rawText: string): {
   }
 
   return null;
+}
+
+export function isVagueOnboardingFirstReply(raw: string): boolean {
+  const cleaned = String(raw ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return true;
+  const normalized = cleaned
+    .toLowerCase()
+    .replace(/[^a-z0-9\s']/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const words = normalized ? normalized.split(" ") : [];
+
+  if (cleaned.length < 16 || words.length <= 3) {
+    return true;
+  }
+
+  if (words.length <= 7) {
+    if (
+      /^(hi|hey|hello|yo|sup|howdy|glad to be here|excited to be here|happy to be here|just (looking|exploring|checking|browsing)|not sure|no idea|seeing what|here to (learn|connect|network|explore|grow))/i.test(
+        normalized,
+      )
+    ) {
+      return true;
+    }
+    if (
+      /^(i want to |want to |hoping to |looking to |trying to |i'd like to )?(grow( my business| faster)?|learn( more| new things| a lot)?|make( more)? money|get better|level up|network|meet people|connect with (people|others)|see what('s| is) here)$/i.test(
+        normalized,
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 // Graceful fallback when AI allowance is exhausted, provider fails, or founder
@@ -546,10 +586,17 @@ export function buildFallbackOnboardingChatReply(input: {
   const startingPlan = rankStartingPlanFromText(combined, input.startingPoints);
   const topStep = startingPlan[0] ?? null;
 
-  // If the first message was very short (like "hi" or "hello"), ask one warm follow-up.
-  if (userTurns === 1 && latest.length < 12) {
+  // If the first reply is short or very broad/vague, ask one warm, specific
+  // follow-up question before summarizing notes so the builder gets real context.
+  if (userTurns === 1 && isVagueOnboardingFirstReply(latest)) {
+    const mentionsBusiness = /\b(grow|business|scale|money|revenue|clients?|sales?)\b/i.test(
+      latest,
+    );
+    const followUp = mentionsBusiness
+      ? `Love that${input.memberFirstName ? `, ${input.memberFirstName}` : ""} — what kind of business or project are you working on right now, and what's the #1 bottleneck you'd love to crack in the next 30 days?`
+      : `Glad you're here${input.memberFirstName ? `, ${input.memberFirstName}` : ""}! To point you to the most useful corner of ${input.communityName} first — what are you working on right now, or what's one win you'd love to make happen over the next month?`;
     return {
-      reply: `Glad you're here${input.memberFirstName ? `, ${input.memberFirstName}` : ""}! What's one thing you'd love to walk away with from ${input.communityName} over the next month?`,
+      reply: followUp,
       ready_to_save: false,
       facts: [],
       starting_plan: startingPlan,
@@ -558,19 +605,26 @@ export function buildFallbackOnboardingChatReply(input: {
     };
   }
 
+  // Drop a vague Turn 1 opener (like "hi" or "grow my business") when Turn 2
+  // gave the real concrete detail so profile notes stay sharp and useful.
+  const substantiveMessages =
+    userTurns >= 2 && isVagueOnboardingFirstReply(cleanedMessages[0] ?? "")
+      ? cleanedMessages.slice(1)
+      : cleanedMessages;
+
   const facts: OnboardingFactDraft[] = [];
-  if (cleanedMessages[0]) {
+  if (substantiveMessages[0]) {
     facts.push({
       kind: "goal",
       label: ONBOARDING_FACT_LABELS.goal,
-      body: clipText(cleanedMessages[0], MAX_ONBOARDING_FACT_BODY_LENGTH),
+      body: clipText(substantiveMessages[0], MAX_ONBOARDING_FACT_BODY_LENGTH),
     });
   }
-  if (cleanedMessages[1]) {
+  if (substantiveMessages[1]) {
     facts.push({
       kind: "situation",
       label: ONBOARDING_FACT_LABELS.situation,
-      body: clipText(cleanedMessages[1], MAX_ONBOARDING_FACT_BODY_LENGTH),
+      body: clipText(substantiveMessages[1], MAX_ONBOARDING_FACT_BODY_LENGTH),
     });
   }
 

@@ -508,6 +508,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
     postIntro: boolean;
     introPostText: string | null;
     closingReply: string | null;
+    chatMessages: OnboardingChatMessage[];
   }) => {
     const session = await props.ensureSession(props.session);
     if (!session) throw new Error("not_signed_in");
@@ -519,6 +520,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
       postIntro: payload.postIntro,
       introPostText: payload.introPostText,
       closingReply: payload.closingReply,
+      chatMessages: payload.chatMessages,
     });
     setConciergeReopened(false);
     setOnboardingArrival((current) =>

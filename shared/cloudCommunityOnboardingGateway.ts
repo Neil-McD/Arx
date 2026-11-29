@@ -82,6 +82,7 @@ export async function completeMemberConciergeOnboarding(params: {
   postIntro?: boolean;
   introPostText?: string | null;
   closingReply?: string | null;
+  chatMessages?: OnboardingChatMessage[];
 }): Promise<{
   ok: boolean;
   facts_saved: number;
@@ -108,6 +109,9 @@ export async function completeMemberConciergeOnboarding(params: {
       ...(params.postIntro ? { postIntro: true } : {}),
       ...(params.introPostText ? { introPostText: params.introPostText } : {}),
       ...(params.closingReply ? { closingReply: params.closingReply } : {}),
+      ...(params.chatMessages && params.chatMessages.length > 0
+        ? { chatMessages: params.chatMessages }
+        : {}),
     },
   );
 }

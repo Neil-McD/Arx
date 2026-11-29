@@ -32,7 +32,7 @@ import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCor
 import { resolveCommunityInferenceFundingForAction } from "./founderInferenceRuntime";
 import { startFundedInferenceRun } from "./fundedInferenceGateway";
 import { insertMemberFacts } from "./memberOntologyCore";
-import { deliverAssistantMessageToMemberCommunityThread } from "./threads";
+import { deliverOnboardingExchangeToMemberCommunityThread } from "./threads";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import { renderCommunityHandbook } from "../shared/communityHandbook";
 import {
@@ -735,11 +735,12 @@ export const sendMemberOnboardingChatTurn = action({
       ...(context.communityOneLiner ? [`Community summary: ${context.communityOneLiner}`] : []),
       ...(handbookExcerpt ? [`Community handbook (excerpt):\n${handbookExcerpt}`] : []),
       [
-        "Conversation rules:",
+        `Conversation rules (this is member message #${userMessages.length}):`,
         "- Listen carefully and respond directly to what they actually said.",
-        "- Quietly extract concise, accurate structured profile notes ONLY from what the member explicitly stated (never invent facts). Allowed kinds: goal, situation, interest, skill, preference.",
-        "- If they already shared enough to help them start (often on their very first real message!), set ready_to_save: true, recommend ONE specific real starting point from the list above, and let them know you jotted down quick notes below to confirm.",
-        "- Only ask ONE brief, natural follow-up question if their message was very short or vague (like 'hi' or 'just looking'). Never ask more than 2 total turns.",
+        "- Quietly extract concise, accurate structured profile notes ONLY from what the member explicitly stated (never invent facts, and never save filler like 'hi' or 'just looking'). Allowed kinds: goal, situation, interest, skill, preference.",
+        "- If this is message #1 AND their reply is broad or vague (for example 'hi', 'just looking', 'grow my business', 'want to learn more', or 'not sure yet' without naming what they're working on or a concrete 30-day win/bottleneck): ask ONE warm, specific follow-up question to get real context you and the founder can act on, and set ready_to_save: false with facts: [].",
+        "- If message #1 already gave concrete context (what they're building/doing or a clear 30-day target/challenge), OR on message #2+: set ready_to_save: true, recommend ONE specific real starting point from the list above, extract their structured facts, and let them know you jotted down quick notes below to confirm.",
+        "- Never drag past 2-3 total member replies. Always wrap up warmly with ready_to_save: true by turn 2 or 3.",
         context.introPostEnabled && context.introChannelName
           ? `- When ready_to_save is true, also write intro_draft: a natural, warm 2-sentence introduction in their voice for #${context.introChannelName}.`
           : "- Set intro_draft to null.",
@@ -779,14 +780,18 @@ export const sendMemberOnboardingChatTurn = action({
         combinedText,
         context.startingPoints,
       );
+      const readyToSave =
+        parsed.ready_to_save ||
+        (userMessages.length >= 2 && parsed.facts.length > 0) ||
+        userMessages.length >= 3;
 
       return {
         reply: parsed.reply,
-        ready_to_save: parsed.ready_to_save,
+        ready_to_save: readyToSave,
         facts: parsed.facts,
         starting_plan: startingPlan,
         intro_draft:
-          context.introPostEnabled && context.introChannelName
+          readyToSave && context.introPostEnabled && context.introChannelName
             ? parsed.intro_draft
             : null,
       };
@@ -946,6 +951,7 @@ export const completeMemberConciergeOnboarding = mutation({
     postIntro: v.optional(v.boolean()),
     introPostText: v.optional(v.string()),
     closingReply: v.optional(v.string()),
+    chatMessages: v.optional(v.array(chatMessageValidator)),
   },
   handler: async (ctx, args) => {
     const userId = await resolveUserIdForAuthenticatedRequest({
@@ -1158,20 +1164,30 @@ export const completeMemberConciergeOnboarding = mutation({
       });
     }
 
-    // 5) Seed the member's real 1:1 Guide thread with a warm handoff message so
-    //    their Day-0 conversation continues naturally on Home.
+    // 5) Carry the member's Day-0 welcome exchange cleanly into their real 1:1
+    //    Guide thread using community-namespaced keys so multi-community joins
+    //    never collide and the conversation continues seamlessly on Home.
     const goalDraft = factDrafts.find((f) => f.kind === "goal")?.body ?? null;
     const threadHandoffText = String(args.closingReply ?? "").trim()
       || (goalDraft
         ? `Great meeting you! I saved your goal (${goalDraft}) to your profile so I can keep pointing you to the most useful next step. Ask me anything anytime.`
         : `Great meeting you! Whenever you want help finding a resource or deciding your next step in ${String(community.name ?? "the community")}, just message me here.`);
-    await deliverAssistantMessageToMemberCommunityThread(ctx, {
+    const sanitizedExchange = (args.chatMessages ?? [])
+      .slice(-8)
+      .map((m) => ({
+        role: m.role,
+        text: String(m.text ?? "").trim().slice(0, 1200),
+      }))
+      .filter((m) => m.text.length > 0);
+    const handoffMessages =
+      sanitizedExchange.length > 0
+        ? sanitizedExchange
+        : [{ role: "assistant" as const, text: threadHandoffText.slice(0, 1200) }];
+    await deliverOnboardingExchangeToMemberCommunityThread(ctx, {
       communityId: community._id,
       memberUserId: userId,
-      messageKey: `onboarding_welcome:act:${activationSequence}`,
-      contentJson: {
-        text: threadHandoffText.slice(0, 1200),
-      },
+      activationSequence,
+      messages: handoffMessages,
     }).catch(() => undefined);
 
     // 6) Expire any already-waiting Day-0 member_onboarding coach draft for this

@@ -32,6 +32,7 @@ export function KitConciergeOnboardingModal(props: {
     postIntro: boolean;
     introPostText: string | null;
     closingReply: string | null;
+    chatMessages: OnboardingChatMessage[];
   }) => Promise<void>;
   onSkip: () => void;
 }) {
@@ -129,7 +130,7 @@ export function KitConciergeOnboardingModal(props: {
       if (result.intro_draft && !introDraft) {
         setIntroDraft(result.intro_draft);
       }
-      if (result.ready_to_save || result.facts.length > 0) {
+      if (result.ready_to_save) {
         setReadyToSave(true);
       }
     } catch {
@@ -169,6 +170,7 @@ export function KitConciergeOnboardingModal(props: {
         postIntro: shareIntro && introDraft.trim().length > 0,
         introPostText: shareIntro && introDraft.trim().length > 0 ? introDraft.trim() : null,
         closingReply: lastAssistant ?? null,
+        chatMessages: messages,
       });
     } catch {
       setError("Couldn't save your notes right now. Try again.");
