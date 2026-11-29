@@ -178,6 +178,19 @@ function KitInboxPage(props: WebDirectMessageInboxPanelProps & { kitPage: { acti
     setFindingSomeone(false);
     if (props.searchValue) props.onSearchValueChange("");
   };
+  // Capture phase so Escape closes "Find someone" without also hitting the
+  // host's document-level Escape listener and exiting Inbox.
+  useEffect(() => {
+    if (!findingSomeone) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setFindingSomeone(false);
+      if (props.searchValue) props.onSearchValueChange("");
+    };
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => document.removeEventListener("keydown", handleKeyDown, true);
+  }, [findingSomeone, props.onSearchValueChange, props.searchValue]);
 
   const notificationsButton =
     props.notificationsState && props.notificationsState !== "hidden" && props.onToggleNotifications ? (

@@ -202,10 +202,22 @@ through `shared/routeDetails.ts`.
 - A detail belongs to one page: a thread to a channel or a pod's room, a lesson
   to a course, a view to the Knowledge shelf, the open conversation to Home. It
   is dropped when the page changes, so Home is at rest each time you come back.
-- History: opening a thread, a lesson you chose, a view, or Home's
-  conversation adds a history step,
-  so the back button closes it. A lesson picked for you (the next unfinished
-  one) only fills in the address, without a step.
+- History: opening a course from the Knowledge shelf, a thread, a lesson you
+  chose, a view, Home's conversation, a member record, join requests, an event
+  detail, or Pod Settings (`?settings=<tab>`) adds a history step so the back
+  button closes it. A lesson picked for you (the next unfinished one) only
+  fills in the address, without a step. Closing an in-page detail or Pod
+  Settings pops the exact step pushed from its parent (`history.back()`) when
+  opened in-session, or replaces in place when direct-linked/multi-hop or
+  mirrored into a controller ref (`thread`, `conversation`) — never pushing a
+  duplicate parent URL that would re-open what you just closed on browser Back.
+  Returning from an open course to the Knowledge shelf replaces in place.
+- Unified Settings navigation: Personal Settings (`/settings/*`) and Community
+  Settings (`/c/:slug/settings/*`) act as one unified Settings surface.
+  Entering Settings from outside pushes one return snapshot; switching between
+  Personal and Community Settings panes replaces in place (except drilling from
+  the phone Settings index into a detail pane), and clicking Back skips any
+  Settings snapshots so one click returns directly to the page you came from.
 - Compatibility: the earlier `?thread=`, `?lesson=` and `?view=` tags still open
   the same place and are rewritten to the path once.
 - Members and Inbox are pages of the community (design v1, Nov 17):
@@ -213,14 +225,24 @@ through `shared/routeDetails.ts`.
     `/c/:slug/members/requests` (people waiting to join);
   - `/c/:slug/inbox`, `/c/:slug/inbox/:conversationId`. Inbox spans every
     community; the one in the address is the one whose left column shows.
-  - Opening a record, the join requests or another conversation is a history
-    step; the conversation Inbox opens for you only fills in the address.
+  - Opening a record, the join requests, or a conversation on layered phone /
+    narrow views (`<= 1023px`) is a history step so swipe-back and browser Back
+    return to the list (and close the open conversation panel). On wide
+    desktop, the first conversation Inbox auto-opens for you fills in the
+    address with replace; switching to another conversation pushes a step.
     Inbox's own close button returns to the page it was opened from (or, when
     it was reached by Back, a link or a refresh, the community's front page).
+    Inner Inbox sub-views ("Find someone", peer profile, conversation menu,
+    PDF modal) consume Escape before top-level Inbox dismiss.
   - Inbox is open exactly while the address is Inbox's; nothing else keeps an
     open/closed flag. A page that opens over Inbox closes it by its own address.
   - The earlier `?open=members` and `?open=inbox` links open these pages. The
     classic layout keeps its panel and overlay.
+- Phone top-bar back precedence: inner overlays (Guide Memory notes, Community
+  Brain node cards, pod member rosters, chat member profiles, event details)
+  register on a LIFO stack (`registerMobilePageBack`) that runs ahead of
+  pod-room exit (`/pods`) and community-menu fallback (`/browse`). Phone public
+  community landing pages (`/c/:slug`) suppress the desktop back header.
 
 ## Internal Operating Routes
 
