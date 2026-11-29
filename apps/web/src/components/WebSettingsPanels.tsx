@@ -38,6 +38,7 @@ export type WebSettingsPanelsProps = {
     }) => Promise<boolean | void> | boolean | void;
   };
   account: WebAccountSettingsSectionProps;
+  ensureSession?: (session?: AuthSession | null) => Promise<AuthSession | null>;
   emailPreferences: WebEmailPreferencesSectionProps;
   appearance: {
     appTheme: AppTheme;
@@ -155,7 +156,16 @@ function WebSettingsPanelBody(
         </>
       );
     case "guide":
-      return <WebPersonalGuideSettingsSection session={props.account.session} />;
+      return (
+        <WebPersonalGuideSettingsSection
+          session={props.account.session}
+          ensureSession={
+            props.ensureSession
+              ? (session) => props.ensureSession!(session as AuthSession | null)
+              : undefined
+          }
+        />
+      );
     case "appearance":
       return (
         <WebAppearanceSettingsSection

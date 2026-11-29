@@ -91,12 +91,12 @@ crons.interval("backfill course progress projections", { hours: 24 },
 crons.interval("refresh community member view counts", { minutes: 15 },
   (internal as any).communityMemberRecords.sweepStaleMemberViewCountsInternal, { includeAutoSeed: false });
 crons.interval("seed large community member view counts", { hours: 24 },
-  (internal as any).communityMemberRecords.sweepStaleMemberViewCountsInternal, { includeAutoSeed: true });
+  (internal as any).communityMemberRecords.sweepStaleMemberViewCountsInternal, { autoSeedOnly: true });
 // Refresh stale community billing summaries via indexed sweep; backfill unindexed rollups daily.
 crons.interval("refresh community analytics rollups", { minutes: 15 },
   (internal as any).communityAnalyticsRollups.sweepCommunityAnalyticsRollupsInternal, { includeBackfill: false });
 crons.interval("backfill community analytics rollups", { hours: 24 },
-  (internal as any).communityAnalyticsRollups.sweepCommunityAnalyticsRollupsInternal, { includeBackfill: true });
+  (internal as any).communityAnalyticsRollups.sweepCommunityAnalyticsRollupsInternal, { backfillOnly: true });
 // Refresh pre-computed Discover activity stats for published communities in paginated batches.
 crons.interval("refresh discover activity stats", { minutes: 60 },
   (internal as any).communityAnalyticsRollups.refreshDiscoverActivityStatsBatchInternal, {});

@@ -42,7 +42,15 @@ export function useWebPostAuthStripeConnectLifecycle<TSession extends SessionLik
         params.setAccountCommerceError(null);
         // Stripe's notice can lag: ask Stripe directly before showing the status.
         await refreshCloudConnectAccount({ session }).catch(() => undefined);
-        await params.loadAccountCommerceStatus(sessionRef.current ?? session);
+        if (cancelled) return;
+        const latestSession = sessionRef.current;
+        if (
+          !latestSession ||
+          resolveAuthPresentationIdentity(latestSession as AuthSessionLike) !== sessionIdentity
+        ) {
+          return;
+        }
+        await params.loadAccountCommerceStatus(latestSession);
       } finally {
         if (!cancelled) {
           params.clearStripeConnectReturn();

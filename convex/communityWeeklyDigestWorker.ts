@@ -302,6 +302,7 @@ export const processDueCommunityWeeklyDigestsInternal = internalAction({
     const includeEnrollmentScan = args.includeEnrollmentScan !== false || Boolean(args.enrollOnly || args.enrollCursor);
     let enrollCursor: string | null = args.enrollCursor ?? null;
     let enrollDone = true;
+    let scheduledContinuation = false;
     if (includeEnrollmentScan) {
       const enrollRound = Math.max(0, Math.floor(Number(args.enrollRound ?? 0)));
       for (let page = 0; page < MAX_COMMUNITY_ENROLLMENT_PAGES_PER_RUN; page += 1) {
@@ -327,6 +328,7 @@ export const processDueCommunityWeeklyDigestsInternal = internalAction({
             includeEnrollmentScan: true,
           },
         );
+        scheduledContinuation = true;
       }
     }
     if (args.enrollOnly) {
@@ -337,7 +339,7 @@ export const processDueCommunityWeeklyDigestsInternal = internalAction({
         enqueued: 0,
         deduped: 0,
         suppressed: 0,
-        continued: enrollDone ? 0 : 1,
+        continued: scheduledContinuation ? 1 : 0,
         completed: 0,
         failed: 0,
       };

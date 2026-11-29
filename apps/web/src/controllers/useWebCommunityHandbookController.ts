@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { resolveAuthPresentationIdentity, type AuthSessionLike } from "../../../../shared/authSession";
 import {
   approveCommunityHandbook,
   fetchCommunityHandbook,
@@ -28,14 +29,19 @@ export function useWebCommunityHandbookController<SessionT>(params: {
   dirtyRef.current = dirty;
   const sessionRef = useRef(params.session);
   sessionRef.current = params.session;
+  const scopeGenRef = useRef(0);
+  const sessionIdentity = resolveAuthPresentationIdentity(params.session as AuthSessionLike);
 
   const run = useCallback(async (
     kind: NonNullable<typeof busy>,
     action: (session: SessionT, communityId: string) => Promise<CommunityHandbookManagerView>,
     options: { replaceText: boolean },
   ): Promise<boolean> => {
-    if (!params.communityId) return false;
+    const communityId = params.communityId;
+    if (!communityId || !sessionIdentity) return false;
+    const gen = scopeGenRef.current;
     const session = await resolveUsableSession(sessionRef.current, params.ensureSession);
+    if (scopeGenRef.current !== gen) return false;
     if (!session) {
       setError("Sign in again to edit the handbook.");
       return false;
@@ -43,7 +49,8 @@ export function useWebCommunityHandbookController<SessionT>(params: {
     setBusy(kind);
     setError(null);
     try {
-      const next = await action(session, params.communityId);
+      const next = await action(session, communityId);
+      if (scopeGenRef.current !== gen) return false;
       setView(next);
       if (options.replaceText) {
         setText(handbookEditorText(next));
@@ -51,41 +58,61 @@ export function useWebCommunityHandbookController<SessionT>(params: {
       }
       return true;
     } catch {
+      if (scopeGenRef.current !== gen) return false;
       setError(kind === "loading" ? "Couldn't load the handbook." : "That didn't save. Try again.");
       return false;
     } finally {
-      setBusy(null);
+      if (scopeGenRef.current === gen) setBusy(null);
     }
-  }, [params.communityId, params.ensureSession]);
+  }, [params.communityId, params.ensureSession, sessionIdentity]);
 
-  // Load on open and when the community changes.
+  // Load on open and when the community or signed-in actor changes.
   useEffect(() => {
+    scopeGenRef.current += 1;
     setView(null);
     setText("");
     setDirty(false);
-    if (!params.enabled || !params.communityId) return;
+    setBusy(null);
+    setError(null);
+    if (!params.enabled || !params.communityId || !sessionIdentity) {
+      return () => {
+        scopeGenRef.current += 1;
+      };
+    }
     void run("loading", (session, communityId) => fetchCommunityHandbook({ session, communityId }), { replaceText: true });
+    return () => {
+      scopeGenRef.current += 1;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.enabled, params.communityId]);
+  }, [params.enabled, params.communityId, sessionIdentity]);
 
   // While the agent drafts, check back until it finishes; the new draft
   // replaces the text only if the founder hasn't started editing.
   useEffect(() => {
-    if (!params.enabled || !params.communityId || view?.draft_status !== "drafting") return;
+    if (!params.enabled || !params.communityId || !sessionIdentity || view?.draft_status !== "drafting") return;
+    let cancelled = false;
+    const communityId = params.communityId;
+    const gen = scopeGenRef.current;
     const timer = setTimeout(async () => {
+      if (cancelled || scopeGenRef.current !== gen) return;
       const session = await resolveUsableSession(sessionRef.current, params.ensureSession);
-      if (!session || !params.communityId) return;
+      if (cancelled || scopeGenRef.current !== gen || !session) return;
       try {
-        const next = await fetchCommunityHandbook({ session, communityId: params.communityId });
+        const next = await fetchCommunityHandbook({ session, communityId });
+        if (cancelled || scopeGenRef.current !== gen) return;
         setView(next);
         if (next.draft_status !== "drafting" && !dirtyRef.current) setText(handbookEditorText(next));
       } catch {
+        if (cancelled || scopeGenRef.current !== gen) return;
         // Try again on the next tick.
         setView((current) => (current ? { ...current } : current));
       }
     }, DRAFT_POLL_MS);
-    return () => clearTimeout(timer);
-  }, [params.enabled, params.communityId, params.ensureSession, view]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [params.enabled, params.communityId, params.ensureSession, sessionIdentity, view]);
 
   return {
     view,

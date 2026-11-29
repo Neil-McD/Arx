@@ -225,19 +225,22 @@ export function useWebRouteAccessBoundaryController<
         : projection.kind === "redirect_member_entry"
           ? "member-entry"
         : "/";
-    const redirectKey = `${params.pathname}:${destination}`;
+    const redirectKey = `${sessionIdentity ?? "signed-out"}:${params.pathname}:${destination}`;
     if (redirectKeyRef.current === redirectKey) return;
     redirectKeyRef.current = redirectKey;
     if (projection.kind === "redirect_member_entry") {
+      let cancelled = false;
       void params
         .resolveAndEnterMemberDestination({
           session: sessionRef.current,
           replace: true,
         })
         .then((entered) => {
-          if (!entered) params.navigateTo("/discover", { replace: true });
+          if (!cancelled && !entered) params.navigateTo("/discover", { replace: true });
         });
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
     params.navigateTo(destination, { replace: true });
   }, [

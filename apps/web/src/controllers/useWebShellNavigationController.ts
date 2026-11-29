@@ -306,6 +306,7 @@ export function useWebShellNavigationController(params: {
       );
       return;
     }
+    let cancelled = false;
     void memberEntryActionsRef.current
       .resolveAndEnter({
         session: current.session,
@@ -313,7 +314,7 @@ export function useWebShellNavigationController(params: {
         replace: true,
       })
       .then((entered) => {
-        if (entered) return;
+        if (cancelled || entered) return;
         navigateTo(
           legacyContext.communitySlug
             ? buildCommunityFunnelPath(legacyContext.communitySlug) ??
@@ -322,6 +323,9 @@ export function useWebShellNavigationController(params: {
           { replace: true },
         );
       });
+    return () => {
+      cancelled = true;
+    };
   }, [
     navigateTo,
     params.isAuthBootstrapComplete,

@@ -191,16 +191,24 @@ export function useWebOnboardingProfileController(params: {
     setIsOnboardingModalOpen(true);
   }, []);
 
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
+  const sessionIdentity = resolveAuthSubject(params.session);
+
   const refreshAccountSetupStatus = useCallback(
     async (
       nextSession: AuthSession | null =
-        getSessionRef.current() ?? params.session,
+        getSessionRef.current() ?? sessionRef.current,
     ): Promise<AccountSetupResolution> => {
-      if (!nextSession) {
+      const startedUserId = resolveAuthSubject(nextSession);
+      if (!nextSession || !startedUserId) {
         setAccountSetupStatus(null);
         return { status: "unauthenticated" };
       }
       const usableSession = await params.ensureSession(nextSession);
+      if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) !== startedUserId) {
+        return { status: "unauthenticated" };
+      }
       if (!usableSession) {
         const error = "We could not verify your account yet. Try again.";
         setOnboardingError(error);
@@ -210,6 +218,9 @@ export function useWebOnboardingProfileController(params: {
         const status = await loadCloudAccountSetupStatus<AuthSession>({
           session: usableSession,
         });
+        if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) !== startedUserId) {
+          return { status: "unauthenticated" };
+        }
         if (!status) {
           const error = "We could not verify your account setup yet. Try again.";
           setOnboardingError(error);
@@ -223,26 +234,32 @@ export function useWebOnboardingProfileController(params: {
           cause,
           "We could not verify your account setup yet. Try again.",
         );
-        setOnboardingError(error);
+        if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) === startedUserId) {
+          setOnboardingError(error);
+        }
         return { status: "unavailable", error };
       }
     },
-    [params.ensureSession, params.session],
+    [params.ensureSession],
   );
 
   const loadProfileForOnboarding = useCallback(
     async (activeSession: AuthSession): Promise<UserProfileDetail | null> => {
       const userId = resolveAuthSubject(activeSession);
       if (!userId) return null;
+      const usableSession = await params.ensureSession(activeSession);
+      if (!usableSession || resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) !== userId) {
+        return null;
+      }
       try {
         const row = await resolveCloudOnboardingProfileDetail<
           AuthSession,
           UserProfileDetail
         >({
-          session: activeSession,
+          session: usableSession,
           userId,
         });
-        if (resolveAuthSubject(getSessionRef.current()) !== userId) return row;
+        if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) !== userId) return null;
         setHasLoadedOnboardingProfile(true);
         if (row?.account_setup) {
           setCloudProfile(row);
@@ -255,7 +272,7 @@ export function useWebOnboardingProfileController(params: {
         setOnboardingError(error);
         return row;
       } catch (cause) {
-        if (resolveAuthSubject(getSessionRef.current()) === userId) {
+        if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) === userId) {
           setOnboardingError(
             formatProfileMutationError(
               cause,
@@ -266,7 +283,7 @@ export function useWebOnboardingProfileController(params: {
         throw cause;
       }
     },
-    [profile],
+    [params.ensureSession, profile],
   );
 
   const validateProfileInputs = useCallback(
@@ -321,6 +338,9 @@ export function useWebOnboardingProfileController(params: {
           currentStorageId: profile.profileAvatarStorageId,
           currentResolvedUrl: profile.profileAvatarUrl,
         });
+        if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) !== userId) {
+          return false;
+        }
         const saved = await upsertCloudProfileDetail<
           AuthSession,
           UserProfileDetail
@@ -343,6 +363,9 @@ export function useWebOnboardingProfileController(params: {
           privacyPolicyVersion:
             legalAcceptance?.privacyPolicyVersion ?? null,
         });
+        if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) !== userId) {
+          return false;
+        }
         if (!saved?.account_setup?.completed) {
           setOnboardingError(
             saved?.account_setup
@@ -355,12 +378,16 @@ export function useWebOnboardingProfileController(params: {
         setIsOnboardingModalOpen(false);
         return true;
       } catch (error) {
-        setOnboardingError(
-          formatProfileMutationError(error, "Failed to save your profile."),
-        );
+        if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) === userId) {
+          setOnboardingError(
+            formatProfileMutationError(error, "Failed to save your profile."),
+          );
+        }
         return false;
       } finally {
-        setIsSavingOnboarding(false);
+        if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) === userId) {
+          setIsSavingOnboarding(false);
+        }
       }
     },
     [
@@ -435,30 +462,34 @@ export function useWebOnboardingProfileController(params: {
     [completeAccountSetup, continueAfterAccountSetup],
   );
 
-  const sessionRef = useRef(params.session);
-  sessionRef.current = params.session;
-  const sessionIdentity = resolveAuthSubject(params.session);
-
   const routeTryPolynetFree = useCallback(
     async (
       nextSession: AuthSession | null =
         getSessionRef.current() ?? sessionRef.current,
     ): Promise<"entered" | "onboarding" | "unavailable" | "unauthenticated"> => {
-      if (!nextSession) {
+      const startedUserId = resolveAuthSubject(nextSession);
+      if (!nextSession || !startedUserId) {
         params.requireSignIn({ reason: "try_polynet_free", payload: {} });
         return "unauthenticated";
       }
       try {
         const row = await loadProfileForOnboarding(nextSession);
+        if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) !== startedUserId) {
+          return "unauthenticated";
+        }
         const setup = row?.account_setup ?? null;
         if (!setup) return "unavailable";
         if (setup.completed) {
           setIsOnboardingModalOpen(false);
+          const latestSession = getSessionRef.current() ?? sessionRef.current ?? nextSession;
           const entered =
             await actionsRef.current.enterDefaultDestination({
-              session: nextSession,
+              session: latestSession,
               replace: true,
             });
+          if (resolveAuthSubject(getSessionRef.current() ?? sessionRef.current) !== startedUserId) {
+            return "unauthenticated";
+          }
           if (!entered) {
             setOnboardingError("We could not open your community. Try again.");
             actionsRef.current.navigateTo("/discover", { replace: true });

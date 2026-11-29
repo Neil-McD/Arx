@@ -445,19 +445,25 @@ export const sweepStaleMemberViewCountsInternal = internalMutation({
     cursor: v.optional(v.union(v.string(), v.null())),
     scheduledSoFar: v.optional(v.number()),
     includeAutoSeed: v.optional(v.boolean()),
+    autoSeedOnly: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const nowMs = Date.now();
     let scheduled = Math.max(0, Math.floor(args.scheduledSoFar ?? 0));
-    const includeAutoSeed = args.includeAutoSeed !== false;
+    const autoSeedOnly = args.autoSeedOnly === true;
+    const includeAutoSeed = autoSeedOnly || args.includeAutoSeed !== false;
 
-    if (!args.cursor && scheduled === 0) {
+    if (!autoSeedOnly && !args.cursor && scheduled === 0) {
       const staleRows = await ctx.db
         .query("communityMemberViewCounts")
         .withIndex("by_staleAt", (q) => q.gt("staleAt", 0))
         .take(VIEW_COUNTS_SWEEP_MAX_PER_RUN);
       for (const row of staleRows) {
         if (scheduled >= VIEW_COUNTS_SWEEP_MAX_PER_RUN) break;
+        const recomputingStartedAt = (row as any).recomputingStartedAt;
+        if (typeof recomputingStartedAt === "number" && nowMs - recomputingStartedAt < 10 * 60_000) {
+          continue;
+        }
         await ctx.scheduler.runAfter(0, (internal as any).communityMemberRecords.recomputeCommunityMemberViewCountsBatchInternal, {
           communityId: row.communityId,
           cursor: null,
@@ -465,8 +471,11 @@ export const sweepStaleMemberViewCountsInternal = internalMutation({
         });
         scheduled += 1;
       }
-      if (scheduled >= VIEW_COUNTS_SWEEP_MAX_PER_RUN || !includeAutoSeed) {
-        return { done: !includeAutoSeed || staleRows.length < VIEW_COUNTS_SWEEP_MAX_PER_RUN, scheduled };
+      if (!includeAutoSeed) {
+        return { done: staleRows.length < VIEW_COUNTS_SWEEP_MAX_PER_RUN, scheduled };
+      }
+      if (scheduled >= VIEW_COUNTS_SWEEP_MAX_PER_RUN) {
+        return { done: false, scheduled };
       }
     }
 
@@ -477,8 +486,12 @@ export const sweepStaleMemberViewCountsInternal = internalMutation({
     const page = await ctx.db
       .query("communities")
       .paginate({ cursor: args.cursor ?? null, numItems: 50 });
+    let hitCap = false;
     for (const community of page.page) {
-      if (scheduled >= VIEW_COUNTS_SWEEP_MAX_PER_RUN) break;
+      if (scheduled >= VIEW_COUNTS_SWEEP_MAX_PER_RUN) {
+        hitCap = true;
+        break;
+      }
       if (community.lifecycleStatus === "archived") continue;
       if (Number(community.activeMemberCount ?? 0) < VIEW_COUNTS_AUTO_SEED_MIN_MEMBERS) continue;
       const existing = await ctx.db
@@ -499,11 +512,12 @@ export const sweepStaleMemberViewCountsInternal = internalMutation({
         cursor: page.continueCursor,
         scheduledSoFar: scheduled,
         includeAutoSeed,
+        autoSeedOnly,
       });
       return { done: false, scheduled };
     }
 
-    return { done: page.isDone, scheduled };
+    return { done: page.isDone && !hitCap, scheduled };
   },
 });
 

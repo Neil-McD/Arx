@@ -268,6 +268,25 @@ describe("auth refresh spin-loop protections", () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(refreshLocked).toHaveBeenCalledTimes(2);
 
+    // Waking after being hidden longer than backoff (10m > 60s) refreshes immediately (0ms),
+    // and a transient failure (returning null or throwing) still reschedules with backoff!
+    refreshLocked.mockResolvedValueOnce(null as any);
+    fakeDocument.visibilityState = "visible";
+    for (const listener of listeners) listener();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refreshLocked).toHaveBeenCalledTimes(3);
+
+    // Backoff after 3 consecutive short/failed refreshes is 120s — fires again at 120s instead of dying!
+    refreshLocked.mockRejectedValueOnce(new Error("transient 503"));
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(refreshLocked).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(refreshLocked).toHaveBeenCalledTimes(4);
+
+    // Even after a thrown rejection, auto-refresh recovers and retries after max backoff (240s).
+    await vi.advanceTimersByTimeAsync(240_000);
+    expect(refreshLocked).toHaveBeenCalledTimes(5);
+
     cleanup();
   });
 });

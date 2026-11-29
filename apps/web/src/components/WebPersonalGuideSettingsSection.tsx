@@ -11,7 +11,10 @@ import {
 import { GUIDE_ALLOWED_MESSAGE_HELP, GUIDE_ALLOWED_MESSAGE_LABEL, GUIDE_ALLOWED_POST_HELP, GUIDE_ALLOWED_POST_LABEL } from "./GuideAllowedSettings";
 import { SettingsButton, SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsRows";
 
-export function WebPersonalGuideSettingsSection(props: { session: unknown | null }) {
+export function WebPersonalGuideSettingsSection(props: {
+  session: unknown | null;
+  ensureSession?: (session?: unknown) => Promise<unknown | null>;
+}) {
   const [settings, setSettings] = useState<UserGlobalGuideSettingsView | null>(null);
   const [soulDraft, setSoulDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -19,29 +22,48 @@ export function WebPersonalGuideSettingsSection(props: { session: unknown | null
   const [error, setError] = useState<string | null>(null);
   const sessionRef = useRef(props.session);
   sessionRef.current = props.session;
+  const ensureSessionRef = useRef(props.ensureSession);
+  ensureSessionRef.current = props.ensureSession;
+  const scopeGenRef = useRef(0);
   const sessionIdentity = resolveAuthPresentationIdentity(props.session as AuthSessionLike);
 
   useEffect(() => {
+    const gen = ++scopeGenRef.current;
     let cancelled = false;
     setSettings(null);
     setSoulDraft("");
+    setBusy(false);
     setError(null);
     setSavedSoul(false);
     const activeSession = sessionRef.current;
-    if (!sessionIdentity || !activeSession) return;
+    if (!sessionIdentity || !activeSession) {
+      return () => {
+        cancelled = true;
+        scopeGenRef.current += 1;
+      };
+    }
     void (async () => {
       try {
-        const loaded = await getCloudMyGlobalGuideSettings({ session: activeSession });
-        if (!cancelled) {
+        const usableSession = ensureSessionRef.current
+          ? await ensureSessionRef.current(activeSession)
+          : activeSession;
+        if (cancelled || scopeGenRef.current !== gen) return;
+        if (!usableSession) {
+          setError("Couldn't load your guide settings.");
+          return;
+        }
+        const loaded = await getCloudMyGlobalGuideSettings({ session: usableSession });
+        if (!cancelled && scopeGenRef.current === gen) {
           setSettings(loaded);
           setSoulDraft(loaded.soul_md);
         }
       } catch {
-        if (!cancelled) setError("Couldn't load your guide settings.");
+        if (!cancelled && scopeGenRef.current === gen) setError("Couldn't load your guide settings.");
       }
     })();
     return () => {
       cancelled = true;
+      scopeGenRef.current += 1;
     };
   }, [sessionIdentity]);
 
@@ -59,21 +81,33 @@ export function WebPersonalGuideSettingsSection(props: { session: unknown | null
     allowMessage?: boolean;
     coachMuted?: boolean;
   }) => {
-    if (busy || !props.session) return;
+    const activeSession = sessionRef.current;
+    if (busy || !activeSession || !sessionIdentity) return;
+    const gen = scopeGenRef.current;
     setBusy(true);
     setError(null);
     setSavedSoul(false);
     try {
+      const usableSession = ensureSessionRef.current
+        ? await ensureSessionRef.current(activeSession)
+        : activeSession;
+      if (scopeGenRef.current !== gen) return;
+      if (!usableSession) {
+        setError("That didn't save. Try again.");
+        return;
+      }
       const updated = await saveCloudMyGlobalGuideSettings({
-        session: props.session,
+        session: usableSession,
         ...patch,
       });
+      if (scopeGenRef.current !== gen) return;
       setSettings(updated);
       if (patch.soulMd !== undefined) {
         setSoulDraft(updated.soul_md);
         setSavedSoul(true);
       }
     } catch (failure) {
+      if (scopeGenRef.current !== gen) return;
       const msg = String((failure as Error)?.message ?? "");
       setError(
         msg.includes("soul_too_long")
@@ -81,7 +115,7 @@ export function WebPersonalGuideSettingsSection(props: { session: unknown | null
           : "That didn't save. Try again.",
       );
     } finally {
-      setBusy(false);
+      if (scopeGenRef.current === gen) setBusy(false);
     }
   };
 

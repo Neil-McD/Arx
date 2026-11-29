@@ -589,13 +589,15 @@ export const sweepCommunityAnalyticsRollupsInternal = internalMutation({
     cursor: v.optional(v.union(v.string(), v.null())),
     scheduledSoFar: v.optional(v.number()),
     includeBackfill: v.optional(v.boolean()),
+    backfillOnly: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const nowMs = Date.now();
     let scheduled = Math.max(0, Math.floor(args.scheduledSoFar ?? 0));
-    const includeBackfill = args.includeBackfill !== false;
+    const backfillOnly = args.backfillOnly === true;
+    const includeBackfill = backfillOnly || args.includeBackfill !== false;
 
-    if (!args.cursor && scheduled === 0) {
+    if (!backfillOnly && !args.cursor && scheduled === 0) {
       const staleBilling = await ctx.db
         .query("communityBillingSummary")
         .withIndex("by_staleAt", (q) => q.gt("staleAt", 0))
@@ -608,8 +610,11 @@ export const sweepCommunityAnalyticsRollupsInternal = internalMutation({
         });
         scheduled += 1;
       }
-      if (scheduled >= SWEEP_MAX_PER_RUN || !includeBackfill) {
-        return { done: !includeBackfill || staleBilling.length < SWEEP_MAX_PER_RUN, scheduled };
+      if (!includeBackfill) {
+        return { done: staleBilling.length < SWEEP_MAX_PER_RUN, scheduled };
+      }
+      if (scheduled >= SWEEP_MAX_PER_RUN) {
+        return { done: false, scheduled };
       }
     }
 
@@ -621,8 +626,12 @@ export const sweepCommunityAnalyticsRollupsInternal = internalMutation({
       .query("communities")
       .paginate({ cursor: args.cursor ?? null, numItems: SWEEP_COMMUNITIES_PAGE_SIZE });
 
+    let hitCap = false;
     for (const community of page.page) {
-      if (scheduled >= SWEEP_MAX_PER_RUN) break;
+      if (scheduled >= SWEEP_MAX_PER_RUN) {
+        hitCap = true;
+        break;
+      }
       if (community.lifecycleStatus === "archived") continue;
       if (typeof (community as any).analyticsRollupIndexedAt === "number") continue;
       const startedAt = (community as any).analyticsRollupBackfillStartedAt;
@@ -644,11 +653,12 @@ export const sweepCommunityAnalyticsRollupsInternal = internalMutation({
         cursor: page.continueCursor,
         scheduledSoFar: scheduled,
         includeBackfill,
+        backfillOnly,
       });
       return { done: false, scheduled };
     }
 
-    return { done: page.isDone, scheduled };
+    return { done: page.isDone && !hitCap, scheduled };
   },
 });
 

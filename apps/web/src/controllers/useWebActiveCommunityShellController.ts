@@ -157,7 +157,7 @@ export function useWebActiveCommunityShellController<SessionT>(params: {
       inFlight = true;
       try {
         const usableSession = await params.ensureSession(sessionRef.current);
-        if (!usableSession) return;
+        if (cancelled || !usableSession) return;
         const summary = await refreshCloudCommunityPresence<SessionT, CommunityPresenceSummary>({
           session: usableSession,
           communityId,
@@ -195,10 +195,14 @@ export function useWebActiveCommunityShellController<SessionT>(params: {
         void tick("interaction");
       }
     };
-    const activityEvents = ["pointerdown", "keydown", "scroll", "touchstart", "focus"] as const;
-    for (const eventName of activityEvents) {
+    const bubbleActivityEvents = ["pointerdown", "keydown", "touchstart"] as const;
+    for (const eventName of bubbleActivityEvents) {
       window.addEventListener(eventName, markUserActive, { passive: true });
     }
+    // `scroll` does not bubble from inner overflow containers (chat feed, courses, tables),
+    // so listen in the capture phase so active readers stay marked online.
+    // Tab visibility/focus returns are owned centrally via `resumeEpoch` below.
+    window.addEventListener("scroll", markUserActive, { passive: true, capture: true });
     refreshPresenceRef.current = () => {
       lastInteractionAt = Date.now();
       void tick("resume");
@@ -211,19 +215,16 @@ export function useWebActiveCommunityShellController<SessionT>(params: {
       cancelled = true;
       refreshPresenceRef.current = () => {};
       window.clearInterval(intervalId);
-      for (const eventName of activityEvents) {
+      for (const eventName of bubbleActivityEvents) {
         window.removeEventListener(eventName, markUserActive);
       }
+      window.removeEventListener("scroll", markUserActive, { capture: true });
     };
   }, [params.activeCommunityId, params.ensureSession, sessionIdentity]);
 
   useResumeEpochEffect(params.resumeEpoch, () => {
     refreshPresenceRef.current();
   });
-
-  useEffect(() => {
-    setActiveCommunityPresenceSummaryState(null);
-  }, [params.activeCommunityId]);
 
   const scopedCommunityAccessResolution = useMemo(
     () => scopeCommunityAccessResolution(

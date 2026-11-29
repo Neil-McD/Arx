@@ -34,34 +34,54 @@ export function startSessionAutoRefreshController<TSession extends ExpiringSessi
   sessionRef: SessionRef<TSession>;
   timeoutRef: TimeoutRef;
   consecutiveShortRefreshesRef: MutableRefObject<number>;
+  lastAttemptAtMsRef?: MutableRefObject<number>;
   refreshLocked: () => Promise<unknown>;
 }): () => void {
   let cancelled = false;
+  const lastAttemptAtMsRef = params.lastAttemptAtMsRef ?? { current: 0 };
   const rawDelayMs = computeRefreshDelayMs({ expiresAtSec: params.session.expires_at });
   if (rawDelayMs >= AUTO_REFRESH_MIN_COOLDOWN_MS) {
     params.consecutiveShortRefreshesRef.current = 0;
+    lastAttemptAtMsRef.current = 0;
   }
+
+  const remainingBackoffMs = (): number => {
+    if (params.consecutiveShortRefreshesRef.current <= 0) return 0;
+    const backoffMs = computeAutoRefreshBackoffMs(params.consecutiveShortRefreshesRef.current);
+    if (lastAttemptAtMsRef.current <= 0) return backoffMs;
+    return Math.max(0, backoffMs - (Date.now() - lastAttemptAtMsRef.current));
+  };
 
   const attemptRefresh = async () => {
     if (cancelled || isDocumentHidden()) return;
     const current = params.sessionRef.current;
     if (!current) return;
+    // If another path (e.g. useSessionResumeRefresh) already rotated the session
+    // before React re-rendered, reschedule for the fresher token instead of refreshing again.
+    if (computeRefreshDelayMs({ expiresAtSec: current.expires_at }) > 0) {
+      scheduleIfVisible();
+      return;
+    }
     params.consecutiveShortRefreshesRef.current += 1;
-    const refreshed = await params.refreshLocked();
+    lastAttemptAtMsRef.current = Date.now();
+    try {
+      await params.refreshLocked();
+    } catch {
+      // Transient failure: fall through and reschedule with backoff.
+    }
     if (cancelled || isDocumentHidden()) return;
 
-    if (refreshed) {
-      // If adoptAuthSession skipped setAuthSession (identical session returned),
-      // reschedule with backoff instead of either spinning or going silent.
-      if (params.sessionRef.current === current) {
-        scheduleRefreshTimeout({
-          timeoutRef: params.timeoutRef,
-          delayMs: computeAutoRefreshBackoffMs(params.consecutiveShortRefreshesRef.current),
-          triggerRefresh: () => {
-            void attemptRefresh();
-          },
-        });
-      }
+    // Whether the refresh returned the identical session (skipped state update)
+    // or hit a transient error leaving the same session in place, reschedule with
+    // exponential backoff so auto-refresh neither spins nor dies permanently.
+    if (params.sessionRef.current === current) {
+      scheduleRefreshTimeout({
+        timeoutRef: params.timeoutRef,
+        delayMs: computeAutoRefreshBackoffMs(params.consecutiveShortRefreshesRef.current),
+        triggerRefresh: () => {
+          void attemptRefresh();
+        },
+      });
     }
   };
 
@@ -73,14 +93,10 @@ export function startSessionAutoRefreshController<TSession extends ExpiringSessi
     }
     const current = params.sessionRef.current ?? params.session;
     if (!current) return;
-    const minDelayMs =
-      params.consecutiveShortRefreshesRef.current > 0
-        ? computeAutoRefreshBackoffMs(params.consecutiveShortRefreshesRef.current)
-        : 0;
     scheduleRefreshTimer({
       timeoutRef: params.timeoutRef,
       expiresAtSec: current.expires_at,
-      minDelayMs,
+      minDelayMs: remainingBackoffMs(),
       triggerRefresh: () => {
         void attemptRefresh();
       },
@@ -122,11 +138,13 @@ function useSessionAutoRefresh<TSession extends ExpiringSessionLike>(params: {
 }) {
   const refreshLockedRef = useLatestRef(params.refreshLocked);
   const consecutiveShortRefreshesRef = useRef(0);
+  const lastAttemptAtMsRef = useRef(0);
 
   useEffect(() => {
     clearRefreshTimer(params.timeoutRef);
     if (!params.session) {
       consecutiveShortRefreshesRef.current = 0;
+      lastAttemptAtMsRef.current = 0;
       return;
     }
 
@@ -135,6 +153,7 @@ function useSessionAutoRefresh<TSession extends ExpiringSessionLike>(params: {
       sessionRef: params.sessionRef,
       timeoutRef: params.timeoutRef,
       consecutiveShortRefreshesRef,
+      lastAttemptAtMsRef,
       refreshLocked: () => refreshLockedRef.current(),
     });
   }, [
