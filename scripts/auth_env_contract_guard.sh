@@ -149,6 +149,8 @@ require_match_in_file "$API_AUTH_DIR/refresh.js" 'auth_refresh_workos_token' \
 require_match_in_file "$API_AUTH_DIR/logout.js" 'auth_revoke_workos_session' \
   "same-origin auth logout route revokes upstream WorkOS session"
 forbid_file_exists "apps/web/src/auth/workosRuntime.tsx" "deleted browser WorkOS runtime stays removed"
+forbid_file_exists "convex/authSessions.ts" "deleted legacy Convex DB session vault stays removed"
+forbid_file_exists "convex/httpAuthBridge.ts" "deleted legacy Convex auth bridge routes stay removed"
 forbid_match_in_file "$WEB_PACKAGE_FILE" '@workos-inc/authkit-react' \
   "web package must not depend on the deleted browser WorkOS SDK runtime"
 

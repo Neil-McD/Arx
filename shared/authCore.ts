@@ -506,7 +506,16 @@ async function withCrossTabAuthRefreshLock<T>(run: () => Promise<T>): Promise<T>
   if (!locks || typeof locks.request !== "function") {
     return await run();
   }
-  return await locks.request("polynet-auth-refresh", async () => await run());
+  let invoked = false;
+  try {
+    return await locks.request("polynet-auth-refresh", async () => {
+      invoked = true;
+      return await run();
+    });
+  } catch (error) {
+    if (!invoked) return await run();
+    throw error;
+  }
 }
 
 export async function refreshAuthSessionResult(options?: {

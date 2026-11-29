@@ -39,27 +39,19 @@ export default async function handler(req, res) {
     return;
   }
 
-  // Revoke both active AND locally-expired sealed sessions upstream at WorkOS,
-  // and during Release 1 also revoke legacy opaque session-ID cookies via the legacy bridge.
-  let revokeRoute = null;
-  let revokePayload = null;
-  if (sealedResult.status === "ok" || sealedResult.status === "expired") {
-    const workosSessionId = extractJwtSessionId(sealedResult.session?.at);
-    if (workosSessionId) {
-      revokeRoute = "/runtime/auth_revoke_workos_session";
-      revokePayload = { session_id: workosSessionId };
-    }
-  } else if (sealedResult.status === "legacy_or_invalid" && sealedResult.rawValue) {
-    revokeRoute = "/runtime/auth_bridge_session_logout";
-    revokePayload = { session_id: sealedResult.rawValue };
-  }
+  // Revoke both active AND locally-expired sealed sessions upstream at WorkOS.
+  // Pre-migration opaque cookies are inert once the legacy bridge is removed and are cleared locally.
+  const workosSessionId =
+    sealedResult.status === "ok" || sealedResult.status === "expired"
+      ? extractJwtSessionId(sealedResult.session?.at)
+      : null;
 
-  if (revokeRoute && revokePayload) {
+  if (workosSessionId) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5_000);
     try {
-      const response = await callAuthBridgeJson(revokeRoute, {
-        payload: revokePayload,
+      const response = await callAuthBridgeJson("/runtime/auth_revoke_workos_session", {
+        payload: { session_id: workosSessionId },
         signal: controller.signal,
       });
       const payload = response.ok || response.status === 401 ? await response.json() : null;

@@ -667,11 +667,10 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
         if (audience) form.set("audience", audience);
       }
 
-      let upstream: Response;
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), WORKOS_REFRESH_TIMEOUT_MS);
       try {
-        upstream = await fetch(
+        const upstream = await fetch(
           isWorkOsAuth ? WORKOS_AUTHENTICATE_UPSTREAM_URL : tokenUrlRaw,
           {
             method: "POST",
@@ -680,6 +679,26 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
             signal: controller.signal,
           },
         );
+        if (upstream.ok) {
+          return await proxyUpstreamResponse({ req, upstream, buildCorsHeaders });
+        }
+
+        const bodyText = (await upstream.text().catch(() => "")).trim();
+        if (isTerminalRefreshFailureStatus(upstream.status, bodyText)) {
+          return jsonResponse(req, 401, {
+            ok: false,
+            code: "auth_session_invalid",
+            error: "auth_session_invalid",
+            message: bodyText || "Auth session is no longer valid.",
+          });
+        }
+
+        return jsonResponse(req, 503, {
+          ok: false,
+          code: "auth_upstream_unavailable",
+          error: "auth_upstream_unavailable",
+          message: bodyText || `Upstream auth refresh failed (${upstream.status}).`,
+        });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return jsonResponse(req, 503, {
@@ -691,27 +710,6 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
       } finally {
         clearTimeout(timeout);
       }
-
-      if (upstream.ok) {
-        return await proxyUpstreamResponse({ req, upstream, buildCorsHeaders });
-      }
-
-      const bodyText = (await upstream.text().catch(() => "")).trim();
-      if (isTerminalRefreshFailureStatus(upstream.status, bodyText)) {
-        return jsonResponse(req, 401, {
-          ok: false,
-          code: "auth_session_invalid",
-          error: "auth_session_invalid",
-          message: bodyText || "Auth session is no longer valid.",
-        });
-      }
-
-      return jsonResponse(req, 503, {
-        ok: false,
-        code: "auth_upstream_unavailable",
-        error: "auth_upstream_unavailable",
-        message: bodyText || `Upstream auth refresh failed (${upstream.status}).`,
-      });
     }),
   });
 

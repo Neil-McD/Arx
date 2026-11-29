@@ -24,7 +24,7 @@ on this boundary and never move it.
 
 | Object | Belongs to | Canonical tables |
 | --- | --- | --- |
-| User | none; one identity everywhere | `users`, `userProfileDetails`, `authSessions` |
+| User | none; one identity everywhere | `users`, `userProfileDetails` |
 | Community | its owner | `communities` |
 | Membership | community + user, unique pair | `communityMemberships` |
 | Channel | community | `communityChannels`, `communityChannelParticipants` |
