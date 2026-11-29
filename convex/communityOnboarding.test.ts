@@ -6,7 +6,11 @@ import { readPersonFacts } from "./communityPersonFacts";
 import { buildSnapshot } from "./communityFounderBrief";
 import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
 import {
+  buildConciergeOpeningMessage,
+  buildConciergeQuickReplies,
   buildDefaultWelcomeNote,
+  CONCIERGE_FIRST_QUESTION,
+  CONCIERGE_GUIDE_PROMISE,
   buildFallbackOnboardingChatReply,
   isVagueOnboardingFirstReply,
   MAX_ONBOARDING_WELCOME_NOTE_LENGTH,
@@ -15,6 +19,41 @@ import {
   normalizeSafeConnectedAppUrl,
   parseOnboardingChatModelResponse,
 } from "../shared/communityOnboarding";
+
+describe("the guide's hello", () => {
+  test("introduces the guide, says what it does, then asks one question", () => {
+    const text = buildConciergeOpeningMessage({
+      communityName: "Polynet",
+      memberFirstName: "Maya",
+      founderName: "Neil McDevitt",
+    });
+    const paragraphs = text.split("\n\n");
+    expect(paragraphs).toEqual([
+      "Hey Maya, welcome in. I'm the guide here. Neil set me up so nobody has to figure out Polynet alone.",
+      CONCIERGE_GUIDE_PROMISE,
+      CONCIERGE_FIRST_QUESTION,
+    ]);
+    expect(text.match(/\?/g)).toHaveLength(1);
+  });
+
+  test("passes on the founder's welcome note in their name, keeping the promise", () => {
+    const paragraphs = buildConciergeOpeningMessage({
+      communityName: "Polynet",
+      memberFirstName: null,
+      founderName: "Neil",
+      customWelcomeNote: "So glad you're here",
+    }).split("\n\n");
+    expect(paragraphs[0]).toBe("Welcome in. I'm the guide here. Neil set me up so nobody has to figure out Polynet alone.");
+    expect(paragraphs[1]).toBe('Neil asked me to pass this on: "So glad you\'re here."');
+    expect(paragraphs.slice(2)).toEqual([CONCIERGE_GUIDE_PROMISE, CONCIERGE_FIRST_QUESTION]);
+  });
+
+  test("quick answers are short and all different", () => {
+    const replies = buildConciergeQuickReplies();
+    expect(new Set(replies).size).toBe(replies.length);
+    for (const reply of replies) expect(reply.length).toBeLessThanOrEqual(30);
+  });
+});
 
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 

@@ -88,6 +88,8 @@ export type CommunityOnboardingArrival = {
   status: MemberOnboardingStatus;
   activation_sequence: number;
   community_name: string;
+  community_avatar_url: string | null;
+  community_banner_url: string | null;
   member_first_name: string | null;
   founder_name: string | null;
   founder_avatar_url: string | null;
@@ -240,55 +242,44 @@ export function buildDefaultWelcomeNote(input: {
   return `${lead} Here are the best places to jump in first.`;
 }
 
+// The guide's hello: who it is, what it does for the member, then one easy
+// question. Paragraphs are separated by a blank line. The middle paragraph is
+// fixed by Polynet so the guide never promises something it can't do; the
+// founder's welcome note is passed on in their name.
+export const CONCIERGE_GUIDE_PROMISE =
+  "I'll get to know what you're working on, point you to the right lessons and people, and you can ask me anything, any time.";
+export const CONCIERGE_FIRST_QUESTION = "To start, what brought you here?";
+
 export function buildConciergeOpeningMessage(input: {
   communityName: string;
   memberFirstName?: string | null;
   founderName?: string | null;
   customWelcomeNote?: string | null;
-  oneLiner?: string | null;
 }): string {
   const name = clipText(input.communityName, 70) || "this community";
   const firstName = clipText(input.memberFirstName, 40);
   const founderFirst = clipText(input.founderName, 40).split(/\s+/)[0] || "";
   const custom = normalizeOnboardingWelcomeNote(input.customWelcomeNote);
 
-  const hi = firstName ? `Hey ${firstName} — welcome to ${name}!` : `Welcome to ${name}!`;
-  const hostIntro = founderFirst
-    ? `I'm ${founderFirst}'s community guide here.`
-    : "I'm your community guide here.";
-
+  const hi = firstName ? `Hey ${firstName}, welcome in.` : "Welcome in.";
+  const who = founderFirst
+    ? `I'm the guide here. ${founderFirst} set me up so nobody has to figure out ${name} alone.`
+    : `I'm the guide here, so nobody has to figure out ${name} alone.`;
+  const paragraphs = [`${hi} ${who}`];
   if (custom) {
-    return `${hi} ${ensureSentencePunctuation(custom)} What brought you in, and what are you hoping to make happen over the next 30 days?`;
+    const note = ensureSentencePunctuation(custom);
+    paragraphs.push(
+      founderFirst ? `${founderFirst} asked me to pass this on: "${note}"` : `A note from your host: "${note}"`,
+    );
   }
-  const oneLiner = clipText(input.oneLiner, 140);
-  if (oneLiner) {
-    return `${hi} ${hostIntro} So I can point you straight to the best place to start: what brought you in, and what are you hoping to make happen over the next 30 days?`;
-  }
-  return `${hi} ${hostIntro} Real quick so I can tailor your start: what brought you in, and what are you hoping to accomplish first?`;
+  paragraphs.push(CONCIERGE_GUIDE_PROMISE, CONCIERGE_FIRST_QUESTION);
+  return paragraphs.join("\n\n");
 }
 
-export function buildConciergeQuickReplies(input: {
-  stageOneGoal?: string | null;
-  starterCourseName?: string | null;
-  connectedAppName?: string | null;
-}): string[] {
-  const stageGoal = clipText(input.stageOneGoal, 60);
-  const courseName = clipText(input.starterCourseName, 40);
-  const appName = clipText(input.connectedAppName, 40);
-
-  const picks = Array.from(
-    new Set(
-      [
-        stageGoal ? `I'm here to ${stageGoal.charAt(0).toLowerCase()}${stageGoal.slice(1).replace(/[.!?]+$/, "")}` : null,
-        courseName ? `Just getting started — want to dive into ${courseName}` : null,
-        appName ? `Already using ${appName} and want to get sharper results` : null,
-        "Just getting started and want a clear first step",
-        "Already building and looking for feedback from peers",
-        "Exploring the group and seeing what's happening this week",
-      ].filter((x): x is string => Boolean(x)),
-    ),
-  );
-  return picks.slice(0, 3);
+// Short answers to "what brought you here?", each a different kind of
+// arrival so a tap says something.
+export function buildConciergeQuickReplies(): string[] {
+  return ["Just getting started", "Already building something", "Mostly looking around"];
 }
 
 export function buildOnboardingStartingPoints(input: {
@@ -629,9 +620,9 @@ export function buildFallbackOnboardingChatReply(input: {
   }
 
   const firstStepLine = topStep
-    ? `Your best first move is **${topStep.title}** (${topStep.detail}).`
+    ? `Your best first move is ${topStep.title} (${topStep.detail}).`
     : `You're all set to jump into ${input.communityName}.`;
-  const reply = `Love that — thanks for sharing${input.memberFirstName ? `, ${input.memberFirstName}` : ""}. ${firstStepLine} I jotted down a quick note below so your Guide and host can tailor things around that—confirm whenever it looks right.`;
+  const reply = `Love that — thanks for sharing${input.memberFirstName ? `, ${input.memberFirstName}` : ""}. ${firstStepLine} I've noted what you told me below, so change anything before you go in.`;
 
   const firstName = clipText(input.memberFirstName, 40);
   const goalSnippet = clipText(facts[0]?.body ?? latest, 140).replace(/[.!?]+$/, "");
@@ -685,6 +676,10 @@ export function resolveOnboardingDisplayMode(input: {
   return "none";
 }
 
+function cleanUrl(value: string | null | undefined): string | null {
+  return value ? String(value).trim() || null : null;
+}
+
 export function buildCommunityOnboardingArrival(input: {
   show: boolean;
   mode?: MemberOnboardingDisplayMode;
@@ -694,6 +689,8 @@ export function buildCommunityOnboardingArrival(input: {
   status: MemberOnboardingStatus;
   activationSequence: number;
   communityName: string;
+  communityAvatarUrl?: string | null;
+  communityBannerUrl?: string | null;
   memberFirstName?: string | null;
   founderName?: string | null;
   founderAvatarUrl?: string | null;
@@ -764,16 +761,11 @@ export function buildCommunityOnboardingArrival(input: {
     memberFirstName: firstName,
     founderName: input.founderName,
     customWelcomeNote: customNote,
-    oneLiner: input.oneLiner,
   });
 
   const conciergeQuickReplies =
     input.tier === "chief_of_staff" && input.agentOn
-      ? buildConciergeQuickReplies({
-          stageOneGoal: input.stageOneGoal,
-          starterCourseName: input.starterCourse?.moduleName,
-          connectedAppName: input.connectedApp?.name,
-        })
+      ? buildConciergeQuickReplies()
       : [];
 
   const mode: MemberOnboardingDisplayMode =
@@ -793,9 +785,11 @@ export function buildCommunityOnboardingArrival(input: {
     status: input.status,
     activation_sequence: Math.max(1, Number(input.activationSequence || 1)),
     community_name: communityName,
+    community_avatar_url: cleanUrl(input.communityAvatarUrl),
+    community_banner_url: cleanUrl(input.communityBannerUrl),
     member_first_name: firstName,
     founder_name: clipText(input.founderName, 80) || null,
-    founder_avatar_url: input.founderAvatarUrl ? String(input.founderAvatarUrl).trim() || null : null,
+    founder_avatar_url: cleanUrl(input.founderAvatarUrl),
     active_member_count: Math.max(1, Number(input.activeMemberCount || 1)),
     welcome_headline: firstName
       ? `Welcome to ${communityName}, ${firstName}`

@@ -2,6 +2,8 @@
 // mock's own sample content, so they can be compared with the mock pixel for
 // pixel before real pages move onto the kit. Reached at /design-lab.
 import { useEffect as useEffectLab, useState as useStateLab } from "react";
+import { buildCommunityOnboardingArrival } from "../../../../shared/communityOnboarding";
+import { KitConciergeOnboardingModal } from "./KitConciergeOnboardingModal";
 import {
   Btn,
   cx,
@@ -711,7 +713,38 @@ function ProfileLab() {
   );
 }
 
+// The new member welcome as a member of a Chief of Staff community sees it,
+// in preview mode so the guide's answers come from the built-in fallback.
+function WelcomeLab() {
+  const params = new URLSearchParams(window.location.search);
+  const [round, setRound] = useStateLab(0);
+  const arrival = buildCommunityOnboardingArrival({
+    show: true,
+    mode: "concierge_popup",
+    isPreview: true,
+    tier: "chief_of_staff",
+    agentOn: true,
+    status: "not_started",
+    activationSequence: 1,
+    communityName: params.get("name") ?? "The Build Club",
+    communityBannerUrl: params.get("banner"),
+    memberFirstName: "Maya",
+    founderName: "Neil McDevitt",
+    activeMemberCount: 97,
+    customWelcomeNote: params.get("note"),
+    starterCourse: { moduleName: "Moving your group over", firstLessonTitle: "Bring your members with you", totalLessons: 3 },
+    introChannelId: "intro",
+    introChannelName: "introductions",
+    introPostEnabled: true,
+  });
+  return (
+    <div style={{ minHeight: "100vh", background: "#08090a" }}>
+      <KitConciergeOnboardingModal key={round} arrival={arrival} onComplete={async () => setRound((n) => n + 1)} onSkip={() => setRound((n) => n + 1)} />
+    </div>
+  );
+}
+
 export function DesignLab() {
   const page = typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("page");
-  return page === "landing" ? <ConversionLanding onJoin={() => undefined} /> : page === "pricing" ? <PricingPage onJoin={() => undefined} /> : page === "profile" ? <ProfileLab /> : page === "channel" ? <HostChannel /> : page === "brief" ? <BriefPanels /> : page === "brain" ? <BrainLab /> : page === "events" ? <EventsLab /> : page === "members" ? <MembersLab /> : page === "board" ? <BoardLab /> : page === "brain-actions" ? <BrainActionsLab /> : page === "brain-page" ? <BrainPageLab /> : page === "pods-shell" ? <PodsShell /> : page === "know-panel" ? <KnowShell builder={false} /> : page === "know-panel-builder" ? <KnowShell builder /> : page === "pods" ? <PodsPage join={false} /> : page === "home-panel" ? <RealPanels pod={false} /> : page === "pod-panel" ? <RealPanels pod /> : page === "pods-join" ? <PodsPage join /> : <HostHomeQuiet />;
+  return page === "landing" ? <ConversionLanding onJoin={() => undefined} /> : page === "pricing" ? <PricingPage onJoin={() => undefined} /> : page === "profile" ? <ProfileLab /> : page === "channel" ? <HostChannel /> : page === "brief" ? <BriefPanels /> : page === "brain" ? <BrainLab /> : page === "events" ? <EventsLab /> : page === "members" ? <MembersLab /> : page === "board" ? <BoardLab /> : page === "brain-actions" ? <BrainActionsLab /> : page === "brain-page" ? <BrainPageLab /> : page === "pods-shell" ? <PodsShell /> : page === "know-panel" ? <KnowShell builder={false} /> : page === "know-panel-builder" ? <KnowShell builder /> : page === "pods" ? <PodsPage join={false} /> : page === "home-panel" ? <RealPanels pod={false} /> : page === "pod-panel" ? <RealPanels pod /> : page === "pods-join" ? <PodsPage join /> : page === "welcome" ? <WelcomeLab /> : <HostHomeQuiet />;
 }

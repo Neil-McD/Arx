@@ -20,6 +20,7 @@ import {
   normalizeIdValue,
   requireCommunityChatAccess,
   requireCommunityManager,
+  resolveCommunityBrandingFields,
 } from "./communityCore";
 import { eventViewer, visibleEvents } from "./communityEventAudience";
 import {
@@ -430,6 +431,8 @@ async function buildArrivalForContext(args: {
     hasActivePlanSteps: steps.length > 0,
   });
 
+  const branding = await resolveCommunityBrandingFields(ctx, community);
+
   return buildCommunityOnboardingArrival({
     show: mode !== "none",
     mode,
@@ -439,6 +442,8 @@ async function buildArrivalForContext(args: {
     status: args.status,
     activationSequence: args.activationSequence,
     communityName: String(community.name ?? "Community"),
+    communityAvatarUrl: branding.avatar_url,
+    communityBannerUrl: branding.banner_url,
     memberFirstName: args.memberFirstName,
     founderName: founderDisplay?.display_name ?? null,
     founderAvatarUrl: founderDisplay?.avatar_url ?? null,
