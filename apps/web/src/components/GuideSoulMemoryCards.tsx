@@ -9,7 +9,7 @@ import {
   type MyGuideSoulMemoryView,
 } from "../../../../shared/cloudGuideSoulMemoryGateway";
 import type { PersonalMemoryCategory } from "../../../../shared/personalMemory";
-import { SettingsButton, SettingsGroup } from "./SettingsRows";
+import { SettingsButton, SettingsGroup, SettingsRow, SettingsTextBox } from "./SettingsRows";
 
 type Props = {
   mode: "personal" | "community";
@@ -26,11 +26,14 @@ const GROUPS: Array<{ key: PersonalMemoryCategory; label: string }> = [
 
 function shortDate(ms: number | null, fallback: string): string {
   if (!ms || !Number.isFinite(ms)) return fallback;
-  const d = new Date(ms);
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  const yy = String(d.getFullYear()).slice(-2);
-  return `${mm}.${dd}.${yy}`;
+  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+// The first line of the Soul, without Markdown marks, as a one-line preview.
+function firstLine(markdown: string): string {
+  const lines = markdown.split("\n").map((entry) => entry.trim()).filter(Boolean);
+  const body = lines.find((entry) => !entry.startsWith("#")) ?? lines[0] ?? "";
+  return body.replace(/^[#>*\-\s]+/, "").replace(/[*_`]/g, "").trim();
 }
 
 export function GuideSoulMemoryCards(props: Props) {
@@ -80,7 +83,6 @@ export function GuideSoulMemoryCards(props: Props) {
   const soulUpdatedBy = active?.soul_updated_by ?? null;
   const soulIsDefault = active ? active.soul_is_default : true;
   const soulMaxChars = active?.soul_max_chars ?? 1_600;
-  const memoryUpdatedAt = active?.memory_updated_at ?? null;
 
   const saveSoul = async (next: string | null) => {
     if (busy) return;
@@ -133,85 +135,96 @@ export function GuideSoulMemoryCards(props: Props) {
     }
   };
 
-  const groupLabel = props.mode === "personal" ? "Your guide here" : "Community soul & memory";
+  const groupLabel = props.mode === "personal" ? "Your guide here" : "Voice and memory";
   const soulMeta = soulIsDefault
     ? "Starter"
-    : `${shortDate(soulUpdatedAt, "Saved")}${soulUpdatedBy === "guide" ? " · Refined by guide" : ""}`;
+    : soulUpdatedBy === "guide"
+      ? `Refined by the guide ${shortDate(soulUpdatedAt, "")}`.trim()
+      : `Edited ${shortDate(soulUpdatedAt, "")}`.trim();
   const memoryMeta =
     props.mode === "personal"
       ? personal?.entries.length
-        ? `${shortDate(memoryUpdatedAt, "Saved")} · ${personal.entries.length} ${personal.entries.length === 1 ? "item" : "items"}`
+        ? `${personal.entries.length} ${personal.entries.length === 1 ? "item" : "items"}`
         : "Empty"
       : community?.memory_note_count
-        ? `${shortDate(memoryUpdatedAt, "Saved")} · ${community.memory_note_count} ${community.memory_note_count === 1 ? "note" : "notes"}`
+        ? `${community.memory_note_count} ${community.memory_note_count === 1 ? "note" : "notes"}`
         : "Empty";
 
   return (
     <SettingsGroup label={groupLabel}>
-      <div className="guide-sm-wrap">
-        <div className="guide-sm-grid">
-          <button
-            type="button"
-            className={`guide-sm-card is-soul${openCard === "soul" ? " is-open" : ""}`}
+        <SettingsRow
+          label="Voice and habits"
+          help={
+            <span className="guide-sm-peek">
+              {active ? firstLine(active.soul_md) || "How your guide talks and works here." : "Loading…"}
+            </span>
+          }
+        >
+          {active ? <span className="guide-sm-meta">{soulMeta}</span> : null}
+          <SettingsButton
+            disabled={!active}
             aria-expanded={openCard === "soul"}
             onClick={() => setOpenCard((cur) => (cur === "soul" ? null : "soul"))}
           >
-            <span className="guide-sm-title">SOUL</span>
-            <span className="guide-sm-sub">ACCESS WITH CARE</span>
-            <span className="guide-sm-foot">{active ? soulMeta : "Loading…"}</span>
-          </button>
-          <button
-            type="button"
-            className={`guide-sm-card is-memory${openCard === "memory" ? " is-open" : ""}`}
+            {openCard === "soul" ? "Close" : "Edit"}
+          </SettingsButton>
+        </SettingsRow>
+
+        {openCard === "soul" && active ? (
+          <div className="settings-v1-row is-stacked guide-sm-panel">
+            <p className="guide-sm-note">
+              {props.mode === "personal"
+                ? "How your guide talks and works with you here. It may refine this over time and tells you when it does. Only you see it."
+                : "How your guide talks and works in channels and pods. It may refine this in its nightly review; your instructions and rules always come first."}
+            </p>
+            <SettingsTextBox
+              id={`guide-soul-${props.mode}`}
+              value={soulDraft}
+              savedValue={active.soul_md}
+              maxLength={soulMaxChars}
+              minRows={6}
+              saving={busy}
+              onChange={setSoulDraft}
+              onSave={() => {
+                if (soulDraft.trim()) void saveSoul(soulDraft);
+              }}
+              extra={
+                !soulIsDefault && soulDraft.trim() === active.soul_md.trim() ? (
+                  <SettingsButton variant="quiet" disabled={busy} onClick={() => void saveSoul(null)}>
+                    Back to the starter
+                  </SettingsButton>
+                ) : null
+              }
+            />
+          </div>
+        ) : null}
+
+        <SettingsRow
+          label={props.mode === "personal" ? "What it remembers about you" : "What it has learned"}
+          help={
+            props.mode === "personal"
+              ? "From your private talks here. Only you can see or change it."
+              : "From open channels, updated overnight."
+          }
+        >
+          {active ? <span className={`guide-sm-meta${memoryMeta !== "Empty" ? " is-ai" : ""}`}>{memoryMeta}</span> : null}
+          <SettingsButton
+            disabled={!active}
             aria-expanded={openCard === "memory"}
             onClick={() => setOpenCard((cur) => (cur === "memory" ? null : "memory"))}
           >
-            <span className="guide-sm-title">MEMORY</span>
-            <span className="guide-sm-sub">ACCESS WITH CARE</span>
-            <span className="guide-sm-foot">{active ? memoryMeta : "Loading…"}</span>
-          </button>
-        </div>
+            {openCard === "memory" ? "Close" : "View"}
+          </SettingsButton>
+        </SettingsRow>
 
-        {error ? <p className="settings-v1-error" role="alert">{error}</p> : null}
-
-        {openCard === "soul" && active ? (
-          <div className="guide-sm-panel">
-            <p className="guide-sm-note">
-              {props.mode === "personal"
-                ? "Your guide's persona and working habits with you in this community. It may refine this over time and tells you when it does. Strictly private to you."
-                : "Your guide's living voice and habits in shared channels and pods. May refine itself during nightly reviews; your Identity and standing rules always stay on top."}
-            </p>
-            <textarea
-              className="settings-v1-input"
-              rows={7}
-              maxLength={soulMaxChars}
-              value={soulDraft}
-              disabled={busy}
-              onChange={(event) => setSoulDraft(event.target.value)}
-            />
-            <div className="guide-sm-actions">
-              <span className="guide-sm-count">{soulDraft.length}/{soulMaxChars}</span>
-              <div className="guide-sm-btns">
-                {!soulIsDefault ? (
-                  <SettingsButton disabled={busy} onClick={() => void saveSoul(null)}>Reset</SettingsButton>
-                ) : null}
-                <SettingsButton
-                  variant="primary"
-                  disabled={busy || !soulDraft.trim() || soulDraft.trim() === active.soul_md.trim()}
-                  onClick={() => void saveSoul(soulDraft)}
-                >
-                  {busy ? "Saving…" : "Save Soul"}
-                </SettingsButton>
-              </div>
-            </div>
+        {error ? (
+          <div className="settings-v1-row">
+            <p className="settings-v1-error" role="alert">{error}</p>
           </div>
         ) : null}
 
         {openCard === "memory" && props.mode === "personal" && personal ? (
-          <div className="guide-sm-panel">
-            <p className="guide-sm-note">
-              Durable facts, preferences, and commitments your guide remembers from your private talks here. Only you can see or edit this.
-            </p>
+          <div className="settings-v1-row is-stacked guide-sm-panel">
             {personal.entries.length === 0 ? (
               <p className="guide-sm-empty">Nothing saved yet. Tell your guide what you are working on, or add an item below.</p>
             ) : (
@@ -290,7 +303,7 @@ export function GuideSoulMemoryCards(props: Props) {
               </SettingsButton>
             </div>
             <div className="guide-sm-actions">
-              <span className="guide-sm-count">{personal.memory_chars}/{personal.memory_max_chars} chars</span>
+              <span className="guide-sm-count">{personal.memory_chars} / {personal.memory_max_chars}</span>
               {personal.entries.length > 0 ? (
                 <SettingsButton disabled={busy} onClick={() => void runPersonalMemoryOp({ action: "clear" })}>Clear all</SettingsButton>
               ) : null}
@@ -299,16 +312,13 @@ export function GuideSoulMemoryCards(props: Props) {
         ) : null}
 
         {openCard === "memory" && props.mode === "community" && community ? (
-          <div className="guide-sm-panel">
-            <p className="guide-sm-note">
-              What your guide has learned from open channels for everyone in this community. Updates overnight when members post; manage individual notes in Knowledge.
-            </p>
+          <div className="settings-v1-row is-stacked guide-sm-panel">
+            <p className="guide-sm-note">Everyone in the community can benefit from this. Change single notes in Knowledge.</p>
             <div className="guide-sm-readonly">
               {community.memory_summary_md || "No shared community memories learned yet."}
             </div>
           </div>
         ) : null}
-      </div>
     </SettingsGroup>
   );
 }
