@@ -131,7 +131,42 @@ export function readRouteDetail(key: RouteDetailKey): string | null {
   return readRouteDetailAt(currentPath(), key);
 }
 
+const DETAIL_HISTORY_STATE_KEY = "__polynetRouteDetail";
+
+type RouteDetailHistoryMarker = {
+  key: RouteDetailKey;
+  parentPath: string;
+};
+
+function readDetailMarker(state: unknown): RouteDetailHistoryMarker | null {
+  if (!state || typeof state !== "object") return null;
+  const raw = (state as Record<string, unknown>)[DETAIL_HISTORY_STATE_KEY];
+  if (!raw || typeof raw !== "object") return null;
+  const key = (raw as Record<string, unknown>).key;
+  const parentPath = (raw as Record<string, unknown>).parentPath;
+  if (typeof key !== "string" || typeof parentPath !== "string") return null;
+  return { key: key as RouteDetailKey, parentPath };
+}
+
+function withDetailMarker(state: unknown, marker: RouteDetailHistoryMarker | null): Record<string, unknown> {
+  const base = state && typeof state === "object" && !Array.isArray(state)
+    ? { ...(state as Record<string, unknown>) }
+    : {};
+  if (marker) base[DETAIL_HISTORY_STATE_KEY] = marker;
+  else delete base[DETAIL_HISTORY_STATE_KEY];
+  return base;
+}
+
+// Details driven purely by `useRouteDetail` can safely pop their own pushed
+// history entry on close via `history.back()`. Details mirrored into local
+// controller refs (`thread`, `conversation`) close synchronously via
+// `replaceState` so closing never races with async `popstate` or re-opens on Back.
+const SYNC_CLOSE_ONLY_KEYS = new Set<RouteDetailKey>(["thread", "conversation"]);
+
 // Opening a thread, a lesson or a view is a step you can go back from.
+// Closing one (`value === null`) either pops the exact entry we pushed from its
+// parent or replaces in place — never pushing a duplicate parent URL onto
+// history that would re-open the closed detail on browser Back.
 // `replace`: filling in a detail the page chose for you (the next lesson) is
 // not a step to go back through.
 export function writeRouteDetail(key: RouteDetailKey, value: string | null, options: { replace?: boolean } = {}): void {
@@ -141,8 +176,34 @@ export function writeRouteDetail(key: RouteDetailKey, value: string | null, opti
   if (!next || next === now) return;
   // The first time an old tag is rewritten, nothing is opened or closed.
   const sameDetail = readRouteDetailAt(now, key) === readRouteDetailAt(next, key);
-  if (sameDetail || options.replace) window.history.replaceState(window.history.state, "", next);
-  else window.history.pushState(window.history.state, "", next);
+  if (value === null) {
+    const marker = readDetailMarker(window.history.state);
+    if (
+      !options.replace &&
+      !SYNC_CLOSE_ONLY_KEYS.has(key) &&
+      marker &&
+      marker.key === key &&
+      marker.parentPath === next &&
+      typeof window.history.back === "function"
+    ) {
+      window.history.back();
+      return;
+    }
+    window.history.replaceState(withDetailMarker(window.history.state, null), "", next);
+    window.dispatchEvent(new Event(CHANGE_EVENT));
+    return;
+  }
+  if (sameDetail || options.replace) {
+    window.history.replaceState(window.history.state, "", next);
+  } else {
+    const parentOfNow = pathWithRouteDetail(now, key, null);
+    const openedFromParent = Boolean(parentOfNow && parentOfNow === now);
+    const nextState = withDetailMarker(
+      window.history.state,
+      openedFromParent ? { key, parentPath: now } : null,
+    );
+    window.history.pushState(nextState, "", next);
+  }
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 

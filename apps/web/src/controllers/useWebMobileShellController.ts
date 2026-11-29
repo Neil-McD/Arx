@@ -30,6 +30,7 @@ export function useWebMobileShellController(params: {
     communitySlug: string,
     opts?: { pushSnapshot?: boolean },
   ) => void;
+  goBack?: (options?: { skipSettings?: boolean }) => boolean;
   handleOpenDiscover: () => void;
   // Home's own address (/c/:slug/home), so the Home tab survives a refresh.
   openHomePage?: () => void;
@@ -55,21 +56,24 @@ export function useWebMobileShellController(params: {
     params.setMobileRootPage,
   ]);
 
-  const openMobileCommunitySurface = useCallback(() => {
-    const nextCommunitySlug = String(
-      params.selectedActiveCommunitySlug ?? params.activeCommunitySlug ?? "",
-    ).trim();
-    if (nextCommunitySlug) {
-      params.openCommunityHome(nextCommunitySlug);
-      return;
-    }
-    params.handleOpenDiscover();
-  }, [
-    params.activeCommunitySlug,
-    params.handleOpenDiscover,
-    params.openCommunityHome,
-    params.selectedActiveCommunitySlug,
-  ]);
+  const openMobileCommunitySurface = useCallback(
+    (opts?: { pushSnapshot?: boolean }) => {
+      const nextCommunitySlug = String(
+        params.selectedActiveCommunitySlug ?? params.activeCommunitySlug ?? "",
+      ).trim();
+      if (nextCommunitySlug) {
+        params.openCommunityHome(nextCommunitySlug, opts);
+        return;
+      }
+      params.handleOpenDiscover();
+    },
+    [
+      params.activeCommunitySlug,
+      params.handleOpenDiscover,
+      params.openCommunityHome,
+      params.selectedActiveCommunitySlug,
+    ],
+  );
 
   const prepareMobileGlobalNavigation = useCallback(() => {
     if (params.isThreadPageOpen) params.closeThreadPage();
@@ -124,8 +128,14 @@ export function useWebMobileShellController(params: {
   const handleExitMobileSettings = useCallback(() => {
     params.setMobileOverlay(null);
     params.setMobileRootPage("community");
-    openMobileCommunitySurface();
-  }, [openMobileCommunitySurface, params.setMobileOverlay, params.setMobileRootPage]);
+    if (params.goBack?.({ skipSettings: true })) return;
+    openMobileCommunitySurface({ pushSnapshot: false });
+  }, [
+    openMobileCommunitySurface,
+    params.goBack,
+    params.setMobileOverlay,
+    params.setMobileRootPage,
+  ]);
 
   const openMobileCreateCommunity = useCallback(() => {
     prepareMobileGlobalNavigation();

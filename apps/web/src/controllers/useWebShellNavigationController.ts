@@ -19,6 +19,7 @@ import type {
 } from "../../../../shared/appShellNavigation";
 import {
   formatBackTargetLabel,
+  isSettingsNavSnapshot,
   popDistinctNavSnapshot,
   pushUniqueNavSnapshot,
 } from "../../../../shared/navSnapshot";
@@ -251,20 +252,33 @@ export function useWebShellNavigationController(params: {
       if (current.activePage === "settings" && current.settingsPage === page) {
         return;
       }
-      if (current.activePage !== "settings") pushNavSnapshot();
-      navigateTo(buildSettingsPath(page));
+      const alreadyInSettings = isSettingsNavSnapshot({
+        page: current.activePage,
+        communityTab: current.communityTab,
+      });
+      if (!alreadyInSettings) pushNavSnapshot();
+      // Switching inside the unified Settings surface (Personal <-> Community)
+      // replaces in place so Back leaves Settings in one step.
+      navigateTo(
+        buildSettingsPath(page),
+        alreadyInSettings ? { replace: true } : {},
+      );
     },
     [navigateTo, pushNavSnapshot],
   );
-  const goBack = useCallback((): boolean => {
-    const snapshot = popDistinctNavSnapshot(
-      navStackRef.current,
-      readCurrentRoutePath(),
-    );
-    if (!snapshot) return false;
-    navigateTo(snapshot.routePath?.trim() || "/", { replace: true });
-    return true;
-  }, [navigateTo, readCurrentRoutePath]);
+  const goBack = useCallback(
+    (options?: { skipSettings?: boolean }): boolean => {
+      const snapshot = popDistinctNavSnapshot(
+        navStackRef.current,
+        readCurrentRoutePath(),
+        options?.skipSettings ? { skip: isSettingsNavSnapshot } : undefined,
+      );
+      if (!snapshot) return false;
+      navigateTo(snapshot.routePath?.trim() || "/", { replace: true });
+      return true;
+    },
+    [navigateTo, readCurrentRoutePath],
+  );
 
   useEffect(() => {
     const current = paramsRef.current;

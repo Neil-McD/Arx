@@ -30,13 +30,29 @@ export function pushUniqueNavSnapshot(
   stack.push(snapshot);
 }
 
+export function isSettingsNavSnapshot(
+  snapshot: Pick<NavSnapshotBase, "page" | "communityTab">,
+): boolean {
+  return (
+    snapshot.page === "settings" ||
+    (snapshot.page === "community" && snapshot.communityTab === "settings")
+  );
+}
+
 export function popDistinctNavSnapshot<
   T extends NavSnapshotBase & { routePath?: string | null },
->(stack: T[], currentRoutePath: string): T | null {
+>(
+  stack: T[],
+  currentRoutePath: string,
+  options?: { skip?: (snapshot: T) => boolean },
+): T | null {
   const normalizedCurrentRoutePath = currentRoutePath.trim();
   while (stack.length > 0) {
     const snapshot = stack.pop() ?? null;
     if (!snapshot) return null;
+    if (options?.skip?.(snapshot)) {
+      continue;
+    }
     const snapshotRoutePath = String(snapshot.routePath ?? "").trim();
     if (snapshotRoutePath && snapshotRoutePath === normalizedCurrentRoutePath) {
       continue;
