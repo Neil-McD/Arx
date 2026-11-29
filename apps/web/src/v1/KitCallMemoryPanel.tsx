@@ -20,6 +20,7 @@ import { PanelAction, PanelPart } from "./KitPanel";
 import "./KitCallMemoryPanel.css";
 
 const POLL_MS = 2_500;
+const MAX_POLL_ATTEMPTS = 60;
 const TEXT_FILE_RE = /\.(txt|md|vtt|srt|csv)$/i;
 const AUDIO_FILE_RE = /\.(mp3|m4a|wav|webm|ogg|mp4|mpeg)$/i;
 
@@ -128,23 +129,47 @@ export function KitCallMemoryPanel<SessionT>(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.communityId, props.eventId, props.occurrenceStartsAt]);
 
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
   // Poll gently while Chief of Staff is turning the transcript into a recap + notes.
   useEffect(() => {
     if (lookup?.memory?.status !== "processing") return;
     let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void load(editing)
-        .then((next) => {
-          if (!cancelled && next) setLookup(next);
-        })
-        .catch(() => {});
-    }, POLL_MS);
+    let attempts = 0;
+    let timer: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || attempts >= MAX_POLL_ATTEMPTS) return;
+      timer = window.setTimeout(() => {
+        void poll();
+      }, POLL_MS);
+    };
+
+    const poll = async () => {
+      attempts += 1;
+      try {
+        const next = await loadRef.current(editingRef.current);
+        if (cancelled) return;
+        if (next) {
+          setLookup(next);
+          if (next.memory?.status !== "processing") return;
+        }
+      } catch {
+        if (cancelled) return;
+      }
+      scheduleNext();
+    };
+
+    scheduleNext();
+
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (timer !== null) window.clearTimeout(timer);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lookup?.memory?.status, lookup?.memory?.updated_at, editing]);
+  }, [lookup?.memory?.status, props.communityId, props.eventId, props.occurrenceStartsAt]);
 
   const openEditor = async () => {
     setError(null);
@@ -409,9 +434,7 @@ export function KitCallMemoryPanel<SessionT>(props: {
       ) : memory?.status === "failed" ? (
         <div className="kit-callmem-form">
           <p className={cx("bad")} role="alert" style={{ margin: 0 }}>
-            {isHostView(memory) && memory.error_message
-              ? memory.error_message
-              : "Couldn't build the recap for this call."}
+            {memory.error_message || "Couldn't build the recap for this call."}
           </p>
           {canManage && chiefOfStaffEnabled ? (
             <div>

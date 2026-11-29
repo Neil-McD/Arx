@@ -27,6 +27,7 @@ export type CloudCallMemoryMemberView = {
   consent_confirmed_at: number;
   learned_note_count: number;
   updated_at: number;
+  error_message?: string | null;
 };
 
 export type CloudCallMemoryHostView = CloudCallMemoryMemberView & {
@@ -201,21 +202,6 @@ export function parseCallMemoryExtraction(raw: string): ExtractedCallMemory | nu
     action_items: actionItems,
     open_questions: openQuestions,
     notes,
-  };
-}
-
-export function buildFallbackCallRecap(title: string, transcript: string): ExtractedCallMemory {
-  const cleanTitle = clip(title, 90) || "Community call";
-  const snippet = clip(transcript, 360);
-  return {
-    summary_md: snippet
-      ? `Recap saved for ${cleanTitle}. ${snippet}`
-      : `Recap saved for ${cleanTitle}.`,
-    takeaways: [],
-    decisions: [],
-    action_items: [],
-    open_questions: [],
-    notes: [],
   };
 }
 

@@ -4,7 +4,6 @@ import { describe, expect, test } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import {
-  buildFallbackCallRecap,
   normalizeCallReplayUrl,
   normalizeCallTranscript,
   parseCallMemoryExtraction,
@@ -20,6 +19,7 @@ const modules = import.meta.glob([
   "./communityNotesStore.ts",
   "./communityFounderBrief.ts",
   "./communityChiefOfStaff.ts",
+  "./founderInference.ts",
   "./_generated/**/*.*s",
 ]);
 
@@ -282,7 +282,6 @@ describe("Call Memory pure helpers", () => {
       id: "abc123",
       raw: "call:abc123",
     });
-    expect(buildFallbackCallRecap("Weekly Call", "Hello world").summary_md).toContain("Weekly Call");
   });
 });
 
@@ -561,5 +560,86 @@ describe("Call Memory end-to-end authority, privacy, and knowledge wiring", () =
       });
     });
     expect(snapshot.recentCallRecaps ?? []).toEqual([]);
+  });
+
+  test("failed extraction never publishes raw transcript text to members, MCP, or Morning Brief", async () => {
+    const f = await makeFixture({ tier: "chief_of_staff" });
+    const secretLine = "HOST_ONLY_SECRET_TRANSCRIPT_PHRASE_9911";
+    const saved = await f.asOwner.mutation(api.communityCallMemory.saveEventCallMemory, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      eventId: String(f.ids.openEventId),
+      occurrenceStartsAt: CALL_TIME,
+      transcriptText: `${SAMPLE_TRANSCRIPT}\nNeil: ${secretLine}`,
+      consentConfirmed: true,
+    });
+
+    // Simulate funding becoming unavailable before extraction runs.
+    await f.t.run(async ({ db }) => {
+      const grants = await db.query("operatorRoles").collect();
+      for (const grant of grants) {
+        await db.patch(grant._id, { active: false });
+      }
+    });
+
+    const outcome = await f.t.action(internal.communityCallMemory.processCallMemoryInternal, {
+      callMemoryId: saved.id as any,
+      expectedUpdatedAt: saved.updated_at,
+    });
+    expect(outcome).toEqual({ ok: false, reason: "funding_unavailable" });
+
+    // Regular member sees nothing — never raw transcript text or failed status.
+    const memberView = await f.asMember.query(api.communityCallMemory.getEventCallMemory, {
+      authSubject: "callmem-member",
+      communityId: f.ids.communityId,
+      eventId: String(f.ids.openEventId),
+      occurrenceStartsAt: CALL_TIME,
+      includeHostTranscript: true,
+    });
+    expect(memberView.memory).toBeNull();
+
+    // Guide / MCP event reader omits call_recap entirely when extraction failed.
+    const semanticEvent = await f.t.query(
+      internal.communityEvents.readCommunityEventForSemanticRepositoryInternal,
+      {
+        userId: f.ids.memberId,
+        communityId: f.ids.communityId,
+        eventId: String(f.ids.openEventId),
+        occurrenceStartsAt: CALL_TIME,
+      },
+    );
+    expect((semanticEvent as any).call_recap).toBeUndefined();
+
+    // Morning Brief omits failed call memories.
+    const snapshot = await f.t.run(async (ctx) => {
+      const community = await ctx.db.get(f.ids.communityId);
+      return await buildSnapshot(ctx, community, NOW - 24 * 60 * 60 * 1000, NOW + 1_000, {
+        includeFounderOnly: true,
+        includeChiefOfStaff: true,
+      });
+    });
+    expect(snapshot.recentCallRecaps ?? []).toEqual([]);
+
+    // Host sees the plain-English failure reason (no transcript leak) and retains their transcript to retry.
+    const hostSummaryView = await f.asOwner.query(api.communityCallMemory.getEventCallMemory, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      eventId: String(f.ids.openEventId),
+      occurrenceStartsAt: CALL_TIME,
+      includeHostTranscript: false,
+    });
+    expect(hostSummaryView.memory?.status).toBe("failed");
+    expect(hostSummaryView.memory?.summary_md).toBe("");
+    expect(hostSummaryView.memory?.error_message).toContain("AI credits");
+    expect(hostSummaryView.memory?.error_message).not.toContain(secretLine);
+
+    const hostFullView = await f.asOwner.query(api.communityCallMemory.getEventCallMemory, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      eventId: String(f.ids.openEventId),
+      occurrenceStartsAt: CALL_TIME,
+      includeHostTranscript: true,
+    });
+    expect((hostFullView.memory as any).transcript_text).toContain(secretLine);
   });
 });

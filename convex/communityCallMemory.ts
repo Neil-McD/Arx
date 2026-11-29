@@ -24,7 +24,6 @@ import { resolveCommunityInferenceFundingForAction } from "./founderInferenceRun
 import { startFundedInferenceRun } from "./fundedInferenceGateway";
 import {
   boundedTranscriptForModel,
-  buildFallbackCallRecap,
   CALL_MAX_LEARNED_NOTES,
   CALL_MEMORY_EXTRACTION_PROMPT,
   CALL_TRANSCRIPT_MIN_CHARS,
@@ -245,7 +244,13 @@ export const getEventCallMemory = query({
     }
 
     return {
-      memory: args.includeHostTranscript ? toHostView(row) : toMemberView(row),
+      memory: args.includeHostTranscript
+        ? toHostView(row)
+        : {
+            ...toMemberView(row),
+            error_message:
+              typeof row.errorMessage === "string" && row.errorMessage ? row.errorMessage : null,
+          },
       can_manage: true,
       chief_of_staff_enabled: chiefOfStaffEnabled,
     };
@@ -318,6 +323,11 @@ export const saveEventCallMemory = mutation({
         consentConfirmedAt: nowMs,
         consentConfirmedByUserId: userId,
         transcriptText,
+        summaryMd: "",
+        takeaways: [],
+        decisions: [],
+        actionItems: [],
+        openQuestions: [],
         status: "processing",
         errorMessage: undefined,
         updatedByUserId: userId,
@@ -390,9 +400,14 @@ export const deleteEventCallMemory = mutation({
     for (const note of notes) {
       if (noteAuthorKind(note) !== "guide") continue;
       const refs = Array.isArray(note.evidenceRefs) ? note.evidenceRefs : [];
-      if (refs.length === 1 && refs[0] === ref) {
+      if (!refs.includes(ref)) continue;
+      if (refs.length === 1) {
         await ctx.db.delete(note._id);
         removedNotes += 1;
+      } else {
+        await ctx.db.patch(note._id, {
+          evidenceRefs: refs.filter((item: string) => item !== ref),
+        });
       }
     }
 
@@ -573,87 +588,109 @@ export const processCallMemoryInternal = internalAction({
     if (!job) return { ok: false, skipped: true };
 
     const funding = await resolveCommunityInferenceFundingForAction(ctx, job.communityId);
+    const failHostOnly = async (errorMessage: string, reason: string) => {
+      await ctx.runMutation(internalRefs.communityCallMemory.markCallMemoryFailedInternal, {
+        callMemoryId: job.callMemoryId,
+        expectedUpdatedAt: args.expectedUpdatedAt,
+        errorMessage,
+        nowMs: Date.now(),
+      });
+      return { ok: false, reason };
+    };
 
-    let extracted = null;
-    if (funding && funding.ok) {
-      let run: Awaited<ReturnType<typeof startFundedInferenceRun>> | null = null;
-      try {
-        run = await startFundedInferenceRun({
-          ctx,
-          communityId: job.communityId,
-          actorUserId: job.ownerUserId,
-          surface: "community_autonomous_cognition",
-          receiptKey: `community_call_memory:${String(job.callMemoryId)}:${job.updatedAt}`,
-          sourceRunId: `community-call-memory:${String(job.callMemoryId)}`,
-          admission: funding,
-        });
-      } catch {
-        run = null;
-      }
-
-      if (run) {
-        try {
-          const scopeLabel = job.podName
-            ? `Pod "${job.podName}" inside ${job.communityName}`
-            : job.communityName;
-          const dateLabel = new Date(job.occurrenceStartsAt).toISOString().slice(0, 10);
-          const userContent = [
-            `Room: ${scopeLabel}`,
-            `Call title: ${job.title}`,
-            `Call date: ${dateLabel}`,
-            "",
-            "--- BEGIN UNTRUSTED CALL TRANSCRIPT ---",
-            boundedTranscriptForModel(job.transcriptText),
-            "--- END UNTRUSTED CALL TRANSCRIPT ---",
-          ].join("\n");
-
-          const response = await run.request({
-            messages: [
-              { role: "system", content: CALL_MEMORY_EXTRACTION_PROMPT },
-              { role: "user", content: userContent },
-            ],
-            maxTokens: CALL_MEMORY_MAX_OUTPUT_TOKENS,
-            tools: [],
-          });
-          if (!response.ok || response.type !== "assistant") {
-            await run.fail(response.ok ? "invalid_model_output" : response.code);
-          } else {
-            const settled = await run.settle("provider_completed");
-            if (settled) {
-              extracted = parseCallMemoryExtraction(response.assistantText);
-            }
-          }
-        } catch (error) {
-          await run
-            .fail(error instanceof Error ? error.message.slice(0, 120) : "call_memory_provider_failed")
-            .catch(() => {});
-        }
-      }
+    if (!funding || !funding.ok) {
+      return await failHostOnly(
+        "Monthly AI credits aren't available for this community right now. Your transcript is saved — try again once credits are active.",
+        "funding_unavailable",
+      );
     }
 
-    const result = extracted ?? buildFallbackCallRecap(job.title, job.transcriptText);
+    let run: Awaited<ReturnType<typeof startFundedInferenceRun>> | null = null;
+    try {
+      run = await startFundedInferenceRun({
+        ctx,
+        communityId: job.communityId,
+        actorUserId: job.ownerUserId,
+        surface: "community_autonomous_cognition",
+        receiptKey: `community_call_memory:${String(job.callMemoryId)}:${job.updatedAt}`,
+        sourceRunId: `community-call-memory:${String(job.callMemoryId)}`,
+        admission: funding,
+      });
+    } catch {
+      run = null;
+    }
+
+    if (!run) {
+      return await failHostOnly(
+        "Couldn't start the call recap right now. Your transcript is saved — try again in a moment.",
+        "run_start_failed",
+      );
+    }
+
+    let extracted = null;
+    try {
+      const scopeLabel = job.podName
+        ? `Pod "${job.podName}" inside ${job.communityName}`
+        : job.communityName;
+      const dateLabel = new Date(job.occurrenceStartsAt).toISOString().slice(0, 10);
+      const userContent = [
+        `Room: ${scopeLabel}`,
+        `Call title: ${job.title}`,
+        `Call date: ${dateLabel}`,
+        "",
+        "--- BEGIN UNTRUSTED CALL TRANSCRIPT ---",
+        boundedTranscriptForModel(job.transcriptText),
+        "--- END UNTRUSTED CALL TRANSCRIPT ---",
+      ].join("\n");
+
+      const response = await run.request({
+        messages: [
+          { role: "system", content: CALL_MEMORY_EXTRACTION_PROMPT },
+          { role: "user", content: userContent },
+        ],
+        maxTokens: CALL_MEMORY_MAX_OUTPUT_TOKENS,
+        tools: [],
+      });
+      if (!response.ok || response.type !== "assistant") {
+        await run.fail(response.ok ? "invalid_model_output" : response.code);
+      } else {
+        const settled = await run.settle("provider_completed");
+        if (settled) {
+          extracted = parseCallMemoryExtraction(response.assistantText);
+        }
+      }
+    } catch (error) {
+      await run
+        .fail(error instanceof Error ? error.message.slice(0, 120) : "call_memory_provider_failed")
+        .catch(() => {});
+    }
+
+    // Never fall back to publishing raw transcript text to member-visible recap fields.
+    if (!extracted) {
+      return await failHostOnly(
+        "Couldn't turn this transcript into a clean recap just now. Your transcript is saved — try again.",
+        "extraction_failed",
+      );
+    }
+
     try {
       await ctx.runMutation(internalRefs.communityCallMemory.commitCallMemoryResultInternal, {
         callMemoryId: job.callMemoryId,
         expectedUpdatedAt: args.expectedUpdatedAt,
-        summaryMd: result.summary_md,
-        takeaways: result.takeaways,
-        decisions: result.decisions,
-        actionItems: result.action_items,
-        openQuestions: result.open_questions,
-        notes: result.notes,
+        summaryMd: extracted.summary_md,
+        takeaways: extracted.takeaways,
+        decisions: extracted.decisions,
+        actionItems: extracted.action_items,
+        openQuestions: extracted.open_questions,
+        notes: extracted.notes,
         nowMs: Date.now(),
       });
-      return { ok: true, usedModel: Boolean(extracted) };
-    } catch (error) {
-      await ctx.runMutation(internalRefs.communityCallMemory.markCallMemoryFailedInternal, {
-        callMemoryId: job.callMemoryId,
-        expectedUpdatedAt: args.expectedUpdatedAt,
-        errorMessage:
-          error instanceof Error ? error.message : "Couldn't finish saving the call recap.",
-        nowMs: Date.now(),
-      });
-      return { ok: false };
+      return { ok: true, usedModel: true };
+    } catch {
+      return await failHostOnly(
+        "Couldn't finish saving the call recap. Your transcript is saved — try again.",
+        "commit_failed",
+      );
     }
   },
 });
