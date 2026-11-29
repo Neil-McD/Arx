@@ -33,6 +33,7 @@ import {
 import { commitIfAsyncEpochCurrent } from "../../../../shared/asyncEpoch";
 import { clearOAuthCallbackParamsFromLocation } from "../../../../shared/cloudPkce";
 import { resolveAuthSubject } from "../../../../shared/authSession";
+import { clearAuthenticatedBootstrapCache } from "../../../../shared/convexAuthenticatedClient";
 import { closeAuthenticatedConvexRealtimeClientsForSubject } from "../../../../shared/convexRealtimeAuth";
 import {
   emitAgentRuntimeEvent,
@@ -215,6 +216,7 @@ export function useWebAppAuthController(
   const clearSessionLocally = useCallback(async (): Promise<void> => {
     const authSubject = resolveAuthSubject(sessionRef.current);
     if (authSubject) closeAuthenticatedConvexRealtimeClientsForSubject(authSubject);
+    clearAuthenticatedBootstrapCache();
     sessionRef.current = null;
     sessionReadyIdentityRef.current = null;
     ensuredSessionCacheRef.current = null;
@@ -236,28 +238,34 @@ export function useWebAppAuthController(
       authSessionEpochRef,
       expectedEpoch,
       () => {
+        const unchanged = sessionsEqual(sessionRef.current, nextSession);
         closeRealtimeTransportForReplacedIdentity(sessionRef.current, nextSession);
-        sessionRef.current = nextSession;
-        const cacheKey = buildAuthSessionCacheKey(nextSession);
+        const adopted = unchanged && sessionRef.current ? sessionRef.current : nextSession;
+        sessionRef.current = adopted;
+        const cacheKey = buildAuthSessionCacheKey(adopted);
         ensuredSessionCacheRef.current = cacheKey
           ? {
               key: cacheKey,
-              session: nextSession,
+              session: adopted,
               checkedAt: Date.now(),
             }
           : null;
-        setAuthSession(nextSession);
+        if (!unchanged) {
+          setAuthSession(adopted);
+        }
       },
     );
   }, []);
 
-  const refreshAuthSessionLockedResult = useCallback(async (): Promise<AuthSessionRefreshResult> => {
+  const refreshAuthSessionLockedResult = useCallback(async (
+    options?: { forceRefresh?: boolean },
+  ): Promise<AuthSessionRefreshResult> => {
     const epochAtRefreshStart = authSessionEpochRef.current;
     return await refreshAuthSessionWithLockResult({
       inFlightRef: refreshResultInFlightRef,
       lockKey: epochAtRefreshStart,
       isLockKeyCurrent: (lockKey) => authSessionEpochRef.current === lockKey,
-      refreshSession: refreshAuthSessionResult,
+      refreshSession: () => refreshAuthSessionResult(options),
       onRefreshed: (refreshed) => {
         if (!adoptAuthSession(refreshed, epochAtRefreshStart)) return;
         setAuthError(null);
@@ -265,8 +273,10 @@ export function useWebAppAuthController(
     });
   }, [adoptAuthSession]);
 
-  const refreshAuthSessionLocked = useCallback(async (): Promise<AuthSession | null> => {
-    const refreshed = await refreshAuthSessionLockedResult();
+  const refreshAuthSessionLocked = useCallback(async (
+    options?: { forceRefresh?: boolean },
+  ): Promise<AuthSession | null> => {
+    const refreshed = await refreshAuthSessionLockedResult(options);
     return refreshed.status === "refreshed" ? refreshed.session : null;
   }, [refreshAuthSessionLockedResult]);
 
@@ -282,7 +292,7 @@ export function useWebAppAuthController(
     const startedAt = Date.now();
 
     if (options?.forceRefresh) {
-      const refreshed = await refreshAuthSessionLockedResult();
+      const refreshed = await refreshAuthSessionLockedResult({ forceRefresh: true });
       if (authSessionEpochRef.current !== epochAtRequestStart) {
         return { status: "transient_failure", reason: "session_changed" };
       }
@@ -564,8 +574,8 @@ export function useWebAppAuthController(
       init,
       session: sessionRef.current ?? currentSession,
       sessionRef,
-      refreshLocked: refreshAuthSessionLocked,
-      refreshLockedResult: refreshAuthSessionLockedResult,
+      refreshLocked: () => refreshAuthSessionLocked({ forceRefresh: true }),
+      refreshLockedResult: () => refreshAuthSessionLockedResult({ forceRefresh: true }),
       onSessionExpired: () => {
         authSessionEpochRef.current += 1;
         authBootstrapAttemptIdRef.current += 1;

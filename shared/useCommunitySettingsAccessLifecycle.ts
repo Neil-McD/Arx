@@ -1,5 +1,6 @@
-import { useEffect, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import type { AppPage, CommunityTab } from "./appShellNavigation";
+import { resolveAuthSubject, type AuthSessionLike } from "./authSession";
 import type { CommunityAccess } from "./communityTypes";
 
 export function useCommunitySettingsAccessLifecycle<SessionT>(params: {
@@ -20,14 +21,19 @@ export function useCommunitySettingsAccessLifecycle<SessionT>(params: {
   }) => Promise<void>;
   setCommunityMemberMuted: Dispatch<SetStateAction<boolean>>;
 }) {
-  const session = params.session;
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
+  const sessionIdentity = params.session
+    ? resolveAuthSubject(params.session as AuthSessionLike)
+    : null;
 
   useEffect(() => {
     params.resetCommunitySettingsSelection(params.activeCommunityId);
   }, [params.activeCommunityId, params.resetCommunitySettingsSelection]);
 
   useEffect(() => {
-    if (!session || !params.activeCommunityId) {
+    const session = sessionRef.current;
+    if (!sessionIdentity || !session || !params.activeCommunityId) {
       params.setCommunityMemberMuted(false);
       return;
     }
@@ -37,7 +43,7 @@ export function useCommunitySettingsAccessLifecycle<SessionT>(params: {
       session,
     });
   }, [
-    session,
+    sessionIdentity,
     params.activeCommunityId,
     params.activeCommunityAccess?.can_enter_community,
     params.activeCommunityAccess?.can_view,
@@ -49,7 +55,8 @@ export function useCommunitySettingsAccessLifecycle<SessionT>(params: {
       params.activePage === "community" &&
       params.communityTab === "settings";
     if (!needsSettingsSnapshot) return;
-    if (!session || !params.activeCommunityId) return;
+    const session = sessionRef.current;
+    if (!sessionIdentity || !session || !params.activeCommunityId) return;
     if (!params.activeCommunityAccess?.can_manage_members) return;
 
     let cancelled = false;
@@ -64,7 +71,7 @@ export function useCommunitySettingsAccessLifecycle<SessionT>(params: {
   }, [
     params.activePage,
     params.communityTab,
-    session,
+    sessionIdentity,
     params.activeCommunityId,
     params.activeCommunityAccess?.can_manage_members,
     params.loadCommunitySettings,

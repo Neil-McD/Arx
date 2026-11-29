@@ -8,6 +8,18 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function readJsonBody(req) {
+  if (req.body && typeof req.body === "object") return req.body;
+  if (typeof req.body === "string") {
+    try {
+      return JSON.parse(req.body);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export default async function handler(req, res) {
   if (req.method === "OPTIONS") {
     res.statusCode = 204;
@@ -32,10 +44,16 @@ export default async function handler(req, res) {
     return;
   }
 
+  const body = readJsonBody(req);
+  const forceRefresh = body?.force_refresh === true;
+
   let response;
   try {
     response = await callAuthBridgeJson("/runtime/auth_bridge_session_refresh", {
-      payload: { session_id: sessionId },
+      payload: {
+        session_id: sessionId,
+        ...(forceRefresh ? { force_refresh: true } : null),
+      },
     });
   } catch (error) {
     sendJson(res, 503, {

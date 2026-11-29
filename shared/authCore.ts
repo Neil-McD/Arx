@@ -285,15 +285,21 @@ function readJwtExp(accessToken: string): number | null {
   return exp;
 }
 
+const MAX_RELATIVE_EXPIRES_IN_SEC = 30 * 24 * 60 * 60;
+
 function coerceSessionExpiresAt(
   sessionPayload: Record<string, unknown>,
   accessToken: string,
 ): number | null {
   const nowSec = Math.floor(Date.now() / 1000);
+  // Prefer server-computed relative `expires_in` when present so client/server
+  // clock skew can never make a freshly issued token appear already expired.
+  const expiresIn = readEpochSeconds(sessionPayload.expires_in ?? sessionPayload.expiresIn);
+  if (expiresIn && expiresIn <= MAX_RELATIVE_EXPIRES_IN_SEC) {
+    return nowSec + Math.max(1, expiresIn);
+  }
   const direct = readEpochSeconds(sessionPayload.expires_at ?? sessionPayload.expiresAt);
   if (direct) return direct;
-  const expiresIn = readEpochSeconds(sessionPayload.expires_in ?? sessionPayload.expiresIn);
-  if (expiresIn) return nowSec + Math.max(1, expiresIn);
   const jwtExp = readJwtExp(accessToken);
   if (jwtExp) return jwtExp;
   return null;
@@ -535,7 +541,7 @@ export async function ensureAuthSessionForRequestResult(
 export async function ensureAuthSessionForAuthenticatedSendResult(params: {
   session: AuthSession;
   sessionRef?: AuthSessionRef;
-  refreshLockedResult: () => Promise<AuthSessionRefreshResult>;
+  refreshLockedResult: (options?: { forceRefresh?: boolean }) => Promise<AuthSessionRefreshResult>;
 }): Promise<AuthSessionEnsureResult> {
   const { session, sessionRef, refreshLockedResult } = params;
   const sameSession = (a: AuthSession | null | undefined, b: AuthSession | null | undefined): boolean => {
@@ -545,7 +551,7 @@ export async function ensureAuthSessionForAuthenticatedSendResult(params: {
 
   // Step 1: ensure not expiring imminently.
   const base = sessionRef?.current ?? session;
-  const ensuredBase = await ensureAuthSessionForRequestResult(base, refreshLockedResult);
+  const ensuredBase = await ensureAuthSessionForRequestResult(base, () => refreshLockedResult());
   if (ensuredBase.status !== "ready") return ensuredBase;
   let current = ensuredBase.session;
 
@@ -565,8 +571,8 @@ export async function ensureAuthSessionForAuthenticatedSendResult(params: {
     current = latest;
   }
 
-  // Step 4: one locked refresh + one verification retry.
-  const refreshed = await refreshLockedResult();
+  // Step 4: one forced locked refresh + one verification retry.
+  const refreshed = await refreshLockedResult({ forceRefresh: true });
   if (refreshed.status !== "refreshed") return ensureResultFromRefreshFailure(refreshed);
   const refreshedAccepted = await isAuthSessionAcceptedForRuntime(refreshed.session);
   if (!refreshedAccepted.accepted) {
@@ -579,11 +585,13 @@ export async function ensureAuthSessionForAuthenticatedSendResult(params: {
   return { status: "ready", session: refreshed.session, runtimeAcceptance: refreshedAccepted };
 }
 
-export async function refreshAuthSessionResult(): Promise<AuthSessionRefreshResult> {
+export async function refreshAuthSessionResult(options?: {
+  forceRefresh?: boolean;
+}): Promise<AuthSessionRefreshResult> {
   const result = await callSameOriginAuthEndpoint<AuthSessionRefreshResult>({
     path: AUTH_GATEWAY_REFRESH_PATH,
     method: "POST",
-    payload: {},
+    payload: options?.forceRefresh ? { force_refresh: true } : {},
     consume: async (response) => {
       if (!response.ok) {
         return {

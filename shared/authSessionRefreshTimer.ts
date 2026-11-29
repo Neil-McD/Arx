@@ -2,20 +2,31 @@ type TimeoutRef = { current: number | null };
 type ExpiringSessionLike = {
   expires_at: number;
 };
-function computeRefreshDelayMs(params: {
+
+export const AUTO_REFRESH_MIN_COOLDOWN_MS = 30_000;
+export const AUTO_REFRESH_MAX_BACKOFF_MS = 240_000;
+
+export function computeAutoRefreshBackoffMs(consecutiveShortRefreshes: number): number {
+  const step = Math.max(0, Math.min(Math.floor(consecutiveShortRefreshes) - 1, 3));
+  return Math.min(AUTO_REFRESH_MIN_COOLDOWN_MS * 2 ** step, AUTO_REFRESH_MAX_BACKOFF_MS);
+}
+
+export function computeRefreshDelayMs(params: {
   expiresAtSec: number;
   nowSec?: number;
   leadSec?: number;
   minSec?: number;
+  minDelayMs?: number;
 }): number {
   const nowSec = params.nowSec ?? Math.floor(Date.now() / 1000);
   const leadSec = params.leadSec ?? 90;
   const minSec = params.minSec ?? 5;
+  const minDelayMs = Math.max(0, params.minDelayMs ?? 0);
   if (params.expiresAtSec <= nowSec + leadSec) {
-    return 0;
+    return minDelayMs;
   }
   const refreshAtSec = Math.max(params.expiresAtSec - leadSec, nowSec + minSec);
-  return Math.max((refreshAtSec - nowSec) * 1000, 0);
+  return Math.max((refreshAtSec - nowSec) * 1000, minDelayMs);
 }
 
 export function clearRefreshTimer(timeoutRef: TimeoutRef): void {
@@ -39,9 +50,13 @@ export function scheduleRefreshTimeout(params: {
 export function scheduleRefreshTimer(params: {
   timeoutRef: TimeoutRef;
   expiresAtSec: number;
+  minDelayMs?: number;
   triggerRefresh: () => void;
 }): number {
-  const delayMs = computeRefreshDelayMs({ expiresAtSec: params.expiresAtSec });
+  const delayMs = computeRefreshDelayMs({
+    expiresAtSec: params.expiresAtSec,
+    minDelayMs: params.minDelayMs,
+  });
   scheduleRefreshTimeout({
     timeoutRef: params.timeoutRef,
     delayMs,
