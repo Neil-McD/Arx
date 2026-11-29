@@ -287,7 +287,6 @@ export function KitCallMemoryPanel<SessionT>(props: {
         chief_of_staff_enabled: prev?.chief_of_staff_enabled ?? true,
       }));
       setEditing(false);
-      props.onSaved?.();
     } catch (err) {
       setError(friendlyError(err));
     } finally {

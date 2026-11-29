@@ -699,7 +699,7 @@ describe("Call Memory end-to-end authority, privacy, and knowledge wiring", () =
     expect(initialInbox.ended_calls[0]?.event_id).toBe(String(f.ids.openEventId));
     expect(initialInbox.recap_drafts).toEqual([]);
 
-    // Save + commit open-call memory: Home swaps ended_calls -> recap_drafts targeting #General.
+    // Save open-call memory: while still processing, it stays in ended_calls so Home never drops an in-flight upload.
     const savedOpen = await f.asOwner.mutation(api.communityCallMemory.saveEventCallMemory, {
       authSubject: "callmem-owner",
       communityId: f.ids.communityId,
@@ -709,6 +709,15 @@ describe("Call Memory end-to-end authority, privacy, and knowledge wiring", () =
       replayUrl: "https://zoom.us/rec/share/builder-call",
       consentConfirmed: true,
     });
+    const processingInbox = await f.asOwner.query(api.communityCallMemory.listCallMemoryHomeInbox, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      nowMs: NOW,
+    });
+    expect(processingInbox.ended_calls).toHaveLength(1);
+    expect(processingInbox.recap_drafts).toEqual([]);
+
+    // Once committed as ready, Home swaps ended_calls -> recap_drafts targeting #General.
     await f.t.mutation(internal.communityCallMemory.commitCallMemoryResultInternal, {
       callMemoryId: savedOpen.id as any,
       expectedUpdatedAt: savedOpen.updated_at,
@@ -896,5 +905,53 @@ describe("Call Memory end-to-end authority, privacy, and knowledge wiring", () =
       { nowMs: NOW },
     );
     expect(guideRun.nudged).toBe(0);
+  });
+
+  test("Home call inbox finds older recurring series even when 50 newer events exist", async () => {
+    const f = await makeFixture({ tier: "chief_of_staff" });
+    const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+    const recurringEventId = await f.t.run(async ({ db }) => {
+      // Create an older weekly series started 20 weeks ago whose latest occurrence ended 1h ago.
+      const recId = await db.insert("communityEvents", {
+        communityId: f.ids.communityId,
+        createdByUserId: f.ids.ownerId,
+        title: "Long-Running Weekly Office Hours",
+        startsAt: CALL_TIME - 20 * WEEK_MS,
+        endsAt: CALL_TIME - 20 * WEEK_MS + 3_600_000,
+        timezone: "UTC",
+        locationType: "online",
+        visibility: "members",
+        status: "live",
+        recurrenceFrequency: "weekly",
+        recurrenceInterval: 1,
+        createdAt: CALL_TIME - 20 * WEEK_MS,
+        updatedAt: CALL_TIME - 20 * WEEK_MS,
+      } as any);
+
+      // Crowd the table with 50 newer one-off events in the past 60 days.
+      for (let i = 1; i <= 50; i += 1) {
+        await db.insert("communityEvents", {
+          communityId: f.ids.communityId,
+          createdByUserId: f.ids.ownerId,
+          title: `Older One-Off ${i}`,
+          startsAt: CALL_TIME - (10 + i) * 24 * 60 * 60 * 1000,
+          endsAt: CALL_TIME - (10 + i) * 24 * 60 * 60 * 1000 + 3_600_000,
+          timezone: "UTC",
+          locationType: "online",
+          visibility: "members",
+          status: "live",
+          createdAt: NOW - i * 1000,
+          updatedAt: NOW - i * 1000,
+        } as any);
+      }
+      return recId;
+    });
+
+    const inbox = await f.asOwner.query(api.communityCallMemory.listCallMemoryHomeInbox, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      nowMs: NOW,
+    });
+    expect(inbox.ended_calls.some((c) => c.event_id === String(recurringEventId))).toBe(true);
   });
 });

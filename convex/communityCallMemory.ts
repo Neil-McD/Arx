@@ -1203,20 +1203,49 @@ export const listCallMemoryHomeInbox = query({
       if (recapDrafts.length >= HOME_RECAP_DRAFTS_MAX) break;
     }
 
-    // 2. Recently ended open-community calls awaiting transcript/audio drop-in.
+    // 2. Recently ended open-community calls awaiting transcript/audio drop-in
+    // (or currently processing/failed so Home never drops an in-flight upload).
+    // Fetch one-off window events and recurring series separately so older
+    // recurring series aren't crowded out by newer one-off or pod events.
     const windowStartMs = nowMs - HOME_ENDED_CALL_LOOKBACK_MS;
     const windowEndMs = nowMs - POST_CALL_GRACE_MS;
-    const eventRows: any[] = await ctx.db
+    const oneOffEvents: any[] = await ctx.db
       .query("communityEvents")
       .withIndex("by_community_status_startsAt", (q: any) =>
-        q.eq("communityId", args.communityId).eq("status", "live").lte("startsAt", windowEndMs),
+        q
+          .eq("communityId", args.communityId)
+          .eq("status", "live")
+          .gte("startsAt", Math.max(0, windowStartMs - MAX_EVENT_DURATION_MS))
+          .lte("startsAt", windowEndMs),
       )
       .order("desc")
-      .take(40);
+      .take(200);
+
+    const recurringEvents: any[] = [];
+    for (const frequency of ["daily", "weekly", "monthly"] as const) {
+      const rows: any[] = await ctx.db
+        .query("communityEvents")
+        .withIndex("by_community_status_recurrenceFrequency_startsAt", (q: any) =>
+          q
+            .eq("communityId", args.communityId)
+            .eq("status", "live")
+            .eq("recurrenceFrequency", frequency)
+            .lte("startsAt", windowEndMs),
+        )
+        .order("desc")
+        .take(100);
+      recurringEvents.push(...rows);
+    }
+
+    const uniqueEvents = new Map<string, any>();
+    for (const event of [...oneOffEvents, ...recurringEvents]) {
+      if (!isPodEvent(event)) {
+        uniqueEvents.set(String(event._id), event);
+      }
+    }
 
     const endedCandidates: Array<{ event: any; startsAt: number; endsAt: number }> = [];
-    for (const event of eventRows) {
-      if (isPodEvent(event)) continue;
+    for (const event of uniqueEvents.values()) {
       for (const occ of endedOccurrencesInWindow(event, windowStartMs, windowEndMs)) {
         endedCandidates.push({ event, startsAt: occ.startsAt, endsAt: occ.endsAt });
       }
@@ -1224,12 +1253,12 @@ export const listCallMemoryHomeInbox = query({
     endedCandidates.sort((a, b) => b.endsAt - a.endsAt);
 
     const endedCalls: CloudEndedCallPrompt[] = [];
-    for (const candidate of endedCandidates.slice(0, 10)) {
+    for (const candidate of endedCandidates.slice(0, 20)) {
       const [existingMemory, followup] = await Promise.all([
         callMemoryForOccurrence(ctx, scope, candidate.event._id, candidate.startsAt),
         callFollowupForOccurrence(ctx, scope, candidate.event._id, candidate.startsAt),
       ]);
-      if (existingMemory || followup?.dismissedAt) continue;
+      if (existingMemory?.status === "ready" || followup?.dismissedAt) continue;
       endedCalls.push({
         event_id: String(candidate.event._id),
         occurrence_starts_at: candidate.startsAt,
