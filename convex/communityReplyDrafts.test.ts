@@ -73,6 +73,16 @@ async function run(t: any, w: any) {
   return await t.action(internal.communityReplyDrafts.runReplyDraftInternal, { workId });
 }
 
+// Opts the community out of default-ON auto-reply so tests can verify Draft mode on Home.
+async function enableDraftMode(t: any, w: any) {
+  await t.withIdentity({ subject: "owner" }).mutation(api.communityMemberCoach.setMemberCoachSettings, {
+    communityId: w.communityId,
+    enabled: true,
+    autoReasons: [],
+    autoReplyEnabled: false,
+  });
+}
+
 test("a person's post in an open channel makes the look due a day later; a pod's or the guide's doesn't", async () => {
   const t = convexTest(schema, modules);
   const w = await world(t);
@@ -84,10 +94,11 @@ test("a person's post in an open channel makes the look due a day later; a pod's
   expect(await work(t, w.communityId)).toMatchObject({ kind: "reply_draft", pending: 1, dueAt: NOW + DAY });
 });
 
-test("one request: the guide reads the question and the lessons members can see, and its draft waits for the host", async () => {
+test("one request: in Draft mode, the guide reads the question and the lessons members can see, and its draft waits for the host", async () => {
   stubProvider();
   const t = convexTest(schema, modules);
   const w = await world(t);
+  await enableDraftMode(t, w);
   const rootId = await ask(t, w);
   const bodies = fakeModel([writeCall("c1", { text: "Maya, the Pricing your offer lesson covers this: price on the hours you save them.", source: `lesson:${String(w.pricing)}` })]);
   expect(await run(t, w)).toMatchObject({ status: "drafted" });
@@ -189,6 +200,7 @@ test("Skip drops a draft for good; a draft whose question someone answered is no
   stubProvider();
   const t = convexTest(schema, modules);
   const w = await world(t);
+  await enableDraftMode(t, w);
   const rootId = await ask(t, w);
   fakeModel([writeCall("c1", { text: "Price on hours saved.", source: `lesson:${String(w.pricing)}` })]);
   await run(t, w);
@@ -212,6 +224,7 @@ test("a draft whose lesson members can no longer read is withdrawn", async () =>
   stubProvider();
   const t = convexTest(schema, modules);
   const w = await world(t);
+  await enableDraftMode(t, w);
   await ask(t, w);
   fakeModel([writeCall("c1", { text: "Price on hours saved.", source: `lesson:${String(w.pricing)}` })]);
   await run(t, w);
@@ -231,6 +244,7 @@ test("an older question isn't hidden by a busy day, and questions no lesson answ
   stubProvider();
   const t = convexTest(schema, modules);
   const w = await world(t);
+  await enableDraftMode(t, w);
   await ask(t, w);
   await t.run(async (ctx: any) => {
     // A hundred newer posts that aren't questions.
@@ -308,6 +322,7 @@ test("open-channel questions can cite community notes and NEVER see any pod note
   stubProvider();
   const t = convexTest(schema, modules);
   const w = await world(t);
+  await enableDraftMode(t, w);
   const communityNoteId = await seedNote(t, {
     communityId: w.communityId,
     scopeKey: `community:${String(w.communityId)}`,
@@ -354,6 +369,7 @@ test("seated pod questions cite that pod's notes + community notes, NEVER anothe
   stubProvider();
   const t = convexTest(schema, modules);
   const w = await world(t);
+  await enableDraftMode(t, w);
   // Create a second pod (Pod B) with its own secret note.
   const podB = await t.run((ctx: any) =>
     ctx.db.insert("communityChannels", {
@@ -540,16 +556,71 @@ test("locked questions and channels with disabled replies are skipped so they ne
     updatedAt: NOW - 26 * HOUR,
   });
 
-  // Enable auto-reply and verify the run skips the unreplyable questions and auto-posts on the eligible one!
-  await t.withIdentity({ subject: "owner" }).mutation(api.communityMemberCoach.setMemberCoachSettings, {
-    communityId: w.communityId,
-    enabled: true,
-    autoReasons: [],
-    autoReplyEnabled: true,
-  });
+  // Auto-reply is ON by default for Chief of Staff: verify the run skips unreplyable questions and auto-posts on the eligible one!
   fakeModel([writeCall("c1", { text: "Maya, price on hours saved.", source: `lesson:${String(w.pricing)}` })]);
   expect(await run(t, w)).toMatchObject({ status: "drafted" });
   const replies: any[] = await t.run((ctx: any) => ctx.db.query("communityInteractionReplies").collect());
   expect(replies).toHaveLength(1);
   expect(replies[0]).toMatchObject({ rootId: eligibleRoot, actorType: "community_agent", status: "live" });
+});
+
+test("auto-reply defaults ON for Chief of Staff communities, respects quiet hours, and honors explicit opt-out", async () => {
+  stubProvider();
+  const t = convexTest(schema, modules);
+  const w = await world(t);
+  const asOwner = t.withIdentity({ subject: "owner" });
+
+  // No settings row yet: Chief of Staff defaults auto_reply_enabled to true.
+  const initialSettings = await asOwner.query(api.communityMemberCoach.getMemberCoachSettings, {
+    communityId: w.communityId,
+  });
+  expect(initialSettings.auto_reply_enabled).toBe(true);
+
+  // Daytime with no settings row: auto-posts directly into the thread.
+  const rootDay = await ask(t, w, { contentSummary: "How do I price a first client?" });
+  fakeModel([writeCall("c1", { text: "Maya, price on the hours you save them.", source: `lesson:${String(w.pricing)}` })]);
+  expect(await run(t, w)).toMatchObject({ status: "drafted" });
+  const dayReplies: any[] = await t.run((ctx: any) => ctx.db.query("communityInteractionReplies").collect());
+  expect(dayReplies).toHaveLength(1);
+  expect(dayReplies[0]).toMatchObject({ rootId: rootDay, actorType: "community_agent", status: "live" });
+  expect(await drafts(t)).toMatchObject([{ rootId: rootDay, status: "posted", deliveryMode: "auto" }]);
+
+  // Saving unrelated coach settings without passing autoReplyEnabled keeps default ON.
+  const afterOtherSave = await asOwner.mutation(api.communityMemberCoach.setMemberCoachSettings, {
+    communityId: w.communityId,
+    enabled: true,
+    autoReasons: [],
+  });
+  expect(afterOtherSave.auto_reply_enabled).toBe(true);
+
+  // Quiet hours (02:00 UTC) with default ON still safely queues a draft instead of auto-posting.
+  const twoAmUtc = Date.UTC(2026, 10, 19, 2, 0, 0);
+  const rootNight = await ask(t, w, {
+    contentSummary: "How do I price a client package?",
+    createdAt: twoAmUtc - 25 * HOUR,
+    updatedAt: twoAmUtc - 25 * HOUR,
+  });
+  vi.setSystemTime(twoAmUtc);
+  fakeModel([writeCall("c2", { text: "Maya, price on hours saved.", source: `lesson:${String(w.pricing)}` })]);
+  const { workId: nightWorkId } = await t.mutation(internal.communityReplyDrafts.requestReplyDraftNowInternal, {
+    communityId: w.communityId,
+  });
+  await t.action(internal.communityReplyDrafts.runReplyDraftInternal, { workId: nightWorkId });
+  const nightDraft = (await drafts(t)).find((row: any) => String(row.rootId) === String(rootNight));
+  expect(nightDraft).toMatchObject({ status: "waiting" });
+
+  // Turning auto-reply OFF persists false even across later saves that omit autoReplyEnabled.
+  const optedOut = await asOwner.mutation(api.communityMemberCoach.setMemberCoachSettings, {
+    communityId: w.communityId,
+    enabled: true,
+    autoReasons: [],
+    autoReplyEnabled: false,
+  });
+  expect(optedOut.auto_reply_enabled).toBe(false);
+  const afterSubsequentSave = await asOwner.mutation(api.communityMemberCoach.setMemberCoachSettings, {
+    communityId: w.communityId,
+    enabled: true,
+    autoReasons: ["course_stall"],
+  });
+  expect(afterSubsequentSave.auto_reply_enabled).toBe(false);
 });

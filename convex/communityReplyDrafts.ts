@@ -5,10 +5,11 @@
 // seated pods (pod scope: lessons + community notes + that pod's own notes,
 // strictly isolated from every other pod and from any member's private data).
 //
-// Starts in Draft mode: drafts wait on the host's Home ("Your guide suggests")
-// for Post / Edit / Skip. When the owner enables "Auto-reply to unanswered
-// questions" in Settings -> Guide, daytime cited replies post automatically
-// within strict caps (3/day community-wide, 1/day per pod).
+// Defaults to Auto-reply ON for Chief of Staff communities: daytime cited
+// replies post automatically within strict caps (3/day community-wide, 1/day
+// per pod). Quiet hours — or turning off "Auto-reply to unanswered questions"
+// in Settings -> Guide — queue drafts on the host's Home ("Your guide
+// suggests") for Post / Edit / Skip.
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
@@ -325,8 +326,8 @@ export const readReplyDraftInputInternal = internalQuery({
 });
 
 // The run's one write, or the record that no source could answer a question.
-// When the owner has enabled Auto-reply and it is daytime, posts automatically
-// after re-verifying every scope, source, and seating boundary.
+// When Auto-reply is enabled (default ON on Chief of Staff) and it is daytime,
+// posts automatically after re-verifying every scope, source, and seating boundary.
 export const saveReplyDraftInternal = internalMutation({
   args: {
     communityId: v.id("communities"),
@@ -420,7 +421,8 @@ export const saveReplyDraftInternal = internalMutation({
       }
     }
 
-    // Check auto-reply trust ramp: default OFF (draft mode). When enabled AND daytime,
+    // Check auto-reply setting: default ON for Chief of Staff communities
+    // (owners can toggle OFF for Draft mode). When enabled AND daytime,
     // post directly into the thread as the guide and mark status: "posted".
     let shouldAutoPost = false;
     if (drafted && (await communityAgentIsOn(ctx, args.communityId))) {
@@ -428,7 +430,7 @@ export const saveReplyDraftInternal = internalMutation({
         ctx.db.query("communityMemberCoachSettings").withIndex("by_community", (q: any) => q.eq("communityId", args.communityId)).first(),
         communityTimeZone(ctx, args.communityId),
       ]);
-      if (settings?.autoReplyEnabled === true && !isCommunityQuietHour(args.nowMs, tz)) {
+      if (settings?.autoReplyEnabled !== false && !isCommunityQuietHour(args.nowMs, tz)) {
         shouldAutoPost = true;
       }
     }
