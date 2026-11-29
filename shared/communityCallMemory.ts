@@ -9,8 +9,10 @@ export const CALL_REPLAY_URL_MAX_CHARS = 1_000;
 export const CALL_MAX_LEARNED_NOTES = 3;
 export const CALL_MAX_LIST_ITEMS = 6;
 export const CALL_AUDIO_MAX_BYTES = 8_500_000;
+export const CALL_RECAP_POST_EDIT_MAX_CHARS = 3_000;
 
 export type CallMemoryStatus = "processing" | "ready" | "failed";
+export type CallRecapPostStatus = "waiting" | "posted" | "skipped";
 
 export type CloudCallMemoryMemberView = {
   id: string;
@@ -27,7 +29,11 @@ export type CloudCallMemoryMemberView = {
   consent_confirmed_at: number;
   learned_note_count: number;
   updated_at: number;
+  // Host-only operational fields (omitted for regular members):
   error_message?: string | null;
+  recap_post_status?: CallRecapPostStatus | null;
+  recap_post_draft_md?: string | null;
+  recap_post_channel_name?: string | null;
 };
 
 export type CloudCallMemoryHostView = CloudCallMemoryMemberView & {
@@ -39,6 +45,32 @@ export type CloudCallMemoryLookup = {
   memory: CloudCallMemoryMemberView | CloudCallMemoryHostView | null;
   can_manage: boolean;
   chief_of_staff_enabled: boolean;
+};
+
+export type CloudEndedCallPrompt = {
+  event_id: string;
+  occurrence_starts_at: number;
+  occurrence_ends_at: number;
+  title: string;
+  is_pod: boolean;
+  pod_name: string | null;
+};
+
+export type CloudCallRecapDraftView = {
+  id: string;
+  event_id: string;
+  occurrence_starts_at: number;
+  title: string;
+  channel_name: string;
+  is_pod: boolean;
+  text: string;
+  learned_note_count: number;
+  updated_at: number;
+};
+
+export type CloudCallMemoryHomeInbox = {
+  ended_calls: CloudEndedCallPrompt[];
+  recap_drafts: CloudCallRecapDraftView[];
 };
 
 export type CloudCallRecapSummary = {
@@ -215,4 +247,42 @@ export function boundedTranscriptForModel(transcript: string): string {
     "\n[... middle of transcript omitted for length ...]\n",
     normalized.slice(-tail).trimStart(),
   ].join("");
+}
+
+// Formats a clean, member-safe channel or pod recap post directly from the
+// structured recap fields (never touches raw transcript text).
+export function formatCallRecapChannelPost(params: {
+  title: string;
+  summaryMd: string;
+  takeaways: string[];
+  decisions: string[];
+  actionItems: string[];
+  openQuestions: string[];
+  replayUrl?: string | null;
+}): string {
+  const title = clip(params.title, 110) || "Community call";
+  const summary = String(params.summaryMd ?? "").trim();
+  const sections: string[] = [`**Recap: ${title}**`];
+  if (summary) sections.push(summary);
+
+  const pushBullets = (heading: string, items: string[]) => {
+    const clean = (items ?? [])
+      .map((item) => clip(item, 220))
+      .filter(Boolean)
+      .slice(0, CALL_MAX_LIST_ITEMS);
+    if (!clean.length) return;
+    sections.push(`**${heading}**\n${clean.map((item) => `- ${item}`).join("\n")}`);
+  };
+
+  pushBullets("Key takeaways", params.takeaways);
+  pushBullets("Decisions", params.decisions);
+  pushBullets("Next steps", params.actionItems);
+  pushBullets("Open questions", params.openQuestions);
+
+  const replay = normalizeCallReplayUrl(params.replayUrl ?? null);
+  if (replay.ok && replay.url) {
+    sections.push(`[Watch replay](${replay.url})`);
+  }
+
+  return sections.join("\n\n").slice(0, CALL_RECAP_POST_EDIT_MAX_CHARS).trim();
 }

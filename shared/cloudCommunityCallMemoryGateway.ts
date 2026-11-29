@@ -3,6 +3,7 @@ import { bootstrapConvexAuthenticatedClient } from "./convexAuthenticatedClient"
 import { readConvexRuntimeUrl } from "./convexRuntime";
 import {
   CALL_AUDIO_MAX_BYTES,
+  type CloudCallMemoryHomeInbox,
   type CloudCallMemoryHostView,
   type CloudCallMemoryLookup,
 } from "./communityCallMemory";
@@ -63,6 +64,68 @@ export async function deleteCloudEventCallMemory<SessionT>(params: {
     occurrenceStartsAt: params.occurrenceStartsAt,
   });
   return payload as { deleted: boolean; removedNotes: number };
+}
+
+export async function listCloudCallMemoryHomeInbox<SessionT>(params: {
+  session: SessionT;
+  communityId: string;
+}): Promise<CloudCallMemoryHomeInbox> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
+  const payload = await client.query("communityCallMemory:listCallMemoryHomeInbox" as any, {
+    authSubject,
+    communityId: params.communityId,
+  });
+  return payload as CloudCallMemoryHomeInbox;
+}
+
+export async function postCloudEventCallRecap<SessionT>(params: {
+  session: SessionT;
+  communityId: string;
+  eventId: string;
+  occurrenceStartsAt: number;
+  text?: string;
+}): Promise<{ ok: true; alreadyPosted: boolean; rootId: string | null; channelName: string }> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
+  const payload = await client.mutation("communityCallMemory:postEventCallRecap" as any, {
+    authSubject,
+    communityId: params.communityId,
+    eventId: params.eventId,
+    occurrenceStartsAt: params.occurrenceStartsAt,
+    ...(params.text !== undefined ? { text: params.text } : {}),
+  });
+  return payload as { ok: true; alreadyPosted: boolean; rootId: string | null; channelName: string };
+}
+
+export async function skipCloudEventCallRecap<SessionT>(params: {
+  session: SessionT;
+  communityId: string;
+  eventId: string;
+  occurrenceStartsAt: number;
+}): Promise<{ ok: true }> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
+  const payload = await client.mutation("communityCallMemory:skipEventCallRecap" as any, {
+    authSubject,
+    communityId: params.communityId,
+    eventId: params.eventId,
+    occurrenceStartsAt: params.occurrenceStartsAt,
+  });
+  return payload as { ok: true };
+}
+
+export async function dismissCloudEndedCallPrompt<SessionT>(params: {
+  session: SessionT;
+  communityId: string;
+  eventId: string;
+  occurrenceStartsAt: number;
+}): Promise<{ ok: true }> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
+  const payload = await client.mutation("communityCallMemory:dismissEndedCallPrompt" as any, {
+    authSubject,
+    communityId: params.communityId,
+    eventId: params.eventId,
+    occurrenceStartsAt: params.occurrenceStartsAt,
+  });
+  return payload as { ok: true };
 }
 
 function bytesToBase64(bytes: Uint8Array): string {

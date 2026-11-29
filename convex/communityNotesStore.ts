@@ -136,6 +136,35 @@ export async function insertCallMemory(ctx: any, scopeKey: ScopeKey, doc: Record
   return await ctx.db.insert("communityCallMemories", { ...doc, scopeKey });
 }
 
+export function waitingCallRecapDrafts(ctx: any, scopeKey: ScopeKey) {
+  return ctx.db
+    .query("communityCallMemories")
+    .withIndex("by_scope_recapPostStatus_updatedAt", (q: any) =>
+      q.eq("scopeKey", scopeKey).eq("recapPostStatus", "waiting"),
+    );
+}
+
+export async function callFollowupForOccurrence(
+  ctx: any,
+  scopeKey: ScopeKey,
+  eventId: any,
+  occurrenceStartsAt: number,
+) {
+  return await ctx.db
+    .query("communityCallFollowups")
+    .withIndex("by_scope_event_occurrence", (q: any) =>
+      q
+        .eq("scopeKey", scopeKey)
+        .eq("eventId", eventId)
+        .eq("occurrenceStartsAt", occurrenceStartsAt),
+    )
+    .first();
+}
+
+export async function insertCallFollowup(ctx: any, scopeKey: ScopeKey, doc: Record<string, unknown>) {
+  return await ctx.db.insert("communityCallFollowups", { ...doc, scopeKey });
+}
+
 // ---------- work the guide does with nobody present
 
 export type AgentWorkKind = "memory_review" | "brief" | "reply_draft";

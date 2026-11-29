@@ -4,10 +4,12 @@ import { describe, expect, test } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import {
+  formatCallRecapChannelPost,
   normalizeCallReplayUrl,
   normalizeCallTranscript,
   parseCallMemoryExtraction,
 } from "../shared/communityCallMemory";
+import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
 import { parseMemoryEvidenceRef } from "../shared/communityMemory";
 import { communityScopeKey, notesByUpdated, podScopeKey } from "./communityNotesStore";
 import { buildSnapshot } from "./communityFounderBrief";
@@ -20,6 +22,8 @@ const modules = import.meta.glob([
   "./communityFounderBrief.ts",
   "./communityChiefOfStaff.ts",
   "./founderInference.ts",
+  "./threads.ts",
+  "./communityInteractions.ts",
   "./_generated/**/*.*s",
 ]);
 
@@ -45,24 +49,40 @@ async function makeFixture(options?: { tier?: "free" | "guide" | "chief_of_staff
   const tier = options?.tier ?? "chief_of_staff";
   const t = convexTest(schema, modules);
   const ids = await t.run(async ({ db }) => {
-    const ownerId = await db.insert("users", {
-      authSubject: "callmem-owner",
-      displayName: "Neil",
-      createdAt: NOW - 10_000_000,
-      updatedAt: NOW,
-    });
-    const memberId = await db.insert("users", {
-      authSubject: "callmem-member",
-      displayName: "Maya",
-      createdAt: NOW - 10_000_000,
-      updatedAt: NOW,
-    });
-    const podHostId = await db.insert("users", {
-      authSubject: "callmem-pod-host",
-      displayName: "Sam",
-      createdAt: NOW - 10_000_000,
-      updatedAt: NOW,
-    });
+    const insertReadyUser = async (authSubject: string, displayName: string, handle: string) => {
+      const id = await db.insert("users", {
+        authSubject,
+        displayName,
+        handle,
+        normalizedHandle: handle,
+        email: `${handle}@example.com`,
+        emailVerifiedAt: NOW - 10_000_000,
+        createdAt: NOW - 10_000_000,
+        updatedAt: NOW,
+      });
+      await db.insert("userProfileDetails", {
+        userId: id,
+        displayName,
+        avatarUrl: `https://example.com/${handle}.png`,
+        createdAt: NOW - 10_000_000,
+        updatedAt: NOW,
+      });
+      for (const doc of PLATFORM_LEGAL_DOCUMENTS) {
+        await db.insert("legalAcceptances", {
+          userId: id,
+          documentKey: doc.key,
+          documentVersion: doc.version,
+          acceptedAt: NOW - 10_000_000,
+          source: "test",
+          createdAt: NOW - 10_000_000,
+        });
+      }
+      return id;
+    };
+
+    const ownerId = await insertReadyUser("callmem-owner", "Neil", "neil");
+    const memberId = await insertReadyUser("callmem-member", "Maya", "maya");
+    const podHostId = await insertReadyUser("callmem-pod-host", "Sam", "sam");
 
     const communityId = await db.insert("communities", {
       ownerId,
@@ -641,5 +661,297 @@ describe("Call Memory end-to-end authority, privacy, and knowledge wiring", () =
       includeHostTranscript: true,
     });
     expect((hostFullView.memory as any).transcript_text).toContain(secretLine);
+  });
+
+  test("autonomous post-call loop: formats channel post, surfaces ended call + approval card on Home, posts idempotently to #general, and keeps pod calls isolated", async () => {
+    const f = await makeFixture({ tier: "chief_of_staff" });
+
+    // Pure formatter builds a crisp Markdown recap and strips non-https replay URLs.
+    const formatted = formatCallRecapChannelPost({
+      title: "Weekly Builder Call",
+      summaryMd: "Aligned on shipping the autonomous post-call loop.",
+      takeaways: ["Hosts drop transcripts once from Home."],
+      decisions: ["Pod calls post only inside their pod."],
+      actionItems: ["Ship Level 1."],
+      openQuestions: [],
+      replayUrl: "https://zoom.us/rec/share/ok",
+    });
+    expect(formatted).toContain("**Recap: Weekly Builder Call**");
+    expect(formatted).toContain("**Decisions**");
+    expect(formatted).not.toContain("**Open questions**");
+    expect(formatted).toContain("[Watch replay](https://zoom.us/rec/share/ok)");
+
+    // Regular member never sees Home call inbox items.
+    const memberInbox = await f.asMember.query(api.communityCallMemory.listCallMemoryHomeInbox, {
+      authSubject: "callmem-member",
+      communityId: f.ids.communityId,
+      nowMs: NOW,
+    });
+    expect(memberInbox).toEqual({ ended_calls: [], recap_drafts: [] });
+
+    // Owner sees the ended open-community call in Home's "Needs you", NEVER the ended pod call.
+    const initialInbox = await f.asOwner.query(api.communityCallMemory.listCallMemoryHomeInbox, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      nowMs: NOW,
+    });
+    expect(initialInbox.ended_calls).toHaveLength(1);
+    expect(initialInbox.ended_calls[0]?.event_id).toBe(String(f.ids.openEventId));
+    expect(initialInbox.recap_drafts).toEqual([]);
+
+    // Save open-call memory: while still processing, it stays in ended_calls so Home never drops an in-flight upload.
+    const savedOpen = await f.asOwner.mutation(api.communityCallMemory.saveEventCallMemory, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      eventId: String(f.ids.openEventId),
+      occurrenceStartsAt: CALL_TIME,
+      transcriptText: SAMPLE_TRANSCRIPT,
+      replayUrl: "https://zoom.us/rec/share/builder-call",
+      consentConfirmed: true,
+    });
+    const processingInbox = await f.asOwner.query(api.communityCallMemory.listCallMemoryHomeInbox, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      nowMs: NOW,
+    });
+    expect(processingInbox.ended_calls).toHaveLength(1);
+    expect(processingInbox.recap_drafts).toEqual([]);
+
+    // Once committed as ready, Home swaps ended_calls -> recap_drafts targeting #General.
+    await f.t.mutation(internal.communityCallMemory.commitCallMemoryResultInternal, {
+      callMemoryId: savedOpen.id as any,
+      expectedUpdatedAt: savedOpen.updated_at,
+      summaryMd: "Shipped Call Memory with one-click room recaps.",
+      takeaways: ["Zero extra tools required."],
+      decisions: ["Keep pod calls strictly private."],
+      actionItems: ["Review staging."],
+      openQuestions: [],
+      notes: [],
+      nowMs: NOW,
+    });
+
+    const readyInbox = await f.asOwner.query(api.communityCallMemory.listCallMemoryHomeInbox, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      nowMs: NOW,
+    });
+    expect(readyInbox.ended_calls).toEqual([]);
+    expect(readyInbox.recap_drafts).toHaveLength(1);
+    expect(readyInbox.recap_drafts[0]).toMatchObject({
+      event_id: String(f.ids.openEventId),
+      channel_name: "General",
+      is_pod: false,
+    });
+    expect(readyInbox.recap_drafts[0]?.text).toContain("**Recap: Weekly Builder Call**");
+
+    // Non-manager cannot post or skip the recap.
+    await expect(
+      f.asMember.mutation(api.communityCallMemory.postEventCallRecap, {
+        authSubject: "callmem-member",
+        communityId: f.ids.communityId,
+        eventId: String(f.ids.openEventId),
+        occurrenceStartsAt: CALL_TIME,
+      }),
+    ).rejects.toThrow();
+
+    // @everybody broadcasts are blocked in recap posts.
+    await expect(
+      f.asOwner.mutation(api.communityCallMemory.postEventCallRecap, {
+        authSubject: "callmem-owner",
+        communityId: f.ids.communityId,
+        eventId: String(f.ids.openEventId),
+        occurrenceStartsAt: CALL_TIME,
+        text: "Hey @everybody here is the recap",
+      }),
+    ).rejects.toThrow("interaction_mention_everybody_not_allowed");
+
+    // One-click approve posts to #General as community_agent attributed to owner, idempotently.
+    const posted1 = await f.asOwner.mutation(api.communityCallMemory.postEventCallRecap, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      eventId: String(f.ids.openEventId),
+      occurrenceStartsAt: CALL_TIME,
+    });
+    expect(posted1.ok).toBe(true);
+    expect(posted1.alreadyPosted).toBe(false);
+    expect(posted1.channelName).toBe("General");
+    expect(posted1.rootId).toBeTruthy();
+
+    const posted2 = await f.asOwner.mutation(api.communityCallMemory.postEventCallRecap, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      eventId: String(f.ids.openEventId),
+      occurrenceStartsAt: CALL_TIME,
+    });
+    expect(posted2.alreadyPosted).toBe(true);
+    expect(posted2.rootId).toBe(posted1.rootId);
+
+    const openRoots = await f.t.run(async ({ db }) =>
+      (await db.query("communityInteractionRoots").collect()).filter(
+        (r: any) => String(r.channelId) === String(f.ids.openChannelId),
+      ),
+    );
+    expect(openRoots).toHaveLength(1);
+    expect(openRoots[0]?.actorType).toBe("community_agent");
+    expect(String(openRoots[0]?.actorUserId)).toBe(String(f.ids.ownerId));
+
+    // Pod call recap draft stays strictly out of open Home inbox and posts ONLY into the pod channel.
+    const savedPod = await f.asPodHost.mutation(api.communityCallMemory.saveEventCallMemory, {
+      authSubject: "callmem-pod-host",
+      communityId: f.ids.communityId,
+      eventId: String(f.ids.podEventId),
+      occurrenceStartsAt: CALL_TIME,
+      transcriptText: SAMPLE_TRANSCRIPT,
+      consentConfirmed: true,
+    });
+    await f.t.mutation(internal.communityCallMemory.commitCallMemoryResultInternal, {
+      callMemoryId: savedPod.id as any,
+      expectedUpdatedAt: savedPod.updated_at,
+      summaryMd: "Confidential pod milestones locked.",
+      takeaways: ["Pod-only deliverable."],
+      decisions: [],
+      actionItems: [],
+      openQuestions: [],
+      notes: [],
+      nowMs: NOW,
+    });
+
+    const afterPodInbox = await f.asOwner.query(api.communityCallMemory.listCallMemoryHomeInbox, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      nowMs: NOW,
+    });
+    expect(afterPodInbox.recap_drafts).toEqual([]);
+
+    const podPosted = await f.asPodHost.mutation(api.communityCallMemory.postEventCallRecap, {
+      authSubject: "callmem-pod-host",
+      communityId: f.ids.communityId,
+      eventId: String(f.ids.podEventId),
+      occurrenceStartsAt: CALL_TIME,
+    });
+    expect(podPosted.ok).toBe(true);
+    expect(podPosted.channelName).toBe("Founders Pod");
+
+    const podRoots = await f.t.run(async ({ db }) =>
+      (await db.query("communityInteractionRoots").collect()).filter(
+        (r: any) => String(r.channelId) === String(f.ids.podChannelId),
+      ),
+    );
+    expect(podRoots).toHaveLength(1);
+    expect(String(podRoots[0]?.actorUserId)).toBe(String(f.ids.podHostId));
+  });
+
+  test("post-call nudge cron delivers one private Guide check-in per ended call, respects dismiss and mute, and skips non-Chief-of-Staff tiers", async () => {
+    const f = await makeFixture({ tier: "chief_of_staff" });
+
+    // First run nudges both the open-call owner and the pod-call host once each.
+    const first = await f.t.mutation(
+      internal.communityCallMemory.nudgeHostsAfterEndedCallsInternal,
+      { nowMs: NOW },
+    );
+    expect(first.nudged).toBe(2);
+
+    const messages = await f.t.run(async ({ db }) => await db.query("cloudMessages").collect());
+    expect(messages).toHaveLength(2);
+    expect(messages.some((m: any) => String(m.contentJson?.text ?? "").includes("Weekly Builder Call"))).toBe(true);
+    expect(messages.some((m: any) => String(m.contentJson?.text ?? "").includes("Founders Pod Sync"))).toBe(true);
+
+    // Second run is strictly idempotent: zero duplicate nudges.
+    const second = await f.t.mutation(
+      internal.communityCallMemory.nudgeHostsAfterEndedCallsInternal,
+      { nowMs: NOW + 15 * 60_000 },
+    );
+    expect(second.nudged).toBe(0);
+
+    // Dismissing an ended call removes it from Home and prevents the cron from nudging it.
+    const f2 = await makeFixture({ tier: "chief_of_staff" });
+    await f2.asOwner.mutation(api.communityCallMemory.dismissEndedCallPrompt, {
+      authSubject: "callmem-owner",
+      communityId: f2.ids.communityId,
+      eventId: String(f2.ids.openEventId),
+      occurrenceStartsAt: CALL_TIME,
+    });
+    const inboxAfterDismiss = await f2.asOwner.query(
+      api.communityCallMemory.listCallMemoryHomeInbox,
+      {
+        authSubject: "callmem-owner",
+        communityId: f2.ids.communityId,
+        nowMs: NOW,
+      },
+    );
+    expect(inboxAfterDismiss.ended_calls).toEqual([]);
+
+    // Pause check-ins for pod host so neither call should be nudged.
+    await f2.t.run(async ({ db }) => {
+      await db.insert("communityMemberSettings", {
+        communityId: f2.ids.communityId,
+        userId: f2.ids.podHostId,
+        muted: false,
+        builderCoachMuted: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      } as any);
+    });
+    const skippedRun = await f2.t.mutation(
+      internal.communityCallMemory.nudgeHostsAfterEndedCallsInternal,
+      { nowMs: NOW },
+    );
+    expect(skippedRun.nudged).toBe(0);
+
+    // Guide tier communities never receive Chief of Staff post-call nudges.
+    const guide = await makeFixture({ tier: "guide" });
+    const guideRun = await guide.t.mutation(
+      internal.communityCallMemory.nudgeHostsAfterEndedCallsInternal,
+      { nowMs: NOW },
+    );
+    expect(guideRun.nudged).toBe(0);
+  });
+
+  test("Home call inbox finds older recurring series even when 50 newer events exist", async () => {
+    const f = await makeFixture({ tier: "chief_of_staff" });
+    const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+    const recurringEventId = await f.t.run(async ({ db }) => {
+      // Create an older weekly series started 20 weeks ago whose latest occurrence ended 1h ago.
+      const recId = await db.insert("communityEvents", {
+        communityId: f.ids.communityId,
+        createdByUserId: f.ids.ownerId,
+        title: "Long-Running Weekly Office Hours",
+        startsAt: CALL_TIME - 20 * WEEK_MS,
+        endsAt: CALL_TIME - 20 * WEEK_MS + 3_600_000,
+        timezone: "UTC",
+        locationType: "online",
+        visibility: "members",
+        status: "live",
+        recurrenceFrequency: "weekly",
+        recurrenceInterval: 1,
+        createdAt: CALL_TIME - 20 * WEEK_MS,
+        updatedAt: CALL_TIME - 20 * WEEK_MS,
+      } as any);
+
+      // Crowd the table with 50 newer one-off events in the past 60 days.
+      for (let i = 1; i <= 50; i += 1) {
+        await db.insert("communityEvents", {
+          communityId: f.ids.communityId,
+          createdByUserId: f.ids.ownerId,
+          title: `Older One-Off ${i}`,
+          startsAt: CALL_TIME - (10 + i) * 24 * 60 * 60 * 1000,
+          endsAt: CALL_TIME - (10 + i) * 24 * 60 * 60 * 1000 + 3_600_000,
+          timezone: "UTC",
+          locationType: "online",
+          visibility: "members",
+          status: "live",
+          createdAt: NOW - i * 1000,
+          updatedAt: NOW - i * 1000,
+        } as any);
+      }
+      return recId;
+    });
+
+    const inbox = await f.asOwner.query(api.communityCallMemory.listCallMemoryHomeInbox, {
+      authSubject: "callmem-owner",
+      communityId: f.ids.communityId,
+      nowMs: NOW,
+    });
+    expect(inbox.ended_calls.some((c) => c.event_id === String(recurringEventId))).toBe(true);
   });
 });

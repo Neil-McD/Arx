@@ -59,6 +59,16 @@ const GuideSuggests = lazy(() =>
 import { fetchReplyDrafts, postReplyDraft, skipReplyDraft } from "../../../../shared/cloudCommunityReplyDraftsGateway";
 import type { ReplyDraftView } from "../../../../shared/communityReplyDrafts";
 import {
+  dismissCloudEndedCallPrompt,
+  listCloudCallMemoryHomeInbox,
+  postCloudEventCallRecap,
+  skipCloudEventCallRecap,
+} from "../../../../shared/cloudCommunityCallMemoryGateway";
+import type {
+  CloudCallRecapDraftView,
+  CloudEndedCallPrompt,
+} from "../../../../shared/communityCallMemory";
+import {
   fetchMemberCoachDrafts,
   sendMemberCoachDraft,
   skipMemberCoachDraft,
@@ -340,6 +350,8 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
     return draft ? `coach:${draft.id}` : null;
   }, [draftHandle, coachDrafts]);
   const [stageProposals, setStageProposals] = useState<CloudJourneyStageAdvanceProposal[] | null>(null);
+  const [callRecapDrafts, setCallRecapDrafts] = useState<CloudCallRecapDraftView[] | null>(null);
+  const [endedCalls, setEndedCalls] = useState<CloudEndedCallPrompt[] | null>(null);
   const [founderBriefOpen, setFounderBriefOpen] = useState(false);
   const loadedCommunityIdRef = useRef<string | null>(null);
   const isHost = props.audience === "host";
@@ -378,6 +390,8 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
       setDrafts(null);
       setCoachDrafts(null);
       setStageProposals(null);
+      setCallRecapDrafts(null);
+      setEndedCalls(null);
       setFounderBriefOpen(false);
     }
     setFailed(false);
@@ -424,12 +438,27 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
             listCloudJourneyStageAdvanceProposals({ session, communityId: props.communityId })
               .then((rows) => { if (!cancelled) setStageProposals(rows); })
               .catch(() => { if (!cancelled) setStageProposals([]); }),
+            listCloudCallMemoryHomeInbox({ session, communityId: props.communityId })
+              .then((inbox) => {
+                if (!cancelled) {
+                  setCallRecapDrafts(inbox.recap_drafts);
+                  setEndedCalls(inbox.ended_calls);
+                }
+              })
+              .catch(() => {
+                if (!cancelled) {
+                  setCallRecapDrafts([]);
+                  setEndedCalls([]);
+                }
+              }),
           ])
         : Promise.resolve().then(() => {
             if (!cancelled) {
               setDrafts([]);
               setCoachDrafts([]);
               setStageProposals([]);
+              setCallRecapDrafts([]);
+              setEndedCalls([]);
             }
           });
       try {
@@ -694,6 +723,77 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
     })();
   };
 
+  const refreshCallInbox = () => {
+    void (async () => {
+      const session = await props.ensureSession(props.session).catch(() => null);
+      if (!session) return;
+      const inbox = await listCloudCallMemoryHomeInbox({
+        session,
+        communityId: props.communityId,
+      }).catch(() => null);
+      if (inbox) {
+        setCallRecapDrafts(inbox.recap_drafts);
+        setEndedCalls(inbox.ended_calls);
+      }
+    })();
+  };
+
+  const postCallRecap = async (draft: CloudCallRecapDraftView, text?: string): Promise<string | null> => {
+    try {
+      const session = await props.ensureSession(props.session);
+      if (!session) return "You're signed out. Sign in and try again.";
+      await postCloudEventCallRecap({
+        session,
+        communityId: props.communityId,
+        eventId: draft.event_id,
+        occurrenceStartsAt: draft.occurrence_starts_at,
+        ...(text !== undefined ? { text } : {}),
+      });
+      setCallRecapDrafts((current) => (current ?? []).filter((item) => item.id !== draft.id));
+      return null;
+    } catch (error) {
+      const raw = error instanceof Error ? error.message : "";
+      if (raw.includes("everybody")) return "Remove @everybody before posting the recap.";
+      if (raw.includes("too_long")) return "That's too long to post. Shorten it and try again.";
+      return "Couldn't post the recap right now. Try again.";
+    }
+  };
+
+  const skipCallRecap = (draft: CloudCallRecapDraftView) => {
+    setCallRecapDrafts((current) => (current ?? []).filter((item) => item.id !== draft.id));
+    void (async () => {
+      const session = await props.ensureSession(props.session).catch(() => null);
+      if (session) {
+        await skipCloudEventCallRecap({
+          session,
+          communityId: props.communityId,
+          eventId: draft.event_id,
+          occurrenceStartsAt: draft.occurrence_starts_at,
+        }).catch(() => undefined);
+      }
+    })();
+  };
+
+  const dismissEndedCall = (call: CloudEndedCallPrompt) => {
+    setEndedCalls((current) =>
+      (current ?? []).filter(
+        (item) =>
+          !(item.event_id === call.event_id && item.occurrence_starts_at === call.occurrence_starts_at),
+      ),
+    );
+    void (async () => {
+      const session = await props.ensureSession(props.session).catch(() => null);
+      if (session) {
+        await dismissCloudEndedCallPrompt({
+          session,
+          communityId: props.communityId,
+          eventId: call.event_id,
+          occurrenceStartsAt: call.occurrence_starts_at,
+        }).catch(() => undefined);
+      }
+    })();
+  };
+
   const wide = useMinWidth(1024);
   if (!props.kit) return null;
   const kit = props.kit;
@@ -729,13 +829,17 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
     props.onOpenTag?.(channelSlug, rootId);
   });
   const suggestionsCount = isHost && agentOn
-    ? (drafts?.length ?? 0) + ((coachDrafts?.length ?? 0) > 0 ? 1 : 0) + ((stageProposals?.length ?? 0) > 0 ? 1 : 0)
+    ? (drafts?.length ?? 0) +
+      ((coachDrafts?.length ?? 0) > 0 ? 1 : 0) +
+      ((stageProposals?.length ?? 0) > 0 ? 1 : 0) +
+      (callRecapDrafts?.length ?? 0) +
+      (endedCalls?.length ?? 0)
     : 0;
   const needs = homeThingsCount({ joinRequests: joinCount, things: things.length + tagThings.length + suggestionsCount });
   // The page draws as one piece once its parts have answered, so the list is
   // never drawn and then pushed down by the brief (docs/specs/web-architecture
   // -end-state.md: nothing moves after it is drawn).
-  const ready = Boolean(snapshot) && briefSettled && tagsSettled && (isHost ? noticed !== null && drafts !== null && coachDrafts !== null && stageProposals !== null : steps !== null && onboardingSettled);
+  const ready = Boolean(snapshot) && briefSettled && tagsSettled && (isHost ? noticed !== null && drafts !== null && coachDrafts !== null && stageProposals !== null && callRecapDrafts !== null && endedCalls !== null : steps !== null && onboardingSettled);
 
   const showDesktopRail = showsDesktopHomeRail({ wide, hasAsideContainer: Boolean(props.asideContainer) });
   const panel = showDesktopRail ? (snapshot ? (
@@ -878,6 +982,15 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
               onApproveStageProposal={approveStageProposal}
               onApproveAllStageProposals={approveAllStageProposals}
               onDismissStageProposal={dismissStageProposal}
+              callRecapDrafts={callRecapDrafts ?? []}
+              onPostCallRecap={postCallRecap}
+              onSkipCallRecap={skipCallRecap}
+              endedCalls={endedCalls ?? []}
+              onDismissEndedCall={dismissEndedCall}
+              onCallMemorySaved={refreshCallInbox}
+              communityId={props.communityId}
+              session={props.session}
+              ensureSession={props.ensureSession}
               openRow={openCoachRow}
             />
           </Suspense>
