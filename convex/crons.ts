@@ -35,6 +35,15 @@ crons.interval(
   { lookaheadMs: 20 * 60 * 1000 },
 );
 
+// Chief of Staff Call Memory: gently nudges the host in their private Guide
+// chat right after a scheduled community or pod call wraps up.
+crons.interval(
+  "nudge hosts after ended calls",
+  { minutes: 15 },
+  (internal as any).communityCallMemory.nudgeHostsAfterEndedCallsInternal,
+  {},
+);
+
 // Paid pods (docs/specs/pods-v0.md): stop billing anyone who can no longer
 // reach their pod (left the community, taken off the pod, or the pod closed).
 crons.interval(

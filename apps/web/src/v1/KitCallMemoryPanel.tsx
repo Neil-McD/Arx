@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { ExternalLink, FileText, Trash2, Upload } from "lucide-react";
+import { Check, ExternalLink, FileText, Trash2, Upload } from "lucide-react";
 import {
   deleteCloudEventCallMemory,
   getCloudEventCallMemory,
+  postCloudEventCallRecap,
   saveCloudEventCallMemory,
+  skipCloudEventCallRecap,
   transcribeCloudCallAudio,
 } from "../../../../shared/cloudCommunityCallMemoryGateway";
 import {
   CALL_AUDIO_MAX_BYTES,
+  CALL_RECAP_POST_EDIT_MAX_CHARS,
   CALL_TRANSCRIPT_MIN_CHARS,
   normalizeCallTranscript,
   type CloudCallMemoryHostView,
@@ -77,14 +80,20 @@ export function KitCallMemoryPanel<SessionT>(props: {
   isPodCall: boolean;
   session: SessionT | null;
   ensureSession: EnsureSessionFn<SessionT>;
+  embedded?: boolean;
+  onSaved?: () => void;
+  onDismissPrompt?: () => void;
 }) {
   const [lookup, setLookup] = useState<CloudCallMemoryLookup | null>(null);
   const [loading, setLoading] = useState(true);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(Boolean(props.embedded));
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [replayUrl, setReplayUrl] = useState("");
   const [consentChecked, setConsentChecked] = useState(false);
+  const [postEditing, setPostEditing] = useState<string | null>(null);
+  const [postBusy, setPostBusy] = useState(false);
+  const [postError, setPostError] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | "saving" | "deleting" | "transcribing">(null);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -105,9 +114,11 @@ export function KitCallMemoryPanel<SessionT>(props: {
     let cancelled = false;
     setLookup(null);
     setLoading(true);
-    setEditing(false);
+    setEditing(Boolean(props.embedded));
     setConfirmDelete(false);
     setError(null);
+    setPostEditing(null);
+    setPostError(null);
     setTranscript("");
     setReplayUrl("");
     setConsentChecked(false);
@@ -115,7 +126,12 @@ export function KitCallMemoryPanel<SessionT>(props: {
     void (async () => {
       try {
         const result = await load(false);
-        if (!cancelled) setLookup(result);
+        if (!cancelled) {
+          setLookup(result);
+          if (props.embedded && result?.memory) {
+            setEditing(false);
+          }
+        }
       } catch {
         // Event unavailable or unauthenticated: stay silent.
       } finally {
@@ -127,12 +143,15 @@ export function KitCallMemoryPanel<SessionT>(props: {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.communityId, props.eventId, props.occurrenceStartsAt]);
+  }, [props.communityId, props.eventId, props.occurrenceStartsAt, props.embedded]);
 
   const editingRef = useRef(editing);
   editingRef.current = editing;
   const loadRef = useRef(load);
   loadRef.current = load;
+
+  const onSavedRef = useRef(props.onSaved);
+  onSavedRef.current = props.onSaved;
 
   // Poll gently while Chief of Staff is turning the transcript into a recap + notes.
   useEffect(() => {
@@ -155,7 +174,10 @@ export function KitCallMemoryPanel<SessionT>(props: {
         if (cancelled) return;
         if (next) {
           setLookup(next);
-          if (next.memory?.status !== "processing") return;
+          if (next.memory?.status !== "processing") {
+            if (next.memory?.status === "ready") onSavedRef.current?.();
+            return;
+          }
         }
       } catch {
         if (cancelled) return;
@@ -265,10 +287,89 @@ export function KitCallMemoryPanel<SessionT>(props: {
         chief_of_staff_enabled: prev?.chief_of_staff_enabled ?? true,
       }));
       setEditing(false);
+      props.onSaved?.();
     } catch (err) {
       setError(friendlyError(err));
     } finally {
       setBusy(null);
+    }
+  };
+
+  const handlePostRecap = async () => {
+    if (postBusy || !lookup?.memory) return;
+    setPostBusy(true);
+    setPostError(null);
+    try {
+      const usable = await resolveUsableSession(props.session, props.ensureSession);
+      if (!usable) throw new Error("not_signed_in");
+      const draft = lookup.memory.recap_post_draft_md ?? "";
+      const editedText =
+        postEditing !== null && postEditing.trim() !== draft.trim() ? postEditing : undefined;
+      await postCloudEventCallRecap({
+        session: usable,
+        communityId: props.communityId,
+        eventId: props.eventId,
+        occurrenceStartsAt: props.occurrenceStartsAt,
+        ...(editedText !== undefined ? { text: editedText } : {}),
+      });
+      setLookup((prev) =>
+        prev?.memory
+          ? {
+              ...prev,
+              memory: {
+                ...prev.memory,
+                recap_post_status: "posted",
+                ...(editedText !== undefined ? { recap_post_draft_md: editedText } : {}),
+              },
+            }
+          : prev,
+      );
+      setPostEditing(null);
+      props.onSaved?.();
+    } catch (err) {
+      const raw = String((err as Error)?.message ?? "");
+      if (raw.includes("everybody")) {
+        setPostError("Remove @everybody before posting the recap.");
+      } else if (raw.includes("too_long")) {
+        setPostError("That's too long to post. Shorten it a bit and try again.");
+      } else {
+        setPostError("Couldn't post the recap right now. Try again.");
+      }
+    } finally {
+      setPostBusy(false);
+    }
+  };
+
+  const handleSkipRecap = async () => {
+    if (postBusy || !lookup?.memory) return;
+    setPostBusy(true);
+    setPostError(null);
+    try {
+      const usable = await resolveUsableSession(props.session, props.ensureSession);
+      if (!usable) throw new Error("not_signed_in");
+      await skipCloudEventCallRecap({
+        session: usable,
+        communityId: props.communityId,
+        eventId: props.eventId,
+        occurrenceStartsAt: props.occurrenceStartsAt,
+      });
+      setLookup((prev) =>
+        prev?.memory
+          ? {
+              ...prev,
+              memory: {
+                ...prev.memory,
+                recap_post_status: "skipped",
+              },
+            }
+          : prev,
+      );
+      setPostEditing(null);
+      props.onSaved?.();
+    } catch {
+      setPostError("Couldn't update that right now. Try again.");
+    } finally {
+      setPostBusy(false);
     }
   };
 
@@ -311,23 +412,21 @@ export function KitCallMemoryPanel<SessionT>(props: {
   if (canManage && !chiefOfStaffEnabled && (!memory || memory.status !== "ready")) return null;
 
   const knowledgeLabel = props.isPodCall ? "pod knowledge" : "community knowledge";
+  const roomLabel = memory?.recap_post_channel_name
+    ? props.isPodCall
+      ? memory.recap_post_channel_name
+      : `#${memory.recap_post_channel_name}`
+    : props.isPodCall
+      ? "this pod"
+      : "#general";
 
-  return (
-    <PanelPart
-      label="Call recap"
-      action={
-        canManage && chiefOfStaffEnabled && !editing ? (
-          <PanelAction onClick={() => void openEditor()}>
-            {memory ? "Edit" : "Add call memory"}
-          </PanelAction>
-        ) : null
-      }
-    >
+  const content = (
+    <>
       {editing ? (
         <div className="kit-callmem-form">
           <p className="kit-callmem-hint">
             Paste the transcript or upload a caption/audio file. Chief of Staff writes a clean recap for{" "}
-            {props.isPodCall ? "this pod only" : "members"} and saves durable takeaways to {knowledgeLabel}.
+            {props.isPodCall ? "this pod only" : "members"}, saves durable takeaways to {knowledgeLabel}, and drafts a room post for your approval.
             The raw transcript stays host-only.
           </p>
 
@@ -351,7 +450,7 @@ export function KitCallMemoryPanel<SessionT>(props: {
 
           <textarea
             className="kit-callmem-textarea"
-            rows={7}
+            rows={props.embedded ? 5 : 7}
             placeholder="Paste call transcript, Zoom/Meet captions (.vtt / .srt), or notes from the session…"
             aria-label="Call transcript"
             disabled={busy !== null}
@@ -410,9 +509,15 @@ export function KitCallMemoryPanel<SessionT>(props: {
               <Btn go small disabled={busy !== null} onClick={() => void handleSave()}>
                 {busy === "saving" ? "Saving…" : "Save call memory"}
               </Btn>
-              <Btn txt small disabled={busy !== null} onClick={() => { setEditing(false); setError(null); }}>
-                Cancel
-              </Btn>
+              {props.embedded && props.onDismissPrompt ? (
+                <Btn txt small disabled={busy !== null} onClick={props.onDismissPrompt}>
+                  Skip this call
+                </Btn>
+              ) : (
+                <Btn txt small disabled={busy !== null} onClick={() => { setEditing(false); setError(null); }}>
+                  Cancel
+                </Btn>
+              )}
               {memory ? (
                 <button
                   type="button"
@@ -429,7 +534,7 @@ export function KitCallMemoryPanel<SessionT>(props: {
         </div>
       ) : memory?.status === "processing" ? (
         <p className={cx("evp-say")}>
-          Guide is turning the transcript into a clean recap and {knowledgeLabel} notes…
+          Guide is turning the transcript into a clean recap, {knowledgeLabel} notes, and a room post draft…
         </p>
       ) : memory?.status === "failed" ? (
         <div className="kit-callmem-form">
@@ -469,12 +574,83 @@ export function KitCallMemoryPanel<SessionT>(props: {
               {memory.learned_note_count === 1 ? "note" : "notes"} saved to {knowledgeLabel}.
             </p>
           ) : null}
+          {canManage && chiefOfStaffEnabled && memory.recap_post_status === "waiting" && memory.recap_post_draft_md ? (
+            <div className="kit-callmem-postbox">
+              <div className="kit-callmem-sub">Ready to share in {roomLabel}</div>
+              {postEditing === null ? (
+                <p className="kit-callmem-postpreview">{memory.recap_post_draft_md}</p>
+              ) : (
+                <textarea
+                  className="kit-callmem-textarea"
+                  aria-label="Call recap post"
+                  rows={6}
+                  maxLength={CALL_RECAP_POST_EDIT_MAX_CHARS}
+                  disabled={postBusy}
+                  value={postEditing}
+                  onChange={(event) => setPostEditing(event.target.value)}
+                />
+              )}
+              {postError ? (
+                <p className={cx("bad")} role="alert" style={{ margin: 0 }}>
+                  {postError}
+                </p>
+              ) : null}
+              <div className="kit-callmem-actions">
+                <Btn
+                  go
+                  small
+                  disabled={postBusy || (postEditing !== null && !postEditing.trim())}
+                  onClick={() => void handlePostRecap()}
+                >
+                  {postBusy ? "Posting…" : `Post to ${roomLabel}`}
+                </Btn>
+                {postEditing === null ? (
+                  <Btn small disabled={postBusy} onClick={() => setPostEditing(memory.recap_post_draft_md ?? "")}>
+                    Edit
+                  </Btn>
+                ) : (
+                  <Btn small disabled={postBusy} onClick={() => { setPostEditing(null); setPostError(null); }}>
+                    Cancel
+                  </Btn>
+                )}
+                {postEditing === null ? (
+                  <Btn txt small disabled={postBusy} onClick={() => void handleSkipRecap()}>
+                    Skip
+                  </Btn>
+                ) : null}
+              </div>
+            </div>
+          ) : canManage && memory.recap_post_status === "posted" ? (
+            <p className="kit-callmem-meta">
+              <Check size={12} aria-hidden="true" />
+              Posted to {roomLabel} as your guide.
+            </p>
+          ) : null}
         </div>
       ) : canManage && chiefOfStaffEnabled ? (
         <p className="kit-callmem-hint">
           Drop in the transcript or recording after this call so the Guide can remember key decisions and answer questions about it.
         </p>
       ) : null}
+    </>
+  );
+
+  if (props.embedded) {
+    return content;
+  }
+
+  return (
+    <PanelPart
+      label="Call recap"
+      action={
+        canManage && chiefOfStaffEnabled && !editing ? (
+          <PanelAction onClick={() => void openEditor()}>
+            {memory ? "Edit" : "Add call memory"}
+          </PanelAction>
+        ) : null
+      }
+    >
+      {content}
     </PanelPart>
   );
 }

@@ -6,40 +6,59 @@ import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { communityAgentIsOn } from "./communityApps";
-import { requireCommunityChatAccess, requireCommunityManager } from "./communityCore";
-import { eventViewer, isPodEvent, requirePodEventManager } from "./communityEventAudience";
 import {
+  getActiveCommunityBlock,
+  requireCommunityChatAccess,
+  requireCommunityManager,
+} from "./communityCore";
+import { eventViewer, isPodEvent, requirePodEventManager } from "./communityEventAudience";
+import { createCommunityInteractionComposerMessageCore } from "./communityInteractions";
+import { textContainsEverybodyMentionToken } from "./communityMentionBroadcasts";
+import {
+  callFollowupForOccurrence,
   callMemoriesByUpdated,
   callMemoryForOccurrence,
   communityScopeKey,
+  insertCallFollowup,
   insertCallMemory,
   insertNote,
   notesByUpdated,
   podScopeKey,
   removalsFor,
+  waitingCallRecapDrafts,
   type ScopeKey,
 } from "./communityNotesStore";
 import { communityHasProactiveAgentTier } from "./founderInferenceCore";
 import { resolveCommunityInferenceFundingForAction } from "./founderInferenceRuntime";
 import { startFundedInferenceRun } from "./fundedInferenceGateway";
+import { deliverAssistantMessageToMemberCommunityThread } from "./threads";
+import { readUserGlobalGuideSettings } from "./userGuideSettings";
 import {
   boundedTranscriptForModel,
   CALL_MAX_LEARNED_NOTES,
   CALL_MEMORY_EXTRACTION_PROMPT,
+  CALL_RECAP_POST_EDIT_MAX_CHARS,
   CALL_TRANSCRIPT_MIN_CHARS,
+  formatCallRecapChannelPost,
   normalizeCallReplayUrl,
   normalizeCallTranscript,
   parseCallMemoryExtraction,
+  type CallRecapPostStatus,
+  type CloudCallMemoryHomeInbox,
   type CloudCallMemoryHostView,
   type CloudCallMemoryLookup,
   type CloudCallMemoryMemberView,
+  type CloudCallRecapDraftView,
   type CloudCallRecapSummary,
+  type CloudEndedCallPrompt,
 } from "../shared/communityCallMemory";
+import { DEFAULT_COMMUNITY_EVENT_DURATION_MS } from "../shared/communityEventLifecycle";
 import {
   getCommunityEventOccurrenceStartsInRange,
   normalizeCommunityEventRecurrenceFrequency,
   normalizeCommunityEventRecurrenceInterval,
 } from "../shared/communityEventTime";
+import { communityIsActive } from "../shared/communityLifecycle";
 import {
   memoryEvidenceWasRemoved,
   noteAuthorKind,
@@ -57,6 +76,17 @@ const internalRefs = internal as any;
 const CALL_MEMORY_MAX_OUTPUT_TOKENS = 1_800;
 const REMOVALS_SCAN = 500;
 const BRIEF_RECENT_CALLS_MAX = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const POST_CALL_GRACE_MS = 15 * 60 * 1000;
+const POST_CALL_NUDGE_WINDOW_MS = DAY_MS;
+const HOME_ENDED_CALL_LOOKBACK_MS = 7 * DAY_MS;
+const HOME_RECAP_DRAFT_MAX_AGE_MS = 7 * DAY_MS;
+const HOME_ENDED_CALLS_MAX = 3;
+const HOME_RECAP_DRAFTS_MAX = 5;
+const NUDGE_EVENTS_SCAN_LIMIT = 500;
+const NUDGE_PER_RUN_LIMIT = 40;
+const MIN_EVENT_DURATION_MS = 5 * 60 * 1000;
+const MAX_EVENT_DURATION_MS = 12 * 60 * 60 * 1000;
 
 function scopeForEvent(event: { communityId: unknown; podChannelId?: unknown }): ScopeKey {
   return isPodEvent(event) ? podScopeKey(event.podChannelId) : communityScopeKey(event.communityId);
@@ -85,12 +115,181 @@ function toMemberView(row: any): CloudCallMemoryMemberView {
   };
 }
 
-function toHostView(row: any): CloudCallMemoryHostView {
+function toHostStatusFields(row: any, recapChannelName?: string | null): Partial<CloudCallMemoryMemberView> {
+  const recapStatus: CallRecapPostStatus | null =
+    row.recapPostStatus === "waiting" ||
+    row.recapPostStatus === "posted" ||
+    row.recapPostStatus === "skipped"
+      ? row.recapPostStatus
+      : null;
+  return {
+    error_message:
+      typeof row.errorMessage === "string" && row.errorMessage ? row.errorMessage : null,
+    recap_post_status: recapStatus,
+    recap_post_draft_md:
+      typeof row.recapPostDraftMd === "string" && row.recapPostDraftMd ? row.recapPostDraftMd : null,
+    recap_post_channel_name: recapChannelName ?? null,
+  };
+}
+
+function toHostView(row: any, recapChannelName?: string | null): CloudCallMemoryHostView {
   return {
     ...toMemberView(row),
+    ...toHostStatusFields(row, recapChannelName),
     transcript_text: String(row.transcriptText ?? ""),
     error_message: typeof row.errorMessage === "string" && row.errorMessage ? row.errorMessage : null,
   };
+}
+
+function eventDurationMs(event: { startsAt: number; endsAt?: number }): number {
+  const raw =
+    typeof event.endsAt === "number" && Number.isFinite(event.endsAt) && event.endsAt > event.startsAt
+      ? event.endsAt - event.startsAt
+      : DEFAULT_COMMUNITY_EVENT_DURATION_MS;
+  return Math.max(MIN_EVENT_DURATION_MS, Math.min(MAX_EVENT_DURATION_MS, raw));
+}
+
+function endedOccurrencesInWindow(
+  event: any,
+  windowStartMs: number,
+  windowEndMs: number,
+): Array<{ startsAt: number; endsAt: number }> {
+  if (!event || event.status !== "live") return [];
+  const durationMs = eventDurationMs(event);
+  const cancelledSet = new Set<number>(
+    (Array.isArray(event.cancelledOccurrences) ? event.cancelledOccurrences : [])
+      .map((entry: any) => entry?.startsAt)
+      .filter((value: unknown): value is number => typeof value === "number" && Number.isFinite(value)),
+  );
+  const starts = getCommunityEventOccurrenceStartsInRange({
+    startsAt: Number(event.startsAt),
+    rangeStart: Math.max(0, windowStartMs - durationMs),
+    rangeEnd: Math.max(0, windowEndMs - durationMs),
+    frequency: normalizeCommunityEventRecurrenceFrequency(event.recurrenceFrequency),
+    interval: normalizeCommunityEventRecurrenceInterval(event.recurrenceInterval),
+    recurrenceUntil: typeof event.recurrenceUntil === "number" ? event.recurrenceUntil : null,
+    timeZone: String(event.timezone ?? "UTC"),
+    limit: 10,
+  });
+  return starts
+    .filter((startsAt) => !cancelledSet.has(startsAt))
+    .map((startsAt) => ({ startsAt, endsAt: startsAt + durationMs }))
+    .filter((occ) => occ.endsAt >= windowStartMs && occ.endsAt <= windowEndMs);
+}
+
+async function resolveRecapTargetChannel(
+  ctx: any,
+  event: { communityId: any; podChannelId?: any },
+  preferredChannelId?: any,
+): Promise<any | null> {
+  if (isPodEvent(event)) {
+    const podChannel: any = await ctx.db.get(event.podChannelId);
+    if (
+      podChannel &&
+      podChannel.status === "active" &&
+      String(podChannel.communityId) === String(event.communityId)
+    ) {
+      return podChannel;
+    }
+    return null;
+  }
+
+  if (preferredChannelId) {
+    const preferred: any = await ctx.db.get(preferredChannelId);
+    if (
+      preferred &&
+      preferred.status === "active" &&
+      preferred.accessMode === "all_members" &&
+      String(preferred.communityId) === String(event.communityId)
+    ) {
+      return preferred;
+    }
+  }
+
+  const openChannels: any[] = await ctx.db
+    .query("communityChannels")
+    .withIndex("by_community_access_status_position", (q: any) =>
+      q
+        .eq("communityId", event.communityId)
+        .eq("accessMode", "all_members")
+        .eq("status", "active"),
+    )
+    .take(20);
+  return (
+    openChannels.find((channel) => channel.systemRole === "general") ??
+    openChannels[0] ??
+    null
+  );
+}
+
+async function resolvePostCallNudgeHostUserId(
+  ctx: any,
+  community: any,
+  event: any,
+): Promise<any | null> {
+  if (isPodEvent(event)) {
+    if (event.createdByUserId) {
+      const creatorCan = await requirePodEventManager(
+        ctx,
+        event.communityId,
+        event.podChannelId,
+        event.createdByUserId,
+      )
+        .then(() => true)
+        .catch(() => false);
+      if (creatorCan) return event.createdByUserId;
+    }
+    const pod: any = await ctx.db
+      .query("communityPods")
+      .withIndex("by_community_channel", (q: any) =>
+        q.eq("communityId", event.communityId).eq("channelId", event.podChannelId),
+      )
+      .first();
+    for (const hostUserId of Array.isArray(pod?.hostUserIds) ? pod.hostUserIds : []) {
+      const ok = await requirePodEventManager(ctx, event.communityId, event.podChannelId, hostUserId)
+        .then(() => true)
+        .catch(() => false);
+      if (ok) return hostUserId;
+    }
+    return null;
+  }
+
+  if (event.createdByUserId) {
+    const creatorCan = await requireCommunityManager({
+      ctx,
+      communityId: event.communityId,
+      userId: event.createdByUserId,
+    })
+      .then(() => true)
+      .catch(() => false);
+    if (creatorCan) return event.createdByUserId;
+  }
+  const ownerCan = await requireCommunityManager({
+    ctx,
+    communityId: event.communityId,
+    userId: community.ownerId,
+  })
+    .then(() => true)
+    .catch(() => false);
+  return ownerCan ? community.ownerId : null;
+}
+
+async function hostWantsPostCallNudge(ctx: any, communityId: any, userId: any): Promise<boolean> {
+  const [block, memberSettings, globalSettings] = await Promise.all([
+    getActiveCommunityBlock({ ctx, communityId, userId }),
+    ctx.db
+      .query("communityMemberSettings")
+      .withIndex("by_community_user", (q: any) =>
+        q.eq("communityId", communityId).eq("userId", userId),
+      )
+      .first(),
+    readUserGlobalGuideSettings(ctx, userId),
+  ]);
+  if (block) return false;
+  if (memberSettings?.muted) return false;
+  if (memberSettings?.builderCoachMuted) return false;
+  if (globalSettings?.coachMuted) return false;
+  return true;
 }
 
 function validateEventOccurrence(event: any, occurrenceStartsAt: number): boolean {
@@ -243,13 +442,20 @@ export const getEventCallMemory = query({
       };
     }
 
+    let recapChannelName: string | null = null;
+    if (row.recapPostChannelId) {
+      const targetChannel: any = await ctx.db.get(row.recapPostChannelId);
+      if (targetChannel && String(targetChannel.communityId) === String(args.communityId)) {
+        recapChannelName = String(targetChannel.name ?? "") || null;
+      }
+    }
+
     return {
       memory: args.includeHostTranscript
-        ? toHostView(row)
+        ? toHostView(row, recapChannelName)
         : {
             ...toMemberView(row),
-            error_message:
-              typeof row.errorMessage === "string" && row.errorMessage ? row.errorMessage : null,
+            ...toHostStatusFields(row, recapChannelName),
           },
       can_manage: true,
       chief_of_staff_enabled: chiefOfStaffEnabled,
@@ -330,6 +536,9 @@ export const saveEventCallMemory = mutation({
         openQuestions: [],
         status: "processing",
         errorMessage: undefined,
+        ...(existing.recapPostStatus === "posted"
+          ? {}
+          : { recapPostStatus: undefined, recapPostDraftMd: undefined }),
         updatedByUserId: userId,
         updatedAt: nowMs,
       });
@@ -541,6 +750,29 @@ export const commitCallMemoryResultInternal = internalMutation({
       }
     }
 
+    const eventRow: any = await ctx.db.get(row.eventId);
+    const targetChannel = eventRow
+      ? await resolveRecapTargetChannel(ctx, eventRow, row.recapPostChannelId)
+      : null;
+    const alreadyPosted = row.recapPostStatus === "posted";
+    const recapPostPatch =
+      !alreadyPosted && targetChannel
+        ? {
+            recapPostStatus: "waiting" as const,
+            recapPostDraftMd: formatCallRecapChannelPost({
+              title: String(row.title ?? eventRow?.title ?? "Community call"),
+              summaryMd: args.summaryMd,
+              takeaways: args.takeaways,
+              decisions: args.decisions,
+              actionItems: args.actionItems,
+              openQuestions: args.openQuestions,
+              replayUrl: typeof row.replayUrl === "string" ? row.replayUrl : null,
+            }),
+            recapPostChannelId: targetChannel._id,
+            recapPostUpdatedAt: args.nowMs,
+          }
+        : {};
+
     await ctx.db.patch(row._id, {
       summaryMd: args.summaryMd,
       takeaways: args.takeaways,
@@ -550,6 +782,7 @@ export const commitCallMemoryResultInternal = internalMutation({
       status: "ready",
       errorMessage: undefined,
       learnedNoteSlugs: writtenSlugs,
+      ...recapPostPatch,
       updatedAt: args.nowMs,
     });
 
@@ -692,5 +925,452 @@ export const processCallMemoryInternal = internalAction({
         "commit_failed",
       );
     }
+  },
+});
+
+export const postEventCallRecap = mutation({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    eventId: v.string(),
+    occurrenceStartsAt: v.number(),
+    text: v.optional(v.string()),
+  },
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ ok: true; alreadyPosted: boolean; rootId: string | null; channelName: string }> => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    const eventId = ctx.db.normalizeId("communityEvents", args.eventId);
+    const event: any = eventId ? await ctx.db.get(eventId) : null;
+    if (!event || String(event.communityId) !== String(args.communityId)) {
+      throw new Error("community_event_not_found");
+    }
+
+    await requireManageEventCall(ctx, event, userId);
+
+    const nowMs = Date.now();
+    const community: any = await ctx.db.get(args.communityId);
+    const [agentOn, proactiveTier] = community
+      ? await Promise.all([
+          communityAgentIsOn(ctx, args.communityId),
+          communityHasProactiveAgentTier(ctx, args.communityId, nowMs),
+        ])
+      : [false, false];
+    if (!community || !communityIsActive(community) || !agentOn || !proactiveTier) {
+      throw new Error("chief_of_staff_required");
+    }
+
+    const scope = scopeForEvent(event);
+    const row: any = await callMemoryForOccurrence(ctx, scope, event._id, args.occurrenceStartsAt);
+    if (!row || row.status !== "ready") {
+      throw new Error("call_recap_not_ready");
+    }
+
+    const targetChannel = await resolveRecapTargetChannel(ctx, event, row.recapPostChannelId);
+    if (!targetChannel) {
+      throw new Error("call_recap_channel_unavailable");
+    }
+
+    if (row.recapPostStatus === "posted") {
+      return {
+        ok: true,
+        alreadyPosted: true,
+        rootId: row.recapPostRootId ? String(row.recapPostRootId) : null,
+        channelName: String(targetChannel.name ?? "General"),
+      };
+    }
+
+    const draftText =
+      args.text !== undefined
+        ? args.text.replace(/\r\n/g, "\n").trim()
+        : String(row.recapPostDraftMd ?? "").trim() ||
+          formatCallRecapChannelPost({
+            title: String(row.title ?? event.title ?? "Community call"),
+            summaryMd: String(row.summaryMd ?? ""),
+            takeaways: Array.isArray(row.takeaways) ? row.takeaways.map(String) : [],
+            decisions: Array.isArray(row.decisions) ? row.decisions.map(String) : [],
+            actionItems: Array.isArray(row.actionItems) ? row.actionItems.map(String) : [],
+            openQuestions: Array.isArray(row.openQuestions) ? row.openQuestions.map(String) : [],
+            replayUrl: typeof row.replayUrl === "string" ? row.replayUrl : null,
+          });
+    if (!draftText) {
+      throw new Error("call_recap_post_empty");
+    }
+    if (draftText.length > CALL_RECAP_POST_EDIT_MAX_CHARS) {
+      throw new Error("call_recap_post_too_long");
+    }
+    if (textContainsEverybodyMentionToken(draftText)) {
+      throw new Error("interaction_mention_everybody_not_allowed");
+    }
+
+    const created = await createCommunityInteractionComposerMessageCore(
+      ctx,
+      {
+        communityId: args.communityId,
+        channelId: targetChannel._id,
+        idempotencyKey: `call-recap:${String(row._id)}`,
+        text: draftText,
+        asCommunityAgent: true,
+      },
+      userId,
+      false,
+      "in_app_only",
+    );
+
+    const postedRootId = created.interaction?.root_id
+      ? ctx.db.normalizeId("communityInteractionRoots", String(created.interaction.root_id))
+      : null;
+
+    await ctx.db.patch(row._id, {
+      recapPostStatus: "posted",
+      recapPostDraftMd: draftText,
+      recapPostChannelId: targetChannel._id,
+      ...(postedRootId ? { recapPostRootId: postedRootId } : {}),
+      recapPostUpdatedAt: nowMs,
+      updatedByUserId: userId,
+      updatedAt: nowMs,
+    });
+
+    return {
+      ok: true,
+      alreadyPosted: false,
+      rootId: postedRootId ? String(postedRootId) : null,
+      channelName: String(targetChannel.name ?? "General"),
+    };
+  },
+});
+
+export const skipEventCallRecap = mutation({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    eventId: v.string(),
+    occurrenceStartsAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<{ ok: true }> => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    const eventId = ctx.db.normalizeId("communityEvents", args.eventId);
+    const event: any = eventId ? await ctx.db.get(eventId) : null;
+    if (!event || String(event.communityId) !== String(args.communityId)) {
+      throw new Error("community_event_not_found");
+    }
+
+    await requireManageEventCall(ctx, event, userId);
+
+    const scope = scopeForEvent(event);
+    const row: any = await callMemoryForOccurrence(ctx, scope, event._id, args.occurrenceStartsAt);
+    if (!row || row.recapPostStatus === "posted") {
+      return { ok: true };
+    }
+    const nowMs = Date.now();
+    await ctx.db.patch(row._id, {
+      recapPostStatus: "skipped",
+      recapPostUpdatedAt: nowMs,
+    });
+    return { ok: true };
+  },
+});
+
+export const dismissEndedCallPrompt = mutation({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    eventId: v.string(),
+    occurrenceStartsAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<{ ok: true }> => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    const eventId = ctx.db.normalizeId("communityEvents", args.eventId);
+    const event: any = eventId ? await ctx.db.get(eventId) : null;
+    if (
+      !event ||
+      String(event.communityId) !== String(args.communityId) ||
+      !validateEventOccurrence(event, args.occurrenceStartsAt)
+    ) {
+      throw new Error("community_event_not_found");
+    }
+
+    await requireManageEventCall(ctx, event, userId);
+
+    const scope = scopeForEvent(event);
+    const nowMs = Date.now();
+    const existing = await callFollowupForOccurrence(ctx, scope, event._id, args.occurrenceStartsAt);
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        dismissedByUserId: userId,
+        dismissedAt: nowMs,
+        updatedAt: nowMs,
+      });
+    } else {
+      await insertCallFollowup(ctx, scope, {
+        communityId: args.communityId,
+        eventId: event._id,
+        occurrenceStartsAt: args.occurrenceStartsAt,
+        dismissedByUserId: userId,
+        dismissedAt: nowMs,
+        updatedAt: nowMs,
+      });
+    }
+    return { ok: true };
+  },
+});
+
+// Unified Chief of Staff Call Memory inbox for Home ("Needs you"):
+// returns open-community recap post drafts waiting for 1-click approval and
+// recently ended open-community calls awaiting a transcript/audio drop-in.
+// Pod calls stay strictly inside their own pod and never appear here.
+export const listCallMemoryHomeInbox = query({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    nowMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<CloudCallMemoryHomeInbox> => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    const isManager = await requireCommunityManager({
+      ctx,
+      communityId: args.communityId,
+      userId,
+    })
+      .then(() => true)
+      .catch(() => false);
+    if (!isManager) {
+      return { ended_calls: [], recap_drafts: [] };
+    }
+
+    const nowMs =
+      typeof args.nowMs === "number" && Number.isFinite(args.nowMs) ? Math.floor(args.nowMs) : Date.now();
+    const community: any = await ctx.db.get(args.communityId);
+    const [agentOn, proactiveTier] = community
+      ? await Promise.all([
+          communityAgentIsOn(ctx, args.communityId),
+          communityHasProactiveAgentTier(ctx, args.communityId, nowMs),
+        ])
+      : [false, false];
+    if (!community || !communityIsActive(community) || !agentOn || !proactiveTier) {
+      return { ended_calls: [], recap_drafts: [] };
+    }
+
+    const scope = communityScopeKey(args.communityId);
+
+    // 1. Waiting open-community recap post drafts.
+    const waitingRows = await waitingCallRecapDrafts(ctx, scope).order("desc").take(HOME_RECAP_DRAFTS_MAX * 2);
+    const recapDrafts: CloudCallRecapDraftView[] = [];
+    for (const row of waitingRows as any[]) {
+      if (row.status !== "ready" || row.podChannelId) continue;
+      if (nowMs - Number(row.updatedAt ?? 0) > HOME_RECAP_DRAFT_MAX_AGE_MS) continue;
+      const text = String(row.recapPostDraftMd ?? "").trim();
+      if (!text) continue;
+      let channelName = "General";
+      if (row.recapPostChannelId) {
+        const ch: any = await ctx.db.get(row.recapPostChannelId);
+        if (ch && ch.status === "active" && String(ch.communityId) === String(args.communityId)) {
+          channelName = String(ch.name ?? "General");
+        }
+      }
+      recapDrafts.push({
+        id: String(row._id),
+        event_id: String(row.eventId),
+        occurrence_starts_at: Number(row.occurrenceStartsAt),
+        title: String(row.title ?? "Community call"),
+        channel_name: channelName,
+        is_pod: false,
+        text,
+        learned_note_count: Array.isArray(row.learnedNoteSlugs) ? row.learnedNoteSlugs.length : 0,
+        updated_at: Number(row.updatedAt ?? 0),
+      });
+      if (recapDrafts.length >= HOME_RECAP_DRAFTS_MAX) break;
+    }
+
+    // 2. Recently ended open-community calls awaiting transcript/audio drop-in.
+    const windowStartMs = nowMs - HOME_ENDED_CALL_LOOKBACK_MS;
+    const windowEndMs = nowMs - POST_CALL_GRACE_MS;
+    const eventRows: any[] = await ctx.db
+      .query("communityEvents")
+      .withIndex("by_community_status_startsAt", (q: any) =>
+        q.eq("communityId", args.communityId).eq("status", "live").lte("startsAt", windowEndMs),
+      )
+      .order("desc")
+      .take(40);
+
+    const endedCandidates: Array<{ event: any; startsAt: number; endsAt: number }> = [];
+    for (const event of eventRows) {
+      if (isPodEvent(event)) continue;
+      for (const occ of endedOccurrencesInWindow(event, windowStartMs, windowEndMs)) {
+        endedCandidates.push({ event, startsAt: occ.startsAt, endsAt: occ.endsAt });
+      }
+    }
+    endedCandidates.sort((a, b) => b.endsAt - a.endsAt);
+
+    const endedCalls: CloudEndedCallPrompt[] = [];
+    for (const candidate of endedCandidates.slice(0, 10)) {
+      const [existingMemory, followup] = await Promise.all([
+        callMemoryForOccurrence(ctx, scope, candidate.event._id, candidate.startsAt),
+        callFollowupForOccurrence(ctx, scope, candidate.event._id, candidate.startsAt),
+      ]);
+      if (existingMemory || followup?.dismissedAt) continue;
+      endedCalls.push({
+        event_id: String(candidate.event._id),
+        occurrence_starts_at: candidate.startsAt,
+        occurrence_ends_at: candidate.endsAt,
+        title: String(candidate.event.title ?? "Community call"),
+        is_pod: false,
+        pod_name: null,
+      });
+      if (endedCalls.length >= HOME_ENDED_CALLS_MAX) break;
+    }
+
+    return {
+      ended_calls: endedCalls,
+      recap_drafts: recapDrafts,
+    };
+  },
+});
+
+// 15-minute cron: right after a scheduled community or pod call wraps up,
+// sends one calm, private Guide check-in to the host so they never forget to
+// drop in the transcript or recording. Zero AI tokens spent; strictly idempotent.
+export const nudgeHostsAfterEndedCallsInternal = internalMutation({
+  args: {
+    nowMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<{ nudged: number; checked: number }> => {
+    const nowMs =
+      typeof args.nowMs === "number" && Number.isFinite(args.nowMs) ? Math.floor(args.nowMs) : Date.now();
+    const windowStartMs = nowMs - POST_CALL_NUDGE_WINDOW_MS;
+    const windowEndMs = nowMs - POST_CALL_GRACE_MS;
+
+    const oneOffRows: any[] = await ctx.db
+      .query("communityEvents")
+      .withIndex("by_status_startsAt", (q: any) =>
+        q
+          .eq("status", "live")
+          .gte("startsAt", Math.max(0, windowStartMs - MAX_EVENT_DURATION_MS))
+          .lte("startsAt", windowEndMs),
+      )
+      .take(NUDGE_EVENTS_SCAN_LIMIT);
+
+    const recurringRows: any[] = [];
+    for (const frequency of ["daily", "weekly", "monthly"] as const) {
+      const rows: any[] = await ctx.db
+        .query("communityEvents")
+        .withIndex("by_status_recurrenceFrequency_startsAt", (q: any) =>
+          q.eq("status", "live").eq("recurrenceFrequency", frequency).lte("startsAt", windowEndMs),
+        )
+        .take(NUDGE_EVENTS_SCAN_LIMIT);
+      recurringRows.push(...rows);
+    }
+
+    const byEventId = new Map<string, any>();
+    for (const row of [...oneOffRows, ...recurringRows]) {
+      byEventId.set(String(row._id), row);
+    }
+
+    const communityCache = new Map<string, { eligible: boolean; community: any | null }>();
+    let nudged = 0;
+    let checked = 0;
+
+    for (const event of byEventId.values()) {
+      if (nudged >= NUDGE_PER_RUN_LIMIT) break;
+      const occurrences = endedOccurrencesInWindow(event, windowStartMs, windowEndMs);
+      if (occurrences.length === 0) continue;
+
+      const commKey = String(event.communityId);
+      let commEntry = communityCache.get(commKey);
+      if (!commEntry) {
+        const community: any = await ctx.db.get(event.communityId);
+        const eligible = Boolean(
+          community &&
+            communityIsActive(community) &&
+            (await communityAgentIsOn(ctx, event.communityId)) &&
+            (await communityHasProactiveAgentTier(ctx, event.communityId, nowMs)),
+        );
+        commEntry = { eligible, community: eligible ? community : null };
+        communityCache.set(commKey, commEntry);
+      }
+      if (!commEntry.eligible || !commEntry.community) continue;
+
+      const scope = scopeForEvent(event);
+      const podChannel: any = isPodEvent(event) ? await ctx.db.get(event.podChannelId) : null;
+      const podName = podChannel ? String(podChannel.name ?? "your pod") : null;
+
+      for (const occ of occurrences) {
+        if (nudged >= NUDGE_PER_RUN_LIMIT) break;
+        checked += 1;
+
+        const [existingMemory, existingFollowup] = await Promise.all([
+          callMemoryForOccurrence(ctx, scope, event._id, occ.startsAt),
+          callFollowupForOccurrence(ctx, scope, event._id, occ.startsAt),
+        ]);
+        if (existingMemory || existingFollowup?.nudgedAt || existingFollowup?.dismissedAt) {
+          continue;
+        }
+
+        const hostUserId = await resolvePostCallNudgeHostUserId(ctx, commEntry.community, event);
+        if (!hostUserId) continue;
+        if (!(await hostWantsPostCallNudge(ctx, event.communityId, hostUserId))) continue;
+
+        if (existingFollowup) {
+          await ctx.db.patch(existingFollowup._id, {
+            nudgedUserId: hostUserId,
+            nudgedAt: nowMs,
+            updatedAt: nowMs,
+          });
+        } else {
+          await insertCallFollowup(ctx, scope, {
+            communityId: event.communityId,
+            eventId: event._id,
+            occurrenceStartsAt: occ.startsAt,
+            nudgedUserId: hostUserId,
+            nudgedAt: nowMs,
+            updatedAt: nowMs,
+          });
+        }
+
+        const title = String(event.title ?? "Your call").trim() || "Your call";
+        const text = podName
+          ? `**${title}** (${podName}) just wrapped. Whenever you're ready, open the pod event and drop in the transcript or recording — I'll write a private recap locked to ${podName}, update pod knowledge, and draft the pod post for your approval.`
+          : `**${title}** just wrapped. Whenever you're ready, drop the transcript or recording into **Needs you** on Home (or on the event) — I'll write a clean recap for members, update community knowledge, and draft the room post for your one-click approval.`;
+
+        await deliverAssistantMessageToMemberCommunityThread(ctx, {
+          communityId: event.communityId,
+          memberUserId: hostUserId,
+          messageKey: `call-post-nudge:${String(event._id)}:${occ.startsAt}`,
+          contentJson: {
+            text,
+            meta: {
+              kind: "call_memory_followup",
+              event_id: String(event._id),
+              occurrence_starts_at: occ.startsAt,
+              is_pod: Boolean(podName),
+            },
+          },
+        });
+        nudged += 1;
+      }
+    }
+
+    return { nudged, checked };
   },
 });

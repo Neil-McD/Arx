@@ -5,10 +5,17 @@
 // before stacking the rest. Multiple ready stage moves or check-in drafts
 // automatically collapse into a single batch row instead of an N-item wall.
 import { useEffect, useState } from "react";
-import { ArrowRight, BookOpen, Check, ChevronDown, MessageSquare, Sparkles } from "lucide-react";
+import { ArrowRight, BookOpen, Calendar, Check, ChevronDown, FileText, MessageSquare, Sparkles } from "lucide-react";
+import {
+  CALL_RECAP_POST_EDIT_MAX_CHARS,
+  type CloudCallRecapDraftView,
+  type CloudEndedCallPrompt,
+} from "../../../../shared/communityCallMemory";
+import type { EnsureSessionFn } from "../../../../shared/ensureUsableSession";
 import { REPLY_DRAFT_EDIT_MAX_CHARS, replyDraftWaited, type ReplyDraftView } from "../../../../shared/communityReplyDrafts";
 import { MEMBER_COACH_EDIT_MAX_CHARS, type MemberCoachDraftView } from "../../../../shared/communityMemberCoachTypes";
 import type { CloudJourneyStageAdvanceProposal } from "../../../../shared/cloudCommunityMemberJourneyGateway";
+import { KitCallMemoryPanel } from "./KitCallMemoryPanel";
 import { NeedsYouJoinRow, NeedsYouPlainRow, type HomeThing, type NeedsYouJoinReview } from "./KitNeedsYou";
 import { Btn, cx } from "./kit";
 
@@ -80,16 +87,27 @@ export function coachBatchDetail(drafts: ReadonlyArray<Pick<MemberCoachDraftView
   return `${summarizeNames(drafts.map((d) => d.member_name))}.`;
 }
 
+function endedCallAgo(endsAtMs: number): string {
+  const mins = Math.max(1, Math.floor((Date.now() - endsAtMs) / 60_000));
+  if (mins < 60) return `Ended ${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Ended ${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "Ended yesterday" : `Ended ${days}d ago`;
+}
+
 type GuideSuggestionItem =
   | { key: string; kind: "thing"; thing: HomeThing }
   | { key: string; kind: "join"; waiting: number }
+  | { key: string; kind: "call_recap"; draft: CloudCallRecapDraftView }
+  | { key: string; kind: "ended_call"; call: CloudEndedCallPrompt }
   | { key: string; kind: "reply"; draft: ReplyDraftView }
   | { key: string; kind: "coach"; draft: MemberCoachDraftView }
   | { key: string; kind: "coach_batch"; drafts: MemberCoachDraftView[] }
   | { key: string; kind: "stage"; proposal: CloudJourneyStageAdvanceProposal }
   | { key: string; kind: "stage_batch"; proposals: CloudJourneyStageAdvanceProposal[] };
 
-export function GuideSuggests(props: {
+export function GuideSuggests<SessionT = unknown>(props: {
   // Heading label. Defaults to "Your guide suggests" (e.g. landing previews);
   // host Home passes "Needs you" for one unified guide-styled list.
   label?: string;
@@ -111,6 +129,15 @@ export function GuideSuggests(props: {
   onApproveStageProposal?: (proposal: CloudJourneyStageAdvanceProposal) => Promise<string | null>;
   onApproveAllStageProposals?: (proposals: CloudJourneyStageAdvanceProposal[]) => Promise<string | null>;
   onDismissStageProposal?: (proposal: CloudJourneyStageAdvanceProposal) => void;
+  callRecapDrafts?: CloudCallRecapDraftView[];
+  onPostCallRecap?: (draft: CloudCallRecapDraftView, text?: string) => Promise<string | null>;
+  onSkipCallRecap?: (draft: CloudCallRecapDraftView) => void;
+  endedCalls?: CloudEndedCallPrompt[];
+  onDismissEndedCall?: (call: CloudEndedCallPrompt) => void;
+  onCallMemorySaved?: () => void;
+  communityId?: string;
+  session?: SessionT | null;
+  ensureSession?: EnsureSessionFn<SessionT>;
   // Opens one row from outside ("reply:<id>" or "coach:<id>"); the home
   // page's product preview uses it to show a draft once. The app leaves it unset.
   openRow?: string | null;
@@ -121,6 +148,8 @@ export function GuideSuggests(props: {
   const waitingJoin = props.join ? props.join.requests.length : (props.joinCount ?? 0);
   const coachDrafts = props.coachDrafts ?? [];
   const stageProposals = props.stageProposals ?? [];
+  const callRecapDrafts = props.callRecapDrafts ?? [];
+  const endedCalls = props.endedCalls ?? [];
 
   const stageItems: GuideSuggestionItem[] =
     stageProposals.length >= 2
@@ -140,6 +169,12 @@ export function GuideSuggests(props: {
     ...tags.map((thing) => ({ key: `tag:${thing.key}`, kind: "thing" as const, thing })),
     ...(waitingJoin > 0 ? [{ key: "join", kind: "join" as const, waiting: waitingJoin }] : []),
     ...things.map((thing) => ({ key: `thing:${thing.key}`, kind: "thing" as const, thing })),
+    ...callRecapDrafts.map((draft) => ({ key: `call-recap:${draft.id}`, kind: "call_recap" as const, draft })),
+    ...endedCalls.map((call) => ({
+      key: `ended-call:${call.event_id}:${call.occurrence_starts_at}`,
+      kind: "ended_call" as const,
+      call,
+    })),
     ...stageItems,
     ...props.drafts.map((draft) => ({ key: `reply:${draft.id}`, kind: "reply" as const, draft })),
     ...coachItems,
@@ -238,6 +273,17 @@ export function GuideSuggests(props: {
     }
   };
 
+  const postCallRecap = async (draft: CloudCallRecapDraftView) => {
+    if (busy || !props.onPostCallRecap) return;
+    setBusy(true);
+    setError(null);
+    const edited = editing !== null && editing.trim() !== draft.text.trim() ? editing : undefined;
+    const problem = await props.onPostCallRecap(draft, edited);
+    setBusy(false);
+    if (problem) setError(problem);
+    else { setOpenKey(null); setEditing(null); }
+  };
+
   const renderItem = (item: GuideSuggestionItem) => {
     const open = openKey === item.key;
     if (item.kind === "thing") {
@@ -253,6 +299,111 @@ export function GuideSuggests(props: {
           onToggle={() => { setOpenKey(open ? null : item.key); setEditing(null); setError(null); }}
           onShowAllJoinRequests={props.onShowAllJoinRequests ?? (() => undefined)}
         />
+      );
+    }
+    if (item.kind === "call_recap") {
+      const { draft } = item;
+      const roomLabel = draft.is_pod ? draft.channel_name : `#${draft.channel_name}`;
+      return (
+        <div key={item.key} className={cx("nrow")}>
+          <button
+            type="button"
+            className={cx("nhead")}
+            aria-expanded={open}
+            onClick={() => { setOpenKey(open ? null : item.key); setEditing(null); setError(null); }}
+          >
+            <span className={cx("nicon", "guide")} aria-hidden="true"><FileText size={16} strokeWidth={1.7} /></span>
+            <span className={cx("ntext")}>
+              <b>Share recap from {draft.title}</b>
+              <span>
+                Ready to post in {roomLabel}
+                {draft.learned_note_count > 0
+                  ? ` · ${draft.learned_note_count} ${draft.learned_note_count === 1 ? "note" : "notes"} saved`
+                  : ""}
+              </span>
+            </span>
+            <ChevronDown className={cx("nchev", open && "up")} size={16} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+          {open ? (
+            <div className={cx("nopen")}>
+              {editing === null ? (
+                <p className={cx("gdraft")} style={{ whiteSpace: "pre-wrap" }}>{draft.text}</p>
+              ) : (
+                <textarea
+                  className={cx("gdraft", "edit")}
+                  aria-label="Call recap post"
+                  value={editing}
+                  maxLength={CALL_RECAP_POST_EDIT_MAX_CHARS}
+                  rows={6}
+                  autoFocus
+                  onChange={(event) => setEditing(event.target.value)}
+                />
+              )}
+              {error ? <p className={cx("gerr")}>{error}</p> : null}
+              <div className={cx("gacts")}>
+                <Btn
+                  small
+                  go
+                  disabled={busy || !props.onPostCallRecap || (editing !== null && !editing.trim())}
+                  onClick={() => void postCallRecap(draft)}
+                >
+                  {busy ? "…" : "Post recap"}
+                </Btn>
+                {editing === null ? (
+                  <Btn small disabled={busy} onClick={() => setEditing(draft.text)}>Edit</Btn>
+                ) : (
+                  <Btn small disabled={busy} onClick={() => { setEditing(null); setError(null); }}>Cancel</Btn>
+                )}
+                {editing === null && props.onSkipCallRecap ? (
+                  <Btn small txt disabled={busy} onClick={() => { setOpenKey(null); props.onSkipCallRecap!(draft); }}>Skip</Btn>
+                ) : null}
+                <small>Posts in {roomLabel} as your guide</small>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+    if (item.kind === "ended_call") {
+      const { call } = item;
+      return (
+        <div key={item.key} className={cx("nrow")}>
+          <button
+            type="button"
+            className={cx("nhead")}
+            aria-expanded={open}
+            onClick={() => { setOpenKey(open ? null : item.key); setEditing(null); setError(null); }}
+          >
+            <span className={cx("nicon", "guide")} aria-hidden="true"><Calendar size={16} strokeWidth={1.7} /></span>
+            <span className={cx("ntext")}>
+              <b>Add call memory for {call.title}</b>
+              <span>{endedCallAgo(call.occurrence_ends_at)} · Drop in the transcript or audio and I’ll handle the rest.</span>
+            </span>
+            <ChevronDown className={cx("nchev", open && "up")} size={16} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+          {open && props.communityId && props.ensureSession ? (
+            <div className={cx("nopen")}>
+              <KitCallMemoryPanel
+                communityId={props.communityId}
+                eventId={call.event_id}
+                occurrenceStartsAt={call.occurrence_starts_at}
+                isPodCall={call.is_pod}
+                session={props.session ?? null}
+                ensureSession={props.ensureSession}
+                embedded
+                onSaved={() => props.onCallMemorySaved?.()}
+                onDismissPrompt={
+                  props.onDismissEndedCall
+                    ? () => {
+                        setOpenKey(null);
+                        props.onDismissEndedCall!(call);
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          ) : null}
+        </div>
       );
     }
     if (item.kind === "stage_batch") {

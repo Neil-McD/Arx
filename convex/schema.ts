@@ -3639,6 +3639,13 @@ export default defineSchema({
     status: v.union(v.literal("processing"), v.literal("ready"), v.literal("failed")),
     errorMessage: v.optional(v.string()),
     learnedNoteSlugs: v.optional(v.array(v.string())),
+    recapPostStatus: v.optional(
+      v.union(v.literal("waiting"), v.literal("posted"), v.literal("skipped")),
+    ),
+    recapPostDraftMd: v.optional(v.string()),
+    recapPostChannelId: v.optional(v.id("communityChannels")),
+    recapPostRootId: v.optional(v.id("communityInteractionRoots")),
+    recapPostUpdatedAt: v.optional(v.number()),
     createdByUserId: v.id("users"),
     updatedByUserId: v.id("users"),
     createdAt: v.number(),
@@ -3646,7 +3653,22 @@ export default defineSchema({
   })
     .index("by_scope_event_occurrence", ["scopeKey", "eventId", "occurrenceStartsAt"])
     .index("by_scope_updatedAt", ["scopeKey", "updatedAt"])
-    .index("by_scope_occurrence", ["scopeKey", "occurrenceStartsAt"]),
+    .index("by_scope_occurrence", ["scopeKey", "occurrenceStartsAt"])
+    .index("by_scope_recapPostStatus_updatedAt", ["scopeKey", "recapPostStatus", "updatedAt"]),
+
+  communityCallFollowups: defineTable({
+    communityId: v.id("communities"),
+    scopeKey: v.string(),
+    eventId: v.id("communityEvents"),
+    occurrenceStartsAt: v.number(),
+    nudgedUserId: v.optional(v.id("users")),
+    nudgedAt: v.optional(v.number()),
+    dismissedByUserId: v.optional(v.id("users")),
+    dismissedAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_scope_event_occurrence", ["scopeKey", "eventId", "occurrenceStartsAt"])
+    .index("by_scope_updatedAt", ["scopeKey", "updatedAt"]),
 
   communityEvidenceRetrievalLogs: defineTable({
     communityId: v.id("communities"),
