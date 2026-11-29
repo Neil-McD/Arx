@@ -104,86 +104,88 @@ export default async function handler(req, res) {
   const startedAtMs = Date.now();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), UPSTREAM_REFRESH_TIMEOUT_MS);
-  let response;
   try {
-    response = await callAuthBridgeJson("/runtime/auth_refresh_workos_token", {
-      payload: { refresh_token: current.rt },
-      signal: controller.signal,
-    });
-  } catch (error) {
-    sendJson(res, 503, {
-      ok: false,
-      error: error instanceof Error ? error.message : "Auth refresh is unavailable.",
-    });
-    return;
-  } finally {
-    clearTimeout(timeout);
-  }
-
-  const upstreamRefreshMs = Math.max(0, Date.now() - startedAtMs);
-
-  if (response.ok) {
-    let payload = null;
+    let response;
     try {
-      payload = await response.json();
-    } catch {
-      payload = null;
-    }
-    const refreshed = extractSealedSessionFromProviderPayload(payload, {
-      fallback: current,
-      nowMs: Date.now(),
-    });
-    if (!refreshed) {
+      response = await callAuthBridgeJson("/runtime/auth_refresh_workos_token", {
+        payload: { refresh_token: current.rt },
+        signal: controller.signal,
+      });
+    } catch (error) {
       sendJson(res, 503, {
         ok: false,
-        error: "Auth refresh returned an incomplete session.",
+        error: error instanceof Error ? error.message : "Auth refresh is unavailable.",
       });
       return;
     }
-    try {
-      setSealedAuthSessionCookie(res, req, refreshed);
-    } catch {
-      sendJson(res, 503, {
-        ok: false,
-        error: "Unable to persist refreshed auth session.",
-      });
-      return;
-    }
-    sendJson(res, 200, {
-      ok: true,
-      session: toClientSessionPayload(refreshed),
-      trace: {
-        bootstrap_path: "sealed_cookie_refreshed",
-        upstream_refresh_ms: upstreamRefreshMs,
-      },
-    });
-    return;
-  }
 
-  if (response.status === 401) {
-    const code = await readErrorCode(response);
-    // Only clear the user's cookie on an explicitly invalid user session;
-    // bridge secret drift (auth_bridge_unauthorized) or proxy 401s must preserve the cookie.
-    if (code === "auth_session_invalid") {
-      clearAuthSessionCookie(res, req);
+    const upstreamRefreshMs = Math.max(0, Date.now() - startedAtMs);
+
+    if (response.ok) {
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      const refreshed = extractSealedSessionFromProviderPayload(payload, {
+        fallback: current,
+        nowMs: Date.now(),
+      });
+      if (!refreshed) {
+        sendJson(res, 503, {
+          ok: false,
+          error: "Auth refresh returned an incomplete session.",
+        });
+        return;
+      }
+      try {
+        setSealedAuthSessionCookie(res, req, refreshed);
+      } catch {
+        sendJson(res, 503, {
+          ok: false,
+          error: "Unable to persist refreshed auth session.",
+        });
+        return;
+      }
       sendJson(res, 200, {
         ok: true,
-        session: null,
+        session: toClientSessionPayload(refreshed),
         trace: {
-          bootstrap_path: "cleared_invalid_session",
+          bootstrap_path: "sealed_cookie_refreshed",
+          upstream_refresh_ms: upstreamRefreshMs,
         },
       });
       return;
     }
+
+    if (response.status === 401) {
+      const code = await readErrorCode(response);
+      // Only clear the user's cookie on an explicitly invalid user session;
+      // bridge secret drift (auth_bridge_unauthorized) or proxy 401s must preserve the cookie.
+      if (code === "auth_session_invalid") {
+        clearAuthSessionCookie(res, req);
+        sendJson(res, 200, {
+          ok: true,
+          session: null,
+          trace: {
+            bootstrap_path: "cleared_invalid_session",
+          },
+        });
+        return;
+      }
+      sendJson(res, 503, {
+        ok: false,
+        error: await readResponseError(response),
+      });
+      return;
+    }
+
     sendJson(res, 503, {
       ok: false,
       error: await readResponseError(response),
     });
-    return;
+  } finally {
+    clearTimeout(timeout);
   }
-
-  sendJson(res, 503, {
-    ok: false,
-    error: await readResponseError(response),
-  });
 }

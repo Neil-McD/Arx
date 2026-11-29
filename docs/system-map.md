@@ -40,7 +40,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Code:** `auth`, `authIdentity`, `authActor`, `httpAuth` (stateless WorkOS PKCE, refresh, and session-revoke proxy — zero DB calls), `workosEmailVerification`,
   `profiles`, `profileCore`, `profileRelationshipCore`, `userProfileProjection`,
   `account`, `accountSetupCore`, `starterProfile` (a new account's name, photo and handle; Join's terms acceptance), `secretCrypto` (encryption for stored secrets), `legalAcceptances`; Vercel `api/auth/*`
-  (stateless AES-256-GCM sealed HttpOnly cookies, return-path checks). Legacy `authSessions` / `httpAuthBridge` stay registered for Release 1 zero-downtime rollout and legacy-cookie logout revocation, then delete in Release 2.
+  (stateless AES-256-GCM sealed HttpOnly cookies, return-path checks). Legacy `authSessions` / `httpAuthBridge` code was deleted after stateless rollout.
 - **Reached by:** Studio sign-in (WorkOS AuthKit, Google), `/runtime/auth_*`, `/user_management/`.
 - **Tables:** `users`, `userProfileDetails`, `legalAcceptances` (`authSessions` retired with zero writers; kept for one release before drop).
 - **Contracts:** [auth-runtime-setup-workos-authkit.md](auth-runtime-setup-workos-authkit.md),

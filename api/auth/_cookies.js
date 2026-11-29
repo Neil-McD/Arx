@@ -322,7 +322,7 @@ export function unsealAuthSession(rawToken, nowMs = Date.now()) {
   const token = String(rawToken ?? "").trim();
   if (!token) return { status: "missing" };
   if (!token.startsWith(SEALED_SESSION_PREFIX)) {
-    return { status: "legacy_or_invalid", rawValue: token };
+    return { status: "legacy_or_invalid" };
   }
   // Check secret availability OUTSIDE decryption catch so missing secret never
   // looks like an invalid user cookie or wipes valid sessions.

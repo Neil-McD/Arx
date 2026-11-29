@@ -100,7 +100,6 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
     // Legacy opaque session id fails closed cleanly so user re-signs in once.
     expect(unsealAuthSession("arx_sess_legacy_opaque_id", nowMs)).toEqual({
       status: "legacy_or_invalid",
-      rawValue: "arx_sess_legacy_opaque_id",
     });
 
     // Wrong secret fails closed.

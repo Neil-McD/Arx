@@ -103,71 +103,73 @@ export default async function handler(req, res) {
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), UPSTREAM_REFRESH_TIMEOUT_MS);
-  let response;
   try {
-    response = await callAuthBridgeJson("/runtime/auth_refresh_workos_token", {
-      payload: { refresh_token: current.rt },
-      signal: controller.signal,
-    });
-  } catch (error) {
+    let response;
+    try {
+      response = await callAuthBridgeJson("/runtime/auth_refresh_workos_token", {
+        payload: { refresh_token: current.rt },
+        signal: controller.signal,
+      });
+    } catch (error) {
+      sendJson(res, 503, {
+        ok: false,
+        error: error instanceof Error ? error.message : "Auth refresh is unavailable.",
+      });
+      return;
+    }
+
+    if (response.ok) {
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      const refreshed = extractSealedSessionFromProviderPayload(payload, {
+        fallback: current,
+        nowMs: Date.now(),
+      });
+      if (!refreshed) {
+        sendJson(res, 503, {
+          ok: false,
+          error: "Auth refresh returned an incomplete session.",
+        });
+        return;
+      }
+      try {
+        setSealedAuthSessionCookie(res, req, refreshed);
+      } catch {
+        sendJson(res, 503, {
+          ok: false,
+          error: "Unable to persist refreshed auth session.",
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        session: toClientSessionPayload(refreshed),
+      });
+      return;
+    }
+
+    if (response.status === 401) {
+      const code = await readErrorCode(response);
+      // Only clear the user's cookie on an explicitly invalid user session;
+      // bridge secret drift (auth_bridge_unauthorized) or proxy 401s must preserve the cookie.
+      if (code === "auth_session_invalid") {
+        clearAuthSessionCookie(res, req);
+        sendJson(res, 401, { ok: false, error: await readResponseError(response) });
+        return;
+      }
+      sendJson(res, 503, { ok: false, error: await readResponseError(response) });
+      return;
+    }
+
     sendJson(res, 503, {
       ok: false,
-      error: error instanceof Error ? error.message : "Auth refresh is unavailable.",
+      error: await readResponseError(response),
     });
-    return;
   } finally {
     clearTimeout(timeout);
   }
-
-  if (response.ok) {
-    let payload = null;
-    try {
-      payload = await response.json();
-    } catch {
-      payload = null;
-    }
-    const refreshed = extractSealedSessionFromProviderPayload(payload, {
-      fallback: current,
-      nowMs: Date.now(),
-    });
-    if (!refreshed) {
-      sendJson(res, 503, {
-        ok: false,
-        error: "Auth refresh returned an incomplete session.",
-      });
-      return;
-    }
-    try {
-      setSealedAuthSessionCookie(res, req, refreshed);
-    } catch {
-      sendJson(res, 503, {
-        ok: false,
-        error: "Unable to persist refreshed auth session.",
-      });
-      return;
-    }
-    sendJson(res, 200, {
-      ok: true,
-      session: toClientSessionPayload(refreshed),
-    });
-    return;
-  }
-
-  if (response.status === 401) {
-    const code = await readErrorCode(response);
-    // Only clear the user's cookie on an explicitly invalid user session;
-    // bridge secret drift (auth_bridge_unauthorized) or proxy 401s must preserve the cookie.
-    if (code === "auth_session_invalid") {
-      clearAuthSessionCookie(res, req);
-      sendJson(res, 401, { ok: false, error: await readResponseError(response) });
-      return;
-    }
-    sendJson(res, 503, { ok: false, error: await readResponseError(response) });
-    return;
-  }
-
-  sendJson(res, 503, {
-    ok: false,
-    error: await readResponseError(response),
-  });
 }
