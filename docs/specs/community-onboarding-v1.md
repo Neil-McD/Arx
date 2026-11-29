@@ -82,16 +82,17 @@ No pop-up. Calm, inline, right at the top of **Home** on the member's first visi
 A **one-time, skippable, centered Welcome Chat Pop-Up** over a softly dimmed Home on the member's very first visit—designed to feel like a real human host greeting you at the door:
 
 - **One natural conversation (no multi-question survey):**
-  - Header shows the **founder's avatar + community name** ("Welcome to [Community], Maya") and member count.
-  - The Chief of Staff opens with one warm, natural greeting and up to 3 community-tailored quick-reply chips (or free typing).
+  - **The guide introduces itself first.** Under the community's banner (name + member count), the guide's purple mark and "[Community]'s guide · set up by [Founder]". Its hello has three parts: who it is ("I'm the guide here. [Founder] set me up so nobody has to figure out [Community] alone."), the founder's welcome note passed on in their name when set, a fixed promise of what it does (remember what you're working on, point you to lessons and people, answer any time), then one question: "To start, what brought you here?"
+  - Three short, distinct quick answers (*Just getting started*, *Already building something*, *Mostly looking around*) or free typing. The guide speaks in large type with no bubbles; the member's replies are small bubbles; the light breathes while the guide thinks, and what it picks up appears under its message as it goes.
   - If the member's first reply is broad or vague (e.g., *"hi"*, *"just looking"*, *"grow my business"*), the Chief of Staff asks **one** warm, specific follow-up to learn what they're working on and their 30-day goal/bottleneck. If their first reply is already concrete, it responds right away and wraps up cleanly (never dragging past 2–3 turns).
   - Behind the scenes, the Chief of Staff quietly extracts structured, member-stated profile notes (`goal`, `situation`, `interest`, `skill`, `preference`), ranks their best starting points, and drafts an optional natural hello for the intro room.
-- **Quiet inline confirmation card inside the chat:**
-  - Displays the extracted profile notes as editable/removable pills (*"Saved to your profile here so [Host] & Guide can help you win (edit or remove anytime)"*).
-  - Optional checkbox to share an editable drafted hello in the intro room (strictly opt-in, never auto-posted).
+- **A warm handoff inside the chat:**
+  - "What I'll remember": the extracted notes as plain lines the member can edit or forget, with "[Founder] and I can see these. Your chat stays between us."
+  - Optional "Say hi in #[room] for me" with an editable draft (strictly opt-in, unticked by default, never auto-posted).
+  - One **Go in** button and "I'm in the Guide tab whenever you need me."
   - Clear **"Maybe later"** exit at all times.
 - **Seamless Guide thread & Home continuity:**
-  - Clicking **Save & enter community** writes the confirmed facts to `memberFacts` (`stated_interview` → `approved`, immediately lighting up all 3 lenses), carries the actual welcome chat exchange into the member's private 1:1 Guide thread with community-namespaced idempotency keys, saves their tailored starting steps on Home, updates their Member Board card and Daily Founder Brief, and expires/suppresses redundant background Day-0 welcome touches.
+  - Clicking **Go in** writes the confirmed facts to `memberFacts` (`stated_interview` → `approved`, immediately lighting up all 3 lenses), carries the actual welcome chat exchange into the member's private 1:1 Guide thread with community-namespaced idempotency keys, saves their tailored starting steps on Home, updates their Member Board card and Daily Founder Brief, and expires/suppresses redundant background Day-0 welcome touches.
   - **If skipped:** The pop-up **never interrupts them again.** Instead, one quiet, dismissible row sits on Home (*"Set your goal so Guide can tailor your starting plan — 30 sec"*). Chief of Staff also knows they skipped and may gently offer a single check-in later within existing caps and quiet hours.
 
 ---
