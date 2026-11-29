@@ -14,14 +14,14 @@ crons.interval(
 
 crons.interval(
   "recover distribution attribution deliveries",
-  { minutes: 5 },
+  { minutes: 15 },
   (internal as any).distributionAttribution.recoverDueDeliveriesInternal,
   { limit: 25 },
 );
 
 crons.interval(
   "recover archived community billing cleanup",
-  { minutes: 5 },
+  { minutes: 15 },
   (internal as any).communityColdArchive
     .scheduleDueCommunityArchiveBillingJobsInternal,
   { limit: 3 },
@@ -72,27 +72,33 @@ crons.interval("process due member coach scans", { minutes: 60 },
   (internal as any).communityMemberCoach.processDueMemberCoachScansInternal, {});
 // Zero-AI weekly community digest emails: keeps quiet and Cold handed-off
 // members in the loop with recent posts and lessons at $0 AI spend.
-crons.interval("process due weekly community digests", { minutes: 30 },
-  (internal as any).communityWeeklyDigestWorker.processDueCommunityWeeklyDigestsInternal, {});
+crons.interval("process due weekly community digests", { minutes: 60 },
+  (internal as any).communityWeeklyDigestWorker.processDueCommunityWeeklyDigestsInternal, { includeEnrollmentScan: false });
+crons.interval("backfill weekly community digest schedules", { hours: 24 },
+  (internal as any).communityWeeklyDigestWorker.processDueCommunityWeeklyDigestsInternal, { enrollOnly: true, includeEnrollmentScan: true });
 // The guide's memory reviews schedule themselves per community; this only
 // re-schedules one whose job was lost (convex/agentWork.ts).
 crons.interval("repair lost memory reviews", { hours: 24 },
   (internal as any).agentWork.repairAgentWorkScheduleInternal, {});
 // Backfill legacy communities into the per-community member search index
-// independently of member administration actions (no-op once all are indexed).
-crons.interval("backfill community member search index", { minutes: 15 },
+// independently of member administration actions (maintained transactionally on writes).
+crons.interval("backfill community member search index", { hours: 24 },
   (internal as any).communityMemberSearch.sweepUnindexedCommunityMemberSearchInternal, {});
 // Backfill pre-existing courses into the per-student course progress projection.
-crons.interval("backfill course progress projections", { minutes: 15 },
+crons.interval("backfill course progress projections", { hours: 24 },
   (internal as any).communityLessonProgress.sweepUnindexedCourseProgressInternal, {});
-// Refresh stale pre-computed member view counts and seed large communities (500+).
+// Refresh stale pre-computed member view counts via indexed sweep; auto-seed large communities daily.
 crons.interval("refresh community member view counts", { minutes: 15 },
-  (internal as any).communityMemberRecords.sweepStaleMemberViewCountsInternal, {});
-// Refresh stale community billing summaries and backfill daily analytics rollups.
+  (internal as any).communityMemberRecords.sweepStaleMemberViewCountsInternal, { includeAutoSeed: false });
+crons.interval("seed large community member view counts", { hours: 24 },
+  (internal as any).communityMemberRecords.sweepStaleMemberViewCountsInternal, { includeAutoSeed: true });
+// Refresh stale community billing summaries via indexed sweep; backfill unindexed rollups daily.
 crons.interval("refresh community analytics rollups", { minutes: 15 },
-  (internal as any).communityAnalyticsRollups.sweepCommunityAnalyticsRollupsInternal, {});
+  (internal as any).communityAnalyticsRollups.sweepCommunityAnalyticsRollupsInternal, { includeBackfill: false });
+crons.interval("backfill community analytics rollups", { hours: 24 },
+  (internal as any).communityAnalyticsRollups.sweepCommunityAnalyticsRollupsInternal, { includeBackfill: true });
 // Refresh pre-computed Discover activity stats for published communities in paginated batches.
-crons.interval("refresh discover activity stats", { minutes: 15 },
+crons.interval("refresh discover activity stats", { minutes: 60 },
   (internal as any).communityAnalyticsRollups.refreshDiscoverActivityStatsBatchInternal, {});
 // Prune expired Sign in with Polynet one-time OAuth authorization codes.
 crons.interval("prune expired connected app auth codes", { hours: 24 },

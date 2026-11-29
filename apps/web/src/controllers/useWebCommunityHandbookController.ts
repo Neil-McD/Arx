@@ -26,6 +26,8 @@ export function useWebCommunityHandbookController<SessionT>(params: {
   const [error, setError] = useState<string | null>(null);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
 
   const run = useCallback(async (
     kind: NonNullable<typeof busy>,
@@ -33,7 +35,7 @@ export function useWebCommunityHandbookController<SessionT>(params: {
     options: { replaceText: boolean },
   ): Promise<boolean> => {
     if (!params.communityId) return false;
-    const session = await resolveUsableSession(params.session, params.ensureSession);
+    const session = await resolveUsableSession(sessionRef.current, params.ensureSession);
     if (!session) {
       setError("Sign in again to edit the handbook.");
       return false;
@@ -54,7 +56,7 @@ export function useWebCommunityHandbookController<SessionT>(params: {
     } finally {
       setBusy(null);
     }
-  }, [params.communityId, params.session, params.ensureSession]);
+  }, [params.communityId, params.ensureSession]);
 
   // Load on open and when the community changes.
   useEffect(() => {
@@ -71,7 +73,7 @@ export function useWebCommunityHandbookController<SessionT>(params: {
   useEffect(() => {
     if (!params.enabled || !params.communityId || view?.draft_status !== "drafting") return;
     const timer = setTimeout(async () => {
-      const session = await resolveUsableSession(params.session, params.ensureSession);
+      const session = await resolveUsableSession(sessionRef.current, params.ensureSession);
       if (!session || !params.communityId) return;
       try {
         const next = await fetchCommunityHandbook({ session, communityId: params.communityId });
@@ -83,7 +85,7 @@ export function useWebCommunityHandbookController<SessionT>(params: {
       }
     }, DRAFT_POLL_MS);
     return () => clearTimeout(timer);
-  }, [params.enabled, params.communityId, params.session, params.ensureSession, view]);
+  }, [params.enabled, params.communityId, params.ensureSession, view]);
 
   return {
     view,

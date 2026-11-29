@@ -438,16 +438,18 @@ export const recomputeCommunityMemberViewCountsBatchInternal = internalMutation(
   },
 });
 
-// Cron sweep: refreshes stale member view-counts docs and seeds pre-computed
-// summaries for large communities (500+ active members).
+// Cron sweep: refreshes stale member view-counts docs and (when enabled) seeds
+// pre-computed summaries for large communities (500+ active members).
 export const sweepStaleMemberViewCountsInternal = internalMutation({
   args: {
     cursor: v.optional(v.union(v.string(), v.null())),
     scheduledSoFar: v.optional(v.number()),
+    includeAutoSeed: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const nowMs = Date.now();
     let scheduled = Math.max(0, Math.floor(args.scheduledSoFar ?? 0));
+    const includeAutoSeed = args.includeAutoSeed !== false;
 
     if (!args.cursor && scheduled === 0) {
       const staleRows = await ctx.db
@@ -463,9 +465,13 @@ export const sweepStaleMemberViewCountsInternal = internalMutation({
         });
         scheduled += 1;
       }
-      if (scheduled >= VIEW_COUNTS_SWEEP_MAX_PER_RUN) {
-        return { done: false, scheduled };
+      if (scheduled >= VIEW_COUNTS_SWEEP_MAX_PER_RUN || !includeAutoSeed) {
+        return { done: !includeAutoSeed || staleRows.length < VIEW_COUNTS_SWEEP_MAX_PER_RUN, scheduled };
       }
+    }
+
+    if (!includeAutoSeed) {
+      return { done: true, scheduled };
     }
 
     const page = await ctx.db
@@ -492,6 +498,7 @@ export const sweepStaleMemberViewCountsInternal = internalMutation({
       await ctx.scheduler.runAfter(0, (internal as any).communityMemberRecords.sweepStaleMemberViewCountsInternal, {
         cursor: page.continueCursor,
         scheduledSoFar: scheduled,
+        includeAutoSeed,
       });
       return { done: false, scheduled };
     }

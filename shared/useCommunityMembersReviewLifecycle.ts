@@ -1,7 +1,7 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { toCanonicalCommunityVisibility } from "./communityVisibility";
 import { deriveCommunityMembersJoinReviewMode, type CommunityMembersJoinReviewMode } from "./communityJoinPolicy";
-import { resolveAuthSubject, type AuthSessionLike } from "./authSession";
+import { resolveAuthPresentationIdentity, resolveAuthSubject, type AuthSessionLike } from "./authSession";
 import { coerceGatewayRows } from "./cloudGateway";
 import { useLiveQuery } from "./liveQuery";
 
@@ -59,9 +59,13 @@ export function useCommunityMembersReviewLifecycle<
     liveArgs,
   );
 
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
+  const sessionIdentity = resolveAuthPresentationIdentity(params.session as AuthSessionLike);
+
   useEffect(() => {
-    const session = params.session;
-    if (!session || !reviewCommunityId || !liveArgs) {
+    const session = sessionRef.current;
+    if (!sessionIdentity || !session || !reviewCommunityId || !liveArgs) {
       params.resetCommunityJoinRequests();
       return;
     }
@@ -86,7 +90,7 @@ export function useCommunityMembersReviewLifecycle<
     params.applyLiveCommunityJoinRequestsError,
     params.applyLiveCommunityJoinRequestsLoading,
     params.resetCommunityJoinRequests,
-    params.session,
+    sessionIdentity,
     reviewCommunityId,
   ]);
 }

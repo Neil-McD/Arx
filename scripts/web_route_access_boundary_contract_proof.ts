@@ -361,7 +361,7 @@ assert.doesNotMatch(
 );
 assert.match(
   onboarding,
-  /params\.activePage !== "onboarding"[\s\S]*routeTryPolynetFree\(params\.session\)/,
+  /params\.activePage !== "onboarding"[\s\S]*routeTryPolynetFree\(activeSession\)/,
   "direct authenticated onboarding navigation must resolve canonical profile, setup, and completed-account destination state",
 );
 assert.match(

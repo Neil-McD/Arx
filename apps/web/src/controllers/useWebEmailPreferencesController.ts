@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { resolveAuthPresentationIdentity } from "../../../../shared/authSession";
 import {
   loadCloudEmailPreferences,
   updateCloudWeeklyDigestPreference,
@@ -15,10 +16,14 @@ export function useWebEmailPreferencesController(params: {
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
+  const sessionIdentity = resolveAuthPresentationIdentity(params.session);
 
   useEffect(() => {
     let cancelled = false;
-    if (!params.session || !params.isEnabled) {
+    const activeSession = sessionRef.current;
+    if (!sessionIdentity || !activeSession || !params.isEnabled) {
       setWeeklyDigestEnabled(false);
       setHasLoaded(false);
       setIsLoading(false);
@@ -32,7 +37,7 @@ export function useWebEmailPreferencesController(params: {
     setHasLoaded(false);
     setIsLoading(true);
     setError(null);
-    void loadCloudEmailPreferences({ session: params.session })
+    void loadCloudEmailPreferences({ session: activeSession })
       .then((preferences) => {
         if (!cancelled) {
           setWeeklyDigestEnabled(preferences.weekly_digest_enabled);
@@ -49,18 +54,19 @@ export function useWebEmailPreferencesController(params: {
     return () => {
       cancelled = true;
     };
-  }, [params.isEnabled, params.session]);
+  }, [params.isEnabled, sessionIdentity]);
 
   const updateWeeklyDigestEnabled = useCallback(
     async (enabled: boolean): Promise<void> => {
-      if (!params.session || !hasLoaded || isLoading || isSaving) return;
+      const activeSession = sessionRef.current;
+      if (!activeSession || !hasLoaded || isLoading || isSaving) return;
       const previous = weeklyDigestEnabled;
       setWeeklyDigestEnabled(enabled);
       setIsSaving(true);
       setError(null);
       try {
         const preferences = await updateCloudWeeklyDigestPreference({
-          session: params.session,
+          session: activeSession,
           enabled,
         });
         setWeeklyDigestEnabled(preferences.weekly_digest_enabled);
@@ -70,7 +76,7 @@ export function useWebEmailPreferencesController(params: {
       } finally {
         setIsSaving(false);
       }
-    }, [hasLoaded, isLoading, isSaving, params.session, weeklyDigestEnabled],
+    }, [hasLoaded, isLoading, isSaving, weeklyDigestEnabled],
   );
 
   return {

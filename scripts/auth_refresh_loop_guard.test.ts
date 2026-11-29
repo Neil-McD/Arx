@@ -14,10 +14,12 @@ import {
   bootstrapConvexAuthenticatedClient,
   clearAuthenticatedBootstrapCache,
 } from "../shared/convexAuthenticatedClient";
+import { startSessionAutoRefreshController } from "../shared/useAuthSessionLifecycle";
 import { ConvexHttpClient } from "convex/browser";
 
 afterEach(() => {
   clearAuthenticatedBootstrapCache();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -203,5 +205,69 @@ describe("auth refresh spin-loop protections", () => {
     expect(forcedRes.status === "refreshed" ? forcedRes.session.access_token : null).toBe(
       "fresh-forced-tok",
     );
+  });
+
+  test("hidden background tabs do not run proactive refresh timers and resume cleanly on visibilitychange", async () => {
+    vi.useFakeTimers();
+    const nowMs = 1_800_000_000_000;
+    vi.setSystemTime(nowMs);
+
+    const listeners = new Set<() => void>();
+    const fakeDocument = {
+      visibilityState: "hidden" as "hidden" | "visible",
+      addEventListener: (_event: string, listener: () => void) => {
+        listeners.add(listener);
+      },
+      removeEventListener: (_event: string, listener: () => void) => {
+        listeners.delete(listener);
+      },
+    };
+    vi.stubGlobal("document", fakeDocument);
+    vi.stubGlobal("window", {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    });
+
+    const session = {
+      access_token: "tok-1",
+      expires_at: Math.floor(nowMs / 1000) + 120,
+      user: { id: "user_hidden_tab" },
+    };
+    const sessionRef = { current: session };
+    const timeoutRef = { current: null as number | null };
+    const consecutiveShortRefreshesRef = { current: 0 };
+    const refreshLocked = vi.fn(async () => session);
+
+    const cleanup = startSessionAutoRefreshController({
+      session,
+      sessionRef,
+      timeoutRef,
+      consecutiveShortRefreshesRef,
+      refreshLocked,
+    });
+
+    // Advance 60 minutes while tab is hidden: zero background refreshes!
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(refreshLocked).not.toHaveBeenCalled();
+
+    // User returns to the tab: immediately schedules refresh, then backs off on identical short token.
+    fakeDocument.visibilityState = "visible";
+    for (const listener of listeners) listener();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refreshLocked).toHaveBeenCalledTimes(1);
+
+    // Next 29s should stay quiet (30s backoff floor), then fire once at 30s.
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(refreshLocked).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(refreshLocked).toHaveBeenCalledTimes(2);
+
+    // Tab goes hidden again: cancels pending backoff timer immediately.
+    fakeDocument.visibilityState = "hidden";
+    for (const listener of listeners) listener();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(refreshLocked).toHaveBeenCalledTimes(2);
+
+    cleanup();
   });
 });

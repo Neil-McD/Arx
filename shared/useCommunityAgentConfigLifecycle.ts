@@ -1,5 +1,6 @@
-import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { AppPage, CommunitySettingsPane, CommunityTab } from "./appShellNavigation";
+import { resolveAuthPresentationIdentity, type AuthSessionLike } from "./authSession";
 
 export function useCommunityAgentConfigLifecycle<SessionT>(params: {
   activePage: AppPage;
@@ -12,7 +13,9 @@ export function useCommunityAgentConfigLifecycle<SessionT>(params: {
   communityAgentConfigLoadedCommunityIdRef: MutableRefObject<string | null>;
   setCommunityAgentConfigError: Dispatch<SetStateAction<string | null>>;
 }) {
-  const session = params.session;
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
+  const sessionIdentity = resolveAuthPresentationIdentity(params.session as AuthSessionLike);
 
   useEffect(() => {
     if (
@@ -20,7 +23,8 @@ export function useCommunityAgentConfigLifecycle<SessionT>(params: {
       || params.communityTab !== "settings"
       || params.communitySettingsPane !== "agent"
     ) return;
-    if (!session || !params.activeCommunityId || !params.canManageMembersActiveCommunity) {
+    const session = sessionRef.current;
+    if (!sessionIdentity || !session || !params.activeCommunityId || !params.canManageMembersActiveCommunity) {
       params.setCommunityAgentConfigError(null);
       params.communityAgentConfigLoadedCommunityIdRef.current = null;
       return;
@@ -32,7 +36,7 @@ export function useCommunityAgentConfigLifecycle<SessionT>(params: {
     params.activePage,
     params.communityTab,
     params.communitySettingsPane,
-    session,
+    sessionIdentity,
     params.activeCommunityId,
     params.canManageMembersActiveCommunity,
     params.loadCommunityAgentConfig,

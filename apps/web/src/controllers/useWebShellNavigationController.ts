@@ -280,6 +280,8 @@ export function useWebShellNavigationController(params: {
     [navigateTo, readCurrentRoutePath],
   );
 
+  const sessionIdentity = resolveAuthSubject(params.session);
+
   useEffect(() => {
     const current = paramsRef.current;
     if (
@@ -291,7 +293,7 @@ export function useWebShellNavigationController(params: {
     const pathname = window.location.pathname || "/";
     const legacyContext = readLegacyWorkspaceRouteContext(pathname);
     if (!legacyContext) return;
-    const redirectKey = `${resolveAuthSubject(current.session) ?? "signed-out"}:${pathname}`;
+    const redirectKey = `${sessionIdentity ?? "signed-out"}:${pathname}`;
     if (legacyWorkspaceRedirectRef.current === redirectKey) return;
     legacyWorkspaceRedirectRef.current = redirectKey;
 
@@ -324,7 +326,7 @@ export function useWebShellNavigationController(params: {
     navigateTo,
     params.isAuthBootstrapComplete,
     params.publicRoute.kind,
-    params.session,
+    sessionIdentity,
   ]);
 
   // A phone that opened an ordinary link: its address says /m/..., like every

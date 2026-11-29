@@ -87,6 +87,8 @@ export function useWebFounderBillingController(params: {
   const onCommunityReadyRef = useRef(params.onCommunityReady);
   onCommunityReadyRef.current = params.onCommunityReady;
   const refreshGenerationRef = useRef(0);
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
   const accountId = resolveAuthSubject(params.session);
   const accountRef = useRef(accountId);
   if (accountRef.current !== accountId) {
@@ -134,8 +136,7 @@ export function useWebFounderBillingController(params: {
   useEffect(() => () => { refreshGenerationRef.current += 1; }, []);
 
   useEffect(() => {
-    const activeSession = params.session;
-    if (!activeSession || typeof window === "undefined") return;
+    if (!accountId || typeof window === "undefined") return;
     const search = new URLSearchParams(window.location.search);
     const returningCommunityId = String(search.get("founder_community") ?? "").trim();
     if (!returningCommunityId) return;
@@ -143,9 +144,11 @@ export function useWebFounderBillingController(params: {
     let attempt = 0;
     const poll = async () => {
       if (canceled) return;
+      const activeSession = sessionRef.current;
+      if (!activeSession || resolveAuthSubject(activeSession) !== accountId) return;
       attempt += 1;
       const next = await refresh(activeSession);
-      if (canceled || accountRef.current !== resolveAuthSubject(activeSession)) return;
+      if (canceled || accountRef.current !== accountId) return;
       if (!next) {
         if (attempt >= 12) {
           scrubCurrentRouteSearchParams(["founder_community", "session_id"]);
@@ -167,7 +170,8 @@ export function useWebFounderBillingController(params: {
           if (row.status === "active") {
             captureProductAnalyticsEvent("agent_plan_activated", { community_id: returningCommunityId });
           }
-          await onCommunityReadyRef.current?.(returningCommunityId, activeSession);
+          const latestSession = sessionRef.current ?? activeSession;
+          await onCommunityReadyRef.current?.(returningCommunityId, latestSession);
         }
         scrubCurrentRouteSearchParams(["founder_community", "session_id"]);
         return;
@@ -182,7 +186,7 @@ export function useWebFounderBillingController(params: {
     return () => {
       canceled = true;
     };
-  }, [params.session, refresh]);
+  }, [accountId, refresh]);
 
   const startCheckout = useCallback(async (
     communityId: string,

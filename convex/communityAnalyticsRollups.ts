@@ -582,16 +582,18 @@ export const backfillCommunityDailyAnalyticsBatchInternal = internalMutation({
   },
 });
 
-// Cron sweep: refreshes stale communityBillingSummary rows and backfills
-// unindexed communities into communityDailyAnalytics.
+// Cron sweep: refreshes stale communityBillingSummary rows and (when enabled)
+// backfills unindexed communities into communityDailyAnalytics.
 export const sweepCommunityAnalyticsRollupsInternal = internalMutation({
   args: {
     cursor: v.optional(v.union(v.string(), v.null())),
     scheduledSoFar: v.optional(v.number()),
+    includeBackfill: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const nowMs = Date.now();
     let scheduled = Math.max(0, Math.floor(args.scheduledSoFar ?? 0));
+    const includeBackfill = args.includeBackfill !== false;
 
     if (!args.cursor && scheduled === 0) {
       const staleBilling = await ctx.db
@@ -606,7 +608,13 @@ export const sweepCommunityAnalyticsRollupsInternal = internalMutation({
         });
         scheduled += 1;
       }
-      if (scheduled >= SWEEP_MAX_PER_RUN) return { done: false, scheduled };
+      if (scheduled >= SWEEP_MAX_PER_RUN || !includeBackfill) {
+        return { done: !includeBackfill || staleBilling.length < SWEEP_MAX_PER_RUN, scheduled };
+      }
+    }
+
+    if (!includeBackfill) {
+      return { done: true, scheduled };
     }
 
     const page = await ctx.db
@@ -635,6 +643,7 @@ export const sweepCommunityAnalyticsRollupsInternal = internalMutation({
       await ctx.scheduler.runAfter(0, (internal as any).communityAnalyticsRollups.sweepCommunityAnalyticsRollupsInternal, {
         cursor: page.continueCursor,
         scheduledSoFar: scheduled,
+        includeBackfill,
       });
       return { done: false, scheduled };
     }
@@ -642,6 +651,8 @@ export const sweepCommunityAnalyticsRollupsInternal = internalMutation({
     return { done: page.isDone, scheduled };
   },
 });
+
+const DISCOVER_ACTIVITY_TOUCH_INTERVAL_MS = 3 * 60 * 60_000;
 
 // Pre-computes Discover card 7-day activity stats for published, finished communities
 // in paginated batches so listPublicDiscoverCommunities runs in O(1) reads per card.
@@ -663,8 +674,20 @@ export const refreshDiscoverActivityStatsBatchInternal = internalMutation({
         continue;
       }
       const stats = await computeCommunityDiscoverActivity(ctx, community._id, nowMs);
+      const nextLastActiveAt = stats.lastActiveAt ?? undefined;
+      const prevLastActiveAt = (community as any).discoverLastActiveAt;
+      const prevPosts7d = (community as any).discoverPosts7dCount;
+      const prevComputedAt = (community as any).discoverActivityComputedAt;
+      const unchanged =
+        prevLastActiveAt === nextLastActiveAt &&
+        prevPosts7d === stats.postsThisWeek &&
+        typeof prevComputedAt === "number" &&
+        nowMs - prevComputedAt < DISCOVER_ACTIVITY_TOUCH_INTERVAL_MS;
+      if (unchanged) {
+        continue;
+      }
       await ctx.db.patch(community._id, {
-        discoverLastActiveAt: stats.lastActiveAt ?? undefined,
+        discoverLastActiveAt: nextLastActiveAt,
         discoverPosts7dCount: stats.postsThisWeek,
         discoverActivityComputedAt: nowMs,
       });

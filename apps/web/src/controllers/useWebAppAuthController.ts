@@ -41,7 +41,7 @@ import {
 } from "../lib/runtimeInstrumentation";
 import { captureAppException } from "../instrument";
 import { captureProductAnalyticsEvent } from "../posthogAnalytics";
-import { useWebAuthSessionLifecycle } from "./useWebAuthSessionLifecycle";
+import { useAuthSessionLifecycle } from "../../../../shared/useAuthSessionLifecycle";
 
 type AsyncVoid = void | Promise<void>;
 
@@ -588,14 +588,13 @@ export function useWebAppAuthController(
     });
   }, [clearSessionLocally, markAuthBootstrapComplete, refreshAuthSessionLocked, refreshAuthSessionLockedResult]);
 
-  useWebAuthSessionLifecycle<AuthSession>({
+  useAuthSessionLifecycle<AuthSession>({
     resumeEpoch: params.resumeEpoch,
     session,
     sessionRef,
     refreshTimeoutRef,
     refreshLocked: refreshAuthSessionLocked,
     didJustSignInRef,
-    onMountOAuthBootstrap: async () => {},
     onDidJustSignIn: () => {
       onDidJustSignInRef.current();
     },

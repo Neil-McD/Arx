@@ -275,7 +275,7 @@ async function discoverHost(ctx: QueryCtx, community: CommunityLike): Promise<{
 const DISCOVER_WEEK_MS = 7 * 86_400_000;
 const DISCOVER_POSTS_CAP = 50;
 const DISCOVER_POSTS_SCAN = 200;
-const DISCOVER_ACTIVITY_CACHE_TTL_MS_INTERNAL = 25 * 60_000;
+const DISCOVER_ACTIVITY_CACHE_TTL_MS_INTERNAL = 6 * 60 * 60_000;
 
 // A sign of life: when someone last posted, and how many posts this week
 // (counted up to a cap; a card says "50+" past it). Only what any member can

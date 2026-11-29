@@ -47,15 +47,6 @@ describe("installed app shell selection", () => {
     expect(resolveInitialAppShellVariant({ pathname: "/c/polynet", phone: true })).toBe("mobile");
     expect(resolveInitialAppShellVariant({ pathname: "/c/polynet/chat", phone: false })).toBe("standard");
   });
-
-  it("preserves the OAuth callback shell authority", () => {
-    expect(resolveInitialAppShellVariant({
-      pathname: "/m",
-      search: "?launch=app",
-      oauthShellVariant: "standard",
-      standalone: true,
-    })).toBe("standard");
-  });
 });
 
 describe("community channel routes", () => {

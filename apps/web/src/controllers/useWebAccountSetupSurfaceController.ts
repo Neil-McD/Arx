@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { resolveAuthPresentationIdentity, type AuthSessionLike } from "../../../../shared/authSession";
 import {
   checkCloudProfileHandleAvailability,
   type CloudProfileHandleAvailability,
@@ -31,6 +32,9 @@ export function useWebAccountSetupSurfaceController<TSession>(
     onAvatarUpload,
   } = params;
   const getSessionRef = useRef(params.getSession);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const sessionIdentity = resolveAuthPresentationIdentity(session as AuthSessionLike);
   const availabilityRequestIdRef = useRef(0);
   const [handleAvailability, setHandleAvailability] =
     useState<CloudProfileHandleAvailability | null>(null);
@@ -48,12 +52,12 @@ export function useWebAccountSetupSurfaceController<TSession>(
     setHandleAvailability(null);
     setIsCheckingHandleAvailability(false);
 
-    if (!session || !handle) return;
+    if (!sessionIdentity || !handle) return;
 
     let cancelled = false;
     const timeoutId = window.setTimeout(() => {
       void (async () => {
-        const activeSession = getSessionRef.current() ?? session;
+        const activeSession = getSessionRef.current() ?? sessionRef.current;
         if (!activeSession || cancelled || availabilityRequestIdRef.current !== requestId) {
           return;
         }
@@ -82,7 +86,7 @@ export function useWebAccountSetupSurfaceController<TSession>(
       cancelled = true;
       window.clearTimeout(timeoutId);
     };
-  }, [profile.profileHandle, session]);
+  }, [profile.profileHandle, sessionIdentity]);
 
   return {
     model: {

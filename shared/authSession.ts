@@ -9,7 +9,7 @@ export type AuthSessionLike = {
   } | null;
 } | null;
 
-function decodeJwtPayload(token: string): Record<string, unknown> | null {
+export function decodeJwtPayload(token: string): Record<string, unknown> | null {
   const raw = String(token ?? "").trim();
   if (!raw) return null;
   try {

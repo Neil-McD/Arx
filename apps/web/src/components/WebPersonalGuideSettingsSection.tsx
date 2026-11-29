@@ -1,7 +1,8 @@
 // Global Personal Guide settings (Settings -> You -> Guide).
 // Applies across every community the user belongs to: default Personal Soul,
 // global "without asking" permissions, and global proactive check-in pause.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { resolveAuthPresentationIdentity, type AuthSessionLike } from "../../../../shared/authSession";
 import {
   getCloudMyGlobalGuideSettings,
   saveCloudMyGlobalGuideSettings,
@@ -16,16 +17,21 @@ export function WebPersonalGuideSettingsSection(props: { session: unknown | null
   const [busy, setBusy] = useState(false);
   const [savedSoul, setSavedSoul] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const sessionRef = useRef(props.session);
+  sessionRef.current = props.session;
+  const sessionIdentity = resolveAuthPresentationIdentity(props.session as AuthSessionLike);
 
   useEffect(() => {
     let cancelled = false;
     setSettings(null);
+    setSoulDraft("");
     setError(null);
     setSavedSoul(false);
-    if (!props.session) return;
+    const activeSession = sessionRef.current;
+    if (!sessionIdentity || !activeSession) return;
     void (async () => {
       try {
-        const loaded = await getCloudMyGlobalGuideSettings({ session: props.session });
+        const loaded = await getCloudMyGlobalGuideSettings({ session: activeSession });
         if (!cancelled) {
           setSettings(loaded);
           setSoulDraft(loaded.soul_md);
@@ -37,7 +43,7 @@ export function WebPersonalGuideSettingsSection(props: { session: unknown | null
     return () => {
       cancelled = true;
     };
-  }, [props.session]);
+  }, [sessionIdentity]);
 
   if (!props.session) {
     return (

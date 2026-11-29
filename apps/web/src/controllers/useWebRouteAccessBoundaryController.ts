@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { resolveAuthPresentationIdentity, type AuthSessionLike } from "../../../../shared/authSession";
 
 import type { AppPage } from "../../../../shared/appShellNavigation";
 import {
@@ -79,14 +80,20 @@ export function useWebRouteAccessBoundaryController<
         ) ?? null
       : null;
 
+  const sessionRef = useRef(params.session);
+  sessionRef.current = params.session;
+  const sessionIdentity = resolveAuthPresentationIdentity(params.session as AuthSessionLike);
+
   useEffect(() => {
+    const activeSession = sessionRef.current;
     if (
       params.publicRoute.kind !== "app" ||
       params.activePage !== "community" ||
       !slug ||
       !params.isAuthBootstrapComplete ||
       params.authState !== "signed_in" ||
-      !params.session
+      !sessionIdentity ||
+      !activeSession
     ) {
       setCommunityResolution((current) =>
         current.slug === null && current.state === "not_applicable"
@@ -112,7 +119,7 @@ export function useWebRouteAccessBoundaryController<
     setCommunityResolutionError(null);
     void (async () => {
       try {
-        const session = await params.ensureSession(params.session);
+        const session = await params.ensureSession(sessionRef.current ?? activeSession);
         if (cancelled) return;
         if (!session) {
           setCommunityResolution({ slug, state: "failed" });
@@ -163,7 +170,7 @@ export function useWebRouteAccessBoundaryController<
     params.isAuthBootstrapComplete,
     params.loadCommunities,
     params.publicRoute.kind,
-    params.session,
+    sessionIdentity,
     params.syncCommunitySelection,
     communityResolutionAttempt,
     slug,
@@ -224,7 +231,7 @@ export function useWebRouteAccessBoundaryController<
     if (projection.kind === "redirect_member_entry") {
       void params
         .resolveAndEnterMemberDestination({
-          session: params.session,
+          session: sessionRef.current,
           replace: true,
         })
         .then((entered) => {
@@ -237,7 +244,7 @@ export function useWebRouteAccessBoundaryController<
     params.navigateTo,
     params.pathname,
     params.resolveAndEnterMemberDestination,
-    params.session,
+    sessionIdentity,
     projection,
   ]);
 

@@ -1,8 +1,6 @@
 import type { PendingAuthIntent } from "./authResumeState";
 
 type PendingAuthIntentHandlers = {
-  select_model: (payload: Extract<PendingAuthIntent, { reason: "select_model" }>["payload"]) => boolean | Promise<boolean>;
-  connect_provider: (payload: Extract<PendingAuthIntent, { reason: "connect_provider" }>["payload"]) => boolean | Promise<boolean>;
   create_community: (payload: Extract<PendingAuthIntent, { reason: "create_community" }>["payload"]) => boolean | Promise<boolean>;
   try_polynet_free: (
     payload: Extract<PendingAuthIntent, { reason: "try_polynet_free" }>["payload"],
@@ -14,10 +12,6 @@ export function routePendingAuthIntent(
   handlers: PendingAuthIntentHandlers,
 ): boolean | Promise<boolean> {
   switch (intent.reason) {
-    case "select_model":
-      return handlers.select_model(intent.payload);
-    case "connect_provider":
-      return handlers.connect_provider(intent.payload);
     case "create_community":
       return handlers.create_community(intent.payload);
     case "try_polynet_free":

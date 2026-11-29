@@ -25,18 +25,92 @@ export type ExpiringSessionLike = {
   expires_at: number;
 };
 
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+export function startSessionAutoRefreshController<TSession extends ExpiringSessionLike>(params: {
+  session: TSession;
+  sessionRef: SessionRef<TSession>;
+  timeoutRef: TimeoutRef;
+  consecutiveShortRefreshesRef: MutableRefObject<number>;
+  refreshLocked: () => Promise<unknown>;
+}): () => void {
+  let cancelled = false;
+  const rawDelayMs = computeRefreshDelayMs({ expiresAtSec: params.session.expires_at });
+  if (rawDelayMs >= AUTO_REFRESH_MIN_COOLDOWN_MS) {
+    params.consecutiveShortRefreshesRef.current = 0;
+  }
+
+  const attemptRefresh = async () => {
+    if (cancelled || isDocumentHidden()) return;
+    const current = params.sessionRef.current;
+    if (!current) return;
+    params.consecutiveShortRefreshesRef.current += 1;
+    const refreshed = await params.refreshLocked();
+    if (cancelled || isDocumentHidden()) return;
+
+    if (refreshed) {
+      // If adoptAuthSession skipped setAuthSession (identical session returned),
+      // reschedule with backoff instead of either spinning or going silent.
+      if (params.sessionRef.current === current) {
+        scheduleRefreshTimeout({
+          timeoutRef: params.timeoutRef,
+          delayMs: computeAutoRefreshBackoffMs(params.consecutiveShortRefreshesRef.current),
+          triggerRefresh: () => {
+            void attemptRefresh();
+          },
+        });
+      }
+    }
+  };
+
+  const scheduleIfVisible = () => {
+    if (cancelled) return;
+    if (isDocumentHidden()) {
+      clearRefreshTimer(params.timeoutRef);
+      return;
+    }
+    const current = params.sessionRef.current ?? params.session;
+    if (!current) return;
+    const minDelayMs =
+      params.consecutiveShortRefreshesRef.current > 0
+        ? computeAutoRefreshBackoffMs(params.consecutiveShortRefreshesRef.current)
+        : 0;
+    scheduleRefreshTimer({
+      timeoutRef: params.timeoutRef,
+      expiresAtSec: current.expires_at,
+      minDelayMs,
+      triggerRefresh: () => {
+        void attemptRefresh();
+      },
+    });
+  };
+
+  scheduleIfVisible();
+
+  const handleVisibilityChange = () => {
+    scheduleIfVisible();
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+  }
+
+  return () => {
+    cancelled = true;
+    clearRefreshTimer(params.timeoutRef);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    }
+  };
+}
+
 function useSessionRefSync<TSession>(params: {
   session: TSession | null;
   sessionRef: SessionRef<TSession>;
-  onSessionCleared?: () => void;
 }) {
-  const onSessionClearedRef = useLatestRef(params.onSessionCleared);
-
   useEffect(() => {
     params.sessionRef.current = params.session;
-    if (!params.session) {
-      onSessionClearedRef.current?.();
-    }
   }, [params.session, params.sessionRef]);
 }
 
@@ -45,8 +119,6 @@ function useSessionAutoRefresh<TSession extends ExpiringSessionLike>(params: {
   sessionRef: SessionRef<TSession>;
   timeoutRef: TimeoutRef;
   refreshLocked: () => Promise<unknown>;
-  retryDelayMs?: number;
-  retryIfNotExpired?: boolean;
 }) {
   const refreshLockedRef = useLatestRef(params.refreshLocked);
   const consecutiveShortRefreshesRef = useRef(0);
@@ -58,71 +130,17 @@ function useSessionAutoRefresh<TSession extends ExpiringSessionLike>(params: {
       return;
     }
 
-    let cancelled = false;
-    const rawDelayMs = computeRefreshDelayMs({ expiresAtSec: params.session.expires_at });
-    if (rawDelayMs >= AUTO_REFRESH_MIN_COOLDOWN_MS) {
-      consecutiveShortRefreshesRef.current = 0;
-    }
-    const minDelayMs =
-      consecutiveShortRefreshesRef.current > 0
-        ? computeAutoRefreshBackoffMs(consecutiveShortRefreshesRef.current)
-        : 0;
-
-    const attemptRefresh = async () => {
-      if (cancelled) return;
-      const current = params.sessionRef.current;
-      if (!current) return;
-      consecutiveShortRefreshesRef.current += 1;
-      const refreshed = await refreshLockedRef.current();
-      if (cancelled) return;
-
-      if (refreshed) {
-        // If adoptAuthSession skipped setAuthSession (identical session returned),
-        // reschedule with backoff instead of either spinning or going silent.
-        if (params.sessionRef.current === current) {
-          scheduleRefreshTimeout({
-            timeoutRef: params.timeoutRef,
-            delayMs: computeAutoRefreshBackoffMs(consecutiveShortRefreshesRef.current),
-            triggerRefresh: () => {
-              void attemptRefresh();
-            },
-          });
-        }
-        return;
-      }
-
-      if (!params.retryIfNotExpired || !params.retryDelayMs) return;
-      const now = Math.floor(Date.now() / 1000);
-      if (current.expires_at > now) {
-        scheduleRefreshTimeout({
-          timeoutRef: params.timeoutRef,
-          delayMs: Math.max(params.retryDelayMs, computeAutoRefreshBackoffMs(consecutiveShortRefreshesRef.current)),
-          triggerRefresh: () => {
-            void attemptRefresh();
-          },
-        });
-      }
-    };
-
-    scheduleRefreshTimer({
+    return startSessionAutoRefreshController({
+      session: params.session,
+      sessionRef: params.sessionRef,
       timeoutRef: params.timeoutRef,
-      expiresAtSec: params.session.expires_at,
-      minDelayMs,
-      triggerRefresh: () => {
-        void attemptRefresh();
-      },
+      consecutiveShortRefreshesRef,
+      refreshLocked: () => refreshLockedRef.current(),
     });
-
-    return () => {
-      cancelled = true;
-      clearRefreshTimer(params.timeoutRef);
-    };
   }, [
     params.session,
     params.sessionRef,
     params.timeoutRef,
-    params.retryDelayMs,
-    params.retryIfNotExpired,
   ]);
 }
 
@@ -162,30 +180,20 @@ export function useAuthSessionLifecycle<TSession extends ExpiringSessionLike>(pa
   sessionRef: SessionRef<TSession>;
   refreshTimeoutRef: TimeoutRef;
   refreshLocked: () => Promise<unknown>;
-  onMount: () => void | Promise<void>;
   onSessionAvailable: (session: TSession) => void;
   onResumeWithSession: (session: TSession) => void;
   onSessionMissing?: () => void;
-  onSessionCleared?: () => void;
   didJustSignInRef?: MutableRefObject<boolean>;
   onDidJustSignIn?: () => void;
-  autoRefreshRetryDelayMs?: number;
-  autoRefreshRetryIfNotExpired?: boolean;
   resumeThresholdSec?: number;
 }) {
-  const onMountRef = useLatestRef(params.onMount);
   const onSessionAvailableRef = useLatestRef(params.onSessionAvailable);
   const onSessionMissingRef = useLatestRef(params.onSessionMissing);
   const onDidJustSignInRef = useLatestRef(params.onDidJustSignIn);
 
-  useEffect(() => {
-    void onMountRef.current();
-  }, []);
-
   useSessionRefSync({
     session: params.session,
     sessionRef: params.sessionRef,
-    onSessionCleared: params.onSessionCleared,
   });
 
   useSessionAutoRefresh({
@@ -193,8 +201,6 @@ export function useAuthSessionLifecycle<TSession extends ExpiringSessionLike>(pa
     sessionRef: params.sessionRef,
     timeoutRef: params.refreshTimeoutRef,
     refreshLocked: params.refreshLocked,
-    retryDelayMs: params.autoRefreshRetryDelayMs,
-    retryIfNotExpired: params.autoRefreshRetryIfNotExpired,
   });
 
   useSessionResumeRefresh({

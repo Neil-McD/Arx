@@ -933,7 +933,6 @@ export default function App() {
   const { resumePendingAuthIntent } =
     useWebPendingAuthIntentController({
       session,
-      showToast: showAppToastMessage,
       openCreateCommunity: openNewCommunityPurchaseFlow,
       routeTryPolynetFree,
     });
