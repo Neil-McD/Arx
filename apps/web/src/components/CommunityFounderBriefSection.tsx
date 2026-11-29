@@ -34,6 +34,7 @@ export function CommunityFounderBriefSection(props: {
   planTier?: FounderPlanTier | null;
   isUpgradingPlan?: boolean;
   onUpgradeToChiefOfStaff?: () => void;
+  bare?: boolean;
 }) {
   const [settings, setSettings] = useState<CloudFounderBriefSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -87,8 +88,8 @@ export function CommunityFounderBriefSection(props: {
   const emailEnabled = settings ? settings.email_enabled : true;
   const localHour = settings?.local_hour ?? 8;
   const pausedLegacySchedule = Boolean(settings && !settings.enabled);
-  return (
-    <SettingsGroup label="Morning brief">
+  const rows = (
+    <>
       {pausedLegacySchedule ? (
         <SettingsRow
           label="Morning brief is paused"
@@ -134,6 +135,9 @@ export function CommunityFounderBriefSection(props: {
           onChange={(checked) => void save({ localHour, emailEnabled: checked })}
         />
       </SettingsRow>
-    </SettingsGroup>
+    </>
   );
+
+  if (props.bare) return rows;
+  return <SettingsGroup label="Morning brief">{rows}</SettingsGroup>;
 }

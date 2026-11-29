@@ -31,15 +31,6 @@ import type {
 const WebCommunityAiAgentSection = lazy(() =>
   import("./WebCommunityAiAgentSection").then((m) => ({ default: m.WebCommunityAiAgentSection })),
 );
-const WebCommunityAiRulesEditor = lazy(() =>
-  import("./WebCommunityAiRulesEditor").then((m) => ({ default: m.WebCommunityAiRulesEditor })),
-);
-const CommunityFounderBriefSection = lazy(() =>
-  import("./CommunityFounderBriefSection").then((m) => ({ default: m.CommunityFounderBriefSection })),
-);
-const CommunityMemberCoachSettingsSection = lazy(() =>
-  import("./CommunityMemberCoachSettingsSection").then((m) => ({ default: m.CommunityMemberCoachSettingsSection })),
-);
 const CommunityOnboardingSettingsSection = lazy(() =>
   import("./CommunityOnboardingSettingsSection").then((m) => ({ default: m.CommunityOnboardingSettingsSection })),
 );
@@ -860,60 +851,26 @@ export function WebCommunitySettingsSection(props: WebCommunitySettingsSectionPr
             ) : null}
             {selectedSettingsPane === "agent" ? (
               <Suspense fallback={null}>
-                <WebCommunityAiAgentSection {...aiAgentProps} embedded />
-              </Suspense>
-            ) : null}
-            {selectedSettingsPane === "agent" && isOwnerSettingsLayer ? (
-              <Suspense fallback={null}>
-                <GuideSoulMemoryCards
-                  mode="community"
+                <WebCommunityAiAgentSection
+                  {...aiAgentProps}
+                  embedded
                   communityId={resolvedActiveCommunity.id}
+                  isOwner={isOwnerSettingsLayer}
                   session={props.session}
                   ensureSession={props.ensureSession}
-                />
-                <CommunityFounderBriefSection
-                  communityId={resolvedActiveCommunity.id}
-                  session={props.session}
-                  ensureSession={props.ensureSession}
-                  planTier={aiAgentProps.agentPlan?.community?.plan_tier ?? null}
-                  isUpgradingPlan={aiAgentProps.agentPlan?.isActing}
-                  onUpgradeToChiefOfStaff={
-                    aiAgentProps.agentPlan?.community?.plan_tier === "guide" &&
-                    aiAgentProps.agentPlan?.switchTier
-                      ? () =>
-                          void aiAgentProps.agentPlan?.switchTier?.(
-                            resolvedActiveCommunity.id,
-                            "chief_of_staff",
-                          )
-                      : undefined
+                  soulMemoryRows={
+                    isOwnerSettingsLayer ? (
+                      <Suspense fallback={null}>
+                        <GuideSoulMemoryCards
+                          mode="community"
+                          bare
+                          communityId={resolvedActiveCommunity.id}
+                          session={props.session}
+                          ensureSession={props.ensureSession}
+                        />
+                      </Suspense>
+                    ) : null
                   }
-                />
-                <CommunityMemberCoachSettingsSection
-                  communityId={resolvedActiveCommunity.id}
-                  session={props.session}
-                  ensureSession={props.ensureSession}
-                  planTier={aiAgentProps.agentPlan?.community?.plan_tier ?? null}
-                  isUpgradingPlan={aiAgentProps.agentPlan?.isActing}
-                  onUpgradeToChiefOfStaff={
-                    aiAgentProps.agentPlan?.community?.plan_tier === "guide" &&
-                    aiAgentProps.agentPlan?.switchTier
-                      ? () =>
-                          void aiAgentProps.agentPlan?.switchTier?.(
-                            resolvedActiveCommunity.id,
-                            "chief_of_staff",
-                          )
-                      : undefined
-                  }
-                />
-              </Suspense>
-            ) : null}
-            {/* House rules for members' own AIs: free or paid, collapsed by default. */}
-            {selectedSettingsPane === "agent" ? (
-              <Suspense fallback={null}>
-                <WebCommunityAiRulesEditor
-                  communityId={resolvedActiveCommunity.id}
-                  session={props.session}
-                  ensureSession={props.ensureSession}
                 />
               </Suspense>
             ) : null}

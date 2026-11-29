@@ -3148,8 +3148,16 @@
   flex: 0 0 auto;
   min-width: 0;
 }
-:root[data-design="v1"]:where(:not([data-layout="phone"])) .settings-v1-row:not(.is-stacked) .settings-v1-row-control:has(.settings-v1-input, .settings-v1-select) {
+:root[data-design="v1"]:where(:not([data-layout="phone"])) .settings-v1-row:not(.is-stacked) .settings-v1-row-control:has(.settings-v1-input:not(.settings-v1-select)) {
   flex: 0 1 280px;
+}
+:root[data-design="v1"]:where(:not([data-layout="phone"])) .settings-v1-row:not(.is-stacked) .settings-v1-row-control:has(.settings-v1-select):not(:has(.settings-v1-input:not(.settings-v1-select))) {
+  flex: 0 1 auto;
+  max-width: min(360px, 60%);
+}
+:root[data-design="v1"]:where(:not([data-layout="phone"])) .settings-v1-row:not(.is-stacked) .settings-v1-row-control > .settings-v1-select {
+  width: auto;
+  max-width: 100%;
 }
 :root[data-design="v1"] .settings-v1-row.is-stacked .settings-v1-row-control { flex: 1 1 auto; justify-content: stretch; }
 :root[data-design="v1"] .settings-v1-input {
@@ -3168,10 +3176,10 @@
 :root[data-design="v1"] textarea.settings-v1-input { height: auto; padding: 8px 10px; resize: vertical; line-height: 1.45; }
 :root[data-design="v1"] .settings-v1-textbox { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; }
 :root[data-design="v1"] .settings-v1-textbox textarea.settings-v1-input { field-sizing: content; max-height: 60vh; resize: none; }
-:root[data-design="v1"] .settings-v1-textbox-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+:root[data-design="v1"] .settings-v1-textbox-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 28px; }
 :root[data-design="v1"] .settings-v1-textbox-note { min-width: 0; font-size: 12px; color: var(--text-ink-secondary); }
 :root[data-design="v1"] .settings-v1-textbox-note .is-near { color: var(--text-ink-primary); }
-:root[data-design="v1"] .settings-v1-textbox-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+:root[data-design="v1"] .settings-v1-textbox-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 :root[data-design="v1"] .settings-v1-button.settings-v1-textbox-reset { padding-left: 0; font-size: 12px; }
 :root[data-design="v1"] .settings-v1-input:hover { border-color: var(--border-strong); }
 :root[data-design="v1"] .settings-v1-input:focus { outline: none; border-color: var(--settings-accent); }

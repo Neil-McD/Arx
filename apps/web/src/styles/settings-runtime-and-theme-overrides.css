@@ -2775,7 +2775,7 @@
 /* Soul & Memory in Settings: plain rows; an open one shows its panel below. */
 .guide-sm-peek {
   display: block;
-  max-width: 420px;
+  max-width: min(420px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
