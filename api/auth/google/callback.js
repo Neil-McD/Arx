@@ -5,6 +5,7 @@ import {
   extractSealedSessionFromProviderPayload,
   readVerifiedAuthFlow,
   setSealedAuthSessionCookie,
+  timingSafeStringEquals,
 } from "../_cookies.js";
 
 function redirect(res, location) {
@@ -25,7 +26,21 @@ export default async function handler(req, res) {
     return;
   }
 
-  const pending = readVerifiedAuthFlow(req);
+  let pending = null;
+  try {
+    pending = readVerifiedAuthFlow(req);
+  } catch (error) {
+    clearAuthFlowCookie(res, req);
+    redirect(
+      res,
+      buildRedirectUrl(req, "/", {
+        error: "auth_callback_failed",
+        error_description: error instanceof Error ? error.message : "Auth configuration error.",
+      }),
+    );
+    return;
+  }
+
   const fallbackReturnTo = pending?.returnTo ?? "/";
   const redirectWithError = async (errorDescription) => {
     clearAuthFlowCookie(res, req);
@@ -43,6 +58,13 @@ export default async function handler(req, res) {
     return;
   }
 
+  // Verify CSRF state BEFORE trusting error/error_description query params.
+  const callbackState = readString(req.query?.state);
+  if (!callbackState || !timingSafeStringEquals(callbackState, pending.state)) {
+    await redirectWithError("Invalid OAuth callback state.");
+    return;
+  }
+
   const oauthError =
     readString(req.query?.error_description) ?? readString(req.query?.error) ?? readString(req.query?.error_code);
   if (oauthError) {
@@ -51,9 +73,8 @@ export default async function handler(req, res) {
   }
 
   const authCode = readString(req.query?.code);
-  const callbackState = readString(req.query?.state);
-  if (!authCode || !callbackState || callbackState !== pending.state) {
-    await redirectWithError("Invalid OAuth callback state.");
+  if (!authCode) {
+    await redirectWithError("Missing OAuth authorization code.");
     return;
   }
 
@@ -87,7 +108,16 @@ export default async function handler(req, res) {
     return;
   }
 
+  try {
+    setSealedAuthSessionCookie(res, req, sealedSession);
+  } catch (error) {
+    await redirectWithError(
+      error instanceof Error && error.message === "cookie_size_exceeded"
+        ? "Session payload exceeded cookie size limits."
+        : "Unable to persist auth session.",
+    );
+    return;
+  }
   clearAuthFlowCookie(res, req);
-  setSealedAuthSessionCookie(res, req, sealedSession);
   redirect(res, buildRedirectUrl(req, pending.returnTo));
 }

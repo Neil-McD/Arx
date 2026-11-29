@@ -108,13 +108,24 @@ export async function callAuthBridgeJson(routePath, params = {}) {
 }
 
 export function getRequestOrigin(req) {
-  const proto = String(req.headers["x-forwarded-proto"] ?? "").trim() || "https";
+  const proto = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0].trim() || "https";
   const host = String(req.headers.host ?? "").trim();
   if (!host) return "";
   return `${proto}://${host}`;
 }
 
-export function isSameOriginPost(req) {
+export function isCrossSiteFetchRequest(req, options = {}) {
+  const fetchSite = String(req.headers["sec-fetch-site"] ?? "").trim().toLowerCase();
+  if (fetchSite === "cross-site") return true;
+  if (options.rejectNavigate === true) {
+    const fetchMode = String(req.headers["sec-fetch-mode"] ?? "").trim().toLowerCase();
+    if (fetchMode === "navigate") return true;
+  }
+  return false;
+}
+
+export function isSameOriginPost(req, options = {}) {
+  if (isCrossSiteFetchRequest(req, options)) return false;
   const origin = String(req.headers.origin ?? "").trim();
   if (!origin) return true;
   return origin === getRequestOrigin(req);

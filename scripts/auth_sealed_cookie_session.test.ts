@@ -100,20 +100,25 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
     // Legacy opaque session id fails closed cleanly so user re-signs in once.
     expect(unsealAuthSession("arx_sess_legacy_opaque_id", nowMs)).toEqual({
       status: "legacy_or_invalid",
+      rawValue: "arx_sess_legacy_opaque_id",
     });
 
     // Wrong secret fails closed.
     vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", "a-completely-different-secret-value-999");
     expect(unsealAuthSession(sealed, nowMs + 1_000)).toEqual({ status: "legacy_or_invalid" });
+
+    // Missing secret returns misconfigured (never legacy_or_invalid) so cookies aren't wiped!
+    vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", "");
+    expect(unsealAuthSession(sealed, nowMs + 1_000)).toEqual({ status: "misconfigured" });
   });
 
-  test("enforces 30-day idle expiry and 90-day absolute expiry", () => {
+  test("enforces 30-day idle expiry and 90-day absolute expiry while retaining session for logout revocation", () => {
     setupEnv();
     const dayMs = 24 * 60 * 60 * 1000;
     const createdAt = 1_800_000_000_000;
     const base = {
       v: 2,
-      at: encodeJwt({ sub: "user_exp", exp: Math.floor(createdAt / 1000) + 300 }),
+      at: encodeJwt({ sub: "user_exp", sid: "session_exp", exp: Math.floor(createdAt / 1000) + 300 }),
       rt: "rt_exp",
       exp: Math.floor(createdAt / 1000) + 300,
       u: { id: "user_exp" },
@@ -123,16 +128,18 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
 
     const sealed = sealAuthSession(base);
     expect(unsealAuthSession(sealed, createdAt + 29 * dayMs).status).toBe("ok");
-    expect(unsealAuthSession(sealed, createdAt + 31 * dayMs)).toEqual({
+    expect(unsealAuthSession(sealed, createdAt + 31 * dayMs)).toMatchObject({
       status: "expired",
       reason: "idle_expired",
+      session: { u: { id: "user_exp" } },
     });
 
     // Even if last-used is recent, 90-day absolute lifetime fails closed.
     const oldSession = sealAuthSession({ ...base, lu: createdAt + 89 * dayMs });
-    expect(unsealAuthSession(oldSession, createdAt + 91 * dayMs)).toEqual({
+    expect(unsealAuthSession(oldSession, createdAt + 91 * dayMs)).toMatchObject({
       status: "expired",
       reason: "absolute_expired",
+      session: { u: { id: "user_exp" } },
     });
   });
 
@@ -244,8 +251,30 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
     expect(transientReply.res.statusCode).toBe(503);
     expect(transientReply.headers.has("Set-Cookie")).toBe(false);
 
-    // Terminal 401 clears cookie.
-    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ error: "auth_session_invalid" }), { status: 401 }));
+    // Bridge-secret 401 (auth_bridge_unauthorized) MUST preserve the cookie and return 503!
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: "auth_bridge_unauthorized", error: "auth_bridge_unauthorized" }), {
+        status: 401,
+      }),
+    );
+    const bridgeUnauthReply = makeRes();
+    await refreshHandler(
+      {
+        method: "POST",
+        headers: { host: "localhost", "x-forwarded-proto": "http", origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
+        body: JSON.stringify({ force_refresh: true }),
+      },
+      bridgeUnauthReply.res,
+    );
+    expect(bridgeUnauthReply.res.statusCode).toBe(503);
+    expect(bridgeUnauthReply.headers.has("Set-Cookie")).toBe(false);
+
+    // Terminal 401 auth_session_invalid clears cookie.
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: "auth_session_invalid", error: "auth_session_invalid" }), {
+        status: 401,
+      }),
+    );
     const terminalReply = makeRes();
     await refreshHandler(
       {
@@ -380,5 +409,34 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
     );
     expect(revokedFail.status).toBe(503);
     expect((await revokedFail.json()).code).toBe("logout_unconfirmed");
+
+    // Missing WorkOS API key MUST fail closed (503 logout_unconfirmed), never falsely confirm logout!
+    vi.stubEnv("ARX_WORKOS_API_KEY", "");
+    vi.stubEnv("WORKOS_API_KEY", "");
+    const missingKey = await revokeRoute(
+      {},
+      new Request("https://synthetic.convex.site/runtime/auth_revoke_workos_session", {
+        method: "POST",
+        headers: { "X-Arx-Auth-Bridge-Secret": "bridge-secret-123" },
+        body: JSON.stringify({ session_id: "session_01ABC" }),
+      }),
+    );
+    expect(missingKey.status).toBe(503);
+    expect((await missingKey.json()).error).toBe("logout_unconfirmed");
+
+    // Non-session 401/400 errors (invalid_client, WAF HTML) stay transient 503 instead of 401!
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ error: "invalid_client", error_description: "Unauthorized client" }), { status: 401 })),
+    );
+    const invalidClient = await refreshRoute(
+      {},
+      new Request("https://synthetic.convex.site/runtime/auth_refresh_workos_token", {
+        method: "POST",
+        headers: { "X-Arx-Auth-Bridge-Secret": "bridge-secret-123" },
+        body: JSON.stringify({ refresh_token: "rt_valid" }),
+      }),
+    );
+    expect(invalidClient.status).toBe(503);
   });
 });

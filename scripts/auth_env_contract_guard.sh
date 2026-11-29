@@ -124,8 +124,6 @@ forbid_match_in_file "$AUTH_CONFIG_FILE" 'ARX_AUTH_BASE_URL|VITE_AUTH_URL' \
 echo "[5/6] Validating same-origin stateless sealed-cookie auth bridge and old browser WorkOS path removal..."
 require_match_in_file "$CONVEX_HTTP_FILE" 'registerRuntimeAuthRoutes' \
   "Convex HTTP router mounts the stateless WorkOS auth proxy routes"
-forbid_file_exists "convex/httpAuthBridge.ts" "deleted Convex authSessions bridge stays removed"
-forbid_file_exists "convex/authSessions.ts" "deleted Convex authSessions vault stays removed"
 require_match_in_file "$AUTH_HTTP_FILE" 'auth_begin_google_sign_in|auth_exchange_pkce_code|auth_refresh_workos_token|auth_revoke_workos_session' \
   "Convex auth helper exposes stateless PKCE, refresh, and session-revoke routes"
 require_match_in_file "$AUTH_HTTP_FILE" 'hasValidAuthBridgeSecret' \

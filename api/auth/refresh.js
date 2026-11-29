@@ -7,7 +7,10 @@ import {
   toClientSessionPayload,
 } from "./_cookies.js";
 
-const REFRESH_FRESH_THRESHOLD_SEC = 90;
+// Keep above the client's 90s proactive lead window so scheduled auto-refreshes
+// actually rotate the token while cross-tab freshly rotated (~300s) tokens still short-circuit.
+const REFRESH_FRESH_THRESHOLD_SEC = 120;
+const UPSTREAM_REFRESH_TIMEOUT_MS = 8_000;
 
 function sendJson(res, status, payload) {
   res.statusCode = status;
@@ -43,6 +46,15 @@ function readJsonBody(req) {
   return typeof raw === "object" ? raw : null;
 }
 
+async function readErrorCode(response) {
+  try {
+    const json = await response.clone().json();
+    return typeof json?.code === "string" ? json.code.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method === "OPTIONS") {
     res.statusCode = 204;
@@ -63,6 +75,12 @@ export default async function handler(req, res) {
   const nowMs = Date.now();
   const nowSec = Math.floor(nowMs / 1000);
   const sealedResult = readSealedAuthSession(req, nowMs);
+
+  if (sealedResult.status === "misconfigured") {
+    sendJson(res, 503, { ok: false, error: "Auth session secret is not configured." });
+    return;
+  }
+
   if (sealedResult.status !== "ok") {
     clearAuthSessionCookie(res, req);
     sendJson(res, 401, { ok: false, error: "Missing auth session." });
@@ -73,7 +91,7 @@ export default async function handler(req, res) {
   const body = readJsonBody(req);
   const forceRefresh = body?.force_refresh === true;
 
-  // Routine refresh when another tab already updated the cookie (or token still has >90s left):
+  // Routine refresh when another tab already updated the cookie (or token still has >120s left):
   // return directly without calling WorkOS or Convex.
   if (!forceRefresh && current.exp > nowSec + REFRESH_FRESH_THRESHOLD_SEC) {
     sendJson(res, 200, {
@@ -83,10 +101,13 @@ export default async function handler(req, res) {
     return;
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), UPSTREAM_REFRESH_TIMEOUT_MS);
   let response;
   try {
     response = await callAuthBridgeJson("/runtime/auth_refresh_workos_token", {
       payload: { refresh_token: current.rt },
+      signal: controller.signal,
     });
   } catch (error) {
     sendJson(res, 503, {
@@ -94,6 +115,8 @@ export default async function handler(req, res) {
       error: error instanceof Error ? error.message : "Auth refresh is unavailable.",
     });
     return;
+  } finally {
+    clearTimeout(timeout);
   }
 
   if (response.ok) {
@@ -114,7 +137,15 @@ export default async function handler(req, res) {
       });
       return;
     }
-    setSealedAuthSessionCookie(res, req, refreshed);
+    try {
+      setSealedAuthSessionCookie(res, req, refreshed);
+    } catch {
+      sendJson(res, 503, {
+        ok: false,
+        error: "Unable to persist refreshed auth session.",
+      });
+      return;
+    }
     sendJson(res, 200, {
       ok: true,
       session: toClientSessionPayload(refreshed),
@@ -123,8 +154,15 @@ export default async function handler(req, res) {
   }
 
   if (response.status === 401) {
-    clearAuthSessionCookie(res, req);
-    sendJson(res, 401, { ok: false, error: await readResponseError(response) });
+    const code = await readErrorCode(response);
+    // Only clear the user's cookie on an explicitly invalid user session;
+    // bridge secret drift (auth_bridge_unauthorized) or proxy 401s must preserve the cookie.
+    if (code === "auth_session_invalid") {
+      clearAuthSessionCookie(res, req);
+      sendJson(res, 401, { ok: false, error: await readResponseError(response) });
+      return;
+    }
+    sendJson(res, 503, { ok: false, error: await readResponseError(response) });
     return;
   }
 

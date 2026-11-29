@@ -46,6 +46,7 @@ const DEFAULT_OAUTH_SCOPE = "openid profile email offline_access";
 const WORKOS_AUTHORIZE_UPSTREAM_URL = "https://api.workos.com/user_management/authorize";
 const WORKOS_AUTHENTICATE_UPSTREAM_URL = "https://api.workos.com/user_management/authenticate";
 const WORKOS_REVOKE_SESSION_UPSTREAM_URL = "https://api.workos.com/user_management/sessions/revoke";
+const WORKOS_REFRESH_TIMEOUT_MS = 6_000;
 const WORKOS_REVOKE_TIMEOUT_MS = 4_000;
 
 function readEnv(name: string): string {
@@ -62,19 +63,64 @@ function resolveWorkOsApiKey(): string {
   return readEnv("ARX_WORKOS_API_KEY") || readEnv("WORKOS_API_KEY");
 }
 
+const NON_TERMINAL_REFRESH_ERROR_CODES = new Set([
+  "invalid_client",
+  "unauthorized_client",
+  "unsupported_grant_type",
+  "invalid_scope",
+  "server_error",
+  "temporarily_unavailable",
+  "rate_limit_exceeded",
+]);
+
+const TERMINAL_REFRESH_ERROR_CODES = new Set([
+  "invalid_grant",
+  "invalid_refresh_token",
+  "expired_token",
+  "session_revoked",
+  "session_expired",
+]);
+
 function isTerminalRefreshFailureStatus(status: number, bodyText: string): boolean {
   if (status !== 400 && status !== 401 && status !== 403) return false;
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const raw = JSON.parse(bodyText) as unknown;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      parsed = raw as Record<string, unknown>;
+    }
+  } catch {
+    // Non-JSON 401/403 (e.g. WAF/CDN HTML error page) is treated as transient, never terminal.
+    return false;
+  }
+  if (!parsed) return false;
+  const codeCandidates = [parsed.error, parsed.code]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .map((value) => value.trim().toLowerCase());
+  if (codeCandidates.some((code) => NON_TERMINAL_REFRESH_ERROR_CODES.has(code))) {
+    return false;
+  }
+  if (codeCandidates.some((code) => TERMINAL_REFRESH_ERROR_CODES.has(code))) {
+    return true;
+  }
+  const description = String(parsed.error_description ?? parsed.message ?? "").toLowerCase();
+  return (
+    description.includes("invalid_grant") ||
+    description.includes("session has been revoked") ||
+    description.includes("session expired") ||
+    description.includes("refresh token has expired") ||
+    description.includes("refresh token is invalid")
+  );
+}
+
+function isTerminalRevokeFailureBody(bodyText: string): boolean {
   const lower = bodyText.toLowerCase();
   return (
-    lower.includes("invalid_grant") ||
-    lower.includes("invalid_token") ||
-    lower.includes("expired_token") ||
+    lower.includes("session_not_found") ||
+    lower.includes("already_revoked") ||
     lower.includes("session_revoked") ||
-    lower.includes("revoked") ||
-    lower.includes("not_found") ||
-    lower.includes("refresh_token") ||
-    lower.includes("session_expired") ||
-    lower.includes("unauthorized")
+    lower.includes("session not found") ||
+    lower.includes("already been revoked")
   );
 }
 
@@ -235,22 +281,35 @@ async function forwardAuthFormRequest(params: {
   });
 }
 
-function decodeJwtSubFromToken(token: string): string | null {
+function decodeJwtClaimsUtf8(token: string): Record<string, unknown> | null {
   const parts = token.split(".");
   if (parts.length < 2) return null;
   try {
     const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), "=");
-    const parsed = JSON.parse(atob(padded)) as Record<string, unknown>;
-    const sub = typeof parsed?.sub === "string" ? parsed.sub.trim() : "";
-    return sub || null;
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const parsed = JSON.parse(decoded) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
 }
 
-async function syncAuthenticatedActorOnPkceSignIn(ctx: any, bodyText: string): Promise<void> {
-  if (!ctx || typeof ctx.runMutation !== "function") return;
+function normalizeEmailForComparison(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+async function syncAuthenticatedActorOnPkceSignIn(
+  ctx: any,
+  bodyText: string,
+): Promise<{ ok: true } | { ok: false; status: number; code: string; message: string }> {
   let parsed: Record<string, unknown> | null = null;
   try {
     const candidate = JSON.parse(bodyText) as unknown;
@@ -258,9 +317,9 @@ async function syncAuthenticatedActorOnPkceSignIn(ctx: any, bodyText: string): P
       parsed = candidate as Record<string, unknown>;
     }
   } catch {
-    return;
+    return { ok: true };
   }
-  if (!parsed) return;
+  if (!parsed) return { ok: true };
   const accessToken =
     typeof parsed.access_token === "string"
       ? parsed.access_token.trim()
@@ -271,62 +330,72 @@ async function syncAuthenticatedActorOnPkceSignIn(ctx: any, bodyText: string): P
     parsed.user && typeof parsed.user === "object" && !Array.isArray(parsed.user)
       ? (parsed.user as Record<string, unknown>)
       : null;
-  const userId =
-    typeof rawUser?.id === "string" ? rawUser.id.trim() : "";
-  const jwtSub = accessToken ? decodeJwtSubFromToken(accessToken) : null;
-  const authSubject = jwtSub || userId;
-  if (!authSubject) return;
-  if (jwtSub && userId && jwtSub !== userId) return;
+  const userId = typeof rawUser?.id === "string" ? rawUser.id.trim() : "";
+  const jwtClaims = accessToken ? decodeJwtClaimsUtf8(accessToken) : null;
+  const jwtSub = typeof jwtClaims?.sub === "string" ? jwtClaims.sub.trim() : "";
+
+  if (jwtSub && userId && jwtSub !== userId) {
+    return {
+      ok: false,
+      status: 502,
+      code: "auth_subject_mismatch",
+      message: "Upstream token subject did not match user record.",
+    };
+  }
+  const authSubject = jwtSub || (!accessToken.includes(".") ? userId : "");
+  if (!authSubject || !ctx || typeof ctx.runMutation !== "function") return { ok: true };
 
   const email = typeof rawUser?.email === "string" ? rawUser.email.trim() : "";
+  const jwtEmail = normalizeEmailForComparison(jwtClaims?.email);
+  const emailMatchesJwt = !jwtEmail || jwtEmail === normalizeEmailForComparison(email);
   const emailVerified = Boolean(
-    email && (rawUser?.email_verified === true || rawUser?.emailVerified === true),
+    email &&
+      emailMatchesJwt &&
+      (rawUser?.email_verified === true || rawUser?.emailVerified === true),
   );
-  const firstName =
-    typeof rawUser?.first_name === "string"
-      ? rawUser.first_name.trim()
-      : typeof rawUser?.firstName === "string"
-        ? rawUser.firstName.trim()
-        : "";
-  const lastName =
-    typeof rawUser?.last_name === "string"
-      ? rawUser.last_name.trim()
-      : typeof rawUser?.lastName === "string"
-        ? rawUser.lastName.trim()
-        : "";
-  const displayName =
-    [firstName, lastName].filter(Boolean).join(" ").trim() ||
-    (typeof rawUser?.name === "string" ? rawUser.name.trim() : "");
-  const avatarUrl =
-    typeof rawUser?.profile_picture_url === "string"
-      ? rawUser.profile_picture_url.trim()
-      : typeof rawUser?.profilePictureUrl === "string"
-        ? rawUser.profilePictureUrl.trim()
-        : "";
 
-  const actor = (await ctx.runMutation(
-    internal.authActor.ensureAuthenticatedActorByExplicitSubjectInternal as any,
-    {
-      authSubject,
-      ...(email ? { email } : null),
-      emailVerified,
-      ...(emailVerified ? { emailVerificationSource: "oauth_provider" as const } : null),
-      ...(displayName ? { displayName } : null),
-      ...(avatarUrl ? { avatarUrl } : null),
-      nowMs: Date.now(),
-    },
-  )) as { dbUserId?: any } | null;
-
-  if (emailVerified && email && actor?.dbUserId) {
-    // Paid for a community before signing in with this verified email: attach it now.
-    await ctx.runMutation(
-      internal.communityCheckoutBuyer.attachPaidCheckoutsForVerifiedEmailInternal,
+  try {
+    // Only seed authSubject + verified email; omit displayName/avatarUrl so OAuth sign-in
+    // never overwrites profile customizations made inside Polynet.
+    const actor = (await ctx.runMutation(
+      internal.authActor.ensureAuthenticatedActorByExplicitSubjectInternal as any,
       {
-        userId: actor.dbUserId,
-        email,
+        authSubject,
+        ...(email ? { email } : null),
+        emailVerified,
+        ...(emailVerified ? { emailVerificationSource: "oauth_provider" as const } : null),
+        nowMs: Date.now(),
       },
-    );
+    )) as { dbUserId?: any } | null;
+
+    if (emailVerified && email && actor?.dbUserId) {
+      // Schedule durably so transient checkout-attachment errors never abort login
+      // after the single-use PKCE authorization code has already been consumed.
+      if (typeof ctx.scheduler?.runAfter === "function") {
+        await ctx.scheduler.runAfter(
+          0,
+          internal.communityCheckoutBuyer.attachPaidCheckoutsForVerifiedEmailInternal,
+          {
+            userId: actor.dbUserId,
+            email,
+          },
+        );
+      } else {
+        await ctx.runMutation(
+          internal.communityCheckoutBuyer.attachPaidCheckoutsForVerifiedEmailInternal,
+          {
+            userId: actor.dbUserId,
+            email,
+          },
+        );
+      }
+    }
+  } catch (error) {
+    // Do not abort sign-in after the single-use PKCE code was consumed; auth:bootstrapActor
+    // will still run immediately on client bootstrap.
+    console.warn("auth_pkce_actor_sync_failed", error);
   }
+  return { ok: true };
 }
 
 export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): void {
@@ -513,7 +582,15 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
       });
       if (proxied.ok) {
         const bodyText = await proxied.clone().text().catch(() => "");
-        await syncAuthenticatedActorOnPkceSignIn(ctx, bodyText);
+        const syncResult = await syncAuthenticatedActorOnPkceSignIn(ctx, bodyText);
+        if (!syncResult.ok) {
+          return jsonResponse(req, syncResult.status, {
+            ok: false,
+            code: syncResult.code,
+            error: syncResult.code,
+            message: syncResult.message,
+          });
+        }
       }
       return proxied;
     }),
@@ -591,6 +668,8 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
       }
 
       let upstream: Response;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), WORKOS_REFRESH_TIMEOUT_MS);
       try {
         upstream = await fetch(
           isWorkOsAuth ? WORKOS_AUTHENTICATE_UPSTREAM_URL : tokenUrlRaw,
@@ -598,6 +677,7 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
             method: "POST",
             headers: buildAuthFormHeaders(),
             body: form.toString(),
+            signal: controller.signal,
           },
         );
       } catch (error) {
@@ -608,6 +688,8 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
           error: "auth_upstream_unavailable",
           message: message || "Unable to reach upstream auth provider.",
         });
+      } finally {
+        clearTimeout(timeout);
       }
 
       if (upstream.ok) {
@@ -663,12 +745,24 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
 
       const sessionId = parseOptionalString(input.session_id, 512);
       if (!sessionId) {
-        return jsonResponse(req, 200, { ok: true, revoked: false });
+        return jsonResponse(req, 400, {
+          ok: false,
+          code: "invalid_request",
+          error: "invalid_request",
+          message: "session_id is required to revoke a session.",
+        });
       }
 
       const apiKey = resolveWorkOsApiKey();
       if (!apiKey) {
-        return jsonResponse(req, 200, { ok: true, revoked: false });
+        // Fail closed: in the stateless sealed-cookie model, upstream WorkOS revocation
+        // is the canonical kill switch for refresh tokens. Never confirm logout without it.
+        return jsonResponse(req, 503, {
+          ok: false,
+          code: "auth_verifier_misconfigured",
+          error: "logout_unconfirmed",
+          message: "WorkOS API key is required to confirm session revocation.",
+        });
       }
 
       const controller = new AbortController();
@@ -686,7 +780,8 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
         if (upstream.ok || upstream.status === 404) {
           return jsonResponse(req, 200, { ok: true, revoked: true });
         }
-        if (upstream.status === 400 || upstream.status === 422) {
+        const bodyText = (await upstream.text().catch(() => "")).trim();
+        if ((upstream.status === 400 || upstream.status === 422) && isTerminalRevokeFailureBody(bodyText)) {
           return jsonResponse(req, 401, {
             ok: false,
             code: "auth_session_invalid",

@@ -38,10 +38,14 @@ export default async function handler(req, res) {
   }
 
   const returnTo = normalizeReturnToPath(req.query?.return_to);
-  const redirectTo = new URL(
-    "/api/auth/google/callback",
-    `${String(req.headers["x-forwarded-proto"] ?? "https")}://${req.headers.host}`,
-  ).toString();
+  const proto = String(req.headers["x-forwarded-proto"] ?? "https").split(",")[0].trim() || "https";
+  const host = String(req.headers.host ?? "").trim();
+  if (!host) {
+    res.statusCode = 400;
+    res.end("Missing host header.");
+    return;
+  }
+  const redirectTo = new URL("/api/auth/google/callback", `${proto}://${host}`).toString();
   const codeVerifier = randomBase64Url(64);
   const codeChallenge = await createCodeChallenge(codeVerifier);
   const state = randomBase64Url(24);

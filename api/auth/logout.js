@@ -30,22 +30,45 @@ export default async function handler(req, res) {
   }
 
   const sealedResult = readSealedAuthSession(req);
-  const workosSessionId =
-    sealedResult.status === "ok" ? extractJwtSessionId(sealedResult.session.at) : null;
+  if (sealedResult.status === "misconfigured") {
+    sendJson(res, 503, {
+      ok: false,
+      error: "logout_unconfirmed",
+      message: "Sign out couldn't be confirmed. Try again.",
+    });
+    return;
+  }
 
-  if (workosSessionId) {
+  // Revoke both active AND locally-expired sealed sessions upstream at WorkOS,
+  // and during Release 1 also revoke legacy opaque session-ID cookies via the legacy bridge.
+  let revokeRoute = null;
+  let revokePayload = null;
+  if (sealedResult.status === "ok" || sealedResult.status === "expired") {
+    const workosSessionId = extractJwtSessionId(sealedResult.session?.at);
+    if (workosSessionId) {
+      revokeRoute = "/runtime/auth_revoke_workos_session";
+      revokePayload = { session_id: workosSessionId };
+    }
+  } else if (sealedResult.status === "legacy_or_invalid" && sealedResult.rawValue) {
+    revokeRoute = "/runtime/auth_bridge_session_logout";
+    revokePayload = { session_id: sealedResult.rawValue };
+  }
+
+  if (revokeRoute && revokePayload) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5_000);
     try {
-      const response = await callAuthBridgeJson("/runtime/auth_revoke_workos_session", {
-        payload: { session_id: workosSessionId },
+      const response = await callAuthBridgeJson(revokeRoute, {
+        payload: revokePayload,
         signal: controller.signal,
       });
       const payload = response.ok || response.status === 401 ? await response.json() : null;
-      // A session WorkOS reports as permanently invalid cannot authenticate again;
-      // other unauthorized or transient responses remain unconfirmed so retry keeps the cookie.
+      // A session reported as permanently invalid cannot authenticate again;
+      // unconfirmed revocation (including revoked: false, 503, or auth_bridge_unauthorized)
+      // keeps the cookie intact so retry succeeds idempotently.
       const sessionInvalid = response.status === 401 && payload?.code === "auth_session_invalid";
-      if (!sessionInvalid && (!response.ok || payload?.ok !== true)) throw new Error("logout_unconfirmed");
+      const confirmedOk = response.ok && payload?.ok === true && payload?.revoked !== false;
+      if (!sessionInvalid && !confirmedOk) throw new Error("logout_unconfirmed");
     } catch {
       sendJson(res, 503, {
         ok: false,
