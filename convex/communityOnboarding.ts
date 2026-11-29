@@ -369,13 +369,19 @@ async function readMemberOnboardingContextSignals(args: {
   isReturningMember: boolean;
 }> {
   const { ctx, communityId, userId, nowMs } = args;
-  const [facts, memory, agentChannel, post, reply, lesson, presence] = await Promise.all([
+  const [qualifyingFact, memory, agentChannel, post, reply, lesson, presence] = await Promise.all([
     ctx.db
       .query("memberFacts")
       .withIndex("by_user_community", (q: any) =>
         q.eq("userId", userId).eq("communityId", communityId),
       )
-      .take(10),
+      .filter((q: any) =>
+        q.or(
+          q.eq(q.field("consentState"), "approved"),
+          q.eq(q.field("consentState"), "pending"),
+        ),
+      )
+      .first(),
     ctx.db
       .query("memberMemories")
       .withIndex("by_community_user", (q: any) =>
@@ -414,20 +420,29 @@ async function readMemberOnboardingContextSignals(args: {
       .first(),
   ]);
 
-  const hasSavedFacts = (facts as any[]).some(
-    (fact) => fact?.consentState === "approved" || fact?.consentState === "pending",
-  );
+  const hasSavedFacts = Boolean(qualifyingFact);
   const hasPersonalMemory = Array.isArray(memory?.entries) && memory.entries.length > 0;
 
   let hasGuideChat = false;
-  if (!hasSavedFacts && !hasPersonalMemory && agentChannel?.activeEpisodeId) {
-    const episode: any = await ctx.db.get(agentChannel.activeEpisodeId);
-    if (episode?.threadId) {
-      const threadMessages: any[] = await ctx.db
+  if (!hasSavedFacts && !hasPersonalMemory && agentChannel) {
+    // Check both the active episode and prior episodes so starting a fresh chat
+    // thread never erases the fact that this member already talked to the Guide.
+    const episodes: any[] = await ctx.db
+      .query("memberAgentEpisodes")
+      .withIndex("by_channel_ordinal", (q: any) => q.eq("channelId", agentChannel._id))
+      .order("desc")
+      .take(10);
+    for (const episode of episodes) {
+      if (!episode?.threadId) continue;
+      const userMessage = await ctx.db
         .query("cloudMessages")
         .withIndex("by_thread_seq", (q: any) => q.eq("threadId", episode.threadId))
-        .take(20);
-      hasGuideChat = threadMessages.some((msg) => msg?.role === "user");
+        .filter((q: any) => q.eq(q.field("role"), "user"))
+        .first();
+      if (userMessage) {
+        hasGuideChat = true;
+        break;
+      }
     }
   }
 
