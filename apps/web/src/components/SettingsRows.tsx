@@ -123,3 +123,77 @@ export function SettingsCheckbox(props: { checked: boolean; label: ReactNode; di
     </label>
   );
 }
+
+// A longer piece of writing (a greeting, what the guide should learn): full
+// width under its row's text, growing as you type. Empty, it shows the
+// automatic text in its place. Save and Cancel appear only once you've typed.
+export function SettingsTextBox(props: {
+  id: string;
+  value: string;
+  savedValue: string | null;
+  onChange: (value: string) => void;
+  onSave: () => void;
+  // Clears the saved text so the automatic one is used again.
+  onUseAutomatic?: () => void;
+  // What's used while nothing is written, e.g. "greeting".
+  automaticName?: string;
+  placeholder?: string;
+  maxLength: number;
+  minRows?: number;
+  disabled?: boolean;
+  saving?: boolean;
+  // Shown at the right of the footer, before Cancel and Save.
+  extra?: ReactNode;
+}) {
+  const saved = (props.savedValue ?? "").trim();
+  const draft = props.value.trim();
+  const dirty = draft !== saved;
+  const length = props.value.length;
+  const nearLimit = length >= props.maxLength * 0.8;
+  const minRows = props.minRows ?? 3;
+  let note: ReactNode = null;
+  if (dirty || nearLimit) {
+    note = <span className={nearLimit ? "is-near" : undefined}>{length} / {props.maxLength}</span>;
+  } else if (!saved && props.automaticName) {
+    note = <span>Using the automatic {props.automaticName}. Start typing to write your own.</span>;
+  } else if (saved && props.onUseAutomatic && props.automaticName) {
+    note = (
+      <SettingsButton variant="quiet" className="settings-v1-textbox-reset" disabled={props.disabled || props.saving} onClick={props.onUseAutomatic}>
+        Use the automatic {props.automaticName}
+      </SettingsButton>
+    );
+  }
+  return (
+    <div className="settings-v1-textbox">
+      <textarea
+        id={props.id}
+        className="settings-v1-input"
+        rows={minRows}
+        style={{ minHeight: `calc(${minRows} * 1.45em + 18px)` }}
+        maxLength={props.maxLength}
+        disabled={props.disabled || props.saving}
+        value={props.value}
+        placeholder={props.placeholder}
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+      {note || dirty || props.extra ? (
+        <div className="settings-v1-textbox-foot">
+          <div className="settings-v1-textbox-note">{note}</div>
+          <div className="settings-v1-textbox-actions">
+            {props.extra ?? null}
+            {dirty ? (
+              <>
+                <SettingsButton variant="quiet" disabled={props.saving} onClick={() => props.onChange(props.savedValue ?? "")}>
+                  Cancel
+                </SettingsButton>
+                <SettingsButton variant="primary" disabled={props.disabled || props.saving} onClick={props.onSave}>
+                  {props.saving ? "Saving…" : "Save"}
+                </SettingsButton>
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
