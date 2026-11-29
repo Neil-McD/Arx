@@ -1,0 +1,124 @@
+/* Call Memory panel inside Events / Pod call details (dark-first, calm). */
+.kit-callmem-view,
+.kit-callmem-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kit-callmem-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-ink-tertiary, var(--text-muted));
+}
+
+.kit-callmem-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kit-callmem-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-ink-tertiary, var(--text-muted));
+  letter-spacing: 0.01em;
+}
+
+.kit-callmem-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-ink-secondary, var(--text-secondary));
+}
+
+.kit-callmem-replay {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
+}
+
+.kit-callmem-replay a {
+  gap: 6px;
+}
+
+.kit-callmem-meta {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-ink-tertiary, var(--text-muted));
+}
+
+.kit-callmem-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kit-callmem-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-raised-edge, var(--border-default));
+  background: var(--surface-raised, rgba(255, 255, 255, 0.03));
+  color: var(--text-ink-primary, var(--text-primary));
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  resize: vertical;
+  min-height: 120px;
+}
+
+.kit-callmem-textarea::placeholder {
+  color: var(--text-ink-tertiary, var(--text-muted));
+}
+
+.kit-callmem-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-ink-secondary, var(--text-secondary));
+  cursor: pointer;
+}
+
+.kit-callmem-consent input {
+  margin-top: 2px;
+  flex: none;
+  accent-color: var(--settings-accent, var(--bg-button, #6366f1));
+}
+
+.kit-callmem-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kit-callmem-del {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--danger-text, #f38b8b);
+  cursor: pointer;
+}
+
+.kit-callmem-del:hover {
+  background: rgba(240, 104, 104, 0.1);
+}

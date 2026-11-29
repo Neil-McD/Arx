@@ -51,6 +51,7 @@ import type * as communityBrain from "../communityBrain.js";
 import type * as communityBriefs from "../communityBriefs.js";
 import type * as communityBuilderHeartbeat from "../communityBuilderHeartbeat.js";
 import type * as communityBuilderKnowledgeSetup from "../communityBuilderKnowledgeSetup.js";
+import type * as communityCallMemory from "../communityCallMemory.js";
 import type * as communityCapabilityContext from "../communityCapabilityContext.js";
 import type * as communityChannelAccess from "../communityChannelAccess.js";
 import type * as communityChannelCore from "../communityChannelCore.js";
@@ -304,6 +305,7 @@ declare const fullApi: ApiFromModules<{
   communityBriefs: typeof communityBriefs;
   communityBuilderHeartbeat: typeof communityBuilderHeartbeat;
   communityBuilderKnowledgeSetup: typeof communityBuilderKnowledgeSetup;
+  communityCallMemory: typeof communityCallMemory;
   communityCapabilityContext: typeof communityCapabilityContext;
   communityChannelAccess: typeof communityChannelAccess;
   communityChannelCore: typeof communityChannelCore;

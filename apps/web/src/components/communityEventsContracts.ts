@@ -9,8 +9,11 @@ export type { CloudCommunityEvent as CommunityEvent };
 
 export type CommunityEventsCapabilities = {
   hasActiveCommunity: boolean;
+  activeCommunityId?: string | null;
   activeCommunityName: string | null;
   canManageEvents: boolean;
+  session?: unknown;
+  ensureSession?: (session: any) => Promise<any | null>;
 };
 
 export type CommunityEventsState = {

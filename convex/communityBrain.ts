@@ -40,6 +40,7 @@ export async function noteInput(ctx: any, communityId: any, scope: ScopeKey, row
     const ref = parseMemoryEvidenceRef(raw);
     if (!ref) { sourcesOpen = false; continue; }
     if (sourcesOpen && memoryEvidenceRefusal(await evidenceFacts(ctx, communityId, ref, scope, opts.reader))) sourcesOpen = false;
+    if (ref.kind === "call") continue;
     const postId = ctx.db.normalizeId(ref.kind === "post" ? "communityInteractionRoots" : "communityInteractionReplies", ref.id);
     const post: any = postId ? await opts.reader.get(postId) : null;
     if (post?.actorUserId && String(post.actorUserId) === viewerId) mine = true;

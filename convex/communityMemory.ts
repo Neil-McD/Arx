@@ -88,6 +88,19 @@ export function docReader(ctx: any): DocReader {
 export async function evidenceFacts(ctx: any, communityId: any, ref: MemoryEvidenceRef, scope: ScopeKey, reader?: DocReader): Promise<MemoryEvidenceFacts> {
   const none = { exists: false, communityMatches: false, live: false, byPerson: false, inScope: false, sharedVisibility: false };
   const get = reader ? reader.get : (docId: any) => ctx.db.get(docId);
+  if (ref.kind === "call") {
+    const id = ctx.db.normalizeId("communityCallMemories", ref.id);
+    const row = id ? await get(id) : null;
+    if (!row) return none;
+    return {
+      exists: true,
+      communityMatches: String(row.communityId) === String(communityId),
+      live: row.status === "ready",
+      byPerson: typeof row.consentConfirmedAt === "number" && row.consentConfirmedAt > 0,
+      inScope: String(row.scopeKey ?? "") === scope,
+      sharedVisibility: true,
+    };
+  }
   const table = ref.kind === "post" ? "communityInteractionRoots" : "communityInteractionReplies";
   const id = ctx.db.normalizeId(table, ref.id);
   const row = id ? await get(id) : null;
@@ -486,6 +499,20 @@ export const listNoteSources = query({
       const facts = await evidenceFacts(ctx, args.communityId, ref, scope);
       if (!facts.exists || !facts.communityMatches || !facts.live || !facts.inScope || !facts.sharedVisibility) {
         sources.push({ ref: raw, kind: ref.kind, available: false as const });
+        continue;
+      }
+      if (ref.kind === "call") {
+        const callRow: any = await ctx.db.get(ctx.db.normalizeId("communityCallMemories", ref.id)!);
+        sources.push({
+          ref: raw,
+          kind: "call" as const,
+          available: true as const,
+          channel_slug: null,
+          channel_name: String(callRow?.title ?? "Community call"),
+          author: null,
+          excerpt: String(callRow?.summaryMd ?? "").trim().slice(0, SOURCE_EXCERPT_CHARS),
+          created_at: new Date(Number(callRow?.occurrenceStartsAt ?? callRow?.createdAt ?? Date.now())).toISOString(),
+        });
         continue;
       }
       const row: any = await ctx.db.get(ctx.db.normalizeId(ref.kind === "post" ? "communityInteractionRoots" : "communityInteractionReplies", ref.id)!);

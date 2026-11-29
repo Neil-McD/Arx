@@ -238,8 +238,11 @@ export function buildWebCommunitySurfaceProjection(
     events: {
       capabilities: {
         hasActiveCommunity: Boolean(params.activeCommunity),
+        activeCommunityId: params.activeCommunity?.id ?? null,
         activeCommunityName: params.activeCommunity?.name ?? null,
         canManageEvents: Boolean(params.hasSession && params.canManageResourcesActiveCommunity),
+        session: params.session,
+        ensureSession: params.ensureSession,
       },
       state: params.eventsState,
       actions: params.eventsActions,
