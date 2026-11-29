@@ -28,6 +28,7 @@ import {
   SettingsRow,
   SettingsSelect,
   SettingsSwitch,
+  SettingsTextBox,
 } from "./SettingsRows";
 
 export function CommunityOnboardingSettingsSection(props: {
@@ -85,12 +86,8 @@ export function CommunityOnboardingSettingsSection(props: {
   }, [previewArrival]);
 
   const savedNote = normalizeOnboardingWelcomeNote(settings?.welcome_note);
-  const draftNoteNorm = normalizeOnboardingWelcomeNote(draftNote);
-  const isNoteDirty = Boolean(settings) && draftNoteNorm !== savedNote;
 
   const savedFocus = normalizeOnboardingLearningFocus(settings?.learning_focus);
-  const draftFocusNorm = normalizeOnboardingLearningFocus(draftFocus);
-  const isFocusDirty = Boolean(settings) && draftFocusNorm !== savedFocus;
 
   const isChiefOfStaff = settings?.tier === "chief_of_staff" && settings?.agent_on;
 
@@ -183,60 +180,40 @@ export function CommunityOnboardingSettingsSection(props: {
             ) : savedToast ? (
               savedToast
             ) : (
-              `${tierDescription} Leave blank to use the automatic greeting.`
+              tierDescription
             )
           }
         >
-          <textarea
+          <SettingsTextBox
             id="community-onboarding-welcome-note"
-            className="settings-v1-textarea"
-            rows={2}
-            maxLength={MAX_ONBOARDING_WELCOME_NOTE_LENGTH}
-            disabled={loading || saving}
             value={draftNote}
-            placeholder={
-              settings?.default_welcome_note ??
-              "Write a short, warm greeting for new members…"
-            }
-            onChange={(event) => {
-              setDraftNote(event.target.value);
+            savedValue={settings?.welcome_note ?? null}
+            automaticName="greeting"
+            placeholder={settings?.default_welcome_note ?? "Write a short, warm greeting for new members…"}
+            maxLength={MAX_ONBOARDING_WELCOME_NOTE_LENGTH}
+            disabled={loading}
+            saving={saving}
+            onChange={(value) => {
+              setDraftNote(value);
               setSavedToast(null);
             }}
-          />
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 10 }}>
-            <SettingsButton
-              variant="primary"
-              disabled={loading || saving || !isNoteDirty}
-              onClick={() =>
-                void persistSettings(
-                  { welcomeNote: draftNote },
-                  "Saved. New members will see this greeting on their first visit.",
-                )
-              }
-            >
-              {saving ? "Saving…" : "Save greeting"}
-            </SettingsButton>
-            {savedNote || draftNoteNorm ? (
-              <SettingsButton
-                variant="quiet"
-                disabled={loading || saving}
-                onClick={() =>
-                  void persistSettings(
-                    { welcomeNote: null },
-                    "Reset to automatic greeting.",
-                  )
-                }
-              >
-                Use automatic
+            onSave={() =>
+              void persistSettings(
+                { welcomeNote: draftNote },
+                "Saved. New members will see this greeting on their first visit.",
+              )
+            }
+            onUseAutomatic={
+              savedNote
+                ? () => void persistSettings({ welcomeNote: null }, "Back to the automatic greeting.")
+                : undefined
+            }
+            extra={
+              <SettingsButton disabled={loading || previewLoading} onClick={() => void handleOpenPreview()}>
+                {previewLoading ? "Loading preview…" : "Preview as a new member"}
               </SettingsButton>
-            ) : null}
-            <SettingsButton
-              disabled={loading || previewLoading}
-              onClick={() => void handleOpenPreview()}
-            >
-              {previewLoading ? "Loading preview…" : "Preview as new member"}
-            </SettingsButton>
-          </div>
+            }
+          />
         </SettingsRow>
 
         {isChiefOfStaff ? (
@@ -245,60 +222,45 @@ export function CommunityOnboardingSettingsSection(props: {
               label="What to learn about new members"
               htmlFor="community-onboarding-learning-focus"
               stacked
-              help="Tell your Chief of Staff in plain English what context helps you coach members best. It asks naturally in conversation and takes structured notes—no forms."
+              help="Your guide asks about this in the welcome conversation and keeps short notes."
             >
-              <textarea
+              <SettingsTextBox
                 id="community-onboarding-learning-focus"
-                className="settings-v1-textarea"
-                rows={2}
-                maxLength={MAX_ONBOARDING_LEARNING_FOCUS_LENGTH}
-                disabled={loading || saving}
                 value={draftFocus}
+                savedValue={settings?.learning_focus ?? null}
+                automaticName="focus"
                 placeholder={
                   settings?.default_learning_focus ??
                   "Learn what they're building, where they're stuck, and their 30-day goal."
                 }
-                onChange={(event) => {
-                  setDraftFocus(event.target.value);
+                maxLength={MAX_ONBOARDING_LEARNING_FOCUS_LENGTH}
+                minRows={2}
+                disabled={loading}
+                saving={saving}
+                onChange={(value) => {
+                  setDraftFocus(value);
                   setSavedToast(null);
                 }}
+                onSave={() =>
+                  void persistSettings(
+                    { learningFocus: draftFocus },
+                    "Saved what your guide learns about new members.",
+                  )
+                }
+                onUseAutomatic={
+                  savedFocus
+                    ? () => void persistSettings({ learningFocus: null }, "Back to the automatic focus.")
+                    : undefined
+                }
               />
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 10 }}>
-                <SettingsButton
-                  variant="primary"
-                  disabled={loading || saving || !isFocusDirty}
-                  onClick={() =>
-                    void persistSettings(
-                      { learningFocus: draftFocus },
-                      "Saved what Chief of Staff learns during onboarding.",
-                    )
-                  }
-                >
-                  {saving ? "Saving…" : "Save"}
-                </SettingsButton>
-                {savedFocus || draftFocusNorm ? (
-                  <SettingsButton
-                    variant="quiet"
-                    disabled={loading || saving}
-                    onClick={() =>
-                      void persistSettings(
-                        { learningFocus: null },
-                        "Reset to automatic onboarding focus.",
-                      )
-                    }
-                  >
-                    Use automatic
-                  </SettingsButton>
-                ) : null}
-              </div>
             </SettingsRow>
 
             <SettingsRow
-              label="Offer intro hello"
-              help="Offers an opt-in drafted hello at the end of the Welcome Chat. Never posted unless the member checks the box and clicks post."
+              label="Offer an intro hello"
+              help="Drafts a hello the member can post at the end of the welcome. Never posted unless they tick it."
             >
               <SettingsSwitch
-                label="Offer intro hello"
+                label="Offer an intro hello"
                 checked={settings?.intro_post_enabled ?? true}
                 disabled={loading || saving}
                 onChange={(checked) =>
