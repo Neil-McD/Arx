@@ -129,8 +129,14 @@ export async function renewCommunityPresenceLease(args: {
     const lease = issueCommunityPresenceLease(
       Math.max(currentLastSeenAt, issuedLease.lastSeenAt),
     );
+    // Stamp firstLiveAt once when a join-time baseline row (no activeUntil yet)
+    // sees its first real live heartbeat; historical rows with an existing
+    // activeUntil keep firstLiveAt absent so readers can fall back to createdAt.
+    const shouldStampFirstLiveAt =
+      existing.firstLiveAt === undefined && existing.activeUntil === undefined;
     await args.ctx.db.patch(existing._id, {
       ...lease,
+      ...(shouldStampFirstLiveAt ? { firstLiveAt: issuedLease.lastSeenAt } : {}),
       updatedAt: lease.lastSeenAt,
     });
     return lease;
@@ -139,6 +145,7 @@ export async function renewCommunityPresenceLease(args: {
     communityId: args.communityId,
     userId: args.userId,
     ...issuedLease,
+    firstLiveAt: issuedLease.lastSeenAt,
     createdAt: issuedLease.lastSeenAt,
     updatedAt: issuedLease.lastSeenAt,
   });

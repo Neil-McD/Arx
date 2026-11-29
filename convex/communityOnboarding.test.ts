@@ -507,7 +507,8 @@ describe("communityOnboarding Slice 1", () => {
     expect(freeArrival.agent_on).toBe(false);
     expect(freeArrival.founder_name).toBe("Neil Founder");
     expect(freeArrival.founder_avatar_url).toBe("https://example.com/neil.png");
-    expect(freeArrival.welcome_headline).toBe("Welcome to Club free, Maya");
+    expect(freeArrival.welcome_headline).toBe("Welcome to Club free");
+    expect(freeArrival.is_returning_member).toBe(false);
     expect(freeArrival.starting_points.map((p) => p.kind)).toEqual([
       "course",
       "channel",
@@ -1260,5 +1261,137 @@ describe("communityOnboarding Slice 1", () => {
       },
     ]);
     expect(turn2.intro_draft).toContain("Maya");
+  });
+
+  test("context-based onboarding auto-retires when context exists, never ambushes returning members with pop-ups, and frames returning zero-activity Free/Guide honestly", async () => {
+    const now = Date.now();
+    const dayAgo = now - 24 * 60 * 60_000;
+
+    // 1) Free community: delayed first-time arrival with ONLY a join-time baseline
+    //    presence row (no activeUntil) STILL gets the normal Day-0 welcome (no duplicate name).
+    const tFree = convexTest(schema, modules);
+    const freeIds = await seedCommunityFixture(tFree, "free");
+    await tFree.run(async (ctx) => {
+      await ctx.db.insert("communityPresence", {
+        communityId: freeIds.communityId,
+        userId: freeIds.memberId,
+        lastSeenAt: dayAgo,
+        createdAt: dayAgo,
+        updatedAt: dayAgo,
+      });
+    });
+    const freeMember = tFree.withIdentity({ subject: "member-free" });
+    const delayedFirstVisit = await freeMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: freeIds.communityId },
+    );
+    expect(delayedFirstVisit.show).toBe(true);
+    expect(delayedFirstVisit.mode).toBe("inline_welcome");
+    expect(delayedFirstVisit.is_returning_member).toBe(false);
+    expect(delayedFirstVisit.welcome_headline).toBe("Welcome to Club free");
+
+    // 2) Free community: returning zero-activity member (already had a live visit >12h ago)
+    //    gets an honest "Start here" heading instead of "Welcome to ...".
+    await tFree.run(async (ctx) => {
+      const row = await ctx.db
+        .query("communityPresence")
+        .withIndex("by_community_user", (q) =>
+          q.eq("communityId", freeIds.communityId).eq("userId", freeIds.memberId),
+        )
+        .first();
+      if (row) {
+        await ctx.db.patch(row._id, { activeUntil: dayAgo + 90_000, firstLiveAt: dayAgo });
+      }
+    });
+    const returningFree = await freeMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: freeIds.communityId },
+    );
+    expect(returningFree.show).toBe(true);
+    expect(returningFree.mode).toBe("inline_welcome");
+    expect(returningFree.is_returning_member).toBe(true);
+    expect(returningFree.welcome_headline).toBe("Start here");
+
+    // 3) Free community: the moment the member posts (or completes a lesson), inline welcome auto-retires!
+    await tFree.run(async (ctx) => {
+      const channel = await ctx.db
+        .query("communityChannels")
+        .withIndex("by_community_access_status_position", (q) =>
+          q.eq("communityId", freeIds.communityId).eq("accessMode", "all_members").eq("status", "active"),
+        )
+        .first();
+      await ctx.db.insert("communityInteractionRoots", {
+        communityId: freeIds.communityId,
+        channelId: channel!._id,
+        actorType: "human",
+        actorUserId: freeIds.memberId,
+        kind: "discussion",
+        status: "live",
+        visibilityScope: "community",
+        contentSummary: "Hey everyone!",
+        replyCount: 0,
+        reactionSummary: [],
+        idempotencyKey: "ctx-retire-post",
+        createdAt: now - 1_000,
+        updatedAt: now - 1_000,
+      });
+    });
+    const afterPostFree = await freeMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: freeIds.communityId },
+    );
+    expect(afterPostFree.show).toBe(false);
+    expect(afterPostFree.mode).toBe("none");
+
+    // 4) Chief of Staff: returning member with zero Guide context is NEVER ambushed with
+    //    the pop-up — gets quiet skipped_prompt + honest "we haven't properly met yet" opener.
+    const tCos = convexTest(schema, modules);
+    const cosIds = await seedCommunityFixture(tCos, "chief_of_staff");
+    await tCos.run(async (ctx) => {
+      await ctx.db.insert("communityPresence", {
+        communityId: cosIds.communityId,
+        userId: cosIds.memberId,
+        lastSeenAt: dayAgo,
+        activeUntil: dayAgo + 90_000,
+        createdAt: dayAgo,
+        updatedAt: dayAgo,
+      });
+    });
+    const cosMember = tCos.withIdentity({ subject: "member-chief_of_staff" });
+    const returningCos = await cosMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: cosIds.communityId },
+    );
+    expect(returningCos.show).toBe(true);
+    expect(returningCos.mode).toBe("skipped_prompt");
+    expect(returningCos.is_returning_member).toBe(true);
+    expect(returningCos.concierge_opening).toContain("we haven't properly met yet");
+    expect(returningCos.concierge_opening).not.toContain("welcome in");
+
+    // 5) Chief of Staff: once the Guide has real context (saved profile note), it retires completely!
+    await tCos.run(async (ctx) => {
+      await ctx.db.insert("memberFacts", {
+        userId: cosIds.memberId,
+        communityId: cosIds.communityId,
+        kind: "goal",
+        body: "Ship my first AI workflow this month",
+        provenance: "stated_interview",
+        confidence: 1,
+        evidenceRefs: ["test"],
+        stalenessScore: 0,
+        consentState: "approved",
+        createdByActorType: "member",
+        createdByUserId: cosIds.memberId,
+        version: 1,
+        createdAt: now - 1_000,
+        updatedAt: now - 1_000,
+      });
+    });
+    const afterContextCos = await cosMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: cosIds.communityId },
+    );
+    expect(afterContextCos.show).toBe(false);
+    expect(afterContextCos.mode).toBe("none");
   });
 });

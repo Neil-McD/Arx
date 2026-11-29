@@ -1272,6 +1272,9 @@ export default defineSchema({
     // Additive rolling lease: active clients populate this on their next
     // server-authorized heartbeat; historical lastSeenAt rows remain valid data.
     activeUntil: v.optional(v.number()),
+    // Timestamp of the member's first real live heartbeat (distinguishes a
+    // delayed first visit from an earlier join-time baseline row).
+    firstLiveAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })

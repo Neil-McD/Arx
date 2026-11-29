@@ -65,6 +65,7 @@ import {
 } from "../shared/founderPlan";
 
 const DAY_MS = 86_400_000;
+const RETURNING_MEMBER_PRESENCE_AGE_MS = 12 * 60 * 60_000;
 const EVENT_LOOKAHEAD_DAYS = 14;
 const MODULES_SCAN_CAP = 30;
 const LESSONS_SCAN_CAP = 80;
@@ -355,6 +356,103 @@ async function readStageOneGoal(ctx: any, communityId: any): Promise<string | nu
   return goal || null;
 }
 
+// Lightweight indexed context check: decides whether the Guide/community
+// already knows this member or they have already visited on an earlier day.
+async function readMemberOnboardingContextSignals(args: {
+  ctx: any;
+  communityId: any;
+  userId: any;
+  nowMs: number;
+}): Promise<{
+  hasGuideContext: boolean;
+  hasCommunityParticipation: boolean;
+  isReturningMember: boolean;
+}> {
+  const { ctx, communityId, userId, nowMs } = args;
+  const [facts, memory, agentChannel, post, reply, lesson, presence] = await Promise.all([
+    ctx.db
+      .query("memberFacts")
+      .withIndex("by_user_community", (q: any) =>
+        q.eq("userId", userId).eq("communityId", communityId),
+      )
+      .take(10),
+    ctx.db
+      .query("memberMemories")
+      .withIndex("by_community_user", (q: any) =>
+        q.eq("communityId", communityId).eq("userId", userId),
+      )
+      .first(),
+    ctx.db
+      .query("memberAgentChannels")
+      .withIndex("by_owner_community", (q: any) =>
+        q.eq("ownerId", userId).eq("communityId", communityId),
+      )
+      .first(),
+    ctx.db
+      .query("communityInteractionRoots")
+      .withIndex("by_community_actorUser_createdAt", (q: any) =>
+        q.eq("communityId", communityId).eq("actorUserId", userId),
+      )
+      .first(),
+    ctx.db
+      .query("communityInteractionReplies")
+      .withIndex("by_community_actorUser_createdAt", (q: any) =>
+        q.eq("communityId", communityId).eq("actorUserId", userId),
+      )
+      .first(),
+    ctx.db
+      .query("communityLessonProgress")
+      .withIndex("by_community_user", (q: any) =>
+        q.eq("communityId", communityId).eq("userId", userId),
+      )
+      .first(),
+    ctx.db
+      .query("communityPresence")
+      .withIndex("by_community_user", (q: any) =>
+        q.eq("communityId", communityId).eq("userId", userId),
+      )
+      .first(),
+  ]);
+
+  const hasSavedFacts = (facts as any[]).some(
+    (fact) => fact?.consentState === "approved" || fact?.consentState === "pending",
+  );
+  const hasPersonalMemory = Array.isArray(memory?.entries) && memory.entries.length > 0;
+
+  let hasGuideChat = false;
+  if (!hasSavedFacts && !hasPersonalMemory && agentChannel?.activeEpisodeId) {
+    const episode: any = await ctx.db.get(agentChannel.activeEpisodeId);
+    if (episode?.threadId) {
+      const threadMessages: any[] = await ctx.db
+        .query("cloudMessages")
+        .withIndex("by_thread_seq", (q: any) => q.eq("threadId", episode.threadId))
+        .take(20);
+      hasGuideChat = threadMessages.some((msg) => msg?.role === "user");
+    }
+  }
+
+  const hasGuideContext = hasSavedFacts || hasPersonalMemory || hasGuideChat;
+  const hasCommunityParticipation = Boolean(post || reply || lesson);
+
+  // Returning member = already had a real live visit (activeUntil set) at least
+  // 12 hours ago (using firstLiveAt when stamped, or createdAt for historical
+  // presence rows created before firstLiveAt existed). Join-time baseline rows
+  // with no activeUntil yet are NOT returning visits.
+  const firstVisitAt =
+    presence && typeof presence.activeUntil === "number"
+      ? (typeof presence.firstLiveAt === "number" ? presence.firstLiveAt : presence.createdAt)
+      : null;
+  const isReturningMember =
+    typeof firstVisitAt === "number" &&
+    nowMs - firstVisitAt >= RETURNING_MEMBER_PRESENCE_AGE_MS;
+
+  return {
+    hasGuideContext,
+    hasCommunityParticipation,
+    isReturningMember,
+  };
+}
+
 async function buildArrivalForContext(args: {
   ctx: any;
   community: any;
@@ -367,6 +465,9 @@ async function buildArrivalForContext(args: {
   startingPlanSteps?: OnboardingPersistedPlanStep[];
   isHostRole: boolean;
   isPreview: boolean;
+  hasGuideContext?: boolean;
+  hasCommunityParticipation?: boolean;
+  isReturningMember?: boolean;
   welcomeNoteOverride?: string | null;
   learningFocusOverride?: string | null;
   introPostEnabledOverride?: boolean;
@@ -430,6 +531,9 @@ async function buildArrivalForContext(args: {
     status: args.status,
     dismissedAt: args.dismissedAt,
     hasActivePlanSteps: steps.length > 0,
+    hasGuideContext: args.hasGuideContext,
+    hasCommunityParticipation: args.hasCommunityParticipation,
+    isReturningMember: args.isReturningMember,
   });
 
   const branding = await resolveCommunityBrandingFields(ctx, community);
@@ -438,6 +542,7 @@ async function buildArrivalForContext(args: {
     show: mode !== "none",
     mode,
     isPreview: args.isPreview,
+    isReturningMember: Boolean(args.isReturningMember || args.hasCommunityParticipation),
     tier: tierState.tier,
     agentOn: tierState.agentOn,
     status: args.status,
@@ -530,11 +635,21 @@ export const getMemberOnboardingArrival = query({
     const status: MemberOnboardingStatus =
       (record?.status as MemberOnboardingStatus | undefined) ?? "not_started";
     const storedSteps = mapStoredSteps(record?.startingPlanSteps);
-    const tierState = await resolveCommunityOnboardingTier(
-      ctx,
-      community._id,
-      nowMs,
-    );
+    const [tierState, signals] = await Promise.all([
+      resolveCommunityOnboardingTier(ctx, community._id, nowMs),
+      status === "not_started" || status === "skipped"
+        ? readMemberOnboardingContextSignals({
+            ctx,
+            communityId: community._id,
+            userId,
+            nowMs,
+          })
+        : Promise.resolve({
+            hasGuideContext: false,
+            hasCommunityParticipation: false,
+            isReturningMember: false,
+          }),
+    ]);
     const mode = resolveOnboardingDisplayMode({
       isHostRole: false,
       isPreview: false,
@@ -543,6 +658,9 @@ export const getMemberOnboardingArrival = query({
       status,
       dismissedAt: record?.dismissedAt ?? null,
       hasActivePlanSteps: storedSteps.length > 0,
+      hasGuideContext: signals.hasGuideContext,
+      hasCommunityParticipation: signals.hasCommunityParticipation,
+      isReturningMember: signals.isReturningMember,
     });
 
     if (mode === "none") {
@@ -574,6 +692,9 @@ export const getMemberOnboardingArrival = query({
       startingPlanSteps: storedSteps,
       isHostRole: false,
       isPreview: false,
+      hasGuideContext: signals.hasGuideContext,
+      hasCommunityParticipation: signals.hasCommunityParticipation,
+      isReturningMember: signals.isReturningMember,
       nowMs,
     });
   },
