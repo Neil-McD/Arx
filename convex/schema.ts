@@ -1490,6 +1490,9 @@ export default defineSchema({
   communityOnboardingConfig: defineTable({
     communityId: v.id("communities"),
     welcomeNote: v.optional(v.string()),
+    // Plain-English brief telling Chief of Staff what to learn about new members
+    // naturally during the Day-0 Welcome Chat (replaces intake forms).
+    learningFocus: v.optional(v.string()),
     introChannelId: v.optional(v.id("communityChannels")),
     introPostEnabled: v.optional(v.boolean()),
     customQuestions: v.optional(

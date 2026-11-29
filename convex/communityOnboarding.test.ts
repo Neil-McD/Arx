@@ -7,10 +7,12 @@ import { buildSnapshot } from "./communityFounderBrief";
 import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
 import {
   buildDefaultWelcomeNote,
+  buildFallbackOnboardingChatReply,
   MAX_ONBOARDING_WELCOME_NOTE_LENGTH,
+  normalizeOnboardingLearningFocus,
   normalizeOnboardingWelcomeNote,
   normalizeSafeConnectedAppUrl,
-  synthesizeMemberOnboardingPlan,
+  parseOnboardingChatModelResponse,
 } from "../shared/communityOnboarding";
 
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
@@ -484,34 +486,40 @@ describe("communityOnboarding Slice 1", () => {
     const ids = await seedCommunityFixture(t, "chief_of_staff");
     const asMember = t.withIdentity({ subject: "member-chief_of_staff" });
 
-    // 1) Initial arrival opens concierge_popup with 3 community-tailored questions.
+    // 1) Initial arrival opens chat-centric concierge_popup with warm opening + quick replies.
     const arrival = await asMember.query(
       api.communityOnboarding.getMemberOnboardingArrival,
       { communityId: ids.communityId },
     );
     expect(arrival.show).toBe(true);
     expect(arrival.mode).toBe("concierge_popup");
-    expect(arrival.questions).toHaveLength(3);
+    expect(arrival.concierge_opening).toContain("Maya");
+    expect(arrival.concierge_quick_replies.length).toBeGreaterThanOrEqual(2);
     expect(arrival.intro_channel_name).toBe("Introductions");
     expect(arrival.intro_post_enabled).toBe(true);
 
-    // 2) Deterministic Beat 2 synthesis creates tailored plan, facts, and intro draft.
-    const synthesized = synthesizeMemberOnboardingPlan({
+    // 2) Chat JSON parser + graceful fallback both extract clean profile notes & starting plan.
+    const parsedModel = parseOnboardingChatModelResponse(
+      '```json\n{"reply":"Awesome goal! Start with Quickstart.","ready_to_save":true,"facts":[{"kind":"goal","body":"Launch my first funnel in 30 days"},{"kind":"situation","body":"Just getting started from scratch"}],"intro_draft":"Hey everyone, Maya here!"}\n```',
+    );
+    expect(parsedModel?.facts.map((f) => f.kind)).toEqual(["goal", "situation"]);
+    expect(parsedModel?.ready_to_save).toBe(true);
+
+    const fallbackTurn = buildFallbackOnboardingChatReply({
       memberFirstName: arrival.member_first_name,
       communityName: arrival.community_name,
-      answers: [
-        { key: "goal", kind: "goal", answer: "Launch my first funnel in 30 days" },
-        { key: "situation", kind: "situation", answer: "Just getting started from scratch" },
-        { key: "interest", kind: "interest", answer: "Feedback on what I'm building" },
+      userMessages: [
+        "Launch my first funnel in 30 days",
+        "Just getting started from scratch",
       ],
       startingPoints: arrival.starting_points,
       introChannelName: arrival.intro_channel_name,
       introPostEnabled: true,
     });
-    expect(synthesized.facts.map((f) => f.kind)).toEqual(["goal", "situation", "interest"]);
-    expect(synthesized.starting_plan.length).toBeGreaterThanOrEqual(2);
-    expect(synthesized.intro_draft).toContain("Maya");
-    expect(synthesized.intro_draft).toContain("launch my first funnel");
+    expect(fallbackTurn.ready_to_save).toBe(true);
+    expect(fallbackTurn.facts.map((f) => f.kind)).toEqual(["goal", "situation"]);
+    expect(fallbackTurn.starting_plan.length).toBeGreaterThanOrEqual(2);
+    expect(fallbackTurn.intro_draft).toContain("Maya");
 
     // 2.5) Insert a waiting Day-0 coach draft BEFORE completion to prove live
     //      concierge completion immediately expires it in the same transaction.
@@ -535,8 +543,8 @@ describe("communityOnboarding Slice 1", () => {
       api.communityOnboarding.completeMemberConciergeOnboarding,
       {
         communityId: ids.communityId,
-        facts: synthesized.facts.map((f) => ({ kind: f.kind, body: f.body })),
-        startingPlanSteps: synthesized.starting_plan.map((step) => ({
+        facts: fallbackTurn.facts.map((f) => ({ kind: f.kind, body: f.body })),
+        startingPlanSteps: fallbackTurn.starting_plan.map((step) => ({
           key: step.key,
           kind: step.kind,
           title: step.title,
@@ -545,12 +553,13 @@ describe("communityOnboarding Slice 1", () => {
           ...(step.target_value ? { targetValue: step.target_value } : {}),
         })),
         postIntro: true,
-        introPostText: synthesized.intro_draft ?? "Hey everyone, Maya here!",
+        introPostText: fallbackTurn.intro_draft ?? "Hey everyone, Maya here!",
+        closingReply: fallbackTurn.reply,
       },
     );
     expect(completed).toMatchObject({
       ok: true,
-      facts_saved: 3,
+      facts_saved: 2,
       intro_posted: true,
       intro_channel_name: "Introductions",
     });
@@ -731,24 +740,30 @@ describe("communityOnboarding Slice 1", () => {
       }),
     ).rejects.toThrow("onboarding_member_only");
 
-    // Settings preview with custom draft questions returns concierge_popup and writes zero facts.
+    // Settings preview with custom plain-English learning focus returns concierge_popup and writes zero facts.
+    expect(normalizeOnboardingLearningFocus("  Learn   what they build  ")).toBe(
+      "Learn what they build",
+    );
+    const savedFocus = await asCosOwner.mutation(
+      api.communityOnboarding.updateCommunityOnboardingSettings,
+      {
+        communityId: cosIds.communityId,
+        learningFocus: "Learn what they are building and their biggest bottleneck.",
+      },
+    );
+    expect(savedFocus.learning_focus).toBe(
+      "Learn what they are building and their biggest bottleneck.",
+    );
     const preview = await asCosOwner.query(
       api.communityOnboarding.previewCommunityOnboardingArrival,
       {
         communityId: cosIds.communityId,
-        customQuestionsOverride: [
-          {
-            key: "goal",
-            kind: "goal",
-            prompt: "What are you shipping this month?",
-            chips: ["My first product", "A new funnel"],
-          },
-        ],
+        learningFocusOverride: "Learn their 30-day revenue goal.",
       },
     );
     expect(preview.is_preview).toBe(true);
     expect(preview.mode).toBe("concierge_popup");
-    expect(preview.questions[0]?.prompt).toBe("What are you shipping this month?");
+    expect(preview.learning_focus).toBe("Learn their 30-day revenue goal.");
     await tCos.run(async (ctx) => {
       expect(await ctx.db.query("memberFacts").collect()).toHaveLength(0);
     });
