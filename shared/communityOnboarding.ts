@@ -1,10 +1,10 @@
-// Per-community onboarding pure contract, deterministic builders & Chief of Staff
-// concierge synthesis (docs/specs/community-onboarding-v1.md, Slices 1 & 2).
+// Per-community onboarding pure contract, deterministic builders & chat-centric
+// Chief of Staff concierge helpers (docs/specs/community-onboarding-v1.md).
 //
-// Zero database or model calls: the server gathers only what the requesting
-// viewer may already see, and this module builds the calm Day-0 arrival card
-// (Free / Guide) and the interactive Concierge Pop-Up + personal starting plan
-// (Chief of Staff).
+// Free & Guide: calm borderless Home welcome + starting points (+ Guide Q&A chips).
+// Chief of Staff: focused centered Welcome Chat Pop-Up where the agent welcomes
+// new members like a human host, orients them, and quietly takes structured
+// notes for the member's ontology, Member Board, and Daily Founder Brief.
 
 export type OnboardingTier = "free" | "guide" | "chief_of_staff";
 
@@ -59,31 +59,24 @@ export type OnboardingFactKind =
   | "skill"
   | "preference";
 
-export type OnboardingQuestionConfig = {
-  key: string;
-  kind: OnboardingFactKind;
-  prompt: string;
-  chips: string[];
-  optional?: boolean;
-};
-
 export type OnboardingFactDraft = {
   kind: OnboardingFactKind;
   label: string;
   body: string;
 };
 
-export type OnboardingAnswerInput = {
-  key: string;
-  kind: OnboardingFactKind;
-  answer: string;
+export type OnboardingChatMessage = {
+  role: "assistant" | "user";
+  text: string;
 };
 
-export type OnboardingSynthesizedPlan = {
-  headline_note: string;
+export type OnboardingChatTurnResult = {
+  reply: string;
+  ready_to_save: boolean;
   facts: OnboardingFactDraft[];
   starting_plan: OnboardingPersistedPlanStep[];
   intro_draft: string | null;
+  used_fallback?: boolean;
 };
 
 export type CommunityOnboardingArrival = {
@@ -104,8 +97,10 @@ export type CommunityOnboardingArrival = {
   using_default_welcome: boolean;
   starting_points: OnboardingStartingPoint[];
   starter_prompts: OnboardingStarterPrompt[];
-  // Slice 2 Chief of Staff concierge fields:
-  questions: OnboardingQuestionConfig[];
+  // Chief of Staff chat-centric concierge fields:
+  concierge_opening: string;
+  concierge_quick_replies: string[];
+  learning_focus: string;
   intro_channel_id: string | null;
   intro_channel_name: string | null;
   intro_post_enabled: boolean;
@@ -118,23 +113,20 @@ export type CommunityOnboardingSettingsView = {
   agent_on: boolean;
   welcome_note: string | null;
   default_welcome_note: string;
+  learning_focus: string | null;
+  default_learning_focus: string;
   intro_channel_id: string | null;
   intro_channel_name: string | null;
   available_intro_channels: Array<{ id: string; name: string }>;
   intro_post_enabled: boolean;
-  questions: OnboardingQuestionConfig[];
-  default_questions: OnboardingQuestionConfig[];
-  using_default_questions: boolean;
   updated_at: number | null;
 };
 
 export const MAX_ONBOARDING_WELCOME_NOTE_LENGTH = 600;
-export const MAX_ONBOARDING_QUESTIONS = 3;
-export const MAX_ONBOARDING_QUESTION_PROMPT_LENGTH = 160;
-export const MAX_ONBOARDING_CHIPS_PER_QUESTION = 5;
-export const MAX_ONBOARDING_CHIP_LENGTH = 70;
+export const MAX_ONBOARDING_LEARNING_FOCUS_LENGTH = 400;
 export const MAX_ONBOARDING_FACT_BODY_LENGTH = 240;
 export const MAX_ONBOARDING_INTRO_LENGTH = 600;
+export const MAX_ONBOARDING_CHAT_MESSAGE_LENGTH = 800;
 
 const ALLOWED_FACT_KINDS = new Set<OnboardingFactKind>([
   "goal",
@@ -145,7 +137,7 @@ const ALLOWED_FACT_KINDS = new Set<OnboardingFactKind>([
 ]);
 
 export const ONBOARDING_FACT_LABELS: Record<OnboardingFactKind, string> = {
-  goal: "30-day goal",
+  goal: "Goal",
   situation: "Starting point",
   interest: "Focus",
   skill: "Brings to the group",
@@ -169,6 +161,15 @@ export function normalizeOnboardingWelcomeNote(
     .trim();
   if (!cleaned) return null;
   return cleaned.slice(0, MAX_ONBOARDING_WELCOME_NOTE_LENGTH).trim();
+}
+
+export function normalizeOnboardingLearningFocus(
+  raw: string | null | undefined,
+): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, MAX_ONBOARDING_LEARNING_FOCUS_LENGTH).trim();
 }
 
 export function normalizeSafeConnectedAppUrl(
@@ -200,112 +201,16 @@ function ensureSentencePunctuation(raw: string): string {
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }
 
-export function normalizeCustomOnboardingQuestions(
-  raw: unknown,
-): OnboardingQuestionConfig[] | null {
-  if (!Array.isArray(raw)) return null;
-  const cleaned: OnboardingQuestionConfig[] = [];
-  const seenKeys = new Set<string>();
-  for (let idx = 0; idx < raw.length && cleaned.length < MAX_ONBOARDING_QUESTIONS; idx++) {
-    const item = raw[idx] as Record<string, unknown> | null | undefined;
-    if (!item || typeof item !== "object") continue;
-    const kind: OnboardingFactKind = isOnboardingFactKind(item.kind)
-      ? item.kind
-      : idx === 0
-        ? "goal"
-        : idx === 1
-          ? "situation"
-          : "interest";
-    const prompt = clipText(
-      typeof item.prompt === "string" ? item.prompt : "",
-      MAX_ONBOARDING_QUESTION_PROMPT_LENGTH,
-    );
-    if (!prompt) continue;
-    const rawKey = clipText(typeof item.key === "string" ? item.key : "", 32)
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]/g, "");
-    const baseKey = rawKey || `${kind}_${idx + 1}`;
-    const key = seenKeys.has(baseKey) ? `${baseKey}_${idx + 1}` : baseKey;
-    seenKeys.add(key);
-
-    const chips = Array.isArray(item.chips)
-      ? Array.from(
-          new Set(
-            item.chips
-              .map((chip) =>
-                clipText(typeof chip === "string" ? chip : "", MAX_ONBOARDING_CHIP_LENGTH),
-              )
-              .filter(Boolean),
-          ),
-        ).slice(0, MAX_ONBOARDING_CHIPS_PER_QUESTION)
-      : [];
-
-    cleaned.push({
-      key,
-      kind,
-      prompt,
-      chips,
-      ...(item.optional ? { optional: true } : {}),
-    });
-  }
-  return cleaned.length > 0 ? cleaned : null;
-}
-
-export function buildDefaultOnboardingQuestions(input: {
+export function buildDefaultLearningFocus(input: {
   communityName: string;
   stageOneGoal?: string | null;
-  starterCourseName?: string | null;
-  connectedAppName?: string | null;
-}): OnboardingQuestionConfig[] {
-  const name = clipText(input.communityName, 50) || "this community";
-  const stageGoalChip = clipText(input.stageOneGoal, 56);
-  const courseName = clipText(input.starterCourseName, 40);
-  const appName = clipText(input.connectedAppName, 40);
-
-  const goalChips = Array.from(
-    new Set(
-      [
-        stageGoalChip || null,
-        courseName ? `Work through ${courseName} and apply it` : null,
-        appName ? `Get up and running with ${appName}` : null,
-        "Get my first quick win in 30 days",
-        "Build steady momentum with feedback",
-        "Learn the playbook and meet peers",
-      ].filter((chip): chip is string => Boolean(chip)),
-    ),
-  ).slice(0, 4);
-
-  return [
-    {
-      key: "goal",
-      kind: "goal",
-      prompt: `What are you hoping to get out of ${name} in the next 30 days?`,
-      chips: goalChips,
-    },
-    {
-      key: "situation",
-      kind: "situation",
-      prompt: "Where are you starting from right now?",
-      chips: [
-        "Just getting started from scratch",
-        "Already building — looking to level up",
-        "Have something live and want sharper results",
-        "Exploring and meeting the group first",
-      ],
-    },
-    {
-      key: "interest",
-      kind: "interest",
-      prompt: "What's the biggest thing you want help with—or can share with others?",
-      chips: [
-        "Getting clear on my next steps",
-        "Feedback on what I'm building",
-        "Accountability and regular check-ins",
-        "Connecting with people on a similar path",
-      ],
-      optional: true,
-    },
-  ];
+}): string {
+  const goal = clipText(input.stageOneGoal, 120);
+  if (goal) {
+    return `Learn what brought them here, their 30-day goal, and where they are starting relative to "${goal}".`;
+  }
+  const name = clipText(input.communityName, 60) || "this community";
+  return `Learn what brought them to ${name}, what they want to accomplish over the next 30 days, and where they're starting from so I can point them to the best first step.`;
 }
 
 export function buildDefaultWelcomeNote(input: {
@@ -333,6 +238,57 @@ export function buildDefaultWelcomeNote(input: {
     return `${lead} Pick any starting point below, or ask your Guide whenever you want help getting oriented.`;
   }
   return `${lead} Here are the best places to jump in first.`;
+}
+
+export function buildConciergeOpeningMessage(input: {
+  communityName: string;
+  memberFirstName?: string | null;
+  founderName?: string | null;
+  customWelcomeNote?: string | null;
+  oneLiner?: string | null;
+}): string {
+  const name = clipText(input.communityName, 70) || "this community";
+  const firstName = clipText(input.memberFirstName, 40);
+  const founderFirst = clipText(input.founderName, 40).split(/\s+/)[0] || "";
+  const custom = normalizeOnboardingWelcomeNote(input.customWelcomeNote);
+
+  const hi = firstName ? `Hey ${firstName} — welcome to ${name}!` : `Welcome to ${name}!`;
+  const hostIntro = founderFirst
+    ? `I'm ${founderFirst}'s community guide here.`
+    : "I'm your community guide here.";
+
+  if (custom) {
+    return `${hi} ${ensureSentencePunctuation(custom)} What brought you in, and what are you hoping to make happen over the next 30 days?`;
+  }
+  const oneLiner = clipText(input.oneLiner, 140);
+  if (oneLiner) {
+    return `${hi} ${hostIntro} So I can point you straight to the best place to start: what brought you in, and what are you hoping to make happen over the next 30 days?`;
+  }
+  return `${hi} ${hostIntro} Real quick so I can tailor your start: what brought you in, and what are you hoping to accomplish first?`;
+}
+
+export function buildConciergeQuickReplies(input: {
+  stageOneGoal?: string | null;
+  starterCourseName?: string | null;
+  connectedAppName?: string | null;
+}): string[] {
+  const stageGoal = clipText(input.stageOneGoal, 60);
+  const courseName = clipText(input.starterCourseName, 40);
+  const appName = clipText(input.connectedAppName, 40);
+
+  const picks = Array.from(
+    new Set(
+      [
+        stageGoal ? `I'm here to ${stageGoal.charAt(0).toLowerCase()}${stageGoal.slice(1).replace(/[.!?]+$/, "")}` : null,
+        courseName ? `Just getting started — want to dive into ${courseName}` : null,
+        appName ? `Already using ${appName} and want to get sharper results` : null,
+        "Just getting started and want a clear first step",
+        "Already building and looking for feedback from peers",
+        "Exploring the group and seeing what's happening this week",
+      ].filter((x): x is string => Boolean(x)),
+    ),
+  );
+  return picks.slice(0, 3);
 }
 
 export function buildOnboardingStartingPoints(input: {
@@ -485,55 +441,17 @@ function toPersistedStep(
   };
 }
 
-function lowercaseLead(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  // Keep acronyms like "AI" or "B2B" uppercase.
-  if (trimmed.length >= 2 && trimmed[0] === trimmed[0].toUpperCase() && trimmed[1] === trimmed[1].toUpperCase()) {
-    return trimmed;
-  }
-  return trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
-}
-
-// Deterministic, allowance-safe synthesizer for Beat 2 of Chief of Staff onboarding:
-// ranks the real community starting points around the member's answers, prepares
-// concise editable People Facts for explicit confirmation, and drafts a natural
-// optional intro post.
-export function synthesizeMemberOnboardingPlan(input: {
-  memberFirstName?: string | null;
-  communityName: string;
-  answers: OnboardingAnswerInput[];
-  startingPoints: OnboardingStartingPoint[];
-  introChannelName?: string | null;
-  introPostEnabled: boolean;
-}): OnboardingSynthesizedPlan {
-  const facts: OnboardingFactDraft[] = [];
-  const seenKinds = new Set<OnboardingFactKind>();
-
-  for (const item of input.answers) {
-    if (!isOnboardingFactKind(item.kind)) continue;
-    const body = clipText(item.answer, MAX_ONBOARDING_FACT_BODY_LENGTH);
-    if (!body) continue;
-    if (seenKinds.has(item.kind)) continue;
-    seenKinds.add(item.kind);
-    facts.push({
-      kind: item.kind,
-      label: ONBOARDING_FACT_LABELS[item.kind],
-      body,
-    });
-  }
-
-  const goalFact = facts.find((f) => f.kind === "goal")?.body ?? null;
-  const situationFact = facts.find((f) => f.kind === "situation")?.body ?? null;
-  const focusFact = facts.find((f) => f.kind === "interest" || f.kind === "skill")?.body ?? null;
-
-  const combinedText = `${goalFact ?? ""} ${situationFact ?? ""} ${focusFact ?? ""}`.toLowerCase();
+export function rankStartingPlanFromText(
+  text: string,
+  startingPoints: OnboardingStartingPoint[],
+): OnboardingPersistedPlanStep[] {
+  const lower = text.toLowerCase();
   const wantsConnection =
-    /connect|meet|peer|group|feedback|community|accountability|intro/.test(combinedText);
-  const wantsApp = /app|tool|launch|setup|workflow|connect/.test(combinedText);
-  const isBeginner = /scratch|start|new|first|orient|playbook|learn/.test(combinedText);
+    /connect|meet|peer|group|feedback|community|accountability|intro/.test(lower);
+  const wantsApp = /app|tool|launch|setup|workflow|connect|campaign/.test(lower);
+  const isBeginner = /scratch|start|new|first|orient|playbook|learn|course/.test(lower);
 
-  const scored = input.startingPoints.map((point, index) => {
+  const scored = startingPoints.map((point, index) => {
     let score = 10 - index;
     if (point.kind === "course" && isBeginner) score += 6;
     if (point.kind === "channel" && wantsConnection) score += 6;
@@ -542,54 +460,196 @@ export function synthesizeMemberOnboardingPlan(input: {
     return { point, score };
   });
   scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 3).map(({ point }) => toPersistedStep(point));
+}
 
-  const starting_plan = scored.slice(0, 3).map(({ point }) => {
-    if (point.kind === "course" && goalFact) {
-      return toPersistedStep(point, `${point.detail} — great first move toward your goal`);
-    }
-    if (point.kind === "channel" && goalFact) {
-      return toPersistedStep(point, "Share your 30-day goal and meet people on a similar path");
-    }
-    return toPersistedStep(point);
-  });
+export function sanitizeExtractedFacts(raw: unknown): OnboardingFactDraft[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OnboardingFactDraft[] = [];
+  const seen = new Set<OnboardingFactKind>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (!isOnboardingFactKind(obj.kind)) continue;
+    if (seen.has(obj.kind)) continue;
+    const body = clipText(
+      typeof obj.body === "string" ? obj.body : "",
+      MAX_ONBOARDING_FACT_BODY_LENGTH,
+    );
+    if (!body) continue;
+    seen.add(obj.kind);
+    out.push({
+      kind: obj.kind,
+      label: ONBOARDING_FACT_LABELS[obj.kind],
+      body,
+    });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
 
-  const firstName = clipText(input.memberFirstName, 40);
-  let intro_draft: string | null = null;
-  if (input.introPostEnabled && input.introChannelName && (goalFact || situationFact)) {
-    const greeting = firstName ? `Hey everyone! I'm ${firstName}.` : "Hey everyone!";
-    const parts: string[] = [greeting];
-    if (situationFact && goalFact) {
-      parts.push(
-        `Right now I'm ${lowercaseLead(situationFact.replace(/[.!?]+$/, ""))}, and over the next 30 days I'm focused on ${lowercaseLead(goalFact.replace(/[.!?]+$/, ""))}.`,
-      );
-    } else if (goalFact) {
-      parts.push(
-        `Over the next 30 days I'm focused on ${lowercaseLead(goalFact.replace(/[.!?]+$/, ""))}.`,
-      );
-    } else if (situationFact) {
-      parts.push(
-        `Right now I'm ${lowercaseLead(situationFact.replace(/[.!?]+$/, ""))}.`,
-      );
+export function parseOnboardingChatModelResponse(rawText: string): {
+  reply: string;
+  ready_to_save: boolean;
+  facts: OnboardingFactDraft[];
+  intro_draft: string | null;
+} | null {
+  const trimmed = String(rawText ?? "").trim();
+  if (!trimmed) return null;
+
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim();
+  const candidate = fenced ?? trimmed;
+  const firstBrace = candidate.indexOf("{");
+  const lastBrace = candidate.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
+      const reply = clipText(typeof parsed.reply === "string" ? parsed.reply : "", 900);
+      if (reply) {
+        const facts = sanitizeExtractedFacts(parsed.facts);
+        const introDraft =
+          typeof parsed.intro_draft === "string"
+            ? clipText(parsed.intro_draft, MAX_ONBOARDING_INTRO_LENGTH) || null
+            : null;
+        const readyToSave =
+          typeof parsed.ready_to_save === "boolean"
+            ? parsed.ready_to_save
+            : facts.length > 0;
+        return {
+          reply,
+          ready_to_save: readyToSave,
+          facts,
+          intro_draft: introDraft,
+        };
+      }
+    } catch {
+      // Fall through to plain-text handling.
     }
-    if (focusFact) {
-      parts.push(
-        `Excited to dive into ${lowercaseLead(focusFact.replace(/[.!?]+$/, ""))} with you all!`,
-      );
-    } else {
-      parts.push("Excited to learn and build alongside you all.");
-    }
-    intro_draft = clipText(parts.join(" "), MAX_ONBOARDING_INTRO_LENGTH);
   }
 
-  const headline_note = goalFact
-    ? `Tailored around your goal: ${clipText(goalFact, 110)}`
-    : `Tailored for your start in ${clipText(input.communityName, 60) || "this community"}`;
+  return null;
+}
+
+export function isVagueOnboardingFirstReply(raw: string): boolean {
+  const cleaned = String(raw ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return true;
+  const normalized = cleaned
+    .toLowerCase()
+    .replace(/[^a-z0-9\s']/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const words = normalized ? normalized.split(" ") : [];
+
+  if (cleaned.length < 16 || words.length <= 3) {
+    return true;
+  }
+
+  if (words.length <= 7) {
+    if (
+      /^(hi|hey|hello|yo|sup|howdy|glad to be here|excited to be here|happy to be here|just (looking|exploring|checking|browsing)|not sure|no idea|seeing what|here to (learn|connect|network|explore|grow))/i.test(
+        normalized,
+      )
+    ) {
+      return true;
+    }
+    if (
+      /^(i want to |want to |hoping to |looking to |trying to |i'd like to )?(grow( my business| faster)?|learn( more| new things| a lot)?|make( more)? money|get better|level up|network|meet people|connect with (people|others)|see what('s| is) here)$/i.test(
+        normalized,
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// Graceful fallback when AI allowance is exhausted, provider fails, or founder
+// is testing inside Settings preview mode ($0 AI spend).
+export function buildFallbackOnboardingChatReply(input: {
+  memberFirstName?: string | null;
+  communityName: string;
+  userMessages: string[];
+  startingPoints: OnboardingStartingPoint[];
+  introChannelName?: string | null;
+  introPostEnabled: boolean;
+}): OnboardingChatTurnResult {
+  const cleanedMessages = input.userMessages
+    .map((m) => m.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  const latest = cleanedMessages[cleanedMessages.length - 1] ?? "";
+  const combined = cleanedMessages.join(" ");
+  const userTurns = cleanedMessages.length;
+
+  const startingPlan = rankStartingPlanFromText(combined, input.startingPoints);
+  const topStep = startingPlan[0] ?? null;
+
+  // If the first reply is short or very broad/vague, ask one warm, specific
+  // follow-up question before summarizing notes so the builder gets real context.
+  if (userTurns === 1 && isVagueOnboardingFirstReply(latest)) {
+    const mentionsBusiness = /\b(grow|business|scale|money|revenue|clients?|sales?)\b/i.test(
+      latest,
+    );
+    const followUp = mentionsBusiness
+      ? `Love that${input.memberFirstName ? `, ${input.memberFirstName}` : ""} — what kind of business or project are you working on right now, and what's the #1 bottleneck you'd love to crack in the next 30 days?`
+      : `Glad you're here${input.memberFirstName ? `, ${input.memberFirstName}` : ""}! To point you to the most useful corner of ${input.communityName} first — what are you working on right now, or what's one win you'd love to make happen over the next month?`;
+    return {
+      reply: followUp,
+      ready_to_save: false,
+      facts: [],
+      starting_plan: startingPlan,
+      intro_draft: null,
+      used_fallback: true,
+    };
+  }
+
+  // Drop a vague Turn 1 opener (like "hi" or "grow my business") when Turn 2
+  // gave the real concrete detail so profile notes stay sharp and useful.
+  const substantiveMessages =
+    userTurns >= 2 && isVagueOnboardingFirstReply(cleanedMessages[0] ?? "")
+      ? cleanedMessages.slice(1)
+      : cleanedMessages;
+
+  const facts: OnboardingFactDraft[] = [];
+  if (substantiveMessages[0]) {
+    facts.push({
+      kind: "goal",
+      label: ONBOARDING_FACT_LABELS.goal,
+      body: clipText(substantiveMessages[0], MAX_ONBOARDING_FACT_BODY_LENGTH),
+    });
+  }
+  if (substantiveMessages[1]) {
+    facts.push({
+      kind: "situation",
+      label: ONBOARDING_FACT_LABELS.situation,
+      body: clipText(substantiveMessages[1], MAX_ONBOARDING_FACT_BODY_LENGTH),
+    });
+  }
+
+  const firstStepLine = topStep
+    ? `Your best first move is **${topStep.title}** (${topStep.detail}).`
+    : `You're all set to jump into ${input.communityName}.`;
+  const reply = `Love that — thanks for sharing${input.memberFirstName ? `, ${input.memberFirstName}` : ""}. ${firstStepLine} I jotted down a quick note below so your Guide and host can tailor things around that—confirm whenever it looks right.`;
+
+  const firstName = clipText(input.memberFirstName, 40);
+  const goalSnippet = clipText(facts[0]?.body ?? latest, 140).replace(/[.!?]+$/, "");
+  const introDraft =
+    input.introPostEnabled && input.introChannelName && goalSnippet
+      ? clipText(
+          `${firstName ? `Hey everyone! I'm ${firstName}. ` : "Hey everyone! "}Excited to be here — ${goalSnippet}. Looking forward to connecting with you all!`,
+          MAX_ONBOARDING_INTRO_LENGTH,
+        )
+      : null;
 
   return {
-    headline_note,
+    reply,
+    ready_to_save: facts.length > 0,
     facts,
-    starting_plan,
-    intro_draft,
+    starting_plan: startingPlan,
+    intro_draft: introDraft,
+    used_fallback: true,
   };
 }
 
@@ -639,6 +699,7 @@ export function buildCommunityOnboardingArrival(input: {
   founderAvatarUrl?: string | null;
   activeMemberCount: number;
   customWelcomeNote?: string | null;
+  customLearningFocus?: string | null;
   oneLiner?: string | null;
   description?: string | null;
   stageOneGoal?: string | null;
@@ -651,7 +712,6 @@ export function buildCommunityOnboardingArrival(input: {
   introChannelName?: string | null;
   introPostEnabled?: boolean;
   introPosted?: boolean;
-  customQuestions?: OnboardingQuestionConfig[] | null;
   startingPlanSteps?: OnboardingPersistedPlanStep[];
   nextEvent?: {
     title: string;
@@ -692,15 +752,28 @@ export function buildCommunityOnboardingArrival(input: {
         })
       : [];
 
-  const defaultQuestions = buildDefaultOnboardingQuestions({
+  const learningFocus =
+    normalizeOnboardingLearningFocus(input.customLearningFocus) ??
+    buildDefaultLearningFocus({
+      communityName,
+      stageOneGoal: input.stageOneGoal,
+    });
+
+  const conciergeOpening = buildConciergeOpeningMessage({
     communityName,
-    stageOneGoal: input.stageOneGoal,
-    starterCourseName: input.starterCourse?.moduleName,
-    connectedAppName: input.connectedApp?.name,
+    memberFirstName: firstName,
+    founderName: input.founderName,
+    customWelcomeNote: customNote,
+    oneLiner: input.oneLiner,
   });
-  const questions =
+
+  const conciergeQuickReplies =
     input.tier === "chief_of_staff" && input.agentOn
-      ? (normalizeCustomOnboardingQuestions(input.customQuestions) ?? defaultQuestions)
+      ? buildConciergeQuickReplies({
+          stageOneGoal: input.stageOneGoal,
+          starterCourseName: input.starterCourse?.moduleName,
+          connectedAppName: input.connectedApp?.name,
+        })
       : [];
 
   const mode: MemberOnboardingDisplayMode =
@@ -731,7 +804,9 @@ export function buildCommunityOnboardingArrival(input: {
     using_default_welcome: !customNote,
     starting_points: startingPoints,
     starter_prompts: starterPrompts,
-    questions,
+    concierge_opening: conciergeOpening,
+    concierge_quick_replies: conciergeQuickReplies,
+    learning_focus: learningFocus,
     intro_channel_id: input.introChannelId ?? null,
     intro_channel_name: clipText(input.introChannelName, 60) || null,
     intro_post_enabled: input.introPostEnabled !== false,

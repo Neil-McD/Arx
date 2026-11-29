@@ -189,11 +189,11 @@ export function KitOnboardingSkippedPrompt(props: {
     <div className="kit-honb-skipped" role="region" aria-label="Finish getting oriented">
       <span className="kit-honb-skipped-text">
         <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
-        Set your goal so Guide can tailor your starting plan — 30 sec
+        Chat 30 sec with Guide so we can tailor your start
       </span>
       <div className="kit-honb-skipped-actions">
         <button type="button" className="kit-honb-prompt" onClick={props.onStart}>
-          Start
+          Start chat
         </button>
         <button type="button" className="kit-honb-dismiss" onClick={props.onDismiss}>
           Hide

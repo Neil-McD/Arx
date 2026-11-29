@@ -3,9 +3,10 @@ import { bootstrapConvexAuthenticatedClient } from "./convexAuthenticatedClient"
 import type {
   CommunityOnboardingArrival,
   CommunityOnboardingSettingsView,
+  OnboardingChatMessage,
+  OnboardingChatTurnResult,
   OnboardingFactKind,
   OnboardingPersistedPlanStep,
-  OnboardingQuestionConfig,
 } from "./communityOnboarding";
 
 export async function fetchMemberOnboardingArrival(params: {
@@ -20,6 +21,24 @@ export async function fetchMemberOnboardingArrival(params: {
       authSubject,
       communityId: params.communityId,
     })) ?? null
+  );
+}
+
+export async function sendMemberOnboardingChatTurn(params: {
+  session: unknown;
+  communityId: string;
+  messages: OnboardingChatMessage[];
+}): Promise<OnboardingChatTurnResult> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(
+    params.session as any,
+  );
+  return await client.action(
+    "communityOnboarding:sendMemberOnboardingChatTurn" as any,
+    {
+      authSubject,
+      communityId: params.communityId,
+      messages: params.messages,
+    },
   );
 }
 
@@ -62,6 +81,8 @@ export async function completeMemberConciergeOnboarding(params: {
   startingPlanSteps: OnboardingPersistedPlanStep[];
   postIntro?: boolean;
   introPostText?: string | null;
+  closingReply?: string | null;
+  chatMessages?: OnboardingChatMessage[];
 }): Promise<{
   ok: boolean;
   facts_saved: number;
@@ -87,6 +108,10 @@ export async function completeMemberConciergeOnboarding(params: {
       })),
       ...(params.postIntro ? { postIntro: true } : {}),
       ...(params.introPostText ? { introPostText: params.introPostText } : {}),
+      ...(params.closingReply ? { closingReply: params.closingReply } : {}),
+      ...(params.chatMessages && params.chatMessages.length > 0
+        ? { chatMessages: params.chatMessages }
+        : {}),
     },
   );
 }
@@ -131,9 +156,9 @@ export async function updateCommunityOnboardingSettings(params: {
   session: unknown;
   communityId: string;
   welcomeNote: string | null;
+  learningFocus?: string | null;
   introPostEnabled?: boolean;
   introChannelId?: string | null;
-  customQuestions?: OnboardingQuestionConfig[] | null;
 }): Promise<CommunityOnboardingSettingsView> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(
     params.session as any,
@@ -144,14 +169,14 @@ export async function updateCommunityOnboardingSettings(params: {
       authSubject,
       communityId: params.communityId,
       welcomeNote: params.welcomeNote ?? "",
+      ...(params.learningFocus !== undefined
+        ? { learningFocus: params.learningFocus ?? "" }
+        : {}),
       ...(params.introPostEnabled !== undefined
         ? { introPostEnabled: params.introPostEnabled }
         : {}),
       ...(params.introChannelId !== undefined
         ? { introChannelId: params.introChannelId }
-        : {}),
-      ...(params.customQuestions !== undefined
-        ? { customQuestions: params.customQuestions ?? [] }
         : {}),
     },
   );
@@ -161,8 +186,8 @@ export async function previewCommunityOnboardingArrival(params: {
   session: unknown;
   communityId: string;
   welcomeNoteOverride?: string | null;
+  learningFocusOverride?: string | null;
   introPostEnabledOverride?: boolean;
-  customQuestionsOverride?: OnboardingQuestionConfig[] | null;
 }): Promise<CommunityOnboardingArrival> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(
     params.session as any,
@@ -175,11 +200,11 @@ export async function previewCommunityOnboardingArrival(params: {
       ...(params.welcomeNoteOverride !== undefined
         ? { welcomeNoteOverride: params.welcomeNoteOverride ?? "" }
         : {}),
+      ...(params.learningFocusOverride !== undefined
+        ? { learningFocusOverride: params.learningFocusOverride ?? "" }
+        : {}),
       ...(params.introPostEnabledOverride !== undefined
         ? { introPostEnabledOverride: params.introPostEnabledOverride }
-        : {}),
-      ...(params.customQuestionsOverride !== undefined
-        ? { customQuestionsOverride: params.customQuestionsOverride ?? [] }
         : {}),
     },
   );

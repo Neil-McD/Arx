@@ -1,6 +1,6 @@
 # Per-Community Onboarding (v1 Spec)
 
-Status: approved by Neil (2026-11-28). Slice 1 shipped in PR #932; Slice 2 implemented in this PR.  
+Status: approved by Neil (2026-11-28). Slice 1 shipped in PR #932; Slice 2 shipped in PR #933; chat-centric Welcome Pop-Up polish shipped in PR #934.  
 Companion to [design-principles-v0.md](design-principles-v0.md), [proactive-community-agent-v0.md](proactive-community-agent-v0.md), [agent-pricing-and-overage-v1.md](agent-pricing-and-overage-v1.md), and [../community-lens-contract-v1.md](../community-lens-contract-v1.md).
 
 ---
@@ -78,56 +78,21 @@ No pop-up. Calm, inline, right at the top of **Home** on the member's first visi
 - **Natural retirement:** Clicking **Got it · Hide** (or once the member has oriented and returns on a later visit) transitions Home calmly into its normal daily state.
 - **Respects Guide tier boundaries:** Strictly reactive—no proactive pop-up, no automated background follow-ups, no Chief of Staff check-ins.
 
-### Tier 3: Chief of Staff ($100/month) — Guided Concierge Pop-Up
-A **one-time, skippable, centered Welcome Pop-Up** over a softly dimmed Home on the member's very first visit—designed to take **under 30 seconds** and feel like a personal concierge:
+### Tier 3: Chief of Staff ($100/month) — Chat-Centric Welcome Pop-Up
+A **one-time, skippable, centered Welcome Chat Pop-Up** over a softly dimmed Home on the member's very first visit—designed to feel like a real human host greeting you at the door:
 
-#### Beat 1 — Warm arrival + 2–3 quick questions (one calm sheet)
-- Header shows the **founder's avatar + community name** ("Welcome to [Community], Maya") and a subtle line of real member faces ("You're joining Neil and 48 others").
-- **2–3 tailored questions** mapped directly to canonical ontology fact kinds:
-  1. **Your goal (`goal`):** *"What are you hoping to get out of [Community] in the next 30 days?"* — 3–4 community-specific tap chips + optional custom text input.
-  2. **Where you're starting (`situation`):** *"Where are you starting from right now?"* — 3–4 tap chips + optional custom text input.
-  3. **What you bring or want help with (`interest` or `skill`):** *"What's the biggest thing you want help with—or can help others with?"* — optional, tap chips or free text.
-- Clear **"Skip for now"** button in the corner at all times. Nobody is ever trapped.
-
-#### Beat 2 — Instant Personal Starting Plan + Transparent Memory (combined reveal card)
-No robotic "Do you consent to ontology storage?" screen. One deeply satisfying payoff card:
-
-```text
-┌─────────────────────────────────────────────────────────────────┐
-│  Your starting plan, Maya                                       │
-│                                                                 │
-│  Based on your goal to launch your first funnel this month:     │
-│                                                                 │
-│  1. Start Lesson 1: Day 1 Setup in Quickstart              →    │
-│  2. Join Thursday's Weekly Kickoff Call (2:00 pm)          →    │
-│  3. Open Distribution Engineer to connect your account     →    │
-│                                                                 │
-│  OPTIONAL · INTRODUCE YOURSELF IN #general                      │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │ "Hey everyone! I'm Maya—working on launching my first     │  │
-│  │  funnel this month. Excited to learn alongside you all."  │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│  [ Edit & post intro ]   [ Skip intro ]                         │
-│                                                                 │
-│  ─────────────────────────────────────────────────────────────  │
-│  Saved to your profile here so Guide & community know how to    │
-│  help (edit or remove anytime):                                 │
-│  [ Goal: Launch first funnel ]  [ Starting: Just getting... ]   │
-│                                                        Edit     │
-│                                                                 │
-│                                    [ Enter community → ]        │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-- **One-gesture confirmation:** Clicking **Enter community**, **Edit & post intro**, or jumping straight into any step confirms and writes the reviewed facts through `confirmMemberInterviewFacts` (`provenance: "stated_interview"`, `consentState: "approved"`, community-scoped).
-- **Optional one-click intro post:** Drafted in natural, non-cringey human language from their answers. Editable inline. Never posted without an explicit click. Posting immediately counts as first community engagement (driving real activation!).
-- **Home continuity (no dead end):**
-  - **If completed:** Their 2–3 tailored starting steps become their live **"Start here"** steps on Home until they check them off or dismiss them.
+- **One natural conversation (no multi-question survey):**
+  - Header shows the **founder's avatar + community name** ("Welcome to [Community], Maya") and member count.
+  - The Chief of Staff opens with one warm, natural greeting and up to 3 community-tailored quick-reply chips (or free typing).
+  - If the member's first reply is broad or vague (e.g., *"hi"*, *"just looking"*, *"grow my business"*), the Chief of Staff asks **one** warm, specific follow-up to learn what they're working on and their 30-day goal/bottleneck. If their first reply is already concrete, it responds right away and wraps up cleanly (never dragging past 2–3 turns).
+  - Behind the scenes, the Chief of Staff quietly extracts structured, member-stated profile notes (`goal`, `situation`, `interest`, `skill`, `preference`), ranks their best starting points, and drafts an optional natural hello for the intro room.
+- **Quiet inline confirmation card inside the chat:**
+  - Displays the extracted profile notes as editable/removable pills (*"Saved to your profile here so [Host] & Guide can help you win (edit or remove anytime)"*).
+  - Optional checkbox to share an editable drafted hello in the intro room (strictly opt-in, never auto-posted).
+  - Clear **"Maybe later"** exit at all times.
+- **Seamless Guide thread & Home continuity:**
+  - Clicking **Save & enter community** writes the confirmed facts to `memberFacts` (`stated_interview` → `approved`, immediately lighting up all 3 lenses), carries the actual welcome chat exchange into the member's private 1:1 Guide thread with community-namespaced idempotency keys, saves their tailored starting steps on Home, updates their Member Board card and Daily Founder Brief, and expires/suppresses redundant background Day-0 welcome touches.
   - **If skipped:** The pop-up **never interrupts them again.** Instead, one quiet, dismissible row sits on Home (*"Set your goal so Guide can tailor your starting plan — 30 sec"*). Chief of Staff also knows they skipped and may gently offer a single check-in later within existing caps and quiet hours.
-- **Immediate Builder payoff:**
-  - Their **Member Board** card immediately reflects their consented goal/situation and onboarding state (`completed` vs `skipped`)—never marking a brand-new member as `stuck`.
-  - Tomorrow's **Daily Founder Brief** summarizes newly onboarded members and their stated goals cleanly.
-  - Avoids colliding with the existing background Day-0 welcome message: if a member completes live Chief of Staff onboarding in the app, the background Day-0 welcome does **not** send a redundant duplicate welcome message.
 
 ---
 

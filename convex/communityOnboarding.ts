@@ -1,12 +1,15 @@
-// Per-community onboarding (docs/specs/community-onboarding-v1.md, Slices 1 & 2):
-// Zero-setup Day-0 welcome & orientation for Free & Guide, plus Chief of Staff
-// interactive Welcome Concierge Pop-Up, member-approved ontology capture across
-// all 3 lenses, optional one-click intro post, Home starting-plan continuity,
-// and owner/admin settings & safe preview.
-// Zero model calls on load; strictly fail-closed on membership, roles & blocks.
+// Per-community onboarding (docs/specs/community-onboarding-v1.md):
+// - Free & Guide: calm borderless Day-0 Home welcome + real starting points
+//   (+ Guide Q&A starter chips), $0 AI on page load.
+// - Chief of Staff: focused centered Welcome Chat Pop-Up where the agent greets
+//   new members like a human host, orients them, quietly takes structured notes
+//   for the member's ontology across all 3 lenses, updates the Member Board &
+//   Daily Founder Brief, hands off seamlessly into their 1:1 Guide thread, and
+//   suppresses duplicate background Day-0 welcome touches.
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { mutation, query } from "./_generated/server";
+import { action, internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { communityAgentIsOn } from "./communityApps";
 import {
@@ -26,26 +29,38 @@ import {
 import { createCommunityInteractionComposerMessageCore } from "./communityInteractions";
 import { recordMemberJourneyCoachOutcome } from "./communityMemberJourney";
 import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
+import { resolveCommunityInferenceFundingForAction } from "./founderInferenceRuntime";
+import { startFundedInferenceRun } from "./fundedInferenceGateway";
 import { insertMemberFacts } from "./memberOntologyCore";
+import { deliverOnboardingExchangeToMemberCommunityThread } from "./threads";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
+import { renderCommunityHandbook } from "../shared/communityHandbook";
 import {
   buildCommunityOnboardingArrival,
-  buildDefaultOnboardingQuestions,
+  buildDefaultLearningFocus,
   buildDefaultWelcomeNote,
+  buildFallbackOnboardingChatReply,
   isOnboardingFactKind,
+  MAX_ONBOARDING_CHAT_MESSAGE_LENGTH,
   MAX_ONBOARDING_FACT_BODY_LENGTH,
   MAX_ONBOARDING_INTRO_LENGTH,
-  normalizeCustomOnboardingQuestions,
+  normalizeOnboardingLearningFocus,
   normalizeOnboardingWelcomeNote,
   normalizeSafeConnectedAppUrl,
+  parseOnboardingChatModelResponse,
+  rankStartingPlanFromText,
   resolveOnboardingDisplayMode,
   type CommunityOnboardingArrival,
   type CommunityOnboardingSettingsView,
   type MemberOnboardingStatus,
+  type OnboardingChatTurnResult,
   type OnboardingPersistedPlanStep,
   type OnboardingTier,
 } from "../shared/communityOnboarding";
-import { normalizeFounderPlanTier } from "../shared/founderPlan";
+import {
+  founderPlanTierHasProactiveAgent,
+  normalizeFounderPlanTier,
+} from "../shared/founderPlan";
 
 const DAY_MS = 86_400_000;
 const EVENT_LOOKAHEAD_DAYS = 14;
@@ -54,14 +69,11 @@ const LESSONS_SCAN_CAP = 80;
 const CHANNELS_SCAN_CAP = 50;
 const APPS_SCAN_CAP = 20;
 const MAX_STORED_PLAN_STEPS = 4;
+const MAX_CHAT_TURNS = 8;
+const HANDBOOK_EXCERPT_CHARS = 1_400;
+const ONBOARDING_CHAT_MAX_OUTPUT_TOKENS = 420;
 
-const customQuestionValidator = v.object({
-  key: v.string(),
-  kind: v.string(),
-  prompt: v.string(),
-  chips: v.array(v.string()),
-  optional: v.optional(v.boolean()),
-});
+const internalRefs = internal as any;
 
 const persistedStepInputValidator = v.object({
   key: v.string(),
@@ -70,6 +82,11 @@ const persistedStepInputValidator = v.object({
   detail: v.string(),
   targetKind: v.string(),
   targetValue: v.optional(v.string()),
+});
+
+const chatMessageValidator = v.object({
+  role: v.union(v.literal("assistant"), v.literal("user")),
+  text: v.string(),
 });
 
 function firstNameFrom(raw: string | null | undefined): string | null {
@@ -142,7 +159,7 @@ async function resolveCommunityOnboardingTier(
 async function listMemberWritableChannels(
   ctx: any,
   communityId: any,
-): Promise<Array<{ id: any; name: string; slug: string; systemRole?: string }>> {
+): Promise<Array<{ id: Id<"communityChannels">; name: string; slug: string; systemRole?: string }>> {
   const channels = await ctx.db
     .query("communityChannels")
     .withIndex("by_community_access_status_position", (q: any) =>
@@ -156,7 +173,7 @@ async function listMemberWritableChannels(
   return channels
     .filter((ch: any) => ch.postingPolicy === "members")
     .map((ch: any) => ({
-      id: ch._id,
+      id: ch._id as Id<"communityChannels">,
       name: String(ch.name ?? "general"),
       slug: String(ch.slug ?? ch.name ?? "general").trim().toLowerCase(),
       systemRole: ch.systemRole ? String(ch.systemRole) : undefined,
@@ -349,8 +366,8 @@ async function buildArrivalForContext(args: {
   isHostRole: boolean;
   isPreview: boolean;
   welcomeNoteOverride?: string | null;
+  learningFocusOverride?: string | null;
   introPostEnabledOverride?: boolean;
-  customQuestionsOverride?: unknown;
   nowMs: number;
 }): Promise<CommunityOnboardingArrival> {
   const { ctx, community, viewerUserId, nowMs } = args;
@@ -392,10 +409,10 @@ async function buildArrivalForContext(args: {
       ? normalizeOnboardingWelcomeNote(args.welcomeNoteOverride)
       : normalizeOnboardingWelcomeNote(config?.welcomeNote);
 
-  const customQuestions =
-    args.customQuestionsOverride !== undefined
-      ? normalizeCustomOnboardingQuestions(args.customQuestionsOverride)
-      : normalizeCustomOnboardingQuestions(config?.customQuestions);
+  const customLearningFocus =
+    args.learningFocusOverride !== undefined
+      ? normalizeOnboardingLearningFocus(args.learningFocusOverride)
+      : normalizeOnboardingLearningFocus(config?.learningFocus);
 
   const introPostEnabled =
     args.introPostEnabledOverride !== undefined
@@ -427,6 +444,7 @@ async function buildArrivalForContext(args: {
     founderAvatarUrl: founderDisplay?.avatar_url ?? null,
     activeMemberCount: Number(community.activeMemberCount ?? 1),
     customWelcomeNote,
+    customLearningFocus,
     oneLiner: community.oneLiner ?? null,
     description: community.description ?? null,
     stageOneGoal,
@@ -435,7 +453,6 @@ async function buildArrivalForContext(args: {
     introChannelName: introChannel?.name ?? null,
     introPostEnabled: Boolean(introPostEnabled && introChannel),
     introPosted: Boolean(args.introPosted),
-    customQuestions,
     startingPlanSteps: steps,
     nextEvent,
     connectedApp,
@@ -556,6 +573,241 @@ export const getMemberOnboardingArrival = query({
   },
 });
 
+export const readMemberOnboardingChatContextInternal = internalQuery({
+  args: {
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+  },
+  handler: async (ctx, args) => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      authSubject: args.authSubject ?? null,
+    });
+    const { community } = await requireCommunityChatAccess({
+      ctx,
+      communityId: args.communityId,
+      userId,
+    });
+    const isOwner = String(community.ownerId) === String(userId);
+    const membership = isOwner
+      ? null
+      : await getUniqueCommunityMembershipByPair({
+          ctx,
+          communityId: community._id,
+          userId,
+        });
+    const isHostRole =
+      isOwner || normalizeCommunityRoleForOutput(membership?.role) === "admin";
+    if (isHostRole) {
+      throw new Error("onboarding_member_only");
+    }
+
+    const nowMs = Date.now();
+    const tierState = await resolveCommunityOnboardingTier(
+      ctx,
+      community._id,
+      nowMs,
+    );
+    if (tierState.tier !== "chief_of_staff" || !tierState.agentOn) {
+      throw new Error("onboarding_chief_of_staff_required");
+    }
+
+    const activationSequence = Math.max(
+      1,
+      Number((membership as any)?.activationSequence ?? 1),
+    );
+    const viewerDisplay = await resolveUserProfileDisplayProjection(ctx, userId);
+    const arrival = await buildArrivalForContext({
+      ctx,
+      community,
+      viewerUserId: userId,
+      memberFirstName: firstNameFrom(viewerDisplay?.display_name),
+      activationSequence,
+      status: "not_started",
+      isHostRole: false,
+      isPreview: false,
+      nowMs,
+    });
+
+    return {
+      userId,
+      activationSequence,
+      communityName: arrival.community_name,
+      communityOneLiner: community.oneLiner ? String(community.oneLiner) : null,
+      founderName: arrival.founder_name,
+      memberFirstName: arrival.member_first_name,
+      learningFocus: arrival.learning_focus,
+      startingPoints: arrival.starting_points,
+      introChannelName: arrival.intro_channel_name,
+      introPostEnabled: arrival.intro_post_enabled,
+    };
+  },
+});
+
+// Live human-to-human Welcome Chat turn for Chief of Staff communities:
+// runs through Polynet's single funded inference gateway (with graceful
+// deterministic fallback if at 100% AI allowance or provider error).
+export const sendMemberOnboardingChatTurn = action({
+  args: {
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    messages: v.array(chatMessageValidator),
+  },
+  handler: async (ctx, args): Promise<OnboardingChatTurnResult> => {
+    const trimmedMessages = args.messages
+      .slice(-MAX_CHAT_TURNS)
+      .map((m) => ({
+        role: m.role,
+        text: String(m.text ?? "").trim().slice(0, MAX_ONBOARDING_CHAT_MESSAGE_LENGTH),
+      }))
+      .filter((m) => m.text.length > 0);
+    const userMessages = trimmedMessages
+      .filter((m) => m.role === "user")
+      .map((m) => m.text);
+    if (userMessages.length === 0) {
+      throw new Error("onboarding_chat_message_required");
+    }
+
+    const context = await ctx.runQuery(
+      internalRefs.communityOnboarding.readMemberOnboardingChatContextInternal,
+      {
+        authSubject: args.authSubject,
+        communityId: args.communityId,
+      },
+    );
+
+    const fallback = () =>
+      buildFallbackOnboardingChatReply({
+        memberFirstName: context.memberFirstName,
+        communityName: context.communityName,
+        userMessages,
+        startingPoints: context.startingPoints,
+        introChannelName: context.introChannelName,
+        introPostEnabled: context.introPostEnabled,
+      });
+
+    const funding = await resolveCommunityInferenceFundingForAction(
+      ctx,
+      args.communityId,
+    ).catch(() => ({ ok: false as const }));
+    if (!funding.ok || !founderPlanTierHasProactiveAgent((funding as any).planTier)) {
+      return fallback();
+    }
+
+    const nowMs = Date.now();
+    let run;
+    try {
+      run = await startFundedInferenceRun({
+        ctx,
+        communityId: args.communityId,
+        actorUserId: context.userId,
+        surface: "member_agent_dock",
+        receiptKey: `onboarding_chat:${String(args.communityId)}:${String(context.userId)}:${context.activationSequence}:${userMessages.length}:${nowMs}`,
+        sourceRunId: `onboarding-chat:${String(args.communityId)}:${nowMs}`,
+        admission: funding,
+        requireProactiveTier: true,
+      });
+    } catch {
+      return fallback();
+    }
+
+    const handbook = await ctx
+      .runQuery(
+        internalRefs.communityHandbook.readApprovedCommunityHandbookInternal,
+        { communityId: args.communityId },
+      )
+      .catch(() => null);
+    const handbookExcerpt = handbook
+      ? renderCommunityHandbook(handbook).slice(0, HANDBOOK_EXCERPT_CHARS)
+      : "";
+
+    const startingPointsText = context.startingPoints.length
+      ? context.startingPoints
+          .map((p: any) => `- ${p.title} (${p.detail})`)
+          .join("\n")
+      : "- Community rooms and discussions";
+
+    const systemPrompt = [
+      `You are the warm, sharp human-feeling Chief of Staff welcoming ${context.memberFirstName ?? "a new member"} to ${context.communityName}.`,
+      "Talk like a real human host at the door: concise (2-3 natural sentences), warm, concrete, zero corporate fluff, never a bulleted survey.",
+      `What the founder wants to learn naturally from new members: ${context.learningFocus}`,
+      `Real starting points in ${context.communityName}:\n${startingPointsText}`,
+      ...(context.communityOneLiner ? [`Community summary: ${context.communityOneLiner}`] : []),
+      ...(handbookExcerpt ? [`Community handbook (excerpt):\n${handbookExcerpt}`] : []),
+      [
+        `Conversation rules (this is member message #${userMessages.length}):`,
+        "- Listen carefully and respond directly to what they actually said.",
+        "- Quietly extract concise, accurate structured profile notes ONLY from what the member explicitly stated (never invent facts, and never save filler like 'hi' or 'just looking'). Allowed kinds: goal, situation, interest, skill, preference.",
+        "- If this is message #1 AND their reply is broad or vague (for example 'hi', 'just looking', 'grow my business', 'want to learn more', or 'not sure yet' without naming what they're working on or a concrete 30-day win/bottleneck): ask ONE warm, specific follow-up question to get real context you and the founder can act on, and set ready_to_save: false with facts: [].",
+        "- If message #1 already gave concrete context (what they're building/doing or a clear 30-day target/challenge), OR on message #2+: set ready_to_save: true, recommend ONE specific real starting point from the list above, extract their structured facts, and let them know you jotted down quick notes below to confirm.",
+        "- Never drag past 2-3 total member replies. Always wrap up warmly with ready_to_save: true by turn 2 or 3.",
+        context.introPostEnabled && context.introChannelName
+          ? `- When ready_to_save is true, also write intro_draft: a natural, warm 2-sentence introduction in their voice for #${context.introChannelName}.`
+          : "- Set intro_draft to null.",
+        'Return ONLY valid JSON with keys: {"reply": string, "ready_to_save": boolean, "facts": [{"kind": "goal"|"situation"|"interest"|"skill"|"preference", "body": string}], "intro_draft": string|null}.',
+      ].join("\n"),
+    ].join("\n\n");
+
+    const modelMessages = [
+      { role: "system" as const, content: systemPrompt },
+      ...trimmedMessages.map((m) => ({
+        role: m.role as "assistant" | "user",
+        content: m.text,
+      })),
+    ];
+
+    try {
+      const response = await run.request({
+        messages: modelMessages,
+        maxTokens: ONBOARDING_CHAT_MAX_OUTPUT_TOKENS,
+        tools: [],
+      });
+      if (!response.ok || response.type !== "assistant") {
+        await run.fail(response.ok ? "invalid_model_output" : response.code);
+        return fallback();
+      }
+      const settled = await run.settle("provider_completed");
+      if (!settled) return fallback();
+
+      const parsed = parseOnboardingChatModelResponse(response.assistantText);
+      if (!parsed) return fallback();
+
+      const combinedText = [
+        ...userMessages,
+        ...parsed.facts.map((f) => f.body),
+      ].join(" ");
+      const startingPlan = rankStartingPlanFromText(
+        combinedText,
+        context.startingPoints,
+      );
+      const readyToSave =
+        parsed.ready_to_save ||
+        (userMessages.length >= 2 && parsed.facts.length > 0) ||
+        userMessages.length >= 3;
+
+      return {
+        reply: parsed.reply,
+        ready_to_save: readyToSave,
+        facts: parsed.facts,
+        starting_plan: startingPlan,
+        intro_draft:
+          readyToSave && context.introPostEnabled && context.introChannelName
+            ? parsed.intro_draft
+            : null,
+      };
+    } catch (error) {
+      await run
+        .fail(
+          error instanceof Error
+            ? error.message.slice(0, 120)
+            : "onboarding_chat_provider_failed",
+        )
+        .catch(() => {});
+      return fallback();
+    }
+  },
+});
+
 export const skipMemberConciergeOnboarding = mutation({
   args: {
     authSubject: v.optional(v.string()),
@@ -658,7 +910,6 @@ export const dismissMemberOnboardingArrival = mutation({
 
     if (existing) {
       if (existing.status === "completed") {
-        // Keep completion intact while hiding the Home starting-plan card.
         await ctx.db.patch(existing._id, {
           dismissedAt: existing.dismissedAt ?? nowMs,
           updatedAt: nowMs,
@@ -699,6 +950,8 @@ export const completeMemberConciergeOnboarding = mutation({
     startingPlanSteps: v.array(persistedStepInputValidator),
     postIntro: v.optional(v.boolean()),
     introPostText: v.optional(v.string()),
+    closingReply: v.optional(v.string()),
+    chatMessages: v.optional(v.array(chatMessageValidator)),
   },
   handler: async (ctx, args) => {
     const userId = await resolveUserIdForAuthenticatedRequest({
@@ -911,7 +1164,33 @@ export const completeMemberConciergeOnboarding = mutation({
       });
     }
 
-    // 5) Expire any already-waiting Day-0 member_onboarding coach draft for this
+    // 5) Carry the member's Day-0 welcome exchange cleanly into their real 1:1
+    //    Guide thread using community-namespaced keys so multi-community joins
+    //    never collide and the conversation continues seamlessly on Home.
+    const goalDraft = factDrafts.find((f) => f.kind === "goal")?.body ?? null;
+    const threadHandoffText = String(args.closingReply ?? "").trim()
+      || (goalDraft
+        ? `Great meeting you! I saved your goal (${goalDraft}) to your profile so I can keep pointing you to the most useful next step. Ask me anything anytime.`
+        : `Great meeting you! Whenever you want help finding a resource or deciding your next step in ${String(community.name ?? "the community")}, just message me here.`);
+    const sanitizedExchange = (args.chatMessages ?? [])
+      .slice(-8)
+      .map((m) => ({
+        role: m.role,
+        text: String(m.text ?? "").trim().slice(0, 1200),
+      }))
+      .filter((m) => m.text.length > 0);
+    const handoffMessages =
+      sanitizedExchange.length > 0
+        ? sanitizedExchange
+        : [{ role: "assistant" as const, text: threadHandoffText.slice(0, 1200) }];
+    await deliverOnboardingExchangeToMemberCommunityThread(ctx, {
+      communityId: community._id,
+      memberUserId: userId,
+      activationSequence,
+      messages: handoffMessages,
+    }).catch(() => undefined);
+
+    // 6) Expire any already-waiting Day-0 member_onboarding coach draft for this
     //    activation sequence so founders never see or send a redundant welcome.
     const onboardingDedupeKey = `member_onboarding:act:${activationSequence}`;
     const waitingDrafts = await ctx.db
@@ -934,9 +1213,8 @@ export const completeMemberConciergeOnboarding = mutation({
       }
     }
 
-    // 6) Enrich the Member Board card immediately with a strictly privacy-safe
+    // 7) Enrich the Member Board card immediately with a strictly privacy-safe
     //    outcome note (using only consented goal fact, never private words).
-    const goalDraft = factDrafts.find((f) => f.kind === "goal")?.body ?? null;
     const outcomeParts = ["Completed Day-0 onboarding"];
     if (goalDraft) {
       outcomeParts.push(`goal: ${goalDraft.slice(0, 120)}`);
@@ -1023,32 +1301,21 @@ async function loadSettingsView(
   community: any,
   nowMs: number,
 ): Promise<CommunityOnboardingSettingsView> {
-  const [tierState, config, stageOneGoal, courseResult, connectedApp, writableChannels] =
-    await Promise.all([
-      resolveCommunityOnboardingTier(ctx, community._id, nowMs),
-      ctx.db
-        .query("communityOnboardingConfig")
-        .withIndex("by_community", (q: any) => q.eq("communityId", community._id))
-        .first(),
-      readStageOneGoal(ctx, community._id),
-      resolveStarterCourse(ctx, community._id),
-      resolvePrimaryConnectedApp(ctx, community._id),
-      listMemberWritableChannels(ctx, community._id),
-    ]);
+  const [tierState, config, stageOneGoal, writableChannels] = await Promise.all([
+    resolveCommunityOnboardingTier(ctx, community._id, nowMs),
+    ctx.db
+      .query("communityOnboardingConfig")
+      .withIndex("by_community", (q: any) => q.eq("communityId", community._id))
+      .first(),
+    readStageOneGoal(ctx, community._id),
+    listMemberWritableChannels(ctx, community._id),
+  ]);
 
   const introChannel = await resolveIntroChannel(
     ctx,
     community._id,
     config?.introChannelId,
   );
-
-  const defaultQuestions = buildDefaultOnboardingQuestions({
-    communityName: String(community.name ?? "Community"),
-    stageOneGoal,
-    starterCourseName: courseResult.starterCourse?.moduleName,
-    connectedAppName: connectedApp?.name,
-  });
-  const customQuestions = normalizeCustomOnboardingQuestions(config?.customQuestions);
 
   return {
     tier: tierState.tier,
@@ -1061,6 +1328,11 @@ async function loadSettingsView(
       stageOneGoal,
       agentOn: tierState.agentOn,
     }),
+    learning_focus: normalizeOnboardingLearningFocus(config?.learningFocus),
+    default_learning_focus: buildDefaultLearningFocus({
+      communityName: String(community.name ?? "Community"),
+      stageOneGoal,
+    }),
     intro_channel_id: introChannel ? String(introChannel.id) : null,
     intro_channel_name: introChannel?.name ?? null,
     available_intro_channels: writableChannels.map((ch) => ({
@@ -1068,9 +1340,6 @@ async function loadSettingsView(
       name: ch.name,
     })),
     intro_post_enabled: config?.introPostEnabled ?? true,
-    questions: customQuestions ?? defaultQuestions,
-    default_questions: defaultQuestions,
-    using_default_questions: !customQuestions,
     updated_at: config?.updatedAt ?? null,
   };
 }
@@ -1099,9 +1368,9 @@ export const updateCommunityOnboardingSettings = mutation({
     authSubject: v.optional(v.string()),
     communityId: v.id("communities"),
     welcomeNote: v.optional(v.string()),
+    learningFocus: v.optional(v.string()),
     introPostEnabled: v.optional(v.boolean()),
     introChannelId: v.optional(v.union(v.id("communityChannels"), v.null())),
-    customQuestions: v.optional(v.array(customQuestionValidator)),
   },
   handler: async (ctx, args): Promise<CommunityOnboardingSettingsView> => {
     const userId = await resolveUserIdForAuthenticatedRequest({
@@ -1146,22 +1415,22 @@ export const updateCommunityOnboardingSettings = mutation({
         ? (normalizeOnboardingWelcomeNote(args.welcomeNote) ?? undefined)
         : existing?.welcomeNote;
 
+    const nextLearningFocus =
+      args.learningFocus !== undefined
+        ? (normalizeOnboardingLearningFocus(args.learningFocus) ?? undefined)
+        : existing?.learningFocus;
+
     const nextIntroPostEnabled =
       args.introPostEnabled !== undefined
         ? args.introPostEnabled
         : existing?.introPostEnabled;
 
-    const nextCustomQuestions =
-      args.customQuestions !== undefined
-        ? (normalizeCustomOnboardingQuestions(args.customQuestions) ?? undefined)
-        : existing?.customQuestions;
-
     if (existing) {
       await ctx.db.patch(existing._id, {
         welcomeNote: nextWelcomeNote,
+        learningFocus: nextLearningFocus,
         introChannelId: validatedIntroChannelId,
         introPostEnabled: nextIntroPostEnabled,
-        customQuestions: nextCustomQuestions,
         updatedByUserId: userId,
         updatedAt: nowMs,
       });
@@ -1169,11 +1438,11 @@ export const updateCommunityOnboardingSettings = mutation({
       await ctx.db.insert("communityOnboardingConfig", {
         communityId: community._id,
         ...(nextWelcomeNote ? { welcomeNote: nextWelcomeNote } : {}),
+        ...(nextLearningFocus ? { learningFocus: nextLearningFocus } : {}),
         ...(validatedIntroChannelId ? { introChannelId: validatedIntroChannelId } : {}),
         ...(nextIntroPostEnabled !== undefined
           ? { introPostEnabled: nextIntroPostEnabled }
           : {}),
-        ...(nextCustomQuestions ? { customQuestions: nextCustomQuestions } : {}),
         updatedByUserId: userId,
         createdAt: nowMs,
         updatedAt: nowMs,
@@ -1189,8 +1458,8 @@ export const previewCommunityOnboardingArrival = query({
     authSubject: v.optional(v.string()),
     communityId: v.id("communities"),
     welcomeNoteOverride: v.optional(v.string()),
+    learningFocusOverride: v.optional(v.string()),
     introPostEnabledOverride: v.optional(v.boolean()),
-    customQuestionsOverride: v.optional(v.array(customQuestionValidator)),
   },
   handler: async (ctx, args): Promise<CommunityOnboardingArrival> => {
     const userId = await resolveUserIdForAuthenticatedRequest({
@@ -1216,11 +1485,11 @@ export const previewCommunityOnboardingArrival = query({
       ...(args.welcomeNoteOverride !== undefined
         ? { welcomeNoteOverride: args.welcomeNoteOverride }
         : {}),
+      ...(args.learningFocusOverride !== undefined
+        ? { learningFocusOverride: args.learningFocusOverride }
+        : {}),
       ...(args.introPostEnabledOverride !== undefined
         ? { introPostEnabledOverride: args.introPostEnabledOverride }
-        : {}),
-      ...(args.customQuestionsOverride !== undefined
-        ? { customQuestionsOverride: args.customQuestionsOverride }
         : {}),
       nowMs: Date.now(),
     });

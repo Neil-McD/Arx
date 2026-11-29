@@ -29,11 +29,13 @@ import {
   completeMemberConciergeOnboarding,
   dismissMemberOnboardingArrival,
   fetchMemberOnboardingArrival,
+  sendMemberOnboardingChatTurn,
   skipMemberConciergeOnboarding,
   toggleMemberOnboardingStep,
 } from "../../../../shared/cloudCommunityOnboardingGateway";
 import type {
   CommunityOnboardingArrival,
+  OnboardingChatMessage,
   OnboardingFactDraft,
   OnboardingPersistedPlanStep,
 } from "../../../../shared/communityOnboarding";
@@ -490,11 +492,23 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
     })();
   };
 
+  const sendConciergeChatTurn = async (messages: OnboardingChatMessage[]) => {
+    const session = await props.ensureSession(props.session);
+    if (!session) throw new Error("not_signed_in");
+    return await sendMemberOnboardingChatTurn({
+      session,
+      communityId: props.communityId,
+      messages,
+    });
+  };
+
   const completeConcierge = async (payload: {
     facts: OnboardingFactDraft[];
     startingPlanSteps: OnboardingPersistedPlanStep[];
     postIntro: boolean;
     introPostText: string | null;
+    closingReply: string | null;
+    chatMessages: OnboardingChatMessage[];
   }) => {
     const session = await props.ensureSession(props.session);
     if (!session) throw new Error("not_signed_in");
@@ -505,6 +519,8 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
       startingPlanSteps: payload.startingPlanSteps,
       postIntro: payload.postIntro,
       introPostText: payload.introPostText,
+      closingReply: payload.closingReply,
+      chatMessages: payload.chatMessages,
     });
     setConciergeReopened(false);
     setOnboardingArrival((current) =>
@@ -785,6 +801,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
         {ready && showConciergeModal && !kit.talking && onboardingArrival ? (
           <KitConciergeOnboardingModal
             arrival={onboardingArrival}
+            onSendChatTurn={sendConciergeChatTurn}
             onComplete={completeConcierge}
             onSkip={skipConcierge}
           />
