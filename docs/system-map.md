@@ -350,6 +350,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   (`COMMUNITY_OWNER_FUNDED_MODEL_ID`). `single_inference_provider_contract_proof`
   keeps it that way.
 - **Reached by:** `/runtime/runtime_turn`, `/runtime/runtime_cancel`, streaming;
+  `/runtime/agent_do/{admit,tool,settle}` (double-authenticated Cloudflare Durable
+  Object Pi harness bridge, `httpAgentDoBridge`, spec in
+  [cloudflare-pi-harness-v1.md](specs/cloudflare-pi-harness-v1.md));
   `/runtime/app/agent` from sites; mention serve requests.
 - **Tables:** `threads`, `cloudMessages`, `cloudThreadAttachments`,
   `cloudThreadAttachmentUploadTickets`,
