@@ -143,7 +143,10 @@ describe("Cloudflare Worker ↔ Vercel Node wire compatibility", () => {
 
     // 3. Tampered ciphertext fails closed in both runtimes
     const parts = sealedByNode.split(".");
-    const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${parts[3]!.slice(0, -1)}${parts[3]!.endsWith("A") ? "B" : "A"}`;
+    // Flip the first base64url character: all six of its bits are data. (The last
+    // character can carry only padding bits, so changing it may not change the bytes.)
+    const ciphertext = parts[3]!;
+    const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${ciphertext.startsWith("A") ? "B" : "A"}${ciphertext.slice(1)}`;
     expect(await unsealAuthSession(tampered, env, nowMs)).toEqual({ status: "legacy_or_invalid" });
     expect(nodeUnsealAuthSession(tampered, nowMs)).toEqual({ status: "legacy_or_invalid" });
 
