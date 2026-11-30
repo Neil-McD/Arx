@@ -859,5 +859,10 @@ describe("Cloudflare Worker community landing, checkout, MCP proxy, source fetch
     );
     expect(spaRouteRes.status).toBe(200);
     expect(await spaRouteRes.text()).toContain('<div id="root"></div>');
+
+    // HSTS matches what Vercel sends today, on every Worker response including 404s
+    for (const res of [privacyRes, challengeRes, missingAssetRes, spaRouteRes]) {
+      expect(res.headers.get("strict-transport-security")).toBe("max-age=63072000");
+    }
   });
 });

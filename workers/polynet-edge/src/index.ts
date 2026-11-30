@@ -16,6 +16,8 @@ const STRICT_NO_FRAME_ROUTE_RE =
 const COMMUNITY_PAGE_ROUTE_RE = /^\/c\/([A-Za-z0-9-]+)\/?$/;
 const PRETTY_HTML_PAGE_ROUTE_RE = /^\/(?:m\/)?(ai|privacy|terms)\/?$/;
 const DOTTED_PATH_RE = /^\/.*\..*$/;
+// Vercel sends this on every response by itself; keep it identical after cutover.
+const STRICT_TRANSPORT_SECURITY = "max-age=63072000";
 
 function withSecurityHeaders(
   response: Response,
@@ -23,6 +25,7 @@ function withSecurityHeaders(
   extraHeaders?: Record<string, string>,
 ): Response {
   const headers = new Headers(response.headers);
+  headers.set("Strict-Transport-Security", STRICT_TRANSPORT_SECURITY);
   if (STRICT_NO_FRAME_ROUTE_RE.test(pathname)) {
     headers.set("Content-Security-Policy", "frame-ancestors 'none'");
     headers.set("X-Frame-Options", "DENY");
