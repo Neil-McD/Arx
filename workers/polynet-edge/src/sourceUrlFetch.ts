@@ -2,7 +2,9 @@ import { timingSafeStringEquals } from "./cookies";
 import { readEnv, type EdgeEnv } from "./env";
 
 const USER_AGENT = "Polynet Community Source Ingestion/1.0";
-const DOH_ENDPOINT = "https://1.1.1.1/dns-query";
+// Cloudflare Workers disallow outbound fetch() to raw IP literals (e.g. 1.1.1.1);
+// use Cloudflare's hostname-based DoH endpoint.
+const DOH_ENDPOINT = "https://cloudflare-dns.com/dns-query";
 const MAX_REQUEST_BODY_BYTES = 24_000;
 const DEFAULT_MAX_BYTES = 2_500_000;
 const DEFAULT_MAX_CHARS = 50_000;

@@ -660,17 +660,17 @@ describe("Cloudflare Worker community landing, checkout, MCP proxy, source fetch
     // 3. DoH private IPv6 (IPv4-mapped loopback ::ffff:7f00:1) -> 403
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("dns-query") && url.includes("type=A&") === false && url.endsWith("type=A")) {
+      if (url.startsWith("https://cloudflare-dns.com/dns-query?") && url.endsWith("type=A")) {
         return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: "93.184.216.34" }] }), {
           status: 200,
         });
       }
-      if (url.includes("dns-query") && url.endsWith("type=AAAA")) {
+      if (url.startsWith("https://cloudflare-dns.com/dns-query?") && url.endsWith("type=AAAA")) {
         return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 28, data: "::ffff:7f00:1" }] }), {
           status: 200,
         });
       }
-      throw new Error(`Should not have fetched upstream: ${url}`);
+      throw new Error(`Unexpected or IP-literal fetch: ${url}`);
     });
     const privateIpv6Res = await handleEdgeRequest(
       new Request("https://www.polynet.ai/api/source-url-fetch", {
@@ -715,16 +715,16 @@ describe("Cloudflare Worker community landing, checkout, MCP proxy, source fetch
     );
     expect(redirectSsrfRes.status).toBe(403);
 
-    // 5. Valid public HTML -> 200 with title, text, and OpenGraph
+    // 5. Valid public HTML -> 200 with title, text, and OpenGraph (asserting hostname DoH endpoint)
     vi.restoreAllMocks();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("dns-query") && url.endsWith("type=A")) {
+      if (url.startsWith("https://cloudflare-dns.com/dns-query?") && url.endsWith("type=A")) {
         return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: "93.184.216.34" }] }), {
           status: 200,
         });
       }
-      if (url.includes("dns-query") && url.endsWith("type=AAAA")) {
+      if (url.startsWith("https://cloudflare-dns.com/dns-query?") && url.endsWith("type=AAAA")) {
         return new Response(JSON.stringify({ Status: 0, Answer: [] }), { status: 200 });
       }
       if (url === "https://docs.example.org/guide") {

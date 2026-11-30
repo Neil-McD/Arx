@@ -4,6 +4,9 @@
   "main": "workers/polynet-edge/src/index.ts",
   "compatibility_date": "2026-03-01",
   "workers_dev": true,
+  // Preserve dashboard-configured runtime variables (e.g. VITE_CONVEX_*, cookie domain)
+  // across deploys so Wrangler does not wipe bindings not listed in static vars.
+  "keep_vars": true,
   "observability": {
     "enabled": true
   },
@@ -43,6 +46,7 @@
     "staging": {
       "name": "polynet-web-staging",
       "workers_dev": true,
+      "keep_vars": true,
       "vars": {
         "CLOUDFLARE_ENV": "staging"
       }
@@ -50,6 +54,7 @@
     "production": {
       "name": "polynet-web",
       "workers_dev": false,
+      "keep_vars": true,
       "vars": {
         "CLOUDFLARE_ENV": "production"
       }
