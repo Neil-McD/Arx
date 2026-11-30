@@ -11,7 +11,6 @@ import {
   claimCommunityInferenceFundingSession,
   failCommunityInferenceFundingSession,
   markCommunityInferenceFundingSessionProviderStarted,
-  settleCommunityInferenceFundingSession,
   type CommunityInferenceFundingSession,
 } from "./founderInferenceRuntime";
 import { buildRuntimeRunPersistenceHelpers } from "./httpRuntimeTurnState";
@@ -23,7 +22,6 @@ import {
 import {
   ensureRuntimeRunStarted,
   lookupExistingRuntimeReplay,
-  persistRuntimeAssistantMessage,
   persistRuntimeUserMessage,
   resolveRuntimeRunContinuation,
 } from "./runtimeTurnPersistence";
@@ -227,17 +225,6 @@ function parseCachedDoToolReceipt(
     return { toolResult, normalizedArgs };
   }
   return null;
-}
-
-function hasDoSettleCompletedEvent(events: unknown[], expectedEventKey: string): boolean {
-  for (const raw of events) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const row = raw as Record<string, unknown>;
-    if (row.eventType === "do_settle_completed" && row.eventKey === expectedEventKey) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function parseFundingSessionInput(
@@ -499,6 +486,7 @@ export async function handleAgentDoAdmitRequest(args: {
   });
 
   let claimedFunding: CommunityInferenceFundingSession | null = null;
+  let providerExecutionHandedOff = false;
   try {
     const persistedUser = await persistRuntimeUserMessage({
       ctx,
@@ -605,6 +593,16 @@ export async function handleAgentDoAdmitRequest(args: {
       throw new Error("founder_inference_model_changed_before_start");
     }
 
+    // Record provider execution handoff BEFORE returning a runnable packet to the
+    // Durable Object: if the DO spends tokens and then dies without calling /settle,
+    // lease expiration settles as indeterminate rather than falsely releasing headroom
+    // as authorization_expired_before_provider.
+    await markCommunityInferenceFundingSessionProviderStarted({
+      ctx,
+      session: claimedFunding,
+    });
+    providerExecutionHandedOff = true;
+
     return jsonResponse(req, 200, {
       ok: true,
       replay: false,
@@ -647,9 +645,9 @@ export async function handleAgentDoAdmitRequest(args: {
         promptTokens: 0,
         completionTokens: 0,
         providerRequests: undefined,
-        usageComplete: true,
+        usageComplete: !providerExecutionHandedOff,
         failureCode: code,
-        disposition: "failed",
+        disposition: providerExecutionHandedOff ? "indeterminate" : "failed",
       }).catch(() => undefined);
     }
     if (!isReceiptConflict) {
@@ -1021,73 +1019,6 @@ export async function handleAgentDoSettleRequest(args: {
     });
   }
 
-  const [ownedThread, run] = (await Promise.all([
-    ctx.runQuery(internalRefs.threads.getCloudThreadByThreadKey, {
-      ownerId: actor.dbUserId,
-      threadKey,
-    }),
-    ctx.runQuery(internalRefs.threads.getRuntimeRunByOwnerRunIdInternal, {
-      ownerId: actor.dbUserId,
-      runId,
-    }),
-  ])) as [
-    { _id?: unknown; communityId?: unknown } | null,
-    { status?: string; threadId?: unknown; communityId?: unknown; modelId?: string } | null,
-  ];
-
-  if (
-    !ownedThread ||
-    String(ownedThread._id ?? "") !== threadId ||
-    String(ownedThread.communityId ?? "") !== communityId ||
-    !run ||
-    String(run.threadId ?? "") !== threadId ||
-    String(run.communityId ?? "") !== communityId
-  ) {
-    return jsonResponse(req, 404, {
-      ok: false,
-      code: "runtime_run_not_found",
-      error: "runtime_run_not_found",
-      message: "Runtime run not found.",
-    });
-  }
-
-  const settleEventKey = `${runId}:do_settle_completed:1`;
-  if (run.status === "ok" || run.status === "error") {
-    return jsonResponse(req, 200, {
-      ok: true,
-      already_settled: true,
-      run_id: runId,
-      status: String(run.status),
-    });
-  }
-  if (run.status === "cancelled") {
-    const existingEvents = (await ctx.runQuery(
-      internalRefs.threads.listRuntimeRunEventsByOwnerRunIdInternal,
-      { ownerId: actor.dbUserId, runId },
-    )) as unknown[];
-    if (hasDoSettleCompletedEvent(Array.isArray(existingEvents) ? existingEvents : [], settleEventKey)) {
-      return jsonResponse(req, 200, {
-        ok: true,
-        already_settled: true,
-        run_id: runId,
-        status: "cancelled",
-      });
-    }
-    // Otherwise Studio cancelled this run via /runtime/runtime_cancel before the DO settled:
-    // fall through with effectiveOutcome = "cancelled" so the authorized funding receipt
-    // is still finalized/released and any partial text is persisted without overwriting cancellation.
-  } else if (run.status !== "running") {
-    return jsonResponse(req, 200, {
-      ok: true,
-      already_settled: true,
-      run_id: runId,
-      status: String(run.status ?? "ok"),
-    });
-  }
-
-  const effectiveOutcome: "completed" | "failed" | "cancelled" =
-    run.status === "cancelled" ? "cancelled" : outcome;
-
   const fundingSession = parseFundingSessionInput(input.funding_session);
   if (!fundingSession) {
     return jsonResponse(req, 400, {
@@ -1113,158 +1044,66 @@ export async function handleAgentDoSettleRequest(args: {
   const providerRequests = parseProviderRequests(input.usage?.provider_requests);
   const providerStarted = input.provider_started !== false;
   const assistantText = typeof input.assistant_text === "string" ? input.assistant_text : "";
-  // Derive assistantMessageKey strictly from verified threadKey + runId (never trust caller key).
-  const assistantMessageKey = `assistant:${threadKey}:${runId}`;
   const requestedModelId =
-    readNonEmptyString(input.requested_model_id, 120) ??
-    String(run.modelId ?? fundingSession.modelId);
+    readNonEmptyString(input.requested_model_id, 120) ?? fundingSession.modelId;
 
-  const { appendRunEvent, finishRunBestEffort } = buildRuntimeRunPersistenceHelpers({
-    ctx,
-    userId: actor.dbUserId,
+  // Atomically reconcile funding receipt, assistant message persistence, and
+  // runtime run status in a single Convex transaction so:
+  // 1. Concurrent /runtime/runtime_cancel cannot interleave with completion persistence.
+  // 2. Recovery succeeds even if the funding receipt already reached a terminal state.
+  const settled = (await ctx.runMutation(internalRefs.threads.settleAgentDoTurnAtomicInternal, {
+    ownerId: actor.dbUserId,
     threadId,
+    threadKey,
+    communityId,
     runId,
-  });
+    outcome,
+    receiptKey: fundingSession.receiptKey,
+    claimToken: fundingSession.claimToken,
+    promptTokens,
+    completionTokens,
+    providerRequests,
+    usageComplete,
+    providerStarted,
+    requestedModelId,
+    assistantText,
+    reason: readNonEmptyString(input.reason, 120) ?? undefined,
+    errorCode: readNonEmptyString(input.error_code, 120) ?? undefined,
+    errorMessage: readNonEmptyString(input.error_message, 500) ?? undefined,
+    nowMs: Date.now(),
+  })) as
+    | { ok: false; status: number; code: string }
+    | {
+        ok: true;
+        alreadySettled: boolean;
+        status: string;
+        receiptStatus: string;
+        assistantMessageId: string | null;
+        assistantMessageKey: string | null;
+        assistantMessageSeq: number | null;
+      };
 
-  if (effectiveOutcome === "completed") {
-    // Always verify claimToken against the authorized funding receipt before
-    // persisting any assistant message.
-    try {
-      await markCommunityInferenceFundingSessionProviderStarted({
-        ctx,
-        session: fundingSession,
-      });
-    } catch (error) {
-      const code = error instanceof Error && error.message.trim() ? error.message.trim() : "funding_claim_rejected";
-      return jsonResponse(req, 403, {
-        ok: false,
-        code,
-        error: code,
-        message: "Funding receipt claim token is invalid or no longer active.",
-      });
-    }
-    const persisted = await persistRuntimeAssistantMessage({
-      ctx,
-      ownerId: actor.dbUserId,
-      threadId,
-      messageKey: assistantMessageKey,
-      requestedModelId,
-      engineId: "cloudflare_pi_do",
-      inferenceSource: "platform",
-      lane: "platform",
-      runId,
-      content: assistantText,
-    });
-    await settleCommunityInferenceFundingSession({
-      ctx,
-      session: fundingSession,
-      promptTokens,
-      completionTokens,
-      providerRequests,
-      usageComplete,
-      outcomeCode: "member_agent_dock_completed",
-    });
-    await appendRunEvent({
-      eventType: "do_settle_completed",
-      eventKey: settleEventKey,
-      payload: { run_id: runId, status: "ok" },
-    }).catch(() => undefined);
-    await finishRunBestEffort({
-      status: "ok",
-      reason: readNonEmptyString(input.reason, 120) ?? "completed",
-    });
-    return jsonResponse(req, 200, {
-      ok: true,
-      already_settled: false,
-      run_id: runId,
-      status: "ok",
-      assistant_message_id: persisted.assistantMessageId,
-      assistant_message_key: persisted.assistantMessageKey,
-      assistant_message_seq: persisted.assistantMessageSeq,
-    });
-  }
-
-  // Failed or cancelled outcome: release funding with accurate pre-spend vs indeterminate disposition.
-  const errorCode =
-    readNonEmptyString(input.error_code, 120) ??
-    (effectiveOutcome === "cancelled" ? "user_cancelled" : "provider_error");
-  const errorMessage =
-    readNonEmptyString(input.error_message, 500) ??
-    (effectiveOutcome === "cancelled" ? "Run cancelled by user." : "The community agent could not complete this turn.");
-  try {
-    if (providerStarted) {
-      await markCommunityInferenceFundingSessionProviderStarted({
-        ctx,
-        session: fundingSession,
-      });
-    }
-    await failCommunityInferenceFundingSession({
-      ctx,
-      session: fundingSession,
-      promptTokens,
-      completionTokens,
-      providerRequests,
-      usageComplete: providerStarted ? usageComplete : true,
-      failureCode: errorCode,
-      disposition: providerStarted ? "indeterminate" : "failed",
-    });
-  } catch (error) {
-    const code = error instanceof Error && error.message.trim() ? error.message.trim() : "funding_claim_rejected";
-    return jsonResponse(req, 403, {
+  if (!settled.ok) {
+    return jsonResponse(req, settled.status, {
       ok: false,
-      code,
-      error: code,
-      message: "Funding receipt claim token is invalid or no longer active.",
+      code: settled.code,
+      error: settled.code,
+      message:
+        settled.status === 404
+          ? "Runtime run not found."
+          : "Funding receipt claim token is invalid or does not match this run.",
     });
   }
-
-  let persistedPartial: {
-    assistantMessageId: string | null;
-    assistantMessageKey: string | null;
-    assistantMessageSeq: number | null;
-  } | null = null;
-  if (assistantText.trim().length > 0) {
-    persistedPartial = await persistRuntimeAssistantMessage({
-      ctx,
-      ownerId: actor.dbUserId,
-      threadId,
-      messageKey: assistantMessageKey,
-      requestedModelId,
-      engineId: "cloudflare_pi_do",
-      inferenceSource: "platform",
-      lane: "platform",
-      runId,
-      content: assistantText,
-      partialRun: {
-        status: effectiveOutcome === "cancelled" ? "cancelled" : "error",
-        reason: readNonEmptyString(input.reason, 120) ?? errorCode,
-        errorCode,
-        errorMessage,
-      },
-    });
-  }
-
-  const finalStatus = effectiveOutcome === "cancelled" ? "cancelled" : "error";
-  await appendRunEvent({
-    eventType: "do_settle_completed",
-    eventKey: settleEventKey,
-    payload: { run_id: runId, status: finalStatus },
-  }).catch(() => undefined);
-  await finishRunBestEffort({
-    status: finalStatus,
-    reason: readNonEmptyString(input.reason, 120) ?? errorCode,
-    errorCode,
-    errorMessage,
-  });
 
   return jsonResponse(req, 200, {
     ok: true,
-    already_settled: false,
+    already_settled: settled.alreadySettled,
     run_id: runId,
-    status: finalStatus,
-    assistant_message_id: persistedPartial?.assistantMessageId ?? null,
-    assistant_message_key: persistedPartial?.assistantMessageKey ?? null,
-    assistant_message_seq: persistedPartial?.assistantMessageSeq ?? null,
+    status: settled.status,
+    receipt_status: settled.receiptStatus,
+    assistant_message_id: settled.assistantMessageId,
+    assistant_message_key: settled.assistantMessageKey,
+    assistant_message_seq: settled.assistantMessageSeq,
   });
 }
 

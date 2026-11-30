@@ -70,40 +70,54 @@ memory layers, and budgeted conversation history via the exact same helpers as
   produced a completed reply.
 - Otherwise starts the cloud run (`ensureRuntimeRunStarted`), persists the user message
   if needed, resolves `admittedModelId`, claims founder funding
-  (`claimCommunityInferenceFundingSession`), and returns the complete execution packet
-  (`run_id`, `thread_id`, `thread_key`, `community_id`, `lens`, `admitted_model_id`,
-  `max_output_tokens`, `prompt_cache_key`, `messages`, `tools`, `allowed_tool_names`,
-  `budget`, `funding_session`, `user_message_key`, `assistant_message_key`).
+  (`claimCommunityInferenceFundingSession`), marks provider execution handed off
+  (`markCommunityInferenceFundingSessionProviderStarted`) BEFORE returning the runnable
+  packet so an abandoned DO cannot expire as known no-spend, and returns the complete
+  execution packet (`run_id`, `thread_id`, `thread_key`, `community_id`, `lens`,
+  `admitted_model_id`, `max_output_tokens`, `prompt_cache_key`, `messages`, `tools`,
+  `allowed_tool_names`, `budget`, `funding_session`, `user_message_key`,
+  `assistant_message_key`).
 - On any failure after starting the run, marks the run `error` and releases any claimed
   funding before responding.
 
 ### `POST /runtime/agent_do/tool`
 Executes one tool call on behalf of an active DO run:
-- Verifies the run exists, belongs to `actor.dbUserId`, matches `thread_id` and
-  `community_id`, and has `status === "running"`.
-- **Crash-recovery idempotency:** Looks up a persisted `do_tool_receipt` run event keyed
-  by `${runId}:do_tool_receipt:${providerCallId}`. If present, returns the cached
-  `RuntimeKernelToolExecutionResult` immediately without re-executing the tool.
+- Verifies the thread and run exist, belong to `actor.dbUserId`, match `thread_id`,
+  `thread_key`, and `community_id`, and the run has `status === "running"`.
 - Re-derives the actor's live `TalkLens` from stored Convex state
-  (`resolveRuntimeCommunityPromptContextInternal`) on every call, verifies
-  `lensHasTool` + `talkToolNames` + `checkCommunityTurnToolCall`, normalizes arguments,
-  executes `runAgentTool`, records `tool_call_started`, `tool_call_finished`, and
-  `do_tool_receipt`, touches the run heartbeat, and returns the tool result.
+  (`resolveRuntimeCommunityPromptContextInternal`) on every call (including crash-retries
+  so a revoked member fails closed even on cached receipts), and verifies
+  `lensHasTool` + `talkToolNames`.
+- **Crash-recovery idempotency:** Looks up a persisted `do_tool_receipt` run event keyed
+  by `${runId}:do_tool_receipt:${providerCallId}` matching `tool_name`. If present, returns
+  the cached `RuntimeKernelToolExecutionResult` immediately without re-executing the tool.
+- Normalizes arguments (returning structured `invalid_tool_arguments` on malformed input),
+  enforces `checkCommunityTurnToolCall`, executes `runAgentTool`, records
+  `tool_call_started`, `tool_call_finished`, and `do_tool_receipt`, touches the run
+  heartbeat, and returns the tool result.
 
 ### `POST /runtime/agent_do/settle`
-Finalizes a DO run and settles or releases its founder funding claim:
-- Verifies run ownership (`actor.dbUserId`, `thread_id`, `community_id`).
-- **Idempotent on retry:** If the run is already finished (`status !== "running"`),
-  returns `{ ok: true, already_settled: true, status: run.status }`.
-- On `outcome: "completed"`: ensures provider-started is marked, persists the assistant
-  message (`persistRuntimeAssistantMessage`), settles exact OpenAI token usage via
-  `settleCommunityInferenceFundingSession`, and marks the run `"ok"`.
-- On `outcome: "failed" | "cancelled"`: marks provider-started if `provider_started` is
-  true, releases funding via `failCommunityInferenceFundingSession` (`indeterminate` if
-  provider started, else `failed`), persists any partial assistant content, and marks the
-  run `"error"` or `"cancelled"`.
+Finalizes a DO run and reconciles its founder funding claim in **one atomic Convex
+transaction** (`internal.threads.settleAgentDoTurnAtomicInternal`):
+- Verifies thread/run ownership (`actor.dbUserId`, `thread_id`, `thread_key`,
+  `community_id`), `receipt_key === "member_agent_dock:" + run_id`, and the receipt's
+  `claim_token` + identity before mutating any state.
+- **Atomic cancellation fencing:** Checks live `run.status` inside the same serializable
+  transaction as assistant message persistence. If `/runtime/runtime_cancel` committed
+  first (`run.status === "cancelled"`), `effectiveOutcome` is forced to `"cancelled"` so
+  a racing completion can never write a non-partial assistant reply.
+- **Recoverable terminal funding:** If the receipt is already terminal (`settled`,
+  `indeterminate`, or `failed`, e.g. after lease expiration or `usage_complete: false`),
+  verified `claim_token` identity still reconciles and finishes the run cleanly instead
+  of stranding it in `"running"`.
+- Server-derives `assistant_message_key` (`assistant:${threadKey}:${runId}`), persists the
+  assistant message (with `partial_run` metadata for cancelled/failed runs), appends an
+  idempotent `do_settle_completed` receipt event, and finalizes the run record.
+- **Idempotent on retry:** Repeated calls on an already-settled run return
+  `{ ok: true, already_settled: true, status }`.
 - If a DO dies permanently before calling settle, Convex's existing funding receipt
-  `leaseExpiresAt` mechanism releases the hold automatically.
+  `leaseExpiresAt` mechanism finalizes the handed-off receipt as `indeterminate`
+  (`provider_execution_deadline_exceeded`), retaining indeterminate-cost accounting.
 
 ## 5) Phased Rollout
 

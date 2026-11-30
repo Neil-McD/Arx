@@ -42,6 +42,12 @@ import {
   compactThreadWorkingState,
   extractThreadMessageText,
 } from "./threadWorkingStateCore";
+import {
+  finalizeFounderInferenceFailureInTransaction,
+  getUniqueFounderInferenceReceiptByKey,
+  settleAuthorizedFounderInferenceReceipt,
+} from "./founderInferenceCore";
+import { founderProviderRequestUsageValidator } from "./founderPlanPricing";
 
 type ThreadLike = {
   _id: any;
@@ -1728,7 +1734,12 @@ const appendCloudRuntimeRunEventArgs = {
     nowMs: v.optional(v.number()),
 };
 
-async function appendCloudRuntimeRunEventHandler(ctx: MutationCtx, args: ObjectType<typeof appendCloudRuntimeRunEventArgs>, ownerId: Id<"users">) {
+async function appendCloudRuntimeRunEventHandler(
+  ctx: MutationCtx,
+  args: ObjectType<typeof appendCloudRuntimeRunEventArgs>,
+  ownerId: Id<"users">,
+  options?: { allowCancelledRun?: boolean },
+) {
     const nowMs = args.nowMs ?? Date.now();
     const thread = await requireOwnedCloudThread({
       ctx,
@@ -1754,7 +1765,10 @@ async function appendCloudRuntimeRunEventHandler(ctx: MutationCtx, args: ObjectT
         .first()) as RuntimeRunEventLike | null;
       if (existing) return existing;
     }
-    if (run.status !== "running") throw new Error("runtime_run_not_active");
+    const canAppendForStatus =
+      run.status === "running" ||
+      (options?.allowCancelledRun === true && run.status === "cancelled");
+    if (!canAppendForStatus) throw new Error("runtime_run_not_active");
 
     const seq = Math.max(0, Math.floor(run.lastEventSeq ?? 0)) + 1;
     const createdAt =
@@ -2165,6 +2179,275 @@ export const cancelCloudRuntimeRunByThreadKeyInternal = internalMutation({
       runId: args.runId,
       nowMs: args.nowMs,
     });
+  },
+});
+
+// Atomically reconcile funding settlement, assistant message persistence, and
+// runtime run finalization for a Cloudflare Durable Object Pi harness turn
+// (docs/specs/cloudflare-pi-harness-v1.md).
+//
+// Running all three in one Convex transaction guarantees:
+// 1. Concurrent /runtime/runtime_cancel cannot interleave between checking
+//    run.status and writing a non-partial assistant message.
+// 2. If the funding receipt is already terminal (settled/indeterminate/failed,
+//    e.g. from lease expiration or usage_complete=false), a verified claimToken
+//    still reconciles and finishes the run cleanly instead of returning 403.
+export const settleAgentDoTurnAtomicInternal = internalMutation({
+  args: {
+    ownerId: v.id("users"),
+    threadId: v.id("threads"),
+    threadKey: v.string(),
+    communityId: v.id("communities"),
+    runId: v.string(),
+    outcome: v.union(v.literal("completed"), v.literal("failed"), v.literal("cancelled")),
+    receiptKey: v.string(),
+    claimToken: v.string(),
+    promptTokens: v.number(),
+    completionTokens: v.number(),
+    providerRequests: v.optional(v.array(founderProviderRequestUsageValidator)),
+    usageComplete: v.boolean(),
+    providerStarted: v.boolean(),
+    requestedModelId: v.string(),
+    assistantText: v.string(),
+    reason: v.optional(v.string()),
+    errorCode: v.optional(v.string()),
+    errorMessage: v.optional(v.string()),
+    nowMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const nowMs = args.nowMs ?? Date.now();
+    const runId = normalizeRunId(args.runId);
+    const threadKey = String(args.threadKey ?? "").trim();
+
+    const thread = (await ctx.db.get(args.threadId)) as ThreadLike | null;
+    if (
+      !thread ||
+      thread.ownerId !== args.ownerId ||
+      thread.threadKey !== threadKey ||
+      String(thread.communityId ?? "") !== String(args.communityId)
+    ) {
+      return { ok: false as const, status: 404, code: "runtime_run_not_found" };
+    }
+
+    const run = await getRuntimeRunByOwnerRunId({
+      ctx,
+      ownerId: args.ownerId,
+      runId,
+    });
+    if (
+      !run ||
+      run.threadId !== thread._id ||
+      String(run.communityId ?? "") !== String(args.communityId)
+    ) {
+      return { ok: false as const, status: 404, code: "runtime_run_not_found" };
+    }
+
+    const expectedReceiptKey = `member_agent_dock:${runId}`;
+    if (args.receiptKey !== expectedReceiptKey) {
+      return { ok: false as const, status: 403, code: "funding_receipt_mismatch" };
+    }
+
+    const receipt = await getUniqueFounderInferenceReceiptByKey(ctx, args.receiptKey);
+    if (
+      !receipt ||
+      receipt.claimToken !== args.claimToken ||
+      receipt.sourceRunId !== runId ||
+      String(receipt.communityId) !== String(args.communityId) ||
+      String(receipt.actorUserId) !== String(args.ownerId)
+    ) {
+      return { ok: false as const, status: 403, code: "founder_inference_receipt_claim_invalid" };
+    }
+
+    const settleEventKey = `${runId}:do_settle_completed:1`;
+    const existingSettleEvent = await ctx.db
+      .query("runtimeRunEvents")
+      .withIndex("by_owner_run_eventKey", (q: any) =>
+        q.eq("ownerId", args.ownerId).eq("runId", runId).eq("eventKey", settleEventKey),
+      )
+      .first();
+
+    if (run.status === "ok" || run.status === "error") {
+      return {
+        ok: true as const,
+        alreadySettled: true,
+        status: run.status,
+        receiptStatus: receipt.status,
+        assistantMessageId: null,
+        assistantMessageKey: null,
+        assistantMessageSeq: null,
+      };
+    }
+    if (run.status === "cancelled" && receipt.status !== "authorized" && existingSettleEvent) {
+      return {
+        ok: true as const,
+        alreadySettled: true,
+        status: "cancelled" as const,
+        receiptStatus: receipt.status,
+        assistantMessageId: null,
+        assistantMessageKey: null,
+        assistantMessageSeq: null,
+      };
+    }
+    if (run.status !== "running" && run.status !== "cancelled") {
+      return {
+        ok: true as const,
+        alreadySettled: true,
+        status: String(run.status),
+        receiptStatus: receipt.status,
+        assistantMessageId: null,
+        assistantMessageKey: null,
+        assistantMessageSeq: null,
+      };
+    }
+
+    // Fence completion persistence against concurrent /runtime/runtime_cancel:
+    // if the run is already cancelled inside this transaction, force cancelled.
+    const effectiveOutcome: "completed" | "failed" | "cancelled" =
+      run.status === "cancelled" ? "cancelled" : args.outcome;
+    const finalStatus: "ok" | "cancelled" | "error" =
+      effectiveOutcome === "completed"
+        ? "ok"
+        : effectiveOutcome === "cancelled"
+          ? "cancelled"
+          : "error";
+
+    const errorCode =
+      String(args.errorCode ?? "").trim() ||
+      (effectiveOutcome === "cancelled" ? "user_cancelled" : "provider_error");
+    const errorMessage =
+      String(args.errorMessage ?? "").trim() ||
+      (effectiveOutcome === "cancelled"
+        ? "Run cancelled by user."
+        : "The community agent could not complete this turn.");
+    const reason =
+      String(args.reason ?? "").trim() ||
+      (effectiveOutcome === "completed" ? "completed" : errorCode);
+
+    // 1. Finalize funding receipt if still authorized. Already-terminal receipts
+    // with a verified claimToken are accepted as reconciled for crash recovery.
+    let receiptStatus: string = receipt.status;
+    if (receipt.status === "authorized") {
+      if (effectiveOutcome === "completed") {
+        const settled = await settleAuthorizedFounderInferenceReceipt({
+          ctx,
+          receiptKey: args.receiptKey,
+          claimToken: args.claimToken,
+          promptTokens: Math.max(0, Math.floor(args.promptTokens)),
+          completionTokens: Math.max(0, Math.floor(args.completionTokens)),
+          providerRequests: args.providerRequests,
+          usageComplete: args.usageComplete,
+          outcomeCode: "member_agent_dock_completed",
+          nowMs,
+        });
+        receiptStatus = settled.status;
+      } else {
+        const providerExecutionStarted =
+          receipt.providerStartedAt !== undefined || args.providerStarted;
+        const failed = await finalizeFounderInferenceFailureInTransaction({
+          ctx,
+          receipt,
+          claimToken: args.claimToken,
+          promptTokens: Math.max(0, Math.floor(args.promptTokens)),
+          completionTokens: Math.max(0, Math.floor(args.completionTokens)),
+          providerRequests: args.providerRequests,
+          usageComplete: providerExecutionStarted ? args.usageComplete : true,
+          failureCode: errorCode,
+          disposition: providerExecutionStarted ? "indeterminate" : "failed",
+          nowMs,
+        });
+        receiptStatus = failed.status;
+      }
+    }
+
+    // 2. Persist assistant message atomically (server-derived messageKey).
+    const assistantMessageKey = `assistant:${threadKey}:${runId}`;
+    const shouldPersistMessage =
+      effectiveOutcome === "completed" || args.assistantText.trim().length > 0;
+    let persistedMessage: { _id?: unknown; messageKey?: unknown; seq?: unknown } | null = null;
+    if (shouldPersistMessage) {
+      persistedMessage = (await upsertCloudThreadMessageByMessageKeyHandler(
+        ctx,
+        {
+          ownerId: args.ownerId,
+          threadId: args.threadId,
+          messageKey: assistantMessageKey,
+          role: "assistant",
+          contentJson: {
+            text: args.assistantText,
+            meta: {
+              model_id: args.requestedModelId,
+              runtime_engine_id: "cloudflare_pi_do",
+              inference_source: "platform",
+              lane: "platform",
+              ...(effectiveOutcome !== "completed"
+                ? {
+                    partial_run: {
+                      incomplete: true,
+                      status: finalStatus === "cancelled" ? "cancelled" : "error",
+                      reason,
+                      error_code: errorCode,
+                      error_message: errorMessage,
+                    },
+                  }
+                : null),
+            },
+          },
+          engineId: "cloudflare_pi_do",
+          modelId: args.requestedModelId,
+          runId,
+          nowMs,
+        },
+        args.ownerId,
+      )) as { _id?: unknown; messageKey?: unknown; seq?: unknown } | null;
+    }
+
+    // 3. Record settle completion receipt event for idempotency even when run was pre-cancelled.
+    const settleEvent = await appendCloudRuntimeRunEventHandler(
+      ctx,
+      {
+        ownerId: args.ownerId,
+        threadId: thread._id,
+        runId,
+        eventType: "do_settle_completed",
+        eventKey: settleEventKey,
+        payload: { run_id: runId, status: finalStatus, receipt_status: receiptStatus },
+        nowMs,
+      },
+      args.ownerId,
+      { allowCancelledRun: true },
+    );
+    const updatedLastEventSeq = Math.max(
+      Math.max(0, Math.floor(run.lastEventSeq ?? 0)),
+      Math.max(0, Math.floor(settleEvent.seq ?? 0)),
+    );
+
+    // 4. Finalize the run record if still running (preserve cancelled if already cancelled).
+    if (run.status === "running") {
+      await finalizeRuntimeRunRecord({
+        ctx,
+        ownerId: args.ownerId,
+        thread,
+        run: { ...run, lastEventSeq: updatedLastEventSeq },
+        status: finalStatus,
+        reason,
+        errorCode: effectiveOutcome === "completed" ? undefined : errorCode,
+        errorMessage: effectiveOutcome === "completed" ? undefined : errorMessage,
+        nowMs,
+        finishedAt: nowMs,
+      });
+    }
+
+    return {
+      ok: true as const,
+      alreadySettled: false,
+      status: finalStatus,
+      receiptStatus,
+      assistantMessageId: String(persistedMessage?._id ?? "").trim() || null,
+      assistantMessageKey: String(persistedMessage?.messageKey ?? "").trim() || null,
+      assistantMessageSeq: Number.isFinite(Number(persistedMessage?.seq))
+        ? Math.max(0, Math.floor(Number(persistedMessage?.seq)))
+        : null,
+    };
   },
 });
 

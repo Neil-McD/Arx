@@ -1,6 +1,9 @@
-// @vitest-environment node
+/// <reference types="vite/client" />
+import { convexTest } from "convex-test";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { getFunctionName } from "convex/server";
+import { internal } from "./_generated/api";
+import schema from "./schema";
 import {
   handleAgentDoAdmitRequest,
   handleAgentDoSettleRequest,
@@ -10,6 +13,12 @@ import {
 import type { RequireAuthenticatedActor } from "./runtimeTurnResolution";
 import { COMMUNITY_OWNER_FUNDED_MODEL_ID } from "../shared/founderInference";
 import { buildCommunityConversationThreadKey } from "../shared/communityConversationIdentity";
+
+const convexModules = import.meta.glob([
+  "./*.ts",
+  "!./*.test.ts",
+  "./_generated/**/*.*s",
+]);
 
 const TEST_BRIDGE_SECRET = "test-do-bridge-secret-64-chars-0123456789abcdef0123456789abcdef";
 
@@ -338,6 +347,89 @@ function createFakeConvexCtx(overrides: {
         receipt.completionTokens = Number(args.completionTokens ?? 0);
         return { ok: true, status: "settled" };
       }
+      if (fnName === "threads:settleAgentDoTurnAtomicInternal") {
+        const runId = String(args.runId ?? "");
+        const threadId = String(args.threadId ?? "");
+        const threadKey = String(args.threadKey ?? "");
+        const communityId = String(args.communityId ?? "");
+        const receiptKey = String(args.receiptKey ?? "");
+        const claimToken = String(args.claimToken ?? "");
+        const run = runs.get(runId);
+        if (!run || run.ownerId !== String(args.ownerId ?? "") || run.threadId !== threadId || run.communityId !== communityId) {
+          return { ok: false, status: 404, code: "runtime_run_not_found" };
+        }
+        const receipt = receipts.get(receiptKey);
+        if (!receipt || receipt.claimToken !== claimToken) {
+          return { ok: false, status: 403, code: "founder_inference_receipt_claim_invalid" };
+        }
+        const settleEventKey = `${runId}:do_settle_completed:1`;
+        const alreadyRecorded = runEvents.some((e) => e.eventType === "do_settle_completed" && e.eventKey === settleEventKey);
+        if (run.status === "ok" || run.status === "error" || (run.status === "cancelled" && receipt.status !== "authorized" && alreadyRecorded)) {
+          return {
+            ok: true,
+            alreadySettled: true,
+            status: run.status,
+            receiptStatus: receipt.status,
+            assistantMessageId: null,
+            assistantMessageKey: null,
+            assistantMessageSeq: null,
+          };
+        }
+        const effectiveOutcome = run.status === "cancelled" ? "cancelled" : String(args.outcome ?? "failed");
+        const finalStatus = effectiveOutcome === "completed" ? "ok" : effectiveOutcome === "cancelled" ? "cancelled" : "error";
+        if (receipt.status === "authorized") {
+          if (effectiveOutcome === "completed") {
+            receipt.status = args.usageComplete === false ? "indeterminate" : "settled";
+            receipt.promptTokens = Number(args.promptTokens ?? 0);
+            receipt.completionTokens = Number(args.completionTokens ?? 0);
+          } else {
+            const started = receipt.providerStartedAt !== undefined || args.providerStarted === true;
+            receipt.status = started ? "indeterminate" : "failed";
+          }
+        }
+        const assistantMessageKey = `assistant:${threadKey}:${runId}`;
+        const assistantText = String(args.assistantText ?? "");
+        let persisted: { _id: string; messageKey: string; seq: number } | null = null;
+        if (effectiveOutcome === "completed" || assistantText.trim().length > 0) {
+          const created = {
+            _id: `msg_${seqCounter}`,
+            messageKey: assistantMessageKey,
+            seq: seqCounter++,
+            role: "assistant",
+            contentJson: {
+              text: assistantText,
+              meta: {
+                ...(effectiveOutcome !== "completed" ? { partial_run: { incomplete: true, status: finalStatus } } : {}),
+              },
+            },
+          };
+          messages.set(assistantMessageKey, created);
+          persisted = created;
+        }
+        if (!alreadyRecorded) {
+          runEvents.push({
+            _id: `ev_${seqCounter}`,
+            runId,
+            seq: seqCounter++,
+            eventType: "do_settle_completed",
+            eventKey: settleEventKey,
+            payload: { run_id: runId, status: finalStatus },
+            createdAt: Date.now(),
+          });
+        }
+        if (run.status === "running") {
+          run.status = finalStatus;
+        }
+        return {
+          ok: true,
+          alreadySettled: false,
+          status: finalStatus,
+          receiptStatus: receipt.status,
+          assistantMessageId: persisted?._id ?? null,
+          assistantMessageKey: persisted?.messageKey ?? null,
+          assistantMessageSeq: persisted?.seq ?? null,
+        };
+      }
       if (fnName === "founderInference:finalizeCommunityInferenceFailureInternal") {
         const receipt = receipts.get(String(args.receiptKey ?? ""));
         if (!receipt || receipt.claimToken !== String(args.claimToken ?? "")) {
@@ -359,6 +451,7 @@ const originalBridgeSecret = process.env.ARX_AUTH_BRIDGE_SECRET;
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   if (originalBridgeSecret === undefined) {
     delete process.env.ARX_AUTH_BRIDGE_SECRET;
   } else {
@@ -462,6 +555,8 @@ describe("Convex Cloudflare DO Pi harness bridge (/runtime/agent_do/*)", () => {
     expect(admitted.admitted_model_id).toBe(COMMUNITY_OWNER_FUNDED_MODEL_ID);
     expect(admitted.funding_session.receipt_key).toBe("member_agent_dock:run_cf_do_1");
     expect(admitted.funding_session.claim_token).toBeTruthy();
+    // P1 invariant: providerStartedAt MUST be marked before returning runnable packet to DO.
+    expect(ctx.receipts.get("member_agent_dock:run_cf_do_1")?.providerStartedAt).toBeTypeOf("number");
     expect(ctx.runEvents.some((e) => e.eventType === "runtime_provider_context_attested")).toBe(true);
 
     // 2. Duplicate admit while running returns 409 without killing the active run
@@ -818,5 +913,273 @@ describe("Convex Cloudflare DO Pi harness bridge (/runtime/agent_do/*)", () => {
     // Message key MUST be server-derived, ignoring the spoofed key
     expect(raceBody.assistant_message_key).toBe(admitted.assistant_message_key);
     expect(ctx.messages.has("assistant:spoofed:key")).toBe(false);
+  });
+});
+
+describe("Atomic Convex DO settlement & lease-expiry invariants (convex-test)", () => {
+  const BASE_NOW = Date.UTC(2026, 10, 30, 18, 0, 0);
+
+  async function seedFundedDoRun(
+    t: ReturnType<typeof convexTest>,
+    opts: { runId: string; claimToken: string; markProviderStarted?: boolean },
+  ) {
+    vi.stubEnv("POLYNET_LUNA_INPUT_COST_MICROS_PER_MILLION_TOKENS", "1000000");
+    vi.stubEnv("POLYNET_LUNA_OUTPUT_COST_MICROS_PER_MILLION_TOKENS", "2000000");
+    vi.stubEnv("POLYNET_FOUNDER_MAX_RUN_RESERVATION_COST_MICROS", "1000000");
+
+    const seeded = await t.run(async (ctx) => {
+      const ownerId = await ctx.db.insert("users", {
+        authSubject: `sub_owner_${opts.runId}`,
+        displayName: "Owner",
+        createdAt: BASE_NOW,
+        updatedAt: BASE_NOW,
+      });
+      await ctx.db.insert("operatorRoles", {
+        userId: ownerId,
+        role: "owner",
+        active: true,
+        createdAt: BASE_NOW,
+        updatedAt: BASE_NOW,
+      });
+      const communityId = await ctx.db.insert("communities", {
+        ownerId,
+        slug: `do-test-${opts.runId.toLowerCase().replace(/[^a-z0-9]/g, "-")}`,
+        name: "DO Test Community",
+        visibility: "published",
+        inferenceFundingPolicy: "managed_required",
+        entryPolicy: "open",
+        activeMemberCount: 1,
+        createdAt: BASE_NOW,
+        updatedAt: BASE_NOW,
+      });
+      return { ownerId, communityId };
+    });
+
+    const ensured = await t.mutation(
+      internal.threads.ensureCommunityAgentConversationForTrustedUserInternal,
+      {
+        communityId: seeded.communityId,
+        trustedUserId: seeded.ownerId,
+      },
+    );
+    const threadId = ensured.thread_id as any;
+    const threadKey = ensured.thread_key;
+
+    const asOwner = t.withIdentity({ subject: `sub_owner_${opts.runId}` });
+    await asOwner.mutation(internal.threads.ensureCloudRuntimeRunStarted, {
+      ownerId: seeded.ownerId,
+      threadId,
+      runId: opts.runId,
+      lane: "platform",
+      visibility: "user_visible",
+      communityId: seeded.communityId,
+      communityContextVersion: 0,
+      modelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      engineId: "cloudflare_pi_do",
+      startedAt: BASE_NOW,
+      nowMs: BASE_NOW,
+    });
+
+    const receiptKey = `member_agent_dock:${opts.runId}`;
+    const claim = await t.mutation(internal.founderInference.claimCommunityInferenceReceiptInternal, {
+      receiptKey,
+      sourceRunId: opts.runId,
+      communityId: seeded.communityId,
+      actorUserId: seeded.ownerId,
+      expectedPayerUserId: seeded.ownerId,
+      expectedFundingMode: "platform_operator_grant",
+      surface: "member_agent_dock",
+      claimToken: opts.claimToken,
+      nowMs: BASE_NOW,
+    });
+    expect(claim.ok).toBe(true);
+
+    if (opts.markProviderStarted !== false) {
+      const started = await t.mutation(internal.founderInference.markCommunityInferenceProviderStartedInternal, {
+        receiptKey,
+        claimToken: opts.claimToken,
+        nowMs: BASE_NOW,
+      });
+      expect(started.ok).toBe(true);
+    }
+
+    return { ...seeded, asOwner, threadId, threadKey, receiptKey };
+  }
+
+  test("P1: handed-off receipt expires as indeterminate (never known no-spend) if DO dies before settle", async () => {
+    const t = convexTest(schema, convexModules);
+    const { receiptKey, ownerId, threadId, threadKey, communityId } = await seedFundedDoRun(t, {
+      runId: "run_p1_expire_1",
+      claimToken: "claim_p1_1",
+      markProviderStarted: true,
+    });
+
+    // Simulate lease expiry after DO dies mid-turn without calling /settle
+    await t.run(async (ctx) => {
+      const receipt = await ctx.db
+        .query("communityInferenceReceipts")
+        .withIndex("by_receipt_key", (q) => q.eq("receiptKey", receiptKey))
+        .unique();
+      expect(receipt?.providerStartedAt).toBeTypeOf("number");
+      await ctx.db.patch(receipt!._id, { leaseExpiresAt: BASE_NOW - 1 });
+    });
+
+    const expired = await t.mutation(internal.founderInference.expireCommunityInferenceReceiptInternal, {
+      receiptKey,
+      expectedClaimToken: "claim_p1_1",
+    });
+    expect(expired).toMatchObject({ alreadyFinalized: false, status: "indeterminate" });
+
+    // P2 #1 recovery: even after receipt expired to terminal "indeterminate",
+    // settleAgentDoTurnAtomicInternal with verified claimToken still finishes the running run!
+    const recovered = await t.mutation(internal.threads.settleAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_p1_expire_1",
+      outcome: "completed",
+      receiptKey,
+      claimToken: "claim_p1_1",
+      promptTokens: 300,
+      completionTokens: 90,
+      usageComplete: true,
+      providerStarted: true,
+      requestedModelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      assistantText: "Recovered answer after lease expiry.",
+      nowMs: BASE_NOW + 1000,
+    });
+    expect(recovered).toMatchObject({
+      ok: true,
+      alreadySettled: false,
+      status: "ok",
+      receiptStatus: "indeterminate",
+      assistantMessageKey: `assistant:${threadKey}:run_p1_expire_1`,
+    });
+  });
+
+  test("P2 #1: usageComplete=false commits indeterminate receipt AND finishes run cleanly in one transaction", async () => {
+    const t = convexTest(schema, convexModules);
+    const { receiptKey, ownerId, threadId, threadKey, communityId } = await seedFundedDoRun(t, {
+      runId: "run_p2_incomplete_usage",
+      claimToken: "claim_p2_usage",
+    });
+
+    const res = await t.mutation(internal.threads.settleAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_p2_incomplete_usage",
+      outcome: "completed",
+      receiptKey,
+      claimToken: "claim_p2_usage",
+      promptTokens: 120,
+      completionTokens: 40,
+      usageComplete: false,
+      providerStarted: true,
+      requestedModelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      assistantText: "Completed answer with missing token telemetry.",
+      nowMs: BASE_NOW + 500,
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      alreadySettled: false,
+      status: "ok",
+      receiptStatus: "indeterminate",
+    });
+
+    // Repeat settle is idempotent
+    const repeat = await t.mutation(internal.threads.settleAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_p2_incomplete_usage",
+      outcome: "completed",
+      receiptKey,
+      claimToken: "claim_p2_usage",
+      promptTokens: 120,
+      completionTokens: 40,
+      usageComplete: false,
+      providerStarted: true,
+      requestedModelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      assistantText: "Completed answer with missing token telemetry.",
+      nowMs: BASE_NOW + 600,
+    });
+    expect(repeat).toMatchObject({ ok: true, alreadySettled: true, status: "ok" });
+  });
+
+  test("P2 #2: atomic cancellation fence prevents completed reply after /runtime/runtime_cancel", async () => {
+    const t = convexTest(schema, convexModules);
+    const { receiptKey, ownerId, asOwner, threadId, threadKey, communityId } = await seedFundedDoRun(t, {
+      runId: "run_p2_cancel_fence",
+      claimToken: "claim_p2_cancel",
+    });
+
+    // Studio cancels the run concurrently
+    const cancelled = await t.mutation(internal.threads.cancelCloudRuntimeRunByThreadKeyInternal, {
+      ownerId,
+      threadKey,
+      runId: "run_p2_cancel_fence",
+      nowMs: BASE_NOW + 200,
+    });
+    expect(cancelled?.status).toBe("cancelled");
+
+    // Forged claimToken is rejected with 403 and writes no message
+    const forged = await t.mutation(internal.threads.settleAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_p2_cancel_fence",
+      outcome: "completed",
+      receiptKey,
+      claimToken: "wrong_claim_token",
+      promptTokens: 100,
+      completionTokens: 50,
+      usageComplete: true,
+      providerStarted: true,
+      requestedModelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      assistantText: "Should not persist",
+      nowMs: BASE_NOW + 300,
+    });
+    expect(forged).toEqual({ ok: false, status: 403, code: "founder_inference_receipt_claim_invalid" });
+
+    // Racing DO completion is fenced atomically: status stays cancelled, message has partial_run
+    const fenced = await t.mutation(internal.threads.settleAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_p2_cancel_fence",
+      outcome: "completed",
+      receiptKey,
+      claimToken: "claim_p2_cancel",
+      promptTokens: 100,
+      completionTokens: 50,
+      usageComplete: false,
+      providerStarted: true,
+      requestedModelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      assistantText: "Partial output before stop",
+      nowMs: BASE_NOW + 400,
+    });
+    expect(fenced).toMatchObject({
+      ok: true,
+      alreadySettled: false,
+      status: "cancelled",
+      receiptStatus: "indeterminate",
+    });
+
+    // Stored message MUST carry partial_run.incomplete === true so replay never treats it as completed
+    const storedMsg = await asOwner.query(internal.threads.getCloudThreadMessageByOwnerMessageKey, {
+      ownerId,
+      threadId,
+      messageKey: `assistant:${threadKey}:run_p2_cancel_fence`,
+    });
+    expect((storedMsg?.contentJson as any)?.meta?.partial_run).toMatchObject({
+      incomplete: true,
+      status: "cancelled",
+    });
   });
 });
