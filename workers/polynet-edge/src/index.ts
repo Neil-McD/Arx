@@ -1,0 +1,182 @@
+import {
+  handleAuthLogout,
+  handleAuthRefresh,
+  handleAuthSession,
+  handleGoogleAuthCallback,
+  handleGoogleAuthStart,
+} from "./authRoutes";
+import { handleCommunityCheckout } from "./communityCheckout";
+import { handleCommunityPage } from "./communityPage";
+import type { EdgeEnv } from "./env";
+import { proxyConvexRuntimeRequest } from "./mcpProxy";
+import { handleSourceUrlFetch } from "./sourceUrlFetch";
+
+const STRICT_NO_FRAME_ROUTE_RE =
+  /^\/(?:m\/)?(?:oauth\/authorize|stripe\/connect\/callback)\/?$/;
+const COMMUNITY_PAGE_ROUTE_RE = /^\/c\/([A-Za-z0-9-]+)\/?$/;
+const PRETTY_HTML_PAGE_ROUTE_RE = /^\/(?:m\/)?(ai|privacy|terms)\/?$/;
+const DOTTED_PATH_RE = /^\/.*\..*$/;
+
+function withSecurityHeaders(
+  response: Response,
+  pathname: string,
+  extraHeaders?: Record<string, string>,
+): Response {
+  const headers = new Headers(response.headers);
+  if (STRICT_NO_FRAME_ROUTE_RE.test(pathname)) {
+    headers.set("Content-Security-Policy", "frame-ancestors 'none'");
+    headers.set("X-Frame-Options", "DENY");
+    headers.set("Referrer-Policy", "no-referrer");
+  } else {
+    if (!headers.has("Content-Security-Policy")) {
+      headers.set("Content-Security-Policy", "frame-ancestors 'self'");
+    }
+    if (!headers.has("X-Frame-Options")) {
+      headers.set("X-Frame-Options", "SAMEORIGIN");
+    }
+  }
+  if (extraHeaders) {
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      headers.set(key, value);
+    }
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function fetchAsset(
+  request: Request,
+  env: EdgeEnv,
+  overridePath?: string,
+): Promise<Response | null> {
+  if (!env.ASSETS) return null;
+  if (!overridePath) {
+    return await env.ASSETS.fetch(request);
+  }
+  const assetUrl = new URL(overridePath, request.url);
+  return await env.ASSETS.fetch(
+    new Request(assetUrl.toString(), {
+      method: request.method === "HEAD" ? "HEAD" : "GET",
+      headers: request.headers,
+    }),
+  );
+}
+
+export async function handleEdgeRequest(request: Request, env: EdgeEnv): Promise<Response> {
+  const url = new URL(request.url);
+  const { pathname } = url;
+
+  // 1. Auth API routes
+  if (pathname === "/api/auth/google/start") {
+    return withSecurityHeaders(await handleGoogleAuthStart(request, env), pathname);
+  }
+  if (pathname === "/api/auth/google/callback") {
+    return withSecurityHeaders(await handleGoogleAuthCallback(request, env), pathname);
+  }
+  if (pathname === "/api/auth/session") {
+    return withSecurityHeaders(await handleAuthSession(request, env), pathname);
+  }
+  if (pathname === "/api/auth/refresh") {
+    return withSecurityHeaders(await handleAuthRefresh(request, env), pathname);
+  }
+  if (pathname === "/api/auth/logout") {
+    return withSecurityHeaders(await handleAuthLogout(request, env), pathname);
+  }
+
+  // 2. Community checkout & source URL fetch API routes
+  if (pathname === "/api/community-checkout") {
+    return withSecurityHeaders(await handleCommunityCheckout(request, env), pathname);
+  }
+  if (pathname === "/api/source-url-fetch") {
+    return withSecurityHeaders(await handleSourceUrlFetch(request, env), pathname);
+  }
+
+  // 3. Official Polynet MCP + OAuth discovery proxy routes
+  if (pathname === "/runtime/mcp" || pathname === "/api/mcp/runtime") {
+    return withSecurityHeaders(
+      await proxyConvexRuntimeRequest(request, "/runtime/mcp", env),
+      pathname,
+    );
+  }
+  if (
+    pathname === "/.well-known/oauth-protected-resource" ||
+    pathname === "/.well-known/oauth-protected-resource/runtime/mcp" ||
+    pathname === "/api/mcp/oauth-protected-resource"
+  ) {
+    return withSecurityHeaders(
+      await proxyConvexRuntimeRequest(request, "/.well-known/oauth-protected-resource", env),
+      pathname,
+    );
+  }
+  if (
+    pathname === "/.well-known/oauth-authorization-server" ||
+    pathname === "/api/mcp/oauth-authorization-server"
+  ) {
+    return withSecurityHeaders(
+      await proxyConvexRuntimeRequest(request, "/.well-known/oauth-authorization-server", env),
+      pathname,
+    );
+  }
+
+  // 4. Community landing page dynamic OpenGraph HTML rewriting
+  const communityMatch = pathname.match(COMMUNITY_PAGE_ROUTE_RE);
+  if (communityMatch?.[1]) {
+    return withSecurityHeaders(
+      await handleCommunityPage(request, communityMatch[1], env),
+      pathname,
+    );
+  }
+  if (pathname === "/api/community-page") {
+    return withSecurityHeaders(
+      await handleCommunityPage(request, url.searchParams.get("slug") ?? "", env),
+      pathname,
+    );
+  }
+
+  // 5. OpenAI apps challenge file with explicit text/plain Content-Type
+  if (pathname === "/.well-known/openai-apps-challenge") {
+    const asset = await fetchAsset(request, env);
+    if (asset && asset.status !== 404) {
+      return withSecurityHeaders(asset, pathname, {
+        "Content-Type": "text/plain; charset=utf-8",
+      });
+    }
+    return withSecurityHeaders(new Response("Not found.", { status: 404 }), pathname);
+  }
+
+  // 6. Pretty static HTML pages (/(?:m/)?(ai|privacy|terms)/? -> /$1.html)
+  const prettyPageMatch = pathname.match(PRETTY_HTML_PAGE_ROUTE_RE);
+  if (prettyPageMatch?.[1]) {
+    const asset = await fetchAsset(request, env, `/${prettyPageMatch[1]}.html`);
+    if (asset && asset.status !== 404) {
+      return withSecurityHeaders(asset, pathname);
+    }
+  }
+
+  // 7. Static assets fallback (equivalent to { "handle": "filesystem" })
+  const directAsset = await fetchAsset(request, env);
+  if (directAsset && directAsset.status !== 404) {
+    return withSecurityHeaders(directAsset, pathname);
+  }
+
+  // 8. Missing dotted asset paths return 404 (equivalent to { "src": "/(.*\\..*)", "status": 404 })
+  if (DOTTED_PATH_RE.test(pathname)) {
+    return withSecurityHeaders(new Response("Not found.", { status: 404 }), pathname);
+  }
+
+  // 9. SPA fallback to /index.html (including OAuth authorize & Stripe Connect callback with strict headers)
+  const spaResponse = await fetchAsset(request, env, "/index.html");
+  if (spaResponse && spaResponse.status !== 404) {
+    return withSecurityHeaders(spaResponse, pathname);
+  }
+  return withSecurityHeaders(new Response("Not found.", { status: 404 }), pathname);
+}
+
+export default {
+  async fetch(request: Request, env: EdgeEnv): Promise<Response> {
+    return await handleEdgeRequest(request, env);
+  },
+};

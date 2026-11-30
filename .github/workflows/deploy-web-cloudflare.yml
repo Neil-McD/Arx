@@ -1,0 +1,89 @@
+name: Deploy Web (Cloudflare Workers)
+
+# Manual staging/production deploy for Cloudflare Workers (Static Assets + Edge API).
+# Parallel rollout alongside Vercel during cutover; production requires refs/heads/main.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target Cloudflare Workers environment
+        type: choice
+        default: staging
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-web-cloudflare-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Cloudflare Workers (${{ inputs.environment }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Guard production branch
+        if: inputs.environment == 'production' && github.ref != 'refs/heads/main'
+        run: |
+          echo "Production Cloudflare deploys must run from refs/heads/main (got ${GITHUB_REF})." >&2
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci && npm --prefix apps/web ci
+
+      - name: Typecheck Cloudflare Worker
+        run: npx tsc --strict --noEmit --target es2022 --module esnext --moduleResolution bundler --skipLibCheck workers/polynet-edge/src/index.ts
+
+      - name: Run unit tests and web typecheck
+        run: npm run test:unit && npm run check:web-typecheck
+
+      - name: Build web bundle
+        env:
+          VITE_POLYNET_BUILD_ID: ${{ github.sha }}
+          SENTRY_RELEASE: ${{ github.sha }}
+          GIT_COMMIT_SHA: ${{ github.sha }}
+          CLOUDFLARE_ENV: ${{ inputs.environment }}
+          VITE_CONVEX_URL: ${{ vars.VITE_CONVEX_URL }}
+          VITE_CONVEX_SITE_URL: ${{ vars.VITE_CONVEX_SITE_URL }}
+          VITE_CONVEX_PUBLIC_KEY: ${{ vars.VITE_CONVEX_PUBLIC_KEY }}
+          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: npm run build && npm run check:web-bundle-budget
+
+      - name: Deploy to Cloudflare Workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VITE_CONVEX_URL: ${{ vars.VITE_CONVEX_URL }}
+          VITE_CONVEX_SITE_URL: ${{ vars.VITE_CONVEX_SITE_URL }}
+          VITE_CONVEX_PUBLIC_KEY: ${{ vars.VITE_CONVEX_PUBLIC_KEY }}
+        run: |
+          args=(--env "${{ inputs.environment }}" --keep-vars)
+          if [ -n "${VITE_CONVEX_URL}" ]; then
+            args+=(--var "VITE_CONVEX_URL:${VITE_CONVEX_URL}")
+          fi
+          if [ -n "${VITE_CONVEX_SITE_URL}" ]; then
+            args+=(--var "VITE_CONVEX_SITE_URL:${VITE_CONVEX_SITE_URL}")
+          fi
+          if [ -n "${VITE_CONVEX_PUBLIC_KEY}" ]; then
+            args+=(--var "VITE_CONVEX_PUBLIC_KEY:${VITE_CONVEX_PUBLIC_KEY}")
+          fi
+          npx --yes wrangler@4 deploy "${args[@]}"

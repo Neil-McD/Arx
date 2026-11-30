@@ -675,9 +675,12 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   secondary tabs, DM panels, legal/setup modals, rich markdown/highlight
   assets, and Sentry/PostHog telemetry load on demand outside the initial
   startup bundle),
-  `shared/` (gateways and shared UI), `api/` (Vercel functions); backend helper
-  `publicAppUrl`.
-- **Hosting:** Vercel `polynet` (production, www.polynet.ai) and `polynet-staging`.
+  `shared/` (gateways and shared UI), `api/` (Vercel functions), `workers/polynet-edge/`
+  + `wrangler.jsonc` (parallel Cloudflare Workers Static Assets + edge API mirror
+  for zero-downtime cutover); backend helper `publicAppUrl`.
+- **Hosting:** Vercel `polynet` (production, www.polynet.ai) and `polynet-staging`,
+  with parallel Cloudflare Workers staging/production target (`polynet-web-staging` /
+  `polynet-web`).
 - **Known hot spot:** `App.tsx` (~1,792 lines; down from 3,100 after Wave 4A/4B shell controller and prop builder extractions).
 
 ### 18. Release, CI and the factory — Keep
@@ -685,7 +688,8 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Code:** `scripts/release_gate.mjs`, `scripts/run_invariants.mjs` (curated
   security/money/integrity invariants), `scripts/deploy_production_ci.mjs`
   (automatic Main = Production Convex-then-Vercel deploy), `.github/workflows/`
-  (`mvp-guards.yml`, `deploy-production.yml`, `secret-scan.yml`, `cla.yml`).
+  (`mvp-guards.yml`, `deploy-production.yml`, `deploy-web-cloudflare.yml`,
+  `secret-scan.yml`, `cla.yml`).
   Manual markdown release receipts in `docs/receipts/` are retired.
 - **Contracts:** [alpha-release-workflow.md](alpha-release-workflow.md); factory
   rules in [AGENTS.md](../AGENTS.md) §9.

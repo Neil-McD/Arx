@@ -236,10 +236,16 @@ async function getLatestCommunityChatActivityAt(
 async function getLatestCommunityKnowledgeVisibleAt(
   ctx: any,
   communityId: any,
+  afterMs = 0,
 ): Promise<number | null> {
+  const lowerBound = normalizePositiveMarker(afterMs) ?? 0;
   const recentRows = (await ctx.db
     .query("communityResources" as any)
-    .withIndex("by_community_createdAt", (q: any) => q.eq("communityId", communityId))
+    .withIndex("by_community_createdAt", (q: any) =>
+      lowerBound > 0
+        ? q.eq("communityId", communityId).gt("createdAt", lowerBound)
+        : q.eq("communityId", communityId),
+    )
     .order("desc")
     .take(MAX_COMMUNITY_ATTENTION_RECENT_RESOURCES)) as CommunityResourceLike[];
   const referencedModuleIds = Array.from(
@@ -264,7 +270,7 @@ async function getLatestCommunityKnowledgeVisibleAt(
       .map((module) => [String(module._id), module] as const),
   );
   const liveModuleIds = new Set(liveModules.keys());
-  let latest = 0;
+  let latest = lowerBound;
   for (const row of recentRows) {
     if (!communityResourceIsLiveModulePage(row, liveModuleIds)) continue;
     const publishedAt = normalizePositiveMarker(liveModules.get(String(row.moduleId))?.publishedAt) ?? 0;
@@ -275,7 +281,11 @@ async function getLatestCommunityKnowledgeVisibleAt(
   // directly. One counts only when it has a lesson a member can see.
   const recentlyPublished = (await ctx.db
     .query("communityResourceModules" as any)
-    .withIndex("by_community_publishedAt", (q: any) => q.eq("communityId", communityId))
+    .withIndex("by_community_publishedAt", (q: any) =>
+      lowerBound > 0
+        ? q.eq("communityId", communityId).gt("publishedAt", lowerBound)
+        : q.eq("communityId", communityId),
+    )
     .order("desc")
     .take(MAX_COMMUNITY_ATTENTION_RECENT_PUBLISHED_COURSES)) as CommunityResourceModuleLike[];
   for (const module of recentlyPublished) {
@@ -288,17 +298,21 @@ async function getLatestCommunityKnowledgeVisibleAt(
     const thisCourse = new Set([String(module._id)]);
     if (lessons.some((row) => communityResourceIsLiveModulePage(row, thisCourse))) latest = publishedAt;
   }
-  return latest > 0 ? latest : null;
+  return latest > lowerBound ? latest : null;
 }
 
 async function getLatestCommunityEventsUpdatedAt(
   ctx: any,
   communityId: any,
+  afterMs = 0,
 ): Promise<number | null> {
+  const lowerBound = normalizePositiveMarker(afterMs) ?? 0;
   const latest = (await ctx.db
     .query("communityEvents" as any)
     .withIndex("by_community_status_updatedAt", (q: any) =>
-      q.eq("communityId", communityId).eq("status", "live"),
+      lowerBound > 0
+        ? q.eq("communityId", communityId).eq("status", "live").gt("updatedAt", lowerBound)
+        : q.eq("communityId", communityId).eq("status", "live"),
     )
     .order("desc")
     .take(20)) as CommunityEventLike[];
@@ -405,6 +419,8 @@ async function getCommunityAttentionRow(
   // Anyone who can edit courses never gets the Knowledge dot: what is new
   // there is their own (or their co-hosts') work, and they see drafts anyway.
   const editsCourses = await canManageCommunityResources({ ctx, communityId, userId });
+  const resourcesLastSeenAt = Math.max(0, Math.floor(settingsRow?.resourcesLastSeenAt ?? 0));
+  const eventsLastSeenAt = Math.max(0, Math.floor(settingsRow?.eventsLastSeenAt ?? 0));
   const [
     channelAttentionInputs,
     latestMentionsByChannel,
@@ -436,8 +452,8 @@ async function getCommunityAttentionRow(
       userId,
       channels,
     }),
-    editsCourses ? null : getLatestCommunityKnowledgeVisibleAt(ctx, communityId),
-    getLatestCommunityEventsUpdatedAt(ctx, communityId),
+    editsCourses ? null : getLatestCommunityKnowledgeVisibleAt(ctx, communityId, resourcesLastSeenAt),
+    getLatestCommunityEventsUpdatedAt(ctx, communityId, eventsLastSeenAt),
   ]);
   const channelRows: CommunityChannelAttentionRow[] = channelAttentionInputs.map(
     ({ channel, readState, activity, chatDot }) => {
@@ -785,23 +801,29 @@ async function getCommunityRailAttentionSummary(
     return null;
   }
   const communityIdStr = String(communityId);
-  const [settingsRow, editsCourses, latestEventsUpdatedAt] = await Promise.all([
+  const [settingsRow, editsCourses] = await Promise.all([
     getCommunityMemberSettingsRow(ctx, communityId, userId),
     canManageCommunityResources({ ctx, communityId, userId }),
-    getLatestCommunityEventsUpdatedAt(ctx, communityId),
   ]);
+  const eventsLastSeenAt = Math.max(0, Math.floor(settingsRow?.eventsLastSeenAt ?? 0));
+  const latestEventsUpdatedAt = await getLatestCommunityEventsUpdatedAt(
+    ctx,
+    communityId,
+    eventsLastSeenAt,
+  );
   const events =
     typeof latestEventsUpdatedAt === "number" &&
-    latestEventsUpdatedAt > Math.max(0, Math.floor(settingsRow?.eventsLastSeenAt ?? 0));
+    latestEventsUpdatedAt > eventsLastSeenAt;
   if (events) {
     return { community_id: communityIdStr, chat: false, resources: false, events: true, mentions: false };
   }
+  const resourcesLastSeenAt = Math.max(0, Math.floor(settingsRow?.resourcesLastSeenAt ?? 0));
   const latestKnowledgeVisibleAt = editsCourses
     ? null
-    : await getLatestCommunityKnowledgeVisibleAt(ctx, communityId);
+    : await getLatestCommunityKnowledgeVisibleAt(ctx, communityId, resourcesLastSeenAt);
   const resources =
     typeof latestKnowledgeVisibleAt === "number" &&
-    latestKnowledgeVisibleAt > Math.max(0, Math.floor(settingsRow?.resourcesLastSeenAt ?? 0));
+    latestKnowledgeVisibleAt > resourcesLastSeenAt;
   if (resources) {
     return { community_id: communityIdStr, chat: false, resources: true, events: false, mentions: false };
   }
