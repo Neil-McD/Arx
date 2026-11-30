@@ -33,8 +33,9 @@ const sentryEnabled = sentryDsn.length > 0;
 const sentryTraceSampleRate = resolveSentryTraceSampleRate(sentryEnvironment);
 const sentryTracePropagationTargets: Array<string | RegExp> = [
   /^\/(?:runtime|api)(?:\/|$)/,
-  /^https:\/\/(?:www\.)?polynet\.ai(?:\/|$)/,
+  /^https:\/\/(?:(?:www|staging)\.)?polynet\.ai(?:\/|$)/,
   /^https:\/\/[^/]*polynet[^/]*\.vercel\.app(?:\/|$)/,
+  /^https:\/\/[^/]*polynet[^/]*\.workers\.dev(?:\/|$)/,
   /^https:\/\/[a-z0-9-]+\.convex\.(?:cloud|site)(?:\/|$)/,
   /^http:\/\/localhost(?::\d+)?(?:\/|$)/,
   /^http:\/\/127\.0\.0\.1(?::\d+)?(?:\/|$)/,

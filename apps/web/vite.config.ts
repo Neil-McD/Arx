@@ -21,6 +21,10 @@ function deriveAppBuildId(env: Record<string, string>, mode: string): string {
   const commit = String(
     env.VERCEL_GIT_COMMIT_SHA ??
       process.env.VERCEL_GIT_COMMIT_SHA ??
+      env.CF_PAGES_COMMIT_SHA ??
+      process.env.CF_PAGES_COMMIT_SHA ??
+      env.GITHUB_SHA ??
+      process.env.GITHUB_SHA ??
       env.GIT_COMMIT_SHA ??
       process.env.GIT_COMMIT_SHA ??
       "",
@@ -113,11 +117,16 @@ export default defineConfig(({ mode }) => {
     env.VITE_SENTRY_RELEASE ??
       process.env.SENTRY_RELEASE ??
       process.env.VERCEL_GIT_COMMIT_SHA ??
+      process.env.CF_PAGES_COMMIT_SHA ??
+      process.env.GITHUB_SHA ??
       process.env.GIT_COMMIT_SHA ??
       "",
   ).trim();
   const sentryEnvironment = String(
-    env.VITE_SENTRY_ENVIRONMENT ?? process.env.VERCEL_ENV ?? mode,
+    env.VITE_SENTRY_ENVIRONMENT ??
+      process.env.VERCEL_ENV ??
+      process.env.CLOUDFLARE_ENV ??
+      mode,
   ).trim();
   const appBuildId = deriveAppBuildId(env, mode);
   const isReleaseGateBuild = Boolean(
