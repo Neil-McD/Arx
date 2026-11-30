@@ -8,13 +8,17 @@ import { compareSettings, codeSettingNames, settingNames, STAGING_CONVEX_DEPLOYM
 export const PRODUCTION_AUTHORITY = Object.freeze({
   convexDeployment: "prod:wry-hawk-715",
   convexUrl: "https://wry-hawk-715.convex.cloud",
+  convexSiteUrl: "https://wry-hawk-715.convex.site",
   vercelOrgId: "team_TJvbi4UGtg62xteusiC1Cvxy",
   vercelProjectId: "prj_raxvbRAmEKdvqhAO8V6SnE9PrVir",
   vercelProjectName: "polynet",
+  cloudflareAccountId: "bf1c214e188ae1303c5ba9c51f1c348f",
+  cloudflareWorkerName: "polynet-web",
   productionOrigin: "https://www.polynet.ai",
 });
 
 export const VERCEL_CLI = Object.freeze(["--yes", "vercel@60.1.3"]);
+export const WRANGLER_CLI = Object.freeze(["--yes", "wrangler@4"]);
 
 // Presence only: Vercel returns these encrypted. The live bundle check proves
 // VITE_CONVEX_URL after deploy.
@@ -22,6 +26,11 @@ export const REQUIRED_PRODUCTION_ENV = Object.freeze([
   "VITE_CONVEX_URL",
   "VITE_PUBLIC_APP_URL",
   "ARX_AUTH_BRIDGE_SECRET",
+]);
+
+export const REQUIRED_CLOUDFLARE_PRODUCTION_SECRETS = Object.freeze([
+  "ARX_AUTH_BRIDGE_SECRET",
+  "ARX_SOURCE_URL_FETCHER_SECRET",
 ]);
 
 // Staging-only switches: settings that must never reach production. Empty
@@ -86,6 +95,27 @@ export function assertForbiddenProductionEnvAbsent(payload, forbidden = FORBIDDE
   const present = forbidden.filter((key) => payload.envs.some((row) => row?.key === key));
   if (present.length) {
     throw new ReleaseError("production_release_environment_has_staging_only_setting", present.join(","));
+  }
+}
+
+export function assertRequiredCloudflareSecrets(
+  payload,
+  required = REQUIRED_CLOUDFLARE_PRODUCTION_SECRETS,
+) {
+  if (!Array.isArray(payload)) {
+    throw new ReleaseError("production_release_cloudflare_secrets_unreadable");
+  }
+  const names = new Set(
+    payload
+      .map((row) => String(row?.name ?? "").trim())
+      .filter(Boolean),
+  );
+  const missing = required.filter((key) => !names.has(key));
+  if (missing.length) {
+    throw new ReleaseError(
+      "production_release_cloudflare_secrets_missing",
+      missing.join(","),
+    );
   }
 }
 
