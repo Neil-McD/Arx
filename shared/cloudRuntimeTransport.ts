@@ -36,6 +36,20 @@ export interface CloudflareAgentHarnessOptInEnv {
   envAllowlist?: string | null;
   search?: string | null;
   localStorageValue?: string | null;
+  hostname?: string | null;
+}
+
+function isLocalOrVercelHost(hostname: string | null | undefined): boolean {
+  const host = String(hostname ?? "").trim().toLowerCase();
+  if (!host) return false;
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".vercel.app")
+  );
 }
 
 function readBrowserOptInEnv(): CloudflareAgentHarnessOptInEnv {
@@ -51,22 +65,36 @@ function readBrowserOptInEnv(): CloudflareAgentHarnessOptInEnv {
 
   let search: string | null = null;
   let localStorageValue: string | null = null;
+  let hostname: string | null = null;
   try {
     if (typeof window !== "undefined") {
       search = typeof window.location?.search === "string" ? window.location.search : null;
+      hostname = typeof window.location?.hostname === "string" ? window.location.hostname : null;
       localStorageValue = window.localStorage?.getItem(CF_AGENT_HARNESS_LOCAL_STORAGE_KEY) ?? null;
     }
   } catch {
     // Private browsing or non-DOM runtime.
   }
 
-  return { envAllowlist, search, localStorageValue };
+  return { envAllowlist, search, localStorageValue, hostname };
 }
 
 function isOptInFlagActive(params: {
   communitySlug: string | null;
   env: CloudflareAgentHarnessOptInEnv;
 }): boolean {
+  const rawAllowlist = String(params.env.envAllowlist ?? "").trim();
+  const lowerAllowlist = rawAllowlist.toLowerCase();
+  // Authoritative global kill switch overrides any prior browser opt-in (?cf_agent=1 / localStorage).
+  if (
+    lowerAllowlist === "0" ||
+    lowerAllowlist === "false" ||
+    lowerAllowlist === "off" ||
+    lowerAllowlist === "none"
+  ) {
+    return false;
+  }
+
   const search = String(params.env.search ?? "").trim();
   if (search) {
     try {
@@ -83,15 +111,19 @@ function isOptInFlagActive(params: {
   if (stored === "0" || stored === "false") return false;
   if (stored === "1" || stored === "true") return true;
 
-  const rawAllowlist = String(params.env.envAllowlist ?? "").trim();
-  if (!rawAllowlist) return false;
-  const entries = rawAllowlist
-    .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
-  if (entries.includes("*")) return true;
-  const slug = String(params.communitySlug ?? "").trim().toLowerCase();
-  return Boolean(slug && entries.includes(slug));
+  if (lowerAllowlist) {
+    const entries = lowerAllowlist
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (entries.includes("*")) return true;
+    const slug = String(params.communitySlug ?? "").trim().toLowerCase();
+    return Boolean(slug && entries.includes(slug));
+  }
+
+  // Default ON for Cloudflare-hosted origins (e.g. www.polynet.ai, *.workers.dev);
+  // default OFF on local Vite dev and Vercel preview hosts unless explicitly opted in.
+  return !isLocalOrVercelHost(params.env.hostname);
 }
 
 export function isCloudflareAgentHarnessEnabledForThread(params: {
@@ -174,9 +206,11 @@ export async function invokeCloudRuntimeTurn<SessionT>(params: {
       if (!CF_AGENT_HARNESS_FALLBACK_STATUSES.has(cfResponse.status)) {
         return cfResponse;
       }
+      console.warn("[polynet:cf_agent] pre-stream fallback to Convex", { status: cfResponse.status });
       if (threadKey) activeCloudflareAgentThreadKeys.delete(threadKey);
     } catch (error) {
       if (params.signal?.aborted) throw error;
+      console.warn("[polynet:cf_agent] pre-stream transport fallback to Convex");
       if (threadKey) activeCloudflareAgentThreadKeys.delete(threadKey);
       // Fall back cleanly to Convex /runtime/runtime_turn on pre-stream transport errors.
     }
