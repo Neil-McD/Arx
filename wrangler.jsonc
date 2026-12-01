@@ -52,7 +52,6 @@
     "staging": {
       "name": "polynet-web-staging",
       "workers_dev": true,
-      "keep_vars": true,
       "vars": {
         "CLOUDFLARE_ENV": "staging"
       },
@@ -66,7 +65,6 @@
     "production": {
       "name": "polynet-web",
       "workers_dev": false,
-      "keep_vars": true,
       "vars": {
         "CLOUDFLARE_ENV": "production"
       },

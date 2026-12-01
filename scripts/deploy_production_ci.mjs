@@ -79,6 +79,21 @@ export function assertMainRef(env) {
   }
 }
 
+export function parseWranglerJsonOutput(raw) {
+  const text = String(raw ?? "").trim();
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Wrangler CLI occasionally prints banners/warnings before or after JSON on stdout.
+    const start = text.indexOf("[");
+    const end = text.lastIndexOf("]");
+    if (start !== -1 && end > start) {
+      return JSON.parse(text.slice(start, end + 1));
+    }
+    throw new ReleaseError("production_deploy_wrangler_json_unreadable", text.slice(0, 200));
+  }
+}
+
 export function assertNoForbiddenConvexProdEnv(envListOutput) {
   const names = settingNames(envListOutput);
   const forbidden = FORBIDDEN_IN_PRODUCTION.filter((name) => names.has(name));
@@ -214,7 +229,7 @@ export async function runCloudProductionDeploy(deps) {
 
   // 1. Preflight: verify Cloudflare Worker secrets, Convex forbidden env,
   // and build/typecheck Cloudflare Workers + web bundle.
-  const cloudflareSecretsPayload = JSON.parse(
+  const cloudflareSecretsPayload = parseWranglerJsonOutput(
     deps.capture(
       "npx",
       wranglerArgs("secret", "list", "--env", "production", "--format", "json"),
@@ -223,7 +238,7 @@ export async function runCloudProductionDeploy(deps) {
   );
   assertRequiredCloudflareSecrets(cloudflareSecretsPayload);
 
-  const cloudflareAgentSecretsPayload = JSON.parse(
+  const cloudflareAgentSecretsPayload = parseWranglerJsonOutput(
     deps.capture(
       "npx",
       wranglerArgs(
