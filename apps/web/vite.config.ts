@@ -108,11 +108,24 @@ export default defineConfig(({ mode }) => {
     }
   }
   const runtimeProxyTarget = deriveRuntimeProxyTarget(env);
-  const agentApiProxyTarget = String(
+  const rawAgentApiProxyTarget = String(
     env.VITE_AGENT_API_PROXY_TARGET ?? process.env.VITE_AGENT_API_PROXY_TARGET ?? "",
   )
     .trim()
     .replace(/\/+$/, "");
+  let agentApiProxyTarget = "";
+  let agentApiProxyOrigin = "";
+  if (rawAgentApiProxyTarget) {
+    try {
+      const parsed = new URL(rawAgentApiProxyTarget);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        agentApiProxyTarget = rawAgentApiProxyTarget;
+        agentApiProxyOrigin = parsed.origin;
+      }
+    } catch {
+      // Ignore malformed local proxy URLs.
+    }
+  }
   const sentryOrg = String(env.SENTRY_ORG ?? process.env.SENTRY_ORG ?? "").trim();
   const sentryProject = String(env.SENTRY_PROJECT ?? process.env.SENTRY_PROJECT ?? "").trim();
   const sentryAuthToken = String(env.SENTRY_AUTH_TOKEN ?? process.env.SENTRY_AUTH_TOKEN ?? "").trim();
@@ -211,12 +224,20 @@ export default defineConfig(({ mode }) => {
                     },
                   }
                 : null),
-              ...(agentApiProxyTarget
+              ...(agentApiProxyTarget && agentApiProxyOrigin
                 ? {
                     "/api/agent": {
                       target: agentApiProxyTarget,
                       changeOrigin: true,
                       ws: true,
+                      configure(proxy) {
+                        proxy.on("proxyReq", (proxyReq) => {
+                          proxyReq.setHeader("origin", agentApiProxyOrigin);
+                        });
+                        proxy.on("proxyReqWs", (proxyReq) => {
+                          proxyReq.setHeader("origin", agentApiProxyOrigin);
+                        });
+                      },
                     },
                   }
                 : null),
