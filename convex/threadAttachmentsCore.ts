@@ -387,24 +387,21 @@ export async function prepareCloudCommunityAgentAttachmentUploadCore(args: {
   const messageKey = String(args.messageKey ?? "").trim();
   if (!messageKey) throw new Error("member_agent_attachment_message_key_required");
   const nowMs = Date.now();
+  const rateWindowStart = nowMs - COMMUNITY_AGENT_ATTACHMENT_UPLOAD_RATE_WINDOW_MS;
   const ownerTickets = (await args.ctx.db
     .query("cloudThreadAttachmentUploadTickets")
     .withIndex("by_owner_createdAt", (q: any) => q.eq("ownerId", args.ownerId))
-    .collect()) as CloudThreadAttachmentUploadTicketLike[];
+    .order("desc")
+    .take(128)) as CloudThreadAttachmentUploadTicketLike[];
+  let recentCount = 0;
   for (const ticket of ownerTickets) {
     if (ticket.expiresAt < nowMs) {
       await args.ctx.db.delete(ticket._id);
+    } else if (ticket.createdAt >= rateWindowStart) {
+      recentCount += 1;
     }
   }
-  const recentTickets = (await args.ctx.db
-    .query("cloudThreadAttachmentUploadTickets")
-    .withIndex("by_owner_createdAt", (q: any) =>
-      q
-        .eq("ownerId", args.ownerId)
-        .gte("createdAt", nowMs - COMMUNITY_AGENT_ATTACHMENT_UPLOAD_RATE_WINDOW_MS),
-    )
-    .collect()) as CloudThreadAttachmentUploadTicketLike[];
-  if (recentTickets.length >= COMMUNITY_AGENT_ATTACHMENT_UPLOAD_RATE_LIMIT) {
+  if (recentCount >= COMMUNITY_AGENT_ATTACHMENT_UPLOAD_RATE_LIMIT) {
     throw new Error("member_agent_attachment_upload_rate_limited");
   }
   const ticketKey = crypto.randomUUID();

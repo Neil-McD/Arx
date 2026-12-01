@@ -273,6 +273,11 @@ function createFakeConvexCtx(overrides: {
         const runId = String(args.runId ?? "");
         return runEvents.filter((e) => e.runId === runId);
       }
+      if (fnName === "threads:getRuntimeRunEventByKeyInternal") {
+        const runId = String(args.runId ?? "");
+        const eventKey = String(args.eventKey ?? "");
+        return runEvents.find((e) => e.runId === runId && e.eventKey === eventKey) ?? null;
+      }
       if (fnName === "threads:getCloudThreadMessageByOwnerMessageKey") {
         return messages.get(String(args.messageKey ?? "")) ?? null;
       }
@@ -385,6 +390,9 @@ function createFakeConvexCtx(overrides: {
         return { ok: true };
       }
       if (fnName === "threads:touchCloudRuntimeRunHeartbeatInternal") {
+        if (!args.threadId) {
+          throw new Error("ArgumentValidationError: Object is missing the required field `threadId`.");
+        }
         return { ok: true };
       }
       if (fnName === "threads:upsertCloudThreadMessageByMessageKey" || fnName === "threads:addCloudThreadMessage") {

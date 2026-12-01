@@ -1378,6 +1378,12 @@ export const deleteCloudThreadMessage = mutation({
       ownerId,
       threadId: args.threadId,
     });
+    await requireWritableCommunityAgentThread({
+      ctx,
+      ownerId,
+      thread,
+      role: "user",
+    });
 
     let message: CloudMessageLike | null = null;
     if (args.messageId) {
@@ -1408,14 +1414,10 @@ export const deleteCloudThreadMessage = mutation({
       messageKey: message.messageKey,
     });
     await ctx.db.delete(message._id);
-    const remaining = (await ctx.db
-      .query("cloudMessages")
-      .withIndex("by_thread", (q) => q.eq("threadId", thread._id))
-      .collect()) as CloudMessageLike[];
-    const lastSeq = remaining.reduce((max, row) => Math.max(max, row.seq), 0);
+    // Keep thread.lastSeq monotonic so deleting the newest message never causes
+    // future message inserts to collide with a recycled sequence number.
     await ctx.db.patch(thread._id, {
       updatedAt: nowMs,
-      lastSeq,
     });
     return { ok: true, deleted: true };
   },
@@ -1487,6 +1489,25 @@ export const listRuntimeRunEventsByOwnerRunIdInternal = internalQuery({
       .withIndex("by_owner_run_seq", (q: any) => q.eq("ownerId", args.ownerId).eq("runId", runId))
       .collect()) as RuntimeRunEventLike[];
     return rows.sort((a, b) => a.seq - b.seq);
+  },
+});
+
+export const getRuntimeRunEventByKeyInternal = internalQuery({
+  args: {
+    ownerId: v.id("users"),
+    runId: v.string(),
+    eventKey: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const runId = normalizeRunId(args.runId);
+    const eventKey = String(args.eventKey ?? "").trim();
+    if (!eventKey) return null;
+    return (await ctx.db
+      .query("runtimeRunEvents")
+      .withIndex("by_owner_run_eventKey", (q: any) =>
+        q.eq("ownerId", args.ownerId).eq("runId", runId).eq("eventKey", eventKey),
+      )
+      .first()) as RuntimeRunEventLike | null;
   },
 });
 

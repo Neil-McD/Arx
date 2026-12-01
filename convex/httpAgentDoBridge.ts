@@ -418,7 +418,7 @@ export async function handleAgentDoAdmitRequest(args: {
     internalRefs.threads.getRuntimeRunByOwnerRunIdInternal,
     { ownerId: actor.dbUserId, runId },
   )) as { status?: string; threadId?: unknown; modelId?: string } | null;
-  if (preExistingRun?.status === "running") {
+  if (preExistingRun?.status === "running" || preExistingRun?.status === "waiting_approval") {
     return jsonResponse(req, 409, {
       ok: false,
       code: "thread_run_in_progress",
@@ -550,7 +550,7 @@ export async function handleAgentDoAdmitRequest(args: {
 
     await appendRunEvent({
       eventType: "turn_contract",
-      eventKey: `${runId}:turn_contract:1`,
+      eventKey: `${runId}:turn_contract:harness:1`,
       payload: {
         run_id: runId,
         harness_kind: "polynet",
@@ -877,12 +877,12 @@ export async function handleAgentDoToolRequest(args: {
 
   // 3. Crash-recovery idempotency: return cached receipt if this providerCallId already ran.
   const receiptEventKey = `${runId}:do_tool_receipt:${providerCallId}`;
-  const existingEvents = (await ctx.runQuery(
-    internalRefs.threads.listRuntimeRunEventsByOwnerRunIdInternal,
-    { ownerId: actor.dbUserId, runId },
-  )) as unknown[];
+  const existingReceiptEvent = (await ctx.runQuery(
+    internalRefs.threads.getRuntimeRunEventByKeyInternal,
+    { ownerId: actor.dbUserId, runId, eventKey: receiptEventKey },
+  )) as unknown;
   const cached = parseCachedDoToolReceipt(
-    Array.isArray(existingEvents) ? existingEvents : [],
+    existingReceiptEvent ? [existingReceiptEvent] : [],
     receiptEventKey,
     toolName,
   );
@@ -1033,6 +1033,7 @@ export async function handleAgentDoToolRequest(args: {
   await ctx
     .runMutation(internalRefs.threads.touchCloudRuntimeRunHeartbeatInternal, {
       ownerId: actor.dbUserId,
+      threadId: ownedThread._id,
       runId,
       nowMs: Date.now(),
     })

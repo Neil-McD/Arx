@@ -13,6 +13,7 @@ export interface AgentWorkerEnv {
 export interface NativeToolInputContentPart {
   type: "text" | "image";
   text?: string;
+  imageUrl?: string;
   image_url?: string;
   detail?: "low" | "high" | "auto";
 }

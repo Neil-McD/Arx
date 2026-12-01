@@ -817,7 +817,7 @@ export async function executeAdmittedTurn(
   await options.onAdmittedLiveTurn?.(admitted);
   backend.setModelsForTurn(createModelsForTurn(admitted));
 
-  const { systemInstructions, priorHistory, latestUserInput } = splitAdmittedTranscript(
+  const { systemInstructions, priorHistory, latestUserInput } = await splitAdmittedTranscript(
     admitted.messages,
   );
   const seededEntryCount = priorHistory.length;

@@ -104,9 +104,146 @@ export function buildOpenAIModels(options: BuildOpenAIModelsOptions): Models {
   return models;
 }
 
-function toUserContent(
+const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
+const IMAGE_FETCH_TIMEOUT_MS = 8_000;
+
+function extractPartImageUrl(part: NativeToolInputContentPart): string | null {
+  const raw =
+    typeof part.imageUrl === "string"
+      ? part.imageUrl
+      : typeof part.image_url === "string"
+        ? part.image_url
+        : "";
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isAllowedRasterImageMime(mime: string): boolean {
+  const normalized = mime.split(";")[0]?.trim().toLowerCase() ?? "";
+  return normalized.startsWith("image/") && normalized !== "image/svg+xml";
+}
+
+function isSafeRemoteImageUrl(rawUrl: string): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const CHUNK_SIZE = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+async function readBoundedResponseBytes(
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const contentLengthHeader = response.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return null;
+    }
+  }
+  if (!response.body) {
+    const buffer = await response.arrayBuffer();
+    return buffer.byteLength <= maxBytes ? new Uint8Array(buffer) : null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+async function resolveImageContentPart(rawUrl: string): Promise<ImageContent | null> {
+  const dataUrlMatch = /^data:([^;]+);base64,(.+)$/.exec(rawUrl);
+  if (dataUrlMatch) {
+    const mimeType = dataUrlMatch[1].trim().toLowerCase();
+    if (!isAllowedRasterImageMime(mimeType)) return null;
+    return {
+      type: "image",
+      mimeType,
+      data: dataUrlMatch[2],
+    };
+  }
+
+  const safeUrl = isSafeRemoteImageUrl(rawUrl);
+  if (!safeUrl) return null;
+
+  try {
+    const response = await fetch(safeUrl.toString(), {
+      method: "GET",
+      redirect: "follow",
+      signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    if (response.url && !isSafeRemoteImageUrl(response.url)) return null;
+    const rawMime = response.headers.get("content-type") ?? "";
+    const mimeType = rawMime.split(";")[0]?.trim().toLowerCase() ?? "";
+    if (!isAllowedRasterImageMime(mimeType)) return null;
+    const bytes = await readBoundedResponseBytes(response, MAX_INLINE_IMAGE_BYTES);
+    if (!bytes || bytes.byteLength === 0) return null;
+    return {
+      type: "image",
+      mimeType,
+      data: uint8ArrayToBase64(bytes),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function toUserContent(
   raw: string | NativeToolInputContentPart[] | null | undefined,
-): UserInput {
+): Promise<UserInput> {
   if (typeof raw === "string") return raw;
   if (!Array.isArray(raw)) return "";
   const parts: Array<TextContent | ImageContent> = [];
@@ -114,17 +251,14 @@ function toUserContent(
     if (!part || typeof part !== "object") continue;
     if (part.type === "text" && typeof part.text === "string") {
       parts.push({ type: "text", text: part.text });
-    } else if (part.type === "image" && typeof part.image_url === "string") {
-      const dataUrlMatch = /^data:([^;]+);base64,(.+)$/.exec(part.image_url);
-      if (dataUrlMatch) {
-        parts.push({
-          type: "image",
-          mimeType: dataUrlMatch[1],
-          data: dataUrlMatch[2],
-        });
+    } else if (part.type === "image") {
+      const imageUrl = extractPartImageUrl(part);
+      if (!imageUrl) continue;
+      const resolved = await resolveImageContentPart(imageUrl);
+      if (resolved) {
+        parts.push(resolved);
       } else {
-        // Non-data-URL image references fall back to a text reference when not inline base64.
-        parts.push({ type: "text", text: `[Image: ${part.image_url}]` });
+        parts.push({ type: "text", text: "[Image attachment unavailable]" });
       }
     }
   }
@@ -139,9 +273,9 @@ export interface SplitAdmittedTranscriptResult {
   latestUserInput: UserInput;
 }
 
-export function splitAdmittedTranscript(
+export async function splitAdmittedTranscript(
   messages: readonly NativeToolAwareMessage[],
-): SplitAdmittedTranscriptResult {
+): Promise<SplitAdmittedTranscriptResult> {
   const systemParts: string[] = [];
   const conversational: NativeToolAwareMessage[] = [];
 
@@ -181,7 +315,7 @@ export function splitAdmittedTranscript(
   }
 
   const priorHistory = conversational.slice(0, lastUserIdx);
-  const latestUserInput = toUserContent(conversational[lastUserIdx].content);
+  const latestUserInput = await toUserContent(conversational[lastUserIdx].content);
 
   return {
     systemInstructions: systemParts.join("\n\n"),
@@ -202,7 +336,7 @@ export async function seedAdmittedHistory(
     if (msg.role === "user") {
       const userMsg: UserMessage = {
         role: "user",
-        content: toUserContent(msg.content),
+        content: await toUserContent(msg.content),
         timestamp: now - (priorHistory.length - i),
       };
       await tx.appendEntry(UserEntry, conversationId, {
@@ -564,10 +698,12 @@ export function buildPolynetToolsExtension(
             for (const obs of toolResult.observationContent) {
               if (obs.type === "text" && typeof obs.text === "string") {
                 contentParts.push({ type: "text", text: obs.text });
-              } else if (obs.type === "image" && typeof obs.image_url === "string") {
-                const match = /^data:([^;]+);base64,(.+)$/.exec(obs.image_url);
-                if (match) {
-                  contentParts.push({ type: "image", mimeType: match[1], data: match[2] });
+              } else if (obs.type === "image") {
+                const imageUrl = extractPartImageUrl(obs);
+                if (!imageUrl) continue;
+                const resolved = await resolveImageContentPart(imageUrl);
+                if (resolved) {
+                  contentParts.push(resolved);
                 }
               }
             }

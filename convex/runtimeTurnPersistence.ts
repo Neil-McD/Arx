@@ -8,7 +8,7 @@ import {
   normalizePersistedSeq,
 } from "./httpRuntimeTurnState";
 
-export type RuntimeRunStatus = "running" | "ok" | "error" | "cancelled";
+export type RuntimeRunStatus = "running" | "waiting_approval" | "ok" | "error" | "cancelled";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -41,6 +41,19 @@ export async function ensureRuntimeRunStarted(args: {
       runStartArgs,
     )) as { status?: unknown } | null;
     const runStatus = String(run?.status ?? "").trim();
+    if (runStatus === "waiting_approval") {
+      return {
+        ok: false,
+        response: fail(409, {
+          ok: false,
+          code: "thread_run_in_progress",
+          error: "thread_run_in_progress",
+          message:
+            "This thread already has a turn waiting for approval. Respond to it before sending another.",
+          run_id: String(runStartArgs.runId ?? ""),
+        }),
+      };
+    }
     if (
       runStatus !== "running" &&
       runStatus !== "ok" &&

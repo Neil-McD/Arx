@@ -45,13 +45,13 @@ export async function ensureCloudThreadRecord(params: {
   session: AuthSessionLike;
   thread: CloudThreadRecordInput;
   nowMs?: number;
-}): Promise<void> {
+}): Promise<string | null> {
   const bootstrapped = await bootstrapGatewayAuthContextIfAvailable(params.session);
-  if (!bootstrapped) return;
+  if (!bootstrapped) return null;
   const { client, authSubject } = bootstrapped;
   const threadId = String(params.thread.threadId ?? "").trim();
-  if (!threadId) return;
-  await client.mutation("threads:ensureCloudThread" as any, {
+  if (!threadId) return null;
+  const row = (await client.mutation("threads:ensureCloudThread" as any, {
     authSubject,
     threadKey: threadId,
     title: typeof params.thread.title === "string" ? params.thread.title.trim() || undefined : undefined,
@@ -63,7 +63,8 @@ export async function ensureCloudThreadRecord(params: {
         ? Math.max(0, Math.floor(params.thread.contextVersion))
         : undefined,
     nowMs: params.nowMs ?? Date.now(),
-  });
+  })) as { _id?: string | null } | null;
+  return String(row?._id ?? "").trim() || null;
 }
 
 export async function addCloudThreadMessage(params: {
@@ -76,18 +77,20 @@ export async function addCloudThreadMessage(params: {
   const { client, authSubject } = bootstrapped;
   const threadKey = String(params.message.threadId ?? "").trim();
   if (!threadKey) return;
-  await ensureCloudThreadRecord({
+  const ensuredThreadId = await ensureCloudThreadRecord({
     session: params.session,
     thread: {
       threadId: threadKey,
     },
     nowMs: params.nowMs,
   });
-  const internalThreadId = await resolveInternalThreadId({
-    client,
-    authSubject,
-    threadKey,
-  });
+  const internalThreadId =
+    ensuredThreadId ??
+    (await resolveInternalThreadId({
+      client,
+      authSubject,
+      threadKey,
+    }));
   if (!internalThreadId) return;
   await client.mutation("threads:addCloudThreadMessage" as any, {
     authSubject,

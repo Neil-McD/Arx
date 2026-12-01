@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
   Harness,
@@ -28,7 +28,7 @@ import {
 } from "./auth";
 import { ConvexBridgeError, createConvexBridgeClient, type ConvexBridgeClient } from "./bridgeClient";
 import { MemoryParkedTurnStore } from "./parkedTurnStore";
-import { buildExpiredApprovalFallbackExtension } from "./piAdapter";
+import { buildExpiredApprovalFallbackExtension, splitAdmittedTranscript } from "./piAdapter";
 import { handleAgentWorkerFetch } from "./router";
 import {
   executeAdmittedTurn,
@@ -1806,6 +1806,39 @@ describe("Slice 4A-2: Durable ToolPark approval pause & PiHarness.signal() resum
       expect(parkedStore.getByQuestionId("q_expire_1")).toBeNull();
     } finally {
       await coldHarness.close(BACKGROUND_CONTEXT);
+    }
+  });
+
+  test("splitAdmittedTranscript forwards camelCase imageUrl HTTPS photos as base64 ImageContent and blocks unsafe URLs", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(pngBytes, {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      }),
+    );
+    try {
+      const result = await splitAdmittedTranscript([
+        { role: "system", content: "You are a helpful Guide." },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "What is in this photo?" },
+            { type: "image", imageUrl: "https://wry-hawk-715.convex.cloud/api/storage/signed-photo-1" },
+            { type: "image", imageUrl: "http://127.0.0.1/secret.png" },
+            { type: "image", image_url: "data:image/jpeg;base64,/9j/4AAQ" },
+          ],
+        },
+      ]);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(result.latestUserInput).toEqual([
+        { type: "text", text: "What is in this photo?" },
+        { type: "image", mimeType: "image/png", data: btoa(String.fromCharCode(...pngBytes)) },
+        { type: "text", text: "[Image attachment unavailable]" },
+        { type: "image", mimeType: "image/jpeg", data: "/9j/4AAQ" },
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 });
