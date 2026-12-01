@@ -910,6 +910,8 @@ export const claimStoredCloudCommunityAgentAttachmentInternal = internalMutation
     ticketKey: v.string(),
     messageKey: v.string(),
     name: v.string(),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const thread = await requireOwnedCloudThread({
@@ -930,6 +932,8 @@ export const claimStoredCloudCommunityAgentAttachmentInternal = internalMutation
       ticketKey: args.ticketKey,
       messageKey: args.messageKey,
       name: args.name,
+      width: args.width,
+      height: args.height,
     });
   },
 });

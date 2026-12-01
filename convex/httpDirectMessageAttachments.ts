@@ -32,8 +32,10 @@ export async function storeDirectMessageAttachmentUpload(ctx: any, req: Request,
     const stored = await response.json();
     storageId = stored?.storageId;
     if (!storageId || !upload.bytesReceived()) throw new Error("dm_attachment_storage_failed");
+    const dims = upload.imageDimensions();
     const attachment = await ctx.runMutation((internal as any).directMessageAttachments.finishInternal, {
       ownerId: scope.ownerId, attachmentId, storageId,
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
     });
     finished = true;
     return { status: 200, body: { attachment } };

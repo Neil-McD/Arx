@@ -5,6 +5,7 @@ import { resolveCommunityChannelActor, requireCommunityChannelCapability } from 
 import { resolveAuthorizedCommunityChannel, requireChannelForAddressableRoot } from "./communityChannelCore";
 import { requireProfileSetupCompleteForUser } from "./accountSetupCore";
 import { communityAttachmentByteLimit, COMMUNITY_ATTACHMENT_MAX_COUNT } from "../shared/communityAttachmentPolicy";
+import { normalizeStoredImageDimensions } from "../shared/imageDimensions";
 
 const PENDING_TTL_MS = 30 * 60 * 1000;
 const LATE_UPLOAD_GRACE_MS = 30 * 60 * 1000;
@@ -60,7 +61,13 @@ export const prepareInternal = internalMutation({
 });
 
 export const finishInternal = internalMutation({
-  args: { ownerId: v.id("users"), attachmentId: v.id("communityInteractionAttachments"), storageId: v.id("_storage") },
+  args: {
+    ownerId: v.id("users"),
+    attachmentId: v.id("communityInteractionAttachments"),
+    storageId: v.id("_storage"),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.attachmentId);
     if (!row || row.createdByUserId !== args.ownerId || row.status !== "pending" || row.rootId || row.replyId ||
@@ -73,9 +80,22 @@ export const finishInternal = internalMutation({
     const metadata = await ctx.db.system.get(args.storageId);
     if (!metadata || metadata.size <= 0 || metadata.size > communityAttachmentByteLimit(row.mimeType ?? "") ||
       metadata.contentType !== row.mimeType) throw new Error("community_attachment_metadata_invalid");
-    await ctx.db.patch(row._id, { storageId: args.storageId, sizeBytes: metadata.size,
-      contentHash: metadata.sha256, updatedAt: Date.now() });
-    return { attachmentId: row._id, name: row.name, mime: row.mimeType, size: metadata.size, type: row.attachmentKind };
+    const dims = row.attachmentKind === "image" ? normalizeStoredImageDimensions(args.width, args.height) : null;
+    await ctx.db.patch(row._id, {
+      storageId: args.storageId,
+      sizeBytes: metadata.size,
+      contentHash: metadata.sha256,
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
+      updatedAt: Date.now(),
+    });
+    return {
+      attachmentId: row._id,
+      name: row.name,
+      mime: row.mimeType,
+      size: metadata.size,
+      type: row.attachmentKind,
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
+    };
   },
 });
 

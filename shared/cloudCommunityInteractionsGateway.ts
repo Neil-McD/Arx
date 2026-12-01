@@ -17,6 +17,8 @@ export type CommunityInteractionAttachment = {
   type: "image" | "file" | string;
   mime: string | null;
   size: number;
+  width?: number | null;
+  height?: number | null;
   url?: string | null;
   storage_id?: string | null;
   protected_download?: boolean;
@@ -95,6 +97,7 @@ export type CommunityInteractionRootRecord = {
   idempotency_key: string;
   last_reply_at: string | null;
   last_reply_actor_user_id: string | null;
+  recent_reply_actor_user_ids?: string[];
   pinned_at: string | null;
   locked_at: string | null;
   created_at: string;

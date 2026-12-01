@@ -3,16 +3,35 @@ import { COMMUNITY_ATTACHMENT_MAX_COUNT } from "../shared/communityAttachmentPol
 // What a stored message says about a file, and what a reader is sent. Never a
 // storage id or a URL: the bytes are fetched through the download route, which
 // checks the reader is in the conversation.
-export type DirectMessageAttachmentEntry = { id: string; name: string; type: "image" | "video" | "file"; mime: string; size: number };
+export type DirectMessageAttachmentEntry = {
+  id: string;
+  name: string;
+  type: "image" | "video" | "file";
+  mime: string;
+  size: number;
+  width?: number;
+  height?: number;
+};
 
 type AttachmentRow = {
   _id: any; uploaderUserId: any; conversationId?: any; targetUserId?: any; messageId?: any;
   uploadExpiresAt: number; status: "pending" | "sent" | "failed"; attachmentKind: "image" | "video" | "file";
-  name: string; mimeType: string; sizeBytes: number; storageId?: any;
+  name: string; mimeType: string; sizeBytes: number; width?: number; height?: number; storageId?: any;
 };
 
 function entryOf(row: AttachmentRow): DirectMessageAttachmentEntry {
-  return { id: String(row._id), name: row.name, type: row.attachmentKind, mime: row.mimeType, size: row.sizeBytes };
+  const dims =
+    typeof row.width === "number" && row.width > 0 && typeof row.height === "number" && row.height > 0
+      ? { width: row.width, height: row.height }
+      : null;
+  return {
+    id: String(row._id),
+    name: row.name,
+    type: row.attachmentKind,
+    mime: row.mimeType,
+    size: row.sizeBytes,
+    ...dims,
+  };
 }
 
 // A send names its files by reservation id and nothing else. Anything that

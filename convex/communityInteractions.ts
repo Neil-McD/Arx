@@ -55,6 +55,9 @@ import {
 } from "./communityInteractionMentionsCore";
 import {
   MAX_INTERACTION_TEXT_CHARS,
+  computeNextRecentReplyActorUserIds,
+  extractRecentReplyActorUserIdsFromReplies,
+  listRecentLiveRepliesForRoot,
   type InteractionReplyRow,
   type InteractionRootRow,
   type NormalizedContentBlock,
@@ -420,9 +423,16 @@ export async function createCommunityInteractionComposerMessageCore(
         nowMs,
       });
       communityAgentMention = mentionRows.communityAgentMention;
+      const priorRecentActors = Array.isArray(root.recentReplyActorUserIds)
+        ? root.recentReplyActorUserIds
+        : Math.max(0, Math.floor(root.replyCount ?? 0)) > 0
+          ? extractRecentReplyActorUserIdsFromReplies(await listRecentLiveRepliesForRoot(ctx, root._id, 10))
+          : [];
       await ctx.db.patch(root._id as any, {
         replyCount: Math.max(0, Math.floor(root.replyCount ?? 0)) + 1,
         lastReplyAt: nowMs,
+        lastReplyActorUserId: userId,
+        recentReplyActorUserIds: computeNextRecentReplyActorUserIds(priorRecentActors, userId),
         updatedAt: nowMs,
       });
       reply = (await ctx.db.get(replyId as any)) as InteractionReplyRow | null;
@@ -853,9 +863,16 @@ export const createCommunityAgentCanonicalInteractionInternal = internalMutation
         actorUserId: sponsorUserId,
         nowMs,
       });
+      const priorRecentActors = Array.isArray(root.recentReplyActorUserIds)
+        ? root.recentReplyActorUserIds
+        : Math.max(0, Math.floor(root.replyCount ?? 0)) > 0
+          ? extractRecentReplyActorUserIdsFromReplies(await listRecentLiveRepliesForRoot(ctx, root._id, 10))
+          : [];
       await ctx.db.patch(root._id, {
         replyCount: Math.max(0, Math.floor(root.replyCount ?? 0)) + 1,
         lastReplyAt: nowMs,
+        lastReplyActorUserId: undefined,
+        recentReplyActorUserIds: computeNextRecentReplyActorUserIds(priorRecentActors, undefined),
         updatedAt: nowMs,
       });
       reply = (await ctx.db.get(replyId)) as InteractionReplyRow | null;
@@ -1332,18 +1349,15 @@ async function tombstoneCommunityInteractionTargetCore(args: {
     const replyTarget = args.target as InteractionReplyRow;
     const root = (await args.ctx.db.get(replyTarget.rootId as any)) as InteractionRootRow | null;
     if (root) {
-      const lastLive = (await args.ctx.db
-        .query("communityInteractionReplies" as any)
-        .withIndex("by_root_status_createdAt", (q: any) =>
-          q.eq("rootId", root._id).eq("status", "live"),
-        )
-        .order("desc")
-        .first()) as InteractionReplyRow | null;
+      const recentLive = await listRecentLiveRepliesForRoot(args.ctx, root._id, 10);
+      const lastLive = recentLive[0] ?? null;
       const rootPatch: any = {
         replyCount: Math.max(0, Math.floor(root.replyCount ?? 0) - 1),
+        lastReplyAt: lastLive ? lastLive.createdAt : undefined,
+        lastReplyActorUserId: lastLive?.actorUserId ?? undefined,
+        recentReplyActorUserIds: extractRecentReplyActorUserIdsFromReplies(recentLive),
         updatedAt: args.nowMs,
       };
-      if (lastLive) rootPatch.lastReplyAt = lastLive.createdAt;
       await args.ctx.db.patch(root._id, rootPatch);
     }
   }

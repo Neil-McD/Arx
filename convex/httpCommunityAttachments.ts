@@ -1,6 +1,7 @@
 import { internal } from "./_generated/api";
 import type { registerCommunityAgentAttachmentRoutes } from "./httpCommunityAgentAttachments";
 import { COMMUNITY_ATTACHMENT_DOWNLOAD_PATH, COMMUNITY_ATTACHMENT_UPLOAD_PATH, communityAttachmentByteLimit, detectCommunityAttachmentMime } from "../shared/communityAttachmentPolicy";
+import { IMAGE_DIMENSION_HEADER_BYTES, parseImageDimensions } from "../shared/imageDimensions";
 
 type RouteDependencies = Parameters<typeof registerCommunityAgentAttachmentRoutes>[0];
 
@@ -39,6 +40,9 @@ export async function prepareCommunityAttachmentStream(req: Request, options: {
     }
     let total = 0;
     let completed = false;
+    const captureHeader = mime.startsWith("image/");
+    const headerBuf = captureHeader ? new Uint8Array(IMAGE_DIMENSION_HEADER_BYTES) : null;
+    let headerFilled = 0;
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
@@ -46,6 +50,11 @@ export async function prepareCommunityAttachmentStream(req: Request, options: {
           if (item.done) { completed = true; controller.close(); return; }
           total += item.value.length;
           if (total > maxBytes) throw new Error("community_attachment_too_large");
+          if (headerBuf && headerFilled < headerBuf.length) {
+            const copyLen = Math.min(item.value.length, headerBuf.length - headerFilled);
+            headerBuf.set(item.value.subarray(0, copyLen), headerFilled);
+            headerFilled += copyLen;
+          }
           controller.enqueue(item.value);
         } catch (error) {
           await reader.cancel().catch(() => undefined);
@@ -54,8 +63,13 @@ export async function prepareCommunityAttachmentStream(req: Request, options: {
       },
       cancel: () => reader.cancel(),
     });
-    return { mime, stream, bytesReceived: () => completed ? total : 0,
-      cancel: () => reader.cancel().catch(() => undefined) };
+    return {
+      mime,
+      stream,
+      bytesReceived: () => (completed ? total : 0),
+      imageDimensions: () => (headerBuf && headerFilled > 0 ? parseImageDimensions(headerBuf.subarray(0, headerFilled)) : null),
+      cancel: () => reader.cancel().catch(() => undefined),
+    };
   } catch (error) {
     await reader.cancel().catch(() => undefined);
     throw error;
@@ -88,8 +102,10 @@ export async function storeCommunityAttachmentUpload(ctx: any, req: Request, sco
     const stored = await response.json();
     storageId = stored?.storageId;
     if (!storageId || !upload.bytesReceived()) throw new Error("community_attachment_storage_failed");
+    const dims = upload.imageDimensions();
     const attachment = await ctx.runMutation((internal as any).communityAttachmentUploads.finishInternal, {
       ownerId: scope.ownerId, attachmentId, storageId,
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
     });
     finished = true;
     return { status: 200, body: { attachment } };

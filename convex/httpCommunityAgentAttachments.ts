@@ -7,6 +7,7 @@ import {
   normalizeCommunityAgentImageMime,
   normalizeCommunityAgentImageName,
 } from "../shared/communityAgentAttachments";
+import { parseImageDimensions } from "../shared/imageDimensions";
 
 type HttpRouteMethod = "GET" | "POST" | "DELETE" | "OPTIONS" | "PUT" | "PATCH";
 
@@ -156,6 +157,7 @@ export function registerCommunityAgentAttachmentRoutes(
           return jsonResponse(req, 415, { ok: false, code: "member_agent_attachment_content_invalid" });
         }
 
+        const dims = parseImageDimensions(body);
         storageId = await ctx.storage.store(new Blob([body], { type: mime }));
         const attachment = await ctx.runMutation(
           (internal as any).threads.claimStoredCloudCommunityAgentAttachmentInternal,
@@ -166,6 +168,7 @@ export function registerCommunityAgentAttachmentRoutes(
             ticketKey,
             messageKey,
             name: fileName,
+            ...(dims ? { width: dims.width, height: dims.height } : {}),
           },
         );
         claimed = true;

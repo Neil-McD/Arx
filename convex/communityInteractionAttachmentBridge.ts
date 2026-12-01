@@ -14,6 +14,8 @@ type CommunityInteractionAttachmentRow = {
   name: string;
   mimeType?: string;
   sizeBytes: number;
+  width?: number;
+  height?: number;
   storageId?: any;
   externalUrl?: string;
 };
@@ -94,11 +96,16 @@ async function mapCanonicalInteractionAttachment(ctx: any, row: CommunityInterac
     (root.channelId && row.channelId && root.channelId !== row.channelId)) {
     throw new Error("community_attachment_scope_mismatch");
   }
+  const dimensions =
+    typeof row.width === "number" && row.width > 0 && typeof row.height === "number" && row.height > 0
+      ? { width: row.width, height: row.height }
+      : null;
   if (channel?.accessMode === "restricted") {
     // The caller authorizes the message. The download endpoint independently
     // authorizes the current reader; this projection contains no bearer URL.
     return { id: normalizeIdValue(row._id), name: row.name, type: row.attachmentKind,
       mime: row.mimeType ?? null, size: Math.max(0, Math.floor(Number(row.sizeBytes) || 0)),
+      ...dimensions,
       protected_download: Boolean(row.storageId) };
   }
   const storageId = row.storageId ? normalizeIdValue(row.storageId) : null;
@@ -117,6 +124,7 @@ async function mapCanonicalInteractionAttachment(ctx: any, row: CommunityInterac
     type: row.attachmentKind,
     mime: row.mimeType ?? null,
     size: Math.max(0, Math.floor(Number(row.sizeBytes) || 0)),
+    ...dimensions,
     ...(storageId ? { storage_id: storageId } : null),
     ...(url ? { url } : null),
     ...(externalDataUrl ? { data_url: externalDataUrl } : null),

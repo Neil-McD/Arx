@@ -46,6 +46,8 @@ export type InteractionRootRow = {
   idempotencyKey: string;
   composerPayloadHash?: string;
   lastReplyAt?: number;
+  lastReplyActorUserId?: any;
+  recentReplyActorUserIds?: any[];
   lockedAt?: number;
   hiddenAt?: number;
   deletedAt?: number;
@@ -419,6 +421,59 @@ function mapContentBlock(row: ContentBlockRow) {
   };
 }
 
+export const MAX_RECENT_REPLY_ACTORS = 3;
+
+export function computeNextRecentReplyActorUserIds(
+  existing: readonly any[] | undefined,
+  nextActorUserId: any | undefined,
+  limit = MAX_RECENT_REPLY_ACTORS,
+): any[] {
+  const out: any[] = [];
+  const seen = new Set<string>();
+  const push = (id: any) => {
+    if (!id) return;
+    const key = String(id);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(id);
+  };
+  push(nextActorUserId);
+  if (Array.isArray(existing)) {
+    for (const id of existing) {
+      if (out.length >= limit) break;
+      push(id);
+    }
+  }
+  return out.slice(0, limit);
+}
+
+export async function listRecentLiveRepliesForRoot(ctx: any, rootId: any, limit = 10): Promise<InteractionReplyRow[]> {
+  return (await ctx.db
+    .query("communityInteractionReplies" as any)
+    .withIndex("by_root_status_createdAt", (q: any) =>
+      q.eq("rootId", rootId).eq("status", "live"),
+    )
+    .order("desc")
+    .take(limit)) as InteractionReplyRow[];
+}
+
+export function extractRecentReplyActorUserIdsFromReplies(
+  repliesNewestFirst: readonly InteractionReplyRow[],
+  limit = MAX_RECENT_REPLY_ACTORS,
+): any[] {
+  const out: any[] = [];
+  const seen = new Set<string>();
+  for (const reply of repliesNewestFirst) {
+    if (!reply?.actorUserId) continue;
+    const key = String(reply.actorUserId);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(reply.actorUserId);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 export async function mapRootBundle(
   ctx: any,
   root: InteractionRootRow,
@@ -426,22 +481,44 @@ export async function mapRootBundle(
   userIdCache?: Map<string, string | null>,
   viewerEmojis?: string[],
 ) {
-  const blocks = await listContentBlocksForRoot(ctx, root._id);
-  const mentions = await listMentionsForRoot(ctx, root._id);
-  const attachments = await listCanonicalInteractionAttachmentsForTarget({ ctx, rootId: root._id });
+  const replyCount = Math.max(0, Math.floor(root.replyCount ?? 0));
+  const needsLegacyReplyLookup = replyCount > 0 && !Array.isArray(root.recentReplyActorUserIds);
+  const [blocks, mentions, attachments, legacyRecentReplies] = await Promise.all([
+    listContentBlocksForRoot(ctx, root._id),
+    listMentionsForRoot(ctx, root._id),
+    listCanonicalInteractionAttachmentsForTarget({ ctx, rootId: root._id }),
+    needsLegacyReplyLookup ? listRecentLiveRepliesForRoot(ctx, root._id, 10) : Promise.resolve(null),
+  ]);
   const publicActorUserId = root.actorUserId
     ? await resolvePublicUserId(ctx, root.actorUserId, userIdCache)
     : null;
-  const lastReply = Math.max(0, Math.floor(root.replyCount ?? 0)) > 0
-    ? ((await ctx.db
-        .query("communityInteractionReplies" as any)
-        .withIndex("by_root_seq", (q: any) => q.eq("rootId", root._id))
-        .order("desc")
-        .first()) as InteractionReplyRow | null)
-    : null;
-  const lastReplyPublicId = lastReply?.actorUserId
-    ? await resolvePublicUserId(ctx, lastReply.actorUserId, userIdCache)
-    : null;
+  const rawLastReplyActorUserId =
+    replyCount <= 0
+      ? null
+      : Array.isArray(root.recentReplyActorUserIds)
+        ? (root.lastReplyActorUserId ?? null)
+        : (legacyRecentReplies?.[0]?.actorUserId ?? null);
+  const rawRecentReplyActorUserIds =
+    replyCount <= 0
+      ? []
+      : Array.isArray(root.recentReplyActorUserIds)
+        ? root.recentReplyActorUserIds.slice(0, MAX_RECENT_REPLY_ACTORS)
+        : extractRecentReplyActorUserIdsFromReplies(legacyRecentReplies ?? []);
+  const [lastReplyPublicId, recentReplyPublicIds, mappedMentions] = await Promise.all([
+    rawLastReplyActorUserId
+      ? resolvePublicUserId(ctx, rawLastReplyActorUserId, userIdCache)
+      : Promise.resolve(null),
+    Promise.all(
+      rawRecentReplyActorUserIds.map(async (id: any) => {
+        const pub = await resolvePublicUserId(ctx, id, userIdCache);
+        return pub ?? normalizeIdValue(id);
+      }),
+    ),
+    mapMentions(ctx, mentions, userIdCache),
+  ]);
+  const recentReplyActorUserIds = Array.from(
+    new Set(recentReplyPublicIds.filter((id): id is string => Boolean(id))),
+  ).slice(0, MAX_RECENT_REPLY_ACTORS);
   return {
     deduped,
     root: {
@@ -458,13 +535,14 @@ export async function mapRootBundle(
       visibility_scope: root.visibilityScope,
       title: root.title ?? null,
       content_summary: root.contentSummary,
-      reply_count: Math.max(0, Math.floor(root.replyCount ?? 0)),
+      reply_count: replyCount,
       reaction_summary: mapReactionSummary(root.reactionSummary),
       viewer_emojis: viewerEmojis ?? [],
       idempotency_key: root.idempotencyKey,
       last_reply_at: typeof root.lastReplyAt === "number" ? toIsoString(root.lastReplyAt) : null,
       last_reply_actor_user_id:
-        lastReplyPublicId ?? (lastReply?.actorUserId ? normalizeIdValue(lastReply.actorUserId) : null),
+        lastReplyPublicId ?? (rawLastReplyActorUserId ? normalizeIdValue(rawLastReplyActorUserId) : null),
+      recent_reply_actor_user_ids: recentReplyActorUserIds,
       // Cached clients still accept this shape. Current pin authority lives on
       // the channel and is read through getCommunityChannelPinnedRoot.
       pinned_at: null,
@@ -476,7 +554,7 @@ export async function mapRootBundle(
     },
     content_blocks: blocks.map(mapContentBlock),
     embeds: [],
-    mentions: await mapMentions(ctx, mentions, userIdCache),
+    mentions: mappedMentions,
     attachments,
   };
 }
@@ -488,9 +566,11 @@ export async function mapReplyBundle(
   userIdCache?: Map<string, string | null>,
   viewerEmojis?: string[],
 ) {
-  const blocks = await listContentBlocksForReply(ctx, reply._id);
-  const mentions = await listMentionsForReply(ctx, reply._id);
-  const attachments = await listCanonicalInteractionAttachmentsForTarget({ ctx, replyId: reply._id });
+  const [blocks, mentions, attachments] = await Promise.all([
+    listContentBlocksForReply(ctx, reply._id),
+    listMentionsForReply(ctx, reply._id),
+    listCanonicalInteractionAttachmentsForTarget({ ctx, replyId: reply._id }),
+  ]);
   const publicActorUserId = reply.actorUserId
     ? await resolvePublicUserId(ctx, reply.actorUserId, userIdCache)
     : null;

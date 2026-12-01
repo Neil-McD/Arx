@@ -421,3 +421,45 @@ test("an unauthorized HTTP upload never reaches storage and removes its reservat
   expect(await t.run(ctx => ctx.db.query("communityInteractionAttachments").collect())).toEqual([]);
   expect(await t.run(ctx => ctx.storage.get(storageId))).toBeNull();
 });
+
+test("streaming image upload captures intrinsic width and height and exposes them on canonical reads", async () => {
+  const { t, f } = await setup();
+  const pngWithDims = new Uint8Array(24);
+  pngWithDims.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82], 0);
+  const view = new DataView(pngWithDims.buffer);
+  view.setUint32(16, 1280, false);
+  view.setUint32(20, 720, false);
+
+  const streamReq = new Request("https://example.com/upload", {
+    method: "POST",
+    body: pngWithDims,
+    headers: { "content-type": "image/png" },
+  });
+  const preparedStream = await prepareCommunityAttachmentStream(streamReq);
+  await new Response(preparedStream.stream).arrayBuffer();
+  expect(preparedStream.imageDimensions()).toEqual({ width: 1280, height: 720 });
+
+  const pending = await t.mutation(refs.prepareInternal, {
+    ownerId: f.memberId, communityId: f.communityId, channelId: f.channelId,
+    messageKey: "send-dims", name: "hero.png", mime: "image/png",
+  });
+  const storageId = await t.run(async ctx => {
+    const id = await ctx.storage.store(new Blob([pngWithDims], { type: "image/png" }));
+    await ctx.db.patch(id as any, { contentType: "image/png" } as any);
+    return id;
+  });
+  const finished = await t.mutation(refs.finishInternal, {
+    ownerId: f.memberId, attachmentId: pending.attachmentId, storageId, width: 1280, height: 720,
+  });
+  expect(finished.width).toBe(1280);
+  expect(finished.height).toBe(720);
+
+  await t.run(ctx => claimInteractionAttachmentsForTarget({
+    ctx, communityId: f.communityId, rootId: f.rootId,
+    attachments: [{ attachmentId: String(pending.attachmentId), id: String(pending.attachmentId),
+      name: "hero.png", attachmentKind: "image", mimeType: "image/png", sizeBytes: pngWithDims.length }],
+    actorUserId: f.memberId, nowMs: 100, messageKey: "send-dims",
+  }));
+  const listed = await t.run(ctx => listCanonicalInteractionAttachmentsForTarget({ ctx, rootId: f.rootId }));
+  expect(listed).toEqual([expect.objectContaining({ width: 1280, height: 720 })]);
+});

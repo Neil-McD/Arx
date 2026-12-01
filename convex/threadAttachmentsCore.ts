@@ -8,6 +8,7 @@ import {
   normalizeCommunityAgentImageMime,
   normalizeCommunityAgentImageName,
 } from "../shared/communityAgentAttachments";
+import { normalizeStoredImageDimensions } from "../shared/imageDimensions";
 
 export type StoredCloudMessageAttachment = {
   id: string;
@@ -15,6 +16,8 @@ export type StoredCloudMessageAttachment = {
   type: "image" | "file";
   mime: string | null;
   size: number;
+  width?: number | null;
+  height?: number | null;
   storageId?: string | null;
   dataUrl?: string | null;
   text?: string | null;
@@ -32,6 +35,8 @@ export type CloudThreadAttachmentClaimLike = {
   name: string;
   mime: string;
   size: number;
+  width?: number;
+  height?: number;
   createdAt: number;
 };
 
@@ -102,6 +107,7 @@ function normalizeStoredCloudMessageAttachment(raw: unknown): StoredCloudMessage
     typeof record.data_url === "string" && record.data_url.trim().startsWith("data:")
       ? record.data_url.trim()
       : null;
+  const dims = normalizeStoredImageDimensions(record.width, record.height);
   const text = typeof record.text === "string" && record.text.trim() ? record.text.slice(0, 20_000) : null;
   const truncated = typeof record.truncated === "boolean" ? record.truncated : null;
   if (!storageId && !dataUrl && !text) return null;
@@ -111,6 +117,7 @@ function normalizeStoredCloudMessageAttachment(raw: unknown): StoredCloudMessage
     type,
     mime,
     size,
+    ...(dims ? { width: dims.width, height: dims.height } : null),
     ...(storageId ? { storageId } : null),
     ...(dataUrl ? { dataUrl } : null),
     ...(text ? { text } : null),
@@ -128,17 +135,17 @@ function normalizeStoredCloudMessageAttachments(raw: unknown): StoredCloudMessag
   return out;
 }
 
-async function hasOwnedThreadStorageClaim(
+async function getOwnedThreadStorageClaim(
   ctx: any,
   ownerId: any,
   threadId: any,
   storageId: string,
-): Promise<boolean> {
+): Promise<CloudThreadAttachmentClaimLike | null> {
   let metadata: any = null;
   try {
     metadata = await ctx.db.system.get(storageId as any);
   } catch {
-    return false;
+    return null;
   }
   const normalizedStorageId =
     metadata?._id &&
@@ -146,14 +153,23 @@ async function hasOwnedThreadStorageClaim(
     typeof metadata?.sha256 === "string"
       ? metadata._id
       : null;
-  if (!normalizedStorageId) return false;
-  const claim = await ctx.db
+  if (!normalizedStorageId) return null;
+  const claim = (await ctx.db
     .query("cloudThreadAttachments")
     .withIndex("by_owner_thread_storage", (q: any) =>
       q.eq("ownerId", ownerId).eq("threadId", threadId).eq("storageId", normalizedStorageId),
     )
-    .first();
-  return Boolean(claim);
+    .first()) as CloudThreadAttachmentClaimLike | null;
+  return claim;
+}
+
+async function hasOwnedThreadStorageClaim(
+  ctx: any,
+  ownerId: any,
+  threadId: any,
+  storageId: string,
+): Promise<boolean> {
+  return Boolean(await getOwnedThreadStorageClaim(ctx, ownerId, threadId, storageId));
 }
 
 export async function normalizeCommunityAgentMessageContent(args: {
@@ -232,12 +248,14 @@ export async function normalizeCommunityAgentMessageContent(args: {
     if (totalBytes > COMMUNITY_AGENT_MAX_IMAGE_TOTAL_BYTES) {
       throw new Error("member_agent_attachment_total_too_large");
     }
+    const claimDims = normalizeStoredImageDimensions(claim.width, claim.height);
     attachments.push({
       id: String(attachment.id ?? "").trim() || createAttachmentId(),
       name: claim.name,
       type: "image",
       mime: claim.mime,
       size: claim.size,
+      ...(claimDims ? { width: claimDims.width, height: claimDims.height } : null),
       storageId: String(claim.storageId),
     });
   }
@@ -326,17 +344,24 @@ export async function mapCloudMessageContentJsonForRead(
   if (attachments.length === 0) return contentJson;
   const resolvedAttachments = await Promise.all(
     attachments.map(async (attachment) => {
+      const claim = attachment.storageId
+        ? await getOwnedThreadStorageClaim(ctx, ownerId, threadId, attachment.storageId)
+        : null;
       const url = attachment.storageId
-        ? (await hasOwnedThreadStorageClaim(ctx, ownerId, threadId, attachment.storageId))
+        ? claim
           ? await maybeResolveCloudMessageStorageUrl(ctx, attachment.storageId)
           : null
         : undefined;
+      const dims =
+        normalizeStoredImageDimensions(attachment.width, attachment.height) ??
+        (claim ? normalizeStoredImageDimensions(claim.width, claim.height) : null);
       return {
         id: attachment.id,
         name: attachment.name,
         type: attachment.type,
         mime: attachment.mime,
         size: attachment.size,
+        ...(dims ? { width: dims.width, height: dims.height } : null),
         ...(attachment.storageId ? { storage_id: attachment.storageId } : null),
         ...(attachment.storageId ? { url: url ?? null } : null),
         ...(attachment.dataUrl ? { data_url: attachment.dataUrl } : null),
@@ -409,6 +434,8 @@ export async function claimStoredCloudCommunityAgentAttachmentCore(args: {
   ticketKey: string;
   messageKey: string;
   name: string;
+  width?: number;
+  height?: number;
 }): Promise<CloudThreadAttachmentClaimLike> {
   const ticketKey = String(args.ticketKey ?? "").trim();
   const messageKey = String(args.messageKey ?? "").trim();
@@ -472,6 +499,7 @@ export async function claimStoredCloudCommunityAgentAttachmentCore(args: {
     )
     .unique()) as CloudThreadAttachmentClaimLike | null;
   if (existing) throw new Error("member_agent_attachment_reuse_rejected");
+  const dims = normalizeStoredImageDimensions(args.width, args.height);
   const id = await args.ctx.db.insert("cloudThreadAttachments", {
     ownerId: args.ownerId,
     threadId: args.threadId,
@@ -481,6 +509,7 @@ export async function claimStoredCloudCommunityAgentAttachmentCore(args: {
     name: normalizeCommunityAgentImageName(args.name),
     mime,
     size: Math.floor(size),
+    ...(dims ? { width: dims.width, height: dims.height } : {}),
     createdAt: nowMs,
   });
   await args.ctx.db.patch(ticket._id, {

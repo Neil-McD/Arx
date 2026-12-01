@@ -436,3 +436,104 @@ test("reply targets fail closed and idempotency binds exact addressing", async (
     ),
   ).rejects.toThrow("interaction_target_reply_invalid");
 });
+
+test("root denormalizes lastReplyActorUserId and up to 3 recentReplyActorUserIds across reply create and delete", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, communityId } = await createFixture(t);
+  await t.run(async (ctx) => {
+    const mkMember = async (handle: string) => {
+      const id = await ctx.db.insert("users", {
+        authSubject: `user:${handle}`,
+        displayName: handle,
+        handle,
+        normalizedHandle: handle,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      await ctx.db.insert("userProfileDetails", {
+        userId: id,
+        displayName: handle,
+        avatarUrl: "https://example.com/a.png",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      for (const document of PLATFORM_LEGAL_DOCUMENTS) {
+        await ctx.db.insert("legalAcceptances", {
+          userId: id,
+          documentKey: document.key,
+          documentVersion: document.version,
+          acceptedAt: 1,
+          source: "test",
+          createdAt: 1,
+        });
+      }
+      await ctx.db.insert("communityMemberships", {
+        communityId,
+        userId: id,
+        role: "member",
+        state: "active",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      return id;
+    };
+    await mkMember("alice");
+    await mkMember("bob");
+    await mkMember("carol");
+  });
+  const asOwner = t.withIdentity({ subject: OWNER_SUBJECT });
+  const asA = t.withIdentity({ subject: "user:alice" });
+  const asB = t.withIdentity({ subject: "user:bob" });
+  const asC = t.withIdentity({ subject: "user:carol" });
+
+  const created = await asOwner.mutation(api.communityInteractions.createCommunityInteractionComposerMessage, {
+    communityId,
+    text: "Kickoff thread",
+    idempotencyKey: "denorm-root",
+  });
+  const rootId = created.interaction.root_id as any;
+
+  await asA.mutation(api.communityInteractions.createCommunityInteractionComposerMessage, {
+    communityId,
+    rootId,
+    text: "Reply 1 from Alice",
+    idempotencyKey: "denorm-r1",
+  });
+  await asB.mutation(api.communityInteractions.createCommunityInteractionComposerMessage, {
+    communityId,
+    rootId,
+    text: "Reply 2 from Bob",
+    idempotencyKey: "denorm-r2",
+  });
+  await asC.mutation(api.communityInteractions.createCommunityInteractionComposerMessage, {
+    communityId,
+    rootId,
+    text: "Reply 3 from Carol",
+    idempotencyKey: "denorm-r3",
+  });
+  // Owner replies too — recent list stays capped at 3 unique actors, newest first
+  const r4 = await asOwner.mutation(api.communityInteractions.createCommunityInteractionComposerMessage, {
+    communityId,
+    rootId,
+    text: "Reply 4 from Owner",
+    idempotencyKey: "denorm-r4",
+  });
+
+  const listed1 = await asOwner.query(api.communityInteractions.listCommunityInteractionRoots, { communityId });
+  const root1 = listed1.roots.find((b: any) => b.root.id === String(rootId))?.root;
+  expect(root1?.reply_count).toBe(4);
+  expect(root1?.last_reply_actor_user_id).toBe(OWNER_SUBJECT);
+  expect(root1?.recent_reply_actor_user_ids).toEqual([OWNER_SUBJECT, "user:carol", "user:bob"]);
+
+  // Tombstone Owner's reply -> falls back to Carol as last replier and restores Alice into top 3
+  await asOwner.mutation(api.communityInteractions.deleteCommunityInteractionMessage, {
+    targetType: "reply",
+    targetId: String(r4.interaction.reply_id),
+  });
+  const listed2 = await asOwner.query(api.communityInteractions.listCommunityInteractionRoots, { communityId });
+  const root2 = listed2.roots.find((b: any) => b.root.id === String(rootId))?.root;
+  expect(root2?.reply_count).toBe(3);
+  expect(root2?.last_reply_actor_user_id).toBe("user:carol");
+  expect(root2?.recent_reply_actor_user_ids).toEqual(["user:carol", "user:bob", "user:alice"]);
+  expect(Boolean(ownerId)).toBe(true);
+});

@@ -1966,6 +1966,8 @@ export default defineSchema({
     })),
     idempotencyKey: v.string(),
     lastReplyAt: v.optional(v.number()),
+    lastReplyActorUserId: v.optional(v.id("users")),
+    recentReplyActorUserIds: v.optional(v.array(v.id("users"))),
     composerPayloadHash: v.optional(v.string()),
     // Written through the author's own AI (the MCP), not typed by them: shown
     // as "via AI" to everyone.
@@ -2080,6 +2082,8 @@ export default defineSchema({
     name: v.string(),
     mimeType: v.optional(v.string()),
     sizeBytes: v.number(),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
     storageId: v.optional(v.id("_storage")),
     externalUrl: v.optional(v.string()),
     contentHash: v.optional(v.string()),
@@ -3043,6 +3047,8 @@ export default defineSchema({
     name: v.string(),
     mimeType: v.string(),
     sizeBytes: v.number(),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
     storageId: v.optional(v.id("_storage")),
     contentHash: v.optional(v.string()),
     createdAt: v.number(),
@@ -3828,6 +3834,8 @@ export default defineSchema({
     name: v.string(),
     mime: v.string(),
     size: v.number(),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
     createdAt: v.number(),
   })
     .index("by_owner_thread_storage", ["ownerId", "threadId", "storageId"])
