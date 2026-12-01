@@ -38,7 +38,7 @@ export type ThreadStreamingState<MemoryUsedItemT, HistoryUsedItemT, CommunityEvi
   runId: string | null;
   meta: WebStreamingMeta<MemoryUsedItemT, HistoryUsedItemT, CommunityEvidenceUsedT> | null;
   content: string | null;
-  streamTransport?: "sse" | "recovery";
+  streamTransport?: "sse" | "recovery" | "ws";
   runtimeEvents?: ThreadStreamingRuntimeEvent[];
   lastRuntimeEventSeq?: number;
 };

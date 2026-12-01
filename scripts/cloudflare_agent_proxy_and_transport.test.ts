@@ -4,10 +4,18 @@ import { handleEdgeRequest } from "../workers/polynet-edge/src/index";
 import { appendSealedAuthSessionCookie } from "../workers/polynet-edge/src/cookies";
 import type { EdgeEnv } from "../workers/polynet-edge/src/env";
 import {
+  buildCloudflareAgentWsUrl,
   cancelCloudRuntimeTurn,
   invokeCloudRuntimeTurn,
+  isCloudflareAgentTurnActive,
+  markCloudflareAgentTurnActive,
+  openCloudflareAgentWebSocket,
   shouldUseCloudflareAgentHarness,
+  steerCloudRuntimeTurn,
+  type CloudflareAgentStreamEvent,
+  type CloudflareAgentWsLike,
 } from "../shared/cloudRuntimeTransport";
+import { applyCloudflareWsEventToStreamingState } from "../shared/cloudflareAgentEventAdapter";
 
 const TEST_BRIDGE_SECRET = "edge-bridge-secret-64-chars-0123456789abcdef0123456789abcdef0123";
 const CANONICAL_THREAD_KEY = "community-conversation:comm_abc:episode:1";
@@ -233,7 +241,29 @@ describe("Cloudflare Edge /api/agent/* Service Binding proxy (Slice 3)", () => {
     expect(capturedReq?.headers.get("authorization")).toBe("Bearer sealed_workos_jwt_123");
     expect(capturedReq?.headers.get("x-arx-auth-bridge-secret")).toBe(TEST_BRIDGE_SECRET);
     expect(capturedReq?.headers.get("x-polynet-community-id")).toBe("comm_abc");
+    expect(capturedReq?.headers.get("x-polynet-actor-id")).toBe("u1");
     expect(capturedReq?.headers.get("upgrade")).toBe("websocket");
+
+    // Spoofed x-polynet-actor-id is stripped, and mismatched Bearer+cookie does NOT inherit cookie actorId
+    capturedReq = null;
+    const mismatchRes = await handleEdgeRequest(
+      new Request("https://www.polynet.ai/api/agent/turn", {
+        method: "POST",
+        headers: {
+          origin: "https://www.polynet.ai",
+          "sec-fetch-site": "same-origin",
+          authorization: "Bearer different_user_jwt",
+          cookie: cookiePair,
+          "x-polynet-actor-id": "spoofed_actor_999",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ thread_id: CANONICAL_THREAD_KEY }),
+      }),
+      env,
+    );
+    expect(mismatchRes.status).toBe(200);
+    expect(capturedReq?.headers.get("authorization")).toBe("Bearer different_user_jwt");
+    expect(capturedReq?.headers.get("x-polynet-actor-id")).toBeNull();
   });
 });
 
@@ -375,5 +405,220 @@ describe("Studio flag-gated Cloudflare Pi harness transport (Slice 3)", () => {
 
     releaseTurn(new Response("done", { status: 200 }));
     await pendingTurn;
+  });
+});
+
+describe("Slice 3B: Mid-turn Steer + Hibernating WebSocket live sync", () => {
+  test("steerCloudRuntimeTurn handles 200 steered, 409 no_active_run, and 503 unavailable", async () => {
+    markCloudflareAgentTurnActive(CANONICAL_THREAD_KEY, true);
+    let nextResponse = new Response(JSON.stringify({ ok: true, run_id: "run_9" }), { status: 200 });
+    const capturedBodies: string[] = [];
+    const transport = {
+      baseUrl: "https://wry-hawk-715.convex.site",
+      fetchAuth: async (input: string, init: RequestInit) => {
+        expect(input).toBe("/api/agent/steer");
+        capturedBodies.push(String(init.body ?? ""));
+        return nextResponse;
+      },
+    };
+
+    const ok = await steerCloudRuntimeTurn({
+      transport,
+      session: {},
+      threadId: CANONICAL_THREAD_KEY,
+      text: "Focus on billing instead",
+      operationId: "op_steer_1",
+    });
+    expect(ok).toEqual({ status: "steered", httpStatus: 200, runId: "run_9" });
+    expect(JSON.parse(capturedBodies[0]!)).toEqual({
+      thread_id: CANONICAL_THREAD_KEY,
+      text: "Focus on billing instead",
+      operation_id: "op_steer_1",
+    });
+    expect(isCloudflareAgentTurnActive(CANONICAL_THREAD_KEY)).toBe(true);
+
+    // 409 no_active_run clears the active CF turn marker so Studio falls through to normal send.
+    nextResponse = new Response(JSON.stringify({ ok: false, code: "no_active_run" }), { status: 409 });
+    const finished = await steerCloudRuntimeTurn({
+      transport,
+      session: {},
+      threadId: CANONICAL_THREAD_KEY,
+      text: "Follow-up",
+    });
+    expect(finished).toEqual({ status: "no_active_run", httpStatus: 409 });
+    expect(isCloudflareAgentTurnActive(CANONICAL_THREAD_KEY)).toBe(false);
+
+    // 503 unavailable reports cleanly without throwing.
+    nextResponse = new Response(JSON.stringify({ ok: false }), { status: 503 });
+    const unavailable = await steerCloudRuntimeTurn({
+      transport,
+      session: {},
+      threadId: CANONICAL_THREAD_KEY,
+      text: "Retry",
+    });
+    expect(unavailable).toEqual({ status: "unavailable", httpStatus: 503 });
+  });
+
+  test("openCloudflareAgentWebSocket builds wss URL, parses AgentStreamEvent frames, and sends commands only when open", () => {
+    expect(
+      buildCloudflareAgentWsUrl(CANONICAL_THREAD_KEY, { protocol: "https:", host: "www.polynet.ai" }),
+    ).toBe(
+      `wss://www.polynet.ai/api/agent/ws?threadKey=${encodeURIComponent(CANONICAL_THREAD_KEY)}`,
+    );
+    expect(
+      buildCloudflareAgentWsUrl("member-agent:legacy", { protocol: "https:", host: "www.polynet.ai" }),
+    ).toBeNull();
+
+    const sent: string[] = [];
+    let latestSocket: FakeWs | null = null;
+    class FakeWs implements CloudflareAgentWsLike {
+      readyState = 0;
+      onopen: ((event: unknown) => void) | null = null;
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onclose: ((event: { code?: number; reason?: string }) => void) | null = null;
+      onerror: ((event: unknown) => void) | null = null;
+      closed = false;
+      constructor(public readonly url: string) {
+        latestSocket = this;
+      }
+      send(data: string) {
+        sent.push(data);
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+      }
+    }
+
+    const received: CloudflareAgentStreamEvent[] = [];
+    const handle = openCloudflareAgentWebSocket({
+      threadKey: CANONICAL_THREAD_KEY,
+      locationOverride: { protocol: "https:", host: "www.polynet.ai" },
+      WebSocketCtor: FakeWs,
+      onEvent: (ev) => received.push(ev),
+    });
+    expect(handle).not.toBeNull();
+
+    // Not open yet: ping/steer are no-ops
+    handle!.sendPing();
+    expect(sent).toHaveLength(0);
+
+    // Open socket and send commands
+    latestSocket!.readyState = 1;
+    latestSocket!.onopen?.({});
+    handle!.sendPing();
+    handle!.sendSteer("Keep it short", "op_1");
+    expect(sent.map((s) => JSON.parse(s))).toEqual([
+      { type: "ping" },
+      { type: "steer", text: "Keep it short", operation_id: "op_1" },
+    ]);
+
+    // Malformed frame is ignored; valid status & delta frames are delivered
+    latestSocket!.onmessage?.({ data: "not json" });
+    latestSocket!.onmessage?.({
+      data: JSON.stringify({
+        event: "status",
+        data: { active: true, run_id: "run_ws_1", full_content: "Partial", tools: [] },
+      }),
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ event: "status", data: { active: true, run_id: "run_ws_1" } });
+
+    // Closing suppresses subsequent callbacks
+    handle!.close();
+    latestSocket!.onmessage?.({
+      data: JSON.stringify({
+        event: "delta",
+        data: { run_id: "run_ws_1", delta: " more", full_content: "Partial more" },
+      }),
+    });
+    expect(received).toHaveLength(1);
+  });
+
+  test("applyCloudflareWsEventToStreamingState hydrates refresh snapshot, translates tool events, and reloads on done", () => {
+    // 1. Page reload receives status { active: true } with partial text and 1 running tool
+    const step1 = applyCloudflareWsEventToStreamingState({
+      current: null,
+      nowIso: "2026-12-01T00:00:00.000Z",
+      event: {
+        event: "status",
+        data: {
+          active: true,
+          run_id: "run_live_1",
+          full_content: "Checking members…",
+          tools: [{ call_id: "call_1", tool_name: "polynet_read", status: "running" }],
+        },
+      },
+    });
+    expect(step1.cfTurnActive).toBe(true);
+    expect(step1.shouldReloadMessages).toBe(false);
+    expect(step1.nextState?.streamTransport).toBe("ws");
+    expect(step1.nextState?.content).toBe("Checking members…");
+    expect(step1.nextState?.runtimeEvents?.map((e) => e.event_type)).toEqual([
+      "run_started",
+      "tool_call_started",
+    ]);
+
+    // 2. Live tool_finish + delta stream cleanly on top of hydrated state
+    const step2 = applyCloudflareWsEventToStreamingState({
+      current: step1.nextState,
+      nowIso: "2026-12-01T00:00:01.000Z",
+      event: {
+        event: "tool_finish",
+        data: {
+          run_id: "run_live_1",
+          call_id: "call_1",
+          tool_name: "polynet_read",
+          status: "ok",
+        },
+      },
+    });
+    expect(step2.nextState?.runtimeEvents?.map((e) => e.event_type)).toEqual([
+      "run_started",
+      "tool_call_started",
+      "tool_call_finished",
+    ]);
+
+    const step3 = applyCloudflareWsEventToStreamingState({
+      current: step2.nextState,
+      event: {
+        event: "delta",
+        data: {
+          run_id: "run_live_1",
+          delta: " 12 active.",
+          full_content: "Checking members… 12 active.",
+        },
+      },
+    });
+    expect(step3.nextState?.content).toBe("Checking members… 12 active.");
+
+    // 3. Turn completes -> clears streaming state & signals canonical Convex message reload
+    const step4 = applyCloudflareWsEventToStreamingState({
+      current: step3.nextState,
+      event: {
+        event: "done",
+        data: {
+          run_id: "run_live_1",
+          content: "Checking members… 12 active.",
+          full_content: "Checking members… 12 active.",
+          status: "ok",
+        },
+      },
+    });
+    expect(step4.nextState).toBeNull();
+    expect(step4.shouldReloadMessages).toBe(true);
+    expect(step4.cfTurnActive).toBe(false);
+
+    // 4. Idle status { active: false } on a fresh page does NOT trigger a redundant reload
+    const idle = applyCloudflareWsEventToStreamingState({
+      current: null,
+      event: {
+        event: "status",
+        data: { active: false, run_id: null, full_content: "", tools: [] },
+      },
+    });
+    expect(idle.nextState).toBeNull();
+    expect(idle.shouldReloadMessages).toBe(false);
+    expect(idle.cfTurnActive).toBe(false);
   });
 });
