@@ -10,13 +10,22 @@ import type {
   DirectMessageTypingPresenceBundle,
 } from "../../../../shared/communityTypes";
 import { formatRelativeTimeFromIso } from "../../../../shared/contentFormatting";
+import { ChatBlockMarkdown } from "../../../../shared/chatBlockMarkdownUi";
 import { renderChatInlineMarkdown } from "../../../../shared/chatInlineMarkdownUi";
 import { AttachmentChipButton } from "../../../../shared/AttachmentChipButton";
 import { PdfDocumentCard } from "./PdfDocumentCard";
 import { MessageLinkMedia } from "./MessageLinkMedia";
 import { isPdfDocument, safeDocumentUrl } from "../../../../shared/messagePdf";
-import { CommunityChatMediaGrid } from "../../../../shared/CommunityChatMediaGrid";
+import { CommunityChatMediaGrid, type CommunityChatMediaImage } from "../../../../shared/CommunityChatMediaGrid";
 import { CommunityChatMediaPlayers } from "../../../../shared/CommunityChatMediaPlayers";
+import {
+  clampedMediaAspectRatio,
+  dropProtectedBlobUrl,
+  getCachedProtectedBlobUrl,
+  loadProtectedImageBlobUrl,
+  retainProtectedBlobKeys,
+} from "../../../../shared/protectedImageCache";
+import { WebCommunityChatLightboxModal } from "./WebCommunityChatLightboxModal";
 import { partitionCommunityAttachments } from "../../../../shared/communityAttachmentUi";
 import { parseMessageAttachments } from "../../../../shared/communityMessageParsing";
 import { UserAvatar } from "../../../../shared/UserAvatar";
@@ -28,6 +37,7 @@ import { fitComposerHeight } from "../../../../shared/composerHeight";
 import { ChannelFeedSkeleton } from "./WebLoadingSkeleton";
 import { CommunityChannelSessionContext } from "./CommunityChannelSessionContext";
 import { KitProfileFor } from "../v1/KitProfile";
+import { useStickyBottomScroll } from "../../../../shared/useStickyBottomScroll";
 
 type DirectMessageComposerAttachment = DirectMessageAttachment & {
   data_url?: string | null;
@@ -86,6 +96,9 @@ type WebDirectMessagePanelProps = {
   // Design system v1: shown beside the Inbox list, so it needs no way back.
   besideInbox?: boolean;
   onBackToInbox?: () => void;
+  hasOlderMessages?: boolean;
+  isLoadingOlderMessages?: boolean;
+  onLoadOlderMessages?: () => void | Promise<void>;
 };
 
 const DM_AUTO_SCROLL_THRESHOLD_PX = 96;
@@ -141,6 +154,8 @@ function getMessageAttachments(message: DirectMessage): DirectMessageAttachment[
     type: attachment.type,
     mime: attachment.mime,
     size: attachment.size,
+    width: attachment.width ?? null,
+    height: attachment.height ?? null,
     url: attachment.url,
     storage_id: attachment.storage_id,
   }));
@@ -148,58 +163,196 @@ function getMessageAttachments(message: DirectMessage): DirectMessageAttachment[
 
 // A file in a sent message. The message carries only its name and kind; the
 // bytes come through the server, which checks you are in the conversation.
-// A picture loads by itself; any other file downloads when clicked.
-function SentAttachment(props: { attachment: DirectMessageAttachment; onLoad?: (attachmentId: string) => Promise<Blob> }) {
-  const { attachment, onLoad } = props;
-  const isImage = attachment.type === "image" && /^image\//.test(attachment.mime ?? "");
-  const [url, setUrl] = useState<string | null>(null);
+// Images use the shared ref-counted protected blob cache + lightbox + retry;
+// video/audio/PDF open inline on click; other files download.
+function SentAttachment(props: {
+  attachment: DirectMessageAttachment;
+  sessionKey: string | null;
+  onLoad?: (attachmentId: string) => Promise<Blob>;
+  onOpenImage?: (images: CommunityChatMediaImage[], index: number) => void;
+}) {
+  const { attachment, sessionKey, onLoad, onOpenImage } = props;
+  const mime = String(attachment.mime ?? "").trim().toLowerCase();
+  const isImage = attachment.type === "image" && /^image\//.test(mime) && !mime.includes("svg");
+  const isVideo = mime.startsWith("video/");
+  const isAudio = mime.startsWith("audio/");
+  const isPdf = isPdfDocument(attachment.name, attachment.mime);
+  const scopedKey = `dm:${attachment.id}`;
+
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [url, setUrl] = useState<string | null>(() =>
+    isImage ? getCachedProtectedBlobUrl(sessionKey, scopedKey) : null,
+  );
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const inlineMediaUrlRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!isImage || !onLoad) return;
+    if (!isImage) return;
+    setUrl(getCachedProtectedBlobUrl(sessionKey, scopedKey));
+    setFailed(false);
+  }, [isImage, scopedKey, sessionKey]);
+
+  useEffect(() => {
+    if (!isImage || !url) return;
+    return retainProtectedBlobKeys(sessionKey, [scopedKey]);
+  }, [isImage, scopedKey, sessionKey, url]);
+
+  useEffect(() => {
+    if (!isImage || !onLoad || !sessionKey || url) return;
     let live = true;
-    let made: string | null = null;
-    setUrl(null); setFailed(false);
-    onLoad(attachment.id).then((bytes) => {
-      if (!live) return;
-      made = URL.createObjectURL(new Blob([bytes], { type: attachment.mime ?? "application/octet-stream" }));
-      setUrl(made);
-    }).catch(() => { if (live) setFailed(true); });
-    return () => { live = false; if (made) URL.revokeObjectURL(made); };
-  }, [attachment.id, attachment.mime, isImage, onLoad]);
+    setFailed(false);
+    void loadProtectedImageBlobUrl({
+      sessionKey,
+      scopedKey,
+      loader: () => onLoad(attachment.id),
+      mimeHint: attachment.mime,
+      fileName: attachment.name,
+    }).then(
+      (cachedUrl) => { if (live) setUrl(cachedUrl); },
+      () => { if (live) setFailed(true); },
+    );
+    return () => { live = false; };
+  }, [attachment.id, attachment.mime, attachment.name, isImage, onLoad, retryNonce, scopedKey, sessionKey, url]);
+
+  useEffect(() => () => {
+    if (inlineMediaUrlRef.current) {
+      URL.revokeObjectURL(inlineMediaUrlRef.current);
+      inlineMediaUrlRef.current = null;
+    }
+  }, [attachment.id]);
+
   if (isImage) {
-    return url
-      ? <button type="button" className="community-dm-sent-image" onClick={() => window.open(url, "_blank", "noopener,noreferrer")} aria-label={`Open ${attachment.name}`}><img src={url} alt={attachment.name} /></button>
-      : <div className={`community-dm-sent-image is-waiting${failed ? " is-failed" : ""}`} role={failed ? "alert" : undefined}>{failed ? "This picture is unavailable." : ""}</div>;
+    const aspectRatio = clampedMediaAspectRatio(attachment.width, attachment.height);
+    const frameStyle = aspectRatio ? { aspectRatio } : undefined;
+    if (url) {
+      const mediaImage: CommunityChatMediaImage = {
+        id: attachment.id,
+        url,
+        previewUrl: url,
+        fullUrl: url,
+        name: attachment.name,
+        width: attachment.width ?? null,
+        height: attachment.height ?? null,
+      };
+      return (
+        <button
+          type="button"
+          className="community-dm-sent-image"
+          style={frameStyle}
+          onClick={() => {
+            if (onOpenImage) onOpenImage([mediaImage], 0);
+            else openAttachmentUrl(url);
+          }}
+          aria-label={`Open ${attachment.name}`}
+        >
+          <img
+            src={url}
+            alt={attachment.name}
+            width={attachment.width ?? undefined}
+            height={attachment.height ?? undefined}
+            decoding="async"
+          />
+        </button>
+      );
+    }
+    if (failed) {
+      return (
+        <button
+          type="button"
+          className="community-dm-sent-image is-waiting is-failed"
+          style={frameStyle}
+          onClick={() => {
+            dropProtectedBlobUrl(sessionKey, scopedKey);
+            setFailed(false);
+            setRetryNonce((n) => n + 1);
+          }}
+        >
+          Couldn&apos;t load image · Tap to retry
+        </button>
+      );
+    }
+    return (
+      <div
+        className="community-dm-sent-image is-waiting"
+        style={frameStyle}
+        role="status"
+        aria-busy="true"
+        aria-label={`Loading ${attachment.name}`}
+      />
+    );
   }
-  const save = async () => {
+
+  if (url && isVideo) {
+    return (
+      <div className="community-dm-sent-media-player">
+        <video controls playsInline preload="metadata" src={url} />
+      </div>
+    );
+  }
+  if (url && isAudio) {
+    return (
+      <div className="community-dm-sent-media-player">
+        <audio controls preload="metadata" src={url} />
+      </div>
+    );
+  }
+  if (url && isPdf) {
+    return <PdfDocumentCard url={url} name={attachment.name} />;
+  }
+
+  const openOrDownload = async () => {
     if (!onLoad || busy) return;
     setBusy(true); setFailed(false);
     try {
       const bytes = await onLoad(attachment.id);
-      const saveUrl = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
-      const link = document.createElement("a");
-      link.href = saveUrl; link.download = attachment.name; link.click();
-      URL.revokeObjectURL(saveUrl);
+      if (isVideo || isAudio || isPdf) {
+        const nextUrl = URL.createObjectURL(new Blob([bytes], { type: mime || "application/octet-stream" }));
+        if (inlineMediaUrlRef.current) URL.revokeObjectURL(inlineMediaUrlRef.current);
+        inlineMediaUrlRef.current = nextUrl;
+        setUrl(nextUrl);
+      } else {
+        const saveUrl = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+        const link = document.createElement("a");
+        link.href = saveUrl; link.download = attachment.name; link.click();
+        URL.revokeObjectURL(saveUrl);
+      }
     } catch { setFailed(true); } finally { setBusy(false); }
   };
   return (
-    <button type="button" className="attachment-item community-dm-attachment-item community-dm-sent-file" onClick={() => void save()} disabled={busy || !onLoad} title={failed ? "This file is unavailable." : `Download ${attachment.name}`}>
+    <button type="button" className="attachment-item community-dm-attachment-item community-dm-sent-file" onClick={() => void openOrDownload()} disabled={busy || !onLoad} title={failed ? "This file is unavailable." : (isVideo || isAudio || isPdf ? `Preview ${attachment.name}` : `Download ${attachment.name}`)}>
       <span className="attachment-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg></span>
-      <span className="attachment-name">{failed ? "Unavailable" : busy ? "Opening…" : attachment.name}</span>
+      <span className="attachment-name">{failed ? "Unavailable · Tap to retry" : busy ? "Opening…" : attachment.name}</span>
     </button>
   );
 }
 
 // A message's files: one still on its way shows the picture the sender picked;
 // a sent one is fetched from the server.
-function MessageAttachments(props: { attachments: DirectMessageAttachment[]; onLoad?: (attachmentId: string) => Promise<Blob> }) {
+function MessageAttachments(props: {
+  attachments: DirectMessageAttachment[];
+  sessionKey: string | null;
+  onLoad?: (attachmentId: string) => Promise<Blob>;
+  onOpenImage?: (images: CommunityChatMediaImage[], index: number) => void;
+}) {
   const local = props.attachments.filter((attachment) => attachment.url);
   const sent = props.attachments.filter((attachment) => !attachment.url);
   return (
     <>
-      {local.length ? <DirectMessageAttachmentViews attachments={local} /> : null}
-      {sent.length ? <div className="community-dm-sent-files">{sent.map((attachment) => <SentAttachment key={attachment.id} attachment={attachment} onLoad={props.onLoad} />)}</div> : null}
+      {local.length ? <DirectMessageAttachmentViews attachments={local} onOpenImage={props.onOpenImage} /> : null}
+      {sent.length ? (
+        <div className="community-dm-sent-files">
+          {sent.map((attachment) => (
+            <SentAttachment
+              key={attachment.id}
+              attachment={attachment}
+              sessionKey={props.sessionKey}
+              onLoad={props.onLoad}
+              onOpenImage={props.onOpenImage}
+            />
+          ))}
+        </div>
+      ) : null}
     </>
   );
 }
@@ -249,6 +402,7 @@ function DirectMessageAttachmentViews(props: {
   isComposer?: boolean;
   onRetryAttachment?: (id: string) => void;
   onRemoveAttachment?: (id: string) => void;
+  onOpenImage?: (images: CommunityChatMediaImage[], index: number) => void;
 }) {
   const { imageAttachments, videoAttachments, audioAttachments, fileAttachments } = partitionCommunityAttachments(props.attachments);
   if (
@@ -259,12 +413,14 @@ function DirectMessageAttachmentViews(props: {
   ) {
     return null;
   }
-  const imageViews = imageAttachments.map((item) => ({
+  const imageViews: CommunityChatMediaImage[] = imageAttachments.map((item) => ({
     id: item.attachment.id,
     url: item.url,
     previewUrl: item.previewUrl,
     fullUrl: item.fullUrl,
     name: item.name,
+    width: item.attachment.width ?? null,
+    height: item.attachment.height ?? null,
   }));
   return (
     <>
@@ -314,7 +470,8 @@ function DirectMessageAttachmentViews(props: {
             images={imageViews}
             className="community-dm-media-grid"
             onOpenImage={(images, index) => {
-              openAttachmentUrl(images[index]?.fullUrl ?? images[index]?.url ?? null);
+              if (props.onOpenImage) props.onOpenImage(images, index);
+              else openAttachmentUrl(images[index]?.fullUrl ?? images[index]?.url ?? null);
             }}
           />
         )
@@ -434,6 +591,16 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
   const previousLastMessageIdRef = useRef<string | null>(null);
   const [isAttachmentDragOver, setIsAttachmentDragOver] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [lightboxImages, setLightboxImages] = useState<CommunityChatMediaImage[]>([]);
+  const [lightboxIndex, setLightboxIndex] = useState(0);
+  const openDirectLightbox = useCallback((images: CommunityChatMediaImage[], index: number) => {
+    setLightboxImages(images);
+    setLightboxIndex(index);
+  }, []);
+  const closeDirectLightbox = useCallback(() => {
+    setLightboxImages([]);
+    setLightboxIndex(0);
+  }, []);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
   const threadEntries = useMemo(() => {
     type ThreadEntry = {
@@ -547,11 +714,55 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
     void props.onToggleBlockPeer();
   };
 
+  const firstMessageId = props.messages[0]?.id ?? "";
+  const previousFirstMessageIdRef = useRef<string>(firstMessageId);
+  const requestedOlderRef = useRef(false);
+
+  const handleDirectNearTop = useCallback(() => {
+    if (!props.hasOlderMessages || props.isLoadingOlderMessages || requestedOlderRef.current || !props.onLoadOlderMessages) {
+      return;
+    }
+    requestedOlderRef.current = true;
+    dmScrollCaptureRef.current?.();
+    void props.onLoadOlderMessages();
+  }, [props.hasOlderMessages, props.isLoadingOlderMessages, props.onLoadOlderMessages]);
+
+  const dmScrollCaptureRef = useRef<(() => void) | null>(null);
+  const dmScroll = useStickyBottomScroll({
+    scrollRef: messagesRef,
+    composerRef: composerFloatRef,
+    scopeKey: props.conversation.id,
+    tailKey: lastMessageId,
+    enabled: !props.isLoading,
+    ownTail: lastMessageIsOwn,
+    isPrepending: Boolean(props.isLoadingOlderMessages),
+    nearBottomThresholdPx: DM_AUTO_SCROLL_THRESHOLD_PX,
+    onPinnedChange: (pinned) => {
+      shouldFollowMessagesRef.current = pinned;
+      props.onFollowingLiveChange?.(pinned);
+    },
+    onReachBottom: () => {
+      if (lastMessageSeq > 0) void props.onReadThroughSeq?.(lastMessageSeq);
+    },
+    onNearTop: handleDirectNearTop,
+  });
+  dmScrollCaptureRef.current = dmScroll.captureScrollAnchor;
+
+  useEffect(() => {
+    if (!props.isLoadingOlderMessages) requestedOlderRef.current = false;
+  }, [props.isLoadingOlderMessages]);
+
+  useLayoutEffect(() => {
+    const prevFirst = previousFirstMessageIdRef.current;
+    previousFirstMessageIdRef.current = firstMessageId;
+    if (prevFirst && firstMessageId && prevFirst !== firstMessageId) {
+      dmScroll.restoreScrollAnchor();
+    }
+  }, [dmScroll, firstMessageId]);
+
   const scrollMessagesToBottom = useCallback(() => {
-    const messagesElement = messagesRef.current;
-    if (!messagesElement) return;
-    messagesElement.scrollTop = messagesElement.scrollHeight;
-  }, []);
+    dmScroll.snapToBottom("instant");
+  }, [dmScroll]);
 
   useLayoutEffect(() => {
     const messagesElement = messagesRef.current;
@@ -563,7 +774,7 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
         "--community-dm-composer-float-height",
         `${Math.ceil(composerFloat.getBoundingClientRect().height)}px`,
       );
-      if (shouldFollowMessagesRef.current) {
+      if (dmScroll.isPinnedRef.current) {
         requestAnimationFrame(scrollMessagesToBottom);
       }
     };
@@ -576,7 +787,7 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
       observer.disconnect();
       messagesElement.style.removeProperty("--community-dm-composer-float-height");
     };
-  }, [scrollMessagesToBottom]);
+  }, [dmScroll.isPinnedRef, scrollMessagesToBottom]);
 
   // Grow the composer upward as the draft wraps; the measured floating layer
   // keeps the feed clearance synchronized with the rendered pill height.
@@ -584,10 +795,10 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
     const textarea = composerTextareaRef.current;
     if (!textarea) return;
     fitComposerHeight(textarea);
-    if (shouldFollowMessagesRef.current) {
+    if (dmScroll.isPinnedRef.current) {
       scrollMessagesToBottom();
     }
-  }, [props.input, scrollMessagesToBottom]);
+  }, [dmScroll.isPinnedRef, props.input, scrollMessagesToBottom]);
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -651,42 +862,25 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
     }
   };
 
+  // Report initial read-through when opening a conversation or receiving while pinned.
   useEffect(() => {
-    const conversationChanged = previousConversationIdRef.current !== props.conversation.id;
-    const messageChanged = previousLastMessageIdRef.current !== lastMessageId;
-    previousConversationIdRef.current = props.conversation.id;
-    previousLastMessageIdRef.current = lastMessageId;
-
-    if (conversationChanged) {
+    if (previousConversationIdRef.current !== props.conversation.id) {
+      previousConversationIdRef.current = props.conversation.id;
+      previousLastMessageIdRef.current = lastMessageId;
       shouldFollowMessagesRef.current = true;
       props.onFollowingLiveChange?.(true);
     }
-    if (!messageChanged && !conversationChanged) return;
-
-    const shouldScroll =
-      conversationChanged ||
-      props.isLoading ||
-      shouldFollowMessagesRef.current ||
-      lastMessageIsOwn;
-    if (!shouldScroll) return;
-
-    if (!shouldFollowMessagesRef.current && lastMessageIsOwn) {
-      shouldFollowMessagesRef.current = true;
-      props.onFollowingLiveChange?.(true);
-    }
-    if (lastMessageSeq > 0) {
+    if (!props.isLoading && dmScroll.isPinnedRef.current && lastMessageSeq > 0) {
       void props.onReadThroughSeq?.(lastMessageSeq);
     }
-    requestAnimationFrame(scrollMessagesToBottom);
   }, [
+    dmScroll.isPinnedRef,
+    lastMessageId,
+    lastMessageSeq,
     props.conversation.id,
     props.isLoading,
     props.onFollowingLiveChange,
     props.onReadThroughSeq,
-    lastMessageId,
-    lastMessageIsOwn,
-    lastMessageSeq,
-    scrollMessagesToBottom,
   ]);
 
   const optionsMenu = props.showBlockAction && props.onToggleBlockPeer ? (
@@ -851,16 +1045,12 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
             {optionsMenu}
           </div>
           <div className={cx("hline")} />
-          <div ref={messagesRef} className={`${cx("dm")} community-dm-kit-thread`} aria-live="polite" onScroll={(event) => {
-            const target = event.currentTarget;
-            const distanceFromBottom = target.scrollHeight - target.scrollTop - target.clientHeight;
-            const isNearBottom = distanceFromBottom <= DM_AUTO_SCROLL_THRESHOLD_PX;
-            if (shouldFollowMessagesRef.current !== isNearBottom) {
-              shouldFollowMessagesRef.current = isNearBottom;
-              props.onFollowingLiveChange?.(isNearBottom);
-            }
-            if (isNearBottom && lastMessageSeq > 0) void props.onReadThroughSeq?.(lastMessageSeq);
-          }}>
+          <div ref={messagesRef} className={`${cx("dm")} community-dm-kit-thread`} aria-live="polite">
+            {props.isLoadingOlderMessages ? (
+              <div className="community-interaction-older-status" role="status">
+                Loading older messages…
+              </div>
+            ) : null}
             {props.isLoading ? (
               <ChannelFeedSkeleton rows={3} />
             ) : props.messages.length === 0 ? (
@@ -886,14 +1076,35 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
                       {/* A picture stands on its own, outside any bubble (as in a channel); words and other files keep the bubble. */}
                       {pictures.length ? (
                         <div className={`community-dm-standalone-media${isOwn ? " is-own" : ""}${message.local_status === "sending" ? " is-sending" : ""}`}>
-                          <MessageAttachments attachments={pictures} onLoad={props.onLoadAttachment} />
+                          <MessageAttachments
+                            attachments={pictures}
+                            sessionKey={props.sessionUserId}
+                            onLoad={props.onLoadAttachment}
+                            onOpenImage={openDirectLightbox}
+                          />
                         </div>
                       ) : null}
                       {text || otherFiles.length ? (
                         <div className={`${cx(isOwn ? "mine" : "bub")}${message.local_status === "sending" ? " is-sending" : ""}`}>
-                          {text ? <div className="community-dm-panel-message-text">{renderChatInlineMarkdown(text, { renderTextRun: props.renderTextWithLinks })}</div> : null}
+                          {text ? (
+                            <div className="community-dm-panel-message-text">
+                              <ChatBlockMarkdown
+                                text={text}
+                                renderInline={(inlineText) =>
+                                  renderChatInlineMarkdown(inlineText, { renderTextRun: props.renderTextWithLinks })
+                                }
+                              />
+                            </div>
+                          ) : null}
                           {text ? <MessageLinkMedia text={text} /> : null}
-                          {otherFiles.length ? <MessageAttachments attachments={otherFiles} onLoad={props.onLoadAttachment} /> : null}
+                          {otherFiles.length ? (
+                            <MessageAttachments
+                              attachments={otherFiles}
+                              sessionKey={props.sessionUserId}
+                              onLoad={props.onLoadAttachment}
+                              onOpenImage={openDirectLightbox}
+                            />
+                          ) : null}
                         </div>
                       ) : null}
                       {isFailedEcho ? (
@@ -919,6 +1130,15 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
               })
             )}
           </div>
+          {dmScroll.showJumpToLatest ? (
+            <button
+              type="button"
+              className="community-interaction-jump-latest community-dm-jump-latest"
+              onClick={() => dmScroll.jumpToLatest("smooth")}
+            >
+              <span aria-hidden="true">↓</span> New messages
+            </button>
+          ) : null}
           <div ref={composerFloatRef} className="community-dm-kit-composer">
             {typingLabel ? <span className={cx("sub")} aria-live="polite">{typingLabel}</span> : null}
             {props.error ? <div className="community-dm-panel-error">{props.error}</div> : null}
@@ -979,6 +1199,13 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
           </div>
         </Rail>
       </KitApp>
+      <WebCommunityChatLightboxModal
+        isOpen={lightboxImages.length > 0}
+        images={lightboxImages}
+        index={lightboxIndex}
+        setIndex={setLightboxIndex}
+        onClose={closeDirectLightbox}
+      />
     </aside>
   );
 }

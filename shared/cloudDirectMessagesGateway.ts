@@ -235,6 +235,23 @@ export function subscribeCloudDirectConversations<TRow = DirectMessageConversati
   return watch.onUpdate(publish);
 }
 
+export async function listCloudDirectMessagesPage<SessionT, TRow = DirectMessage>(
+  params: CloudDirectMessagesGatewayParams<SessionT> & {
+    conversationId: string;
+    beforeSeq?: number | null;
+    limit?: number;
+  },
+): Promise<TRow[]> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
+  const payload = await client.query("directMessages:listDirectMessages" as any, {
+    authSubject,
+    conversationId: params.conversationId as any,
+    beforeSeq: params.beforeSeq ?? null,
+    limit: params.limit ?? 60,
+  });
+  return coerceRows<TRow>(payload);
+}
+
 export function subscribeCloudDirectMessages<TRow = DirectMessage>(
   params: {
     liveClient: CloudDirectMessagesLiveClient;

@@ -11,6 +11,7 @@ import {
   ensureCloudDirectConversationFromCommunity,
   listCloudNetworkPeople,
   listCloudDirectConversations,
+  listCloudDirectMessagesPage,
   markCloudDirectConversationRead,
   subscribeCloudDirectConversations,
   sendCloudDirectMessage,
@@ -820,6 +821,88 @@ export function WebDirectMessagesHost<SessionT>(props: WebDirectMessagesHostProp
     void loadInbox();
   }, [activeConversationId, isOpen, loadInbox]);
 
+  const [olderMessagesByConversationId, setOlderMessagesByConversationId] = useState<
+    Record<string, DirectMessage[]>
+  >({});
+  const [olderExhaustedByConversationId, setOlderExhaustedByConversationId] = useState<
+    Record<string, boolean>
+  >({});
+  const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
+  const loadingOlderConversationRef = useRef<string | null>(null);
+  const olderMessagesByConversationIdRef = useRef(olderMessagesByConversationId);
+  olderMessagesByConversationIdRef.current = olderMessagesByConversationId;
+
+  const loadOlderDirectMessages = useCallback(async () => {
+    const panel = directMessagePanelRef.current;
+    if (!panel || !session) return;
+    const conversationId = panel.conversation.id;
+    if (isVirtualDirectConversationId(conversationId)) return;
+    if (loadingOlderConversationRef.current === conversationId) return;
+    if (olderExhaustedByConversationId[conversationId]) return;
+    const loadedOlder = olderMessagesByConversationIdRef.current[conversationId] ?? [];
+    const earliestSeq = loadedOlder[0]?.seq ?? panel.messages[0]?.seq ?? 0;
+    if (!Number.isFinite(earliestSeq) || earliestSeq <= 1) {
+      setOlderExhaustedByConversationId((prev) => ({ ...prev, [conversationId]: true }));
+      return;
+    }
+    loadingOlderConversationRef.current = conversationId;
+    setIsLoadingOlderMessages(true);
+    try {
+      const usableSession = await resolveDirectMessageSession(
+        session,
+        ensureSession,
+        "direct_messages_load_older",
+      );
+      if (!usableSession) return;
+      const pageLimit = 60;
+      const olderPage = await listCloudDirectMessagesPage<SessionT, DirectMessage>({
+        session: usableSession,
+        conversationId,
+        beforeSeq: earliestSeq,
+        limit: pageLimit,
+      });
+      setOlderMessagesByConversationId((prev) => {
+        const existing = prev[conversationId] ?? [];
+        const byId = new Map<string, DirectMessage>();
+        for (const msg of olderPage) byId.set(msg.id, msg);
+        for (const msg of existing) byId.set(msg.id, msg);
+        const merged = Array.from(byId.values()).sort((a, b) => a.seq - b.seq);
+        return { ...prev, [conversationId]: merged };
+      });
+      if (olderPage.length < pageLimit || (olderPage[0]?.seq ?? 0) <= 1) {
+        setOlderExhaustedByConversationId((prev) => ({ ...prev, [conversationId]: true }));
+      }
+    } catch {
+      // Keep current history usable; next scroll to top can retry.
+    } finally {
+      if (loadingOlderConversationRef.current === conversationId) {
+        loadingOlderConversationRef.current = null;
+        setIsLoadingOlderMessages(false);
+      }
+    }
+  }, [ensureSession, olderExhaustedByConversationId, session]);
+
+  const activeConversationMessages = useMemo(() => {
+    if (!directMessagePanel) return [];
+    const conversationId = directMessagePanel.conversation.id;
+    const liveMessages = directMessagePanel.messages;
+    const older = olderMessagesByConversationId[conversationId] ?? [];
+    const earliestLiveSeq = liveMessages[0]?.seq ?? Number.POSITIVE_INFINITY;
+    const nonOverlappingOlder =
+      older.length > 0 ? older.filter((msg) => msg.seq < earliestLiveSeq) : [];
+    const combined = nonOverlappingOlder.length > 0 ? [...nonOverlappingOlder, ...liveMessages] : liveMessages;
+    return mergeDirectPanelMessages(combined, directMessagePanel.localEchoes);
+  }, [directMessagePanel, olderMessagesByConversationId]);
+
+  const activeConversationHasOlderMessages = useMemo(() => {
+    if (!directMessagePanel) return false;
+    const conversationId = directMessagePanel.conversation.id;
+    if (isVirtualDirectConversationId(conversationId)) return false;
+    if (olderExhaustedByConversationId[conversationId]) return false;
+    const earliestSeq = activeConversationMessages[0]?.seq ?? 0;
+    return earliestSeq > 1;
+  }, [activeConversationMessages, directMessagePanel, olderExhaustedByConversationId]);
+
   useEffect(() => {
     if (!isOpen || !activeConversationId || !session) return;
     if (isVirtualDirectConversationId(activeConversationId)) return;
@@ -1302,7 +1385,10 @@ export function WebDirectMessagesHost<SessionT>(props: WebDirectMessagesHostProp
         <WebDirectMessagePanel
           besideInbox={inboxIsPage}
           conversation={directMessagePanel.conversation}
-          messages={mergedPanelMessages}
+          messages={activeConversationMessages}
+          hasOlderMessages={activeConversationHasOlderMessages}
+          isLoadingOlderMessages={isLoadingOlderMessages}
+          onLoadOlderMessages={loadOlderDirectMessages}
           input={directMessagePanel.input}
           isLoading={directMessagePanel.isLoading}
           isSending={directMessagePanel.isSending}

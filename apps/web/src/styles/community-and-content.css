@@ -1713,6 +1713,29 @@
   transition: background 140ms ease;
 }
 
+.community-interaction-reply.is-cont {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.community-interaction-reply-cont-time {
+  align-self: start;
+  padding-top: 3px;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--text-faint);
+  text-align: right;
+  opacity: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: opacity 120ms ease;
+}
+
+.community-interaction-reply.is-cont:hover .community-interaction-reply-cont-time {
+  opacity: 1;
+}
+
 .community-interaction-reply-content > .community-interaction-reactions {
   margin-top: 6px;
 }
@@ -2194,6 +2217,48 @@
 
 .community-interaction-jump-latest:active {
   transform: scale(0.96);
+}
+
+.community-interaction-drawer-jump-latest,
+.community-agent-jump-latest,
+.community-dm-jump-latest {
+  bottom: 92px;
+}
+
+.community-agent-msg-time {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.community-agent-msg-time.is-mine {
+  display: block;
+  margin-left: 0;
+  margin-top: 4px;
+  text-align: right;
+}
+
+.community-agent-dock-message:hover .community-agent-msg-time,
+[class*="talk"]:hover > .community-agent-msg-time,
+[class*="theirs"]:hover .community-agent-msg-time,
+[class*="mine"]:hover .community-agent-msg-time {
+  opacity: 0.85;
+}
+
+.community-dm-sent-media-player {
+  max-width: 320px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.community-dm-sent-media-player video,
+.community-dm-sent-media-player audio {
+  display: block;
+  width: 100%;
+  max-height: 260px;
 }
 
 .community-interaction-message.selected {

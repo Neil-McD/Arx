@@ -1,5 +1,6 @@
 import { onChannelDescription } from "../v1/KitChannelRail";
 import { askInApp } from "../../../../shared/inAppConfirm";
+import { useStickyBottomScroll } from "../../../../shared/useStickyBottomScroll";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Users,
@@ -403,32 +404,57 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
     };
   }, [prepareProgrammaticMobileScroll, props.floatingComposers, props.mainComposer]);
 
-  useLayoutEffect(() => {
-    const composer = drawerComposerRef.current;
-    if (!composer || !props.selectedRootId || !props.floatingComposers) return;
-
-    const followLatestAfterComposerResize = () => {
-      const scroll = drawerScrollRef.current;
-      const shouldFollowReplies = scroll && repliesLoadedOnce.current
-        ? scroll.scrollHeight <= scroll.clientHeight || (
-            scroll.scrollTop > 0 &&
-            scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120
-          )
-        : false;
-      if (shouldFollowReplies) {
-        requestAnimationFrame(() => {
-          const nextScroll = drawerScrollRef.current;
-          if (nextScroll) nextScroll.scrollTop = nextScroll.scrollHeight;
-        });
-      }
+  // Keep channel feed pinned to bottom when inner content resizes (image decodes,
+  // protected blob loads, font paints) while the reader is already at the bottom.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const keepChannelPinned = () => {
+      if (!isNearBottomRef.current || props.isLoadingOlderRoots || pendingOlderAnchorRef.current) return;
+      const current = scrollRef.current;
+      if (!current) return;
+      if (current.scrollHeight - current.scrollTop - current.clientHeight <= 1) return;
+      prepareProgrammaticMobileScroll(
+        MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
+        true,
+      );
+      current.scrollTop = current.scrollHeight;
     };
+    const resizeObserver = new ResizeObserver(keepChannelPinned);
+    resizeObserver.observe(el);
+    let childEl: Element | null = el.firstElementChild;
+    if (childEl) resizeObserver.observe(childEl);
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            const nextChild = el.firstElementChild;
+            if (nextChild === childEl) return;
+            if (childEl) resizeObserver.unobserve(childEl);
+            childEl = nextChild;
+            if (childEl) resizeObserver.observe(childEl);
+            keepChannelPinned();
+          })
+        : null;
+    mutationObserver?.observe(el, { childList: true });
+    return () => {
+      mutationObserver?.disconnect();
+      resizeObserver.disconnect();
+    };
+  }, [prepareProgrammaticMobileScroll, props.isLoadingOlderRoots]);
 
-    followLatestAfterComposerResize();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(followLatestAfterComposerResize);
-    observer.observe(composer);
-    return () => observer.disconnect();
-  }, [props.drawerComposer, props.floatingComposers, props.selectedRootId]);
+  const lastDrawerReply = props.replies[props.replies.length - 1] ?? null;
+  const drawerScroll = useStickyBottomScroll({
+    scrollRef: drawerScrollRef,
+    composerRef: drawerComposerRef,
+    scopeKey: props.selectedRootId,
+    tailKey: `${props.replies.length}:${lastDrawerReply?.reply.id ?? ""}:${lastDrawerReply?.reply.edited_at ?? ""}`,
+    enabled: Boolean(props.selectedRootId),
+    ownTail: Boolean(
+      props.currentUserId &&
+      lastDrawerReply?.reply.actor_user_id &&
+      lastDrawerReply.reply.actor_user_id === props.currentUserId,
+    ),
+  });
 
   const rootWindowSignature = useMemo(
     () => props.roots.map((bundle) => bundle.root.id).join("|"),
@@ -821,8 +847,21 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
                 <div className="community-interaction-thread-divider" role="separator">
                   <span>{formatThreadReplyDividerLabel(props.replies.length, selectedRoot.root.reply_count)}</span>
                 </div>
-                {props.replies.map((bundle) => {
+                {props.replies.map((bundle, replyIndex) => {
                   const reply = bundle.reply;
+                  const previousReply = replyIndex > 0 ? props.replies[replyIndex - 1]?.reply ?? null : null;
+                  const prevMs = previousReply ? Date.parse(previousReply.created_at) : Number.NaN;
+                  const currMs = Date.parse(reply.created_at);
+                  const isContinuationReply = Boolean(
+                    previousReply &&
+                    previousReply.actor_type === reply.actor_type &&
+                    (previousReply.actor_user_id ?? null) === (reply.actor_user_id ?? null) &&
+                    (previousReply.actor_agent_key ?? null) === (reply.actor_agent_key ?? null) &&
+                    Number.isFinite(prevMs) &&
+                    Number.isFinite(currMs) &&
+                    currMs - prevMs <= 5 * 60 * 1000 &&
+                    new Date(prevMs).toDateString() === new Date(currMs).toDateString(),
+                  );
                   const label = actorLabel(reply, props.displayName, props.activeCommunityName);
                   const profile = reply.actor_user_id ? props.profilesByUserId[reply.actor_user_id] ?? null : null;
                   const body = stripSharedAttachmentSummary(
@@ -856,7 +895,7 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
                   const isNewReply = repliesLoadedOnce.current && !seenReplyIds.current.has(reply.id);
                   const replyHoverCard = buildActorHoverCard(reply.actor_user_id, reply.actor_agent_key, reply.id, label);
                   return (
-                    <div key={reply.id} data-actor-type={reply.actor_type} className={`community-interaction-reply${isNewReply ? " is-new" : ""}${interactionMentionsViewer(bundle.mentions, props.currentUserId, reply.actor_user_id) ? " is-self-mentioned" : ""}${bundle.pending ? ` is-pending is-pending-${bundle.pending}` : ""}`}>
+                    <div key={reply.id} data-actor-type={reply.actor_type} className={`community-interaction-reply${isContinuationReply ? " is-cont" : ""}${isNewReply ? " is-new" : ""}${interactionMentionsViewer(bundle.mentions, props.currentUserId, reply.actor_user_id) ? " is-self-mentioned" : ""}${bundle.pending ? ` is-pending is-pending-${bundle.pending}` : ""}`}>
                       {bundle.pending ? null : (
                         <MessageActions
                           onReact={(emoji) => props.onToggleReaction?.("reply", reply.id, emoji)}
@@ -887,22 +926,28 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
                           }
                         />
                       )}
-                      {reply.actor_type === "community_agent" ? (
+                      {isContinuationReply ? (
+                        <span className="community-interaction-reply-cont-time" title={props.formatChatTime(reply.created_at)}>
+                          {props.formatChatTime(reply.created_at)}
+                        </span>
+                      ) : reply.actor_type === "community_agent" ? (
                         <span className="community-interaction-guide-avatar" aria-hidden="true"><Icon name="spark" /></span>
                       ) : (
                         <ProfileHoverCard {...replyHoverCard} />
                       )}
                       <div className="community-interaction-reply-content">
-                        <div className="community-interaction-meta-row">
-                          <ProfileHoverCard {...replyHoverCard} triggerClassName="community-interaction-author-trigger">
-                            <span className="community-interaction-author">{label}</span>
-                          </ProfileHoverCard>
-                          {badge ? <span className="community-interaction-badge">{badge}</span> : null}
-                          {hostBadgeLabel(reply, props.communityOwnerId) ? (
-                            <span className="community-interaction-badge is-host">host</span>
-                          ) : null}
-                          <span>{props.formatChatTime(reply.created_at)}</span>
-                        </div>
+                        {!isContinuationReply ? (
+                          <div className="community-interaction-meta-row">
+                            <ProfileHoverCard {...replyHoverCard} triggerClassName="community-interaction-author-trigger">
+                              <span className="community-interaction-author">{label}</span>
+                            </ProfileHoverCard>
+                            {badge ? <span className="community-interaction-badge">{badge}</span> : null}
+                            {hostBadgeLabel(reply, props.communityOwnerId) ? (
+                              <span className="community-interaction-badge is-host">host</span>
+                            ) : null}
+                            <span>{props.formatChatTime(reply.created_at)}</span>
+                          </div>
+                        ) : null}
                         {isEditingReply ? (
                           <EditForm
                             value={editText}
@@ -962,6 +1007,15 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
               </div>
             )}
           </div>
+          {drawerScroll.showJumpToLatest ? (
+            <button
+              type="button"
+              className="community-interaction-jump-latest community-interaction-drawer-jump-latest"
+              onClick={() => drawerScroll.jumpToLatest("smooth")}
+            >
+              <span aria-hidden="true">↓</span> Latest
+            </button>
+          ) : null}
           {!props.floatingComposers ? renderTyping(selectedRoot.root.id) : null}
           {props.drawerComposer ? (
             <div className="community-interaction-drawer-composer" ref={drawerComposerRef}>

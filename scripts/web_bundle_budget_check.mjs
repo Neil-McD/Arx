@@ -7,9 +7,10 @@ const assetsDir = join(appDir, "dist", "assets");
 const limits = {
   maxSingleJsBytes: readLimit("WEB_BUNDLE_MAX_SINGLE_JS_BYTES", 1_600_000),
   maxIndexJsBytes: readLimit("WEB_BUNDLE_MAX_INDEX_JS_BYTES", 1_000_000),
-  // Tightened back to 3_400_000 on Nov 23 2026 after retiring the classic
-  // pre-redesign UI branches and feature flag (~67 KiB removed).
-  maxTotalJsBytes: readLimit("WEB_BUNDLE_MAX_TOTAL_JS_BYTES", 3_400_000),
+  // Tightened to 3_400_000 on Nov 23 2026; nudged to 3_460_000 on Dec 1 2026
+  // (+14 KiB for unified sticky-bottom scroll, DM pagination, and shared
+  // protected blob cache/lightbox across all 4 chat surfaces).
+  maxTotalJsBytes: readLimit("WEB_BUNDLE_MAX_TOTAL_JS_BYTES", 3_460_000),
   maxHostOnlyJsBytes: readLimit("WEB_BUNDLE_MAX_HOST_ONLY_JS_BYTES", 800_000),
 };
 

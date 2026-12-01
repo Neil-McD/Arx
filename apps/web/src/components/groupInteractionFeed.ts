@@ -57,6 +57,16 @@ type FeedItem =
   | { type: "root"; key: string; createdAt: string; bundle: CommunityInteractionRootBundle }
   | { type: "member_arrival"; key: string; createdAt: string; event: CommunityActivityEvent };
 
+export function resolveThreadReplierIds(root: {
+  recent_reply_actor_user_ids?: readonly string[] | null;
+  last_reply_actor_user_id?: string | null;
+}): string[] {
+  if (root.recent_reply_actor_user_ids && root.recent_reply_actor_user_ids.length > 0) {
+    return root.recent_reply_actor_user_ids.slice(0, 3);
+  }
+  return root.last_reply_actor_user_id ? [root.last_reply_actor_user_id] : [];
+}
+
 export function resolveFirstUnreadRootId(
   roots: readonly CommunityInteractionRootBundle[],
   chatLastSeenAt: number | null | undefined,

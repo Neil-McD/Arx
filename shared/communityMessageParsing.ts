@@ -4,6 +4,8 @@ export type CommunityMessageAttachment = {
   type: "image" | "file";
   mime: string | null;
   size: number;
+  width?: number | null;
+  height?: number | null;
   url?: string | null;
   storage_id?: string | null;
   data_url?: string | null;
@@ -62,6 +64,14 @@ export function parseMessageAttachments(contentJson: unknown): CommunityMessageA
     const type = record.type === "image" ? "image" : "file";
     const mime = typeof record.mime === "string" ? record.mime : null;
     const size = Number.isFinite(record.size) ? Number(record.size) : 0;
+    const width =
+      typeof record.width === "number" && Number.isFinite(record.width) && record.width > 0
+        ? Math.floor(record.width)
+        : null;
+    const height =
+      typeof record.height === "number" && Number.isFinite(record.height) && record.height > 0
+        ? Math.floor(record.height)
+        : null;
     const url = typeof record.url === "string" ? record.url : null;
     const storage_id =
       typeof record.storage_id === "string"
@@ -72,7 +82,19 @@ export function parseMessageAttachments(contentJson: unknown): CommunityMessageA
     const data_url = typeof record.data_url === "string" ? record.data_url : null;
     const text = typeof record.text === "string" ? record.text : null;
     const truncated = typeof record.truncated === "boolean" ? record.truncated : null;
-    out.push({ id, name, type, mime, size, url, storage_id, data_url, text, truncated });
+    out.push({
+      id,
+      name,
+      type,
+      mime,
+      size,
+      ...(width && height ? { width, height } : null),
+      url,
+      storage_id,
+      data_url,
+      text,
+      truncated,
+    });
   }
   return out;
 }

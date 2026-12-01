@@ -1,4 +1,7 @@
 import { GuideVoice } from "../../../../shared/entityChipsUi";
+import { useStickyBottomScroll } from "../../../../shared/useStickyBottomScroll";
+import type { CommunityChatMediaImage } from "../../../../shared/CommunityChatMediaGrid";
+import { WebCommunityChatLightboxModal } from "./WebCommunityChatLightboxModal";
 import { useCommunityAgentOn } from "../controllers/communityAgentOn";
 import { enterSendsMessage, isImeComposing } from "../controllers/communityComposerTextEditing";
 import {
@@ -118,7 +121,14 @@ function formatGuideDayLabel(iso: string | null | undefined): string {
   );
 }
 
-function CopyGuideReplyButton(props: { text: string }) {
+function formatGuideMessageTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function CopyGuideReplyButton(props: { text: string; timeLabel?: string; createdAt?: string | null }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
   useEffect(() => () => {
@@ -142,6 +152,11 @@ function CopyGuideReplyButton(props: { text: string }) {
         {copied ? <Check size={12} strokeWidth={2} aria-hidden="true" /> : <Copy size={12} strokeWidth={1.8} aria-hidden="true" />}
         <span>{copied ? "Copied" : "Copy"}</span>
       </button>
+      {props.timeLabel ? (
+        <time className="community-agent-msg-time" dateTime={props.createdAt ?? undefined}>
+          {props.timeLabel}
+        </time>
+      ) : null}
     </div>
   );
 }
@@ -220,21 +235,28 @@ function buildDraftSignature(text: string, attachments: readonly CommunityAgentI
 
 function CommunityAgentAttachmentViews(props: {
   attachments: ReturnType<typeof parseMessageAttachments>;
+  onOpenImage?: (images: CommunityChatMediaImage[], index: number) => void;
 }) {
   const { imageAttachments } = partitionCommunityAttachments(props.attachments);
   if (imageAttachments.length === 0) return null;
-  const images = imageAttachments.map((item) => ({
+  const images: CommunityChatMediaImage[] = imageAttachments.map((item) => ({
     id: item.attachment.id,
     url: item.url,
     previewUrl: item.previewUrl,
     fullUrl: item.fullUrl,
     name: item.name,
+    width: item.attachment.width ?? null,
+    height: item.attachment.height ?? null,
   }));
   return (
     <CommunityChatMediaGrid
       images={images}
       className="community-agent-dock-media-grid"
       onOpenImage={(items, index) => {
+        if (props.onOpenImage) {
+          props.onOpenImage(items, index);
+          return;
+        }
         const url = String(items[index]?.fullUrl ?? items[index]?.url ?? "").trim();
         if (url) window.open(url, "_blank", "noopener,noreferrer");
       }}
@@ -272,6 +294,16 @@ export const WebCommunityAgentDock = forwardRef<WebCommunityAgentDockHandle, Web
 function WebCommunityAgentDock(props, ref) {
   const communityId = props.community?.id ?? null;
   const unsentTextKey = communityAgentSessionKey(props.session?.user.id, communityId);
+  const [guideLightboxImages, setGuideLightboxImages] = useState<CommunityChatMediaImage[]>([]);
+  const [guideLightboxIndex, setGuideLightboxIndex] = useState(0);
+  const openGuideLightbox = useCallback((images: CommunityChatMediaImage[], index: number) => {
+    setGuideLightboxImages(images);
+    setGuideLightboxIndex(index);
+  }, []);
+  const closeGuideLightbox = useCallback(() => {
+    setGuideLightboxImages([]);
+    setGuideLightboxIndex(0);
+  }, []);
   const communityName = String(props.community?.name ?? "").trim();
   const isOpenSurface = props.pageMode
     ? Boolean(props.pageActive)
@@ -918,26 +950,19 @@ function WebCommunityAgentDock(props, ref) {
     }
     setHomeRefreshKey((key) => key + 1);
   }, [isOpenSurface]);
-  if (streamedText || runtimeEvents.length > 0) followConversationRef.current = true;
-  // The address says where you are: in the conversation (a tap, a refresh or
-  // a link straight to it) you read from its latest message; on the front of
-  // Home (the browser's Back included) from the top.
-  else followConversationRef.current = kitTalking;
-
-  useEffect(() => {
-    if (!isOpenSurface) return;
-    const frame = window.requestAnimationFrame(() => {
-      if (homeActive && !followConversationRef.current) {
-        scrollRef.current?.scrollTo({ top: 0 });
-        return;
-      }
-      scrollRef.current?.scrollTo({
-        top: scrollRef.current.scrollHeight,
-        behavior: "smooth",
-      });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [homeActive, isOpenSurface, messages.length, runtimeEvents.length, streamedText, kitTalking]);
+  const followConversation = Boolean(streamedText || runtimeEvents.length > 0 || kitTalking);
+  followConversationRef.current = followConversation;
+  const guideScrollEnabled = Boolean(isOpenSurface && (!homeActive || followConversation));
+  const lastVisibleMessage = visibleMessages[visibleMessages.length - 1] ?? null;
+  const guideScroll = useStickyBottomScroll({
+    scrollRef,
+    composerRef: homeActive ? kitDockRef : composerFormRef,
+    scopeKey: `${episodeId ?? threadKey ?? communityId ?? "none"}:${guideScrollEnabled ? "talk" : "home"}`,
+    tailKey: `${visibleMessages.length}:${lastVisibleMessage?.id ?? ""}:${streamedText.length}:${runtimeEvents.length}`,
+    enabled: guideScrollEnabled,
+    topWhenDisabled: homeActive,
+    ownTail: lastVisibleMessage?.role === "user" && !streamedText && runtimeEvents.length === 0,
+  });
 
   const startNewChat = async () => {
     if (
@@ -1369,32 +1394,47 @@ function WebCommunityAgentDock(props, ref) {
               return (
                 <Fragment key={message.id}>
                   {dayLabel ? <div className={cx("day")}>{dayLabel}</div> : null}
-                  {message.role === "assistant" ? (
-                    <Theirs>
-                      {text ? <GuideVoice>{renderMarkdown(text)}</GuideVoice> : null}
-                      <CommunityAgentAttachmentViews attachments={messageAttachments} />
-                      {text ? <CopyGuideReplyButton text={text} /> : null}
-                    </Theirs>
-                  ) : (
-                    <Mine>
-                      {text}
-                      <CommunityAgentAttachmentViews attachments={messageAttachments} />
-                    </Mine>
-                  )}
+                  {(() => {
+                    const timeLabel = formatGuideMessageTime(message.created_at);
+                    return message.role === "assistant" ? (
+                      <Theirs>
+                        {text ? <GuideVoice>{renderMarkdown(text)}</GuideVoice> : null}
+                        <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
+                        {text ? <CopyGuideReplyButton text={text} timeLabel={timeLabel} createdAt={message.created_at} /> : null}
+                      </Theirs>
+                    ) : (
+                      <Mine>
+                        {text}
+                        <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
+                        {timeLabel ? (
+                          <time className="community-agent-msg-time is-mine" dateTime={message.created_at ?? undefined}>
+                            {timeLabel}
+                          </time>
+                        ) : null}
+                      </Mine>
+                    );
+                  })()}
                 </Fragment>
               );
             }
+            const dockTimeLabel = formatGuideMessageTime(message.created_at);
             return (
               <article
                 key={message.id}
                 className={`community-agent-dock-message is-${message.role}${text ? "" : " is-media-only"}`}
+                title={dockTimeLabel || undefined}
               >
                 {text
                   ? message.role === "assistant"
                     ? <GuideVoice>{renderMarkdown(text)}</GuideVoice>
                     : <p>{text}</p>
                   : null}
-                <CommunityAgentAttachmentViews attachments={messageAttachments} />
+                <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
+                {dockTimeLabel ? (
+                  <time className="community-agent-msg-time" dateTime={message.created_at ?? undefined}>
+                    {dockTimeLabel}
+                  </time>
+                ) : null}
               </article>
             );
           })}
@@ -1565,6 +1605,15 @@ function WebCommunityAgentDock(props, ref) {
             />
           </Scroll>
           {/* No agent here: Home has no guide box (docs/specs/community-agent-gateway-v0.md). */}
+          {agentOn && guideScrollEnabled && guideScroll.showJumpToLatest ? (
+            <button
+              type="button"
+              className="community-interaction-jump-latest community-agent-jump-latest"
+              onClick={() => guideScroll.jumpToLatest("smooth")}
+            >
+              <span aria-hidden="true">↓</span> Latest
+            </button>
+          ) : null}
           {agentOn ? <Dock ref={kitDockRef}>
             {communityId ? (
               <GuideAsks
@@ -1790,6 +1839,15 @@ function WebCommunityAgentDock(props, ref) {
         </div>
 
         {homeActive ? <div className="community-home-rail" ref={setHomeRailElement} /> : null}
+        {guideScrollEnabled && guideScroll.showJumpToLatest ? (
+          <button
+            type="button"
+            className="community-interaction-jump-latest community-agent-jump-latest"
+            onClick={() => guideScroll.jumpToLatest("smooth")}
+          >
+            <span aria-hidden="true">↓</span> Latest
+          </button>
+        ) : null}
         <div className="community-agent-dock-composer-shell">
           {attachments.length > 0 ? (
             <div className="community-agent-dock-composer-attachments">
@@ -1936,6 +1994,13 @@ function WebCommunityAgentDock(props, ref) {
         </div>
       </section>}
     </aside>
+    <WebCommunityChatLightboxModal
+      isOpen={guideLightboxImages.length > 0}
+      images={guideLightboxImages}
+      index={guideLightboxIndex}
+      setIndex={setGuideLightboxIndex}
+      onClose={closeGuideLightbox}
+    />
     </>
   );
 });

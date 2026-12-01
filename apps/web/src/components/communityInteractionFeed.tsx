@@ -22,8 +22,7 @@ import { PdfDocumentCard } from "./PdfDocumentCard";
 import { isPdfDocument, safeDocumentUrl } from "../../../../shared/messagePdf";
 import { ChannelFeedSkeleton } from "./WebLoadingSkeleton";
 import { Icon } from "../v1/kit";
-import { groupInteractionFeed, resolveFirstUnreadRootId } from "./groupInteractionFeed";
-import { MemberAvatarStack, type MemberAvatarStackFace } from "./MemberAvatarStack";
+import { groupInteractionFeed, resolveFirstUnreadRootId, resolveThreadReplierIds } from "./groupInteractionFeed";
 import type { WebCommunityInteractionProjectionProps } from "./WebCommunityInteractionProjection";
 import type {
   CommunityInteractionAttachment,
@@ -40,6 +39,13 @@ import { renderChatInlineMarkdown } from "../../../../shared/chatInlineMarkdownU
 import { partitionCommunityAttachments } from "../../../../shared/communityAttachmentUi";
 import { CommunityChatMediaGrid, type CommunityChatMediaImage } from "../../../../shared/CommunityChatMediaGrid";
 import { CommunityChatMediaPlayers } from "../../../../shared/CommunityChatMediaPlayers";
+import {
+  clampedMediaAspectRatio,
+  getCachedProtectedBlobUrl,
+  loadProtectedImageBlobUrl,
+  retainProtectedBlobKeys,
+  syncProtectedBlobCache,
+} from "../../../../shared/protectedImageCache";
 import type { CommunityTypingPresenceUser, UserProfile } from "../../../../shared/communityTypes";
 import { UserAvatar } from "../../../../shared/UserAvatar";
 import { interactionMentionsViewer } from "../controllers/communityMentionAttention";
@@ -765,11 +771,6 @@ export function InteractionContent(
 }
 
 const RASTER_EXT = /\.(png|jpe?g|gif|webp|avif)$/i;
-const MIME_BY_EXT: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif" };
-let cacheSub: string | null = null;
-const imgCache = new Map<string, { url: string; at: number }>();
-const imgPending = new Map<string, Promise<string>>();
-const imgRefs = new Map<string, number>();
 
 export function isProtectedInlineImageAttachment(
   attachment: Pick<CommunityInteractionAttachment, "protected_download" | "type" | "mime" | "name">,
@@ -781,49 +782,14 @@ export function isProtectedInlineImageAttachment(
   return mime.startsWith("image/") || attachment.type === "image" || RASTER_EXT.test(name);
 }
 
-function syncProtectedImgCache(nextSub: string | null) {
-  if (cacheSub === nextSub) return;
-  for (const entry of imgCache.values()) { try { URL.revokeObjectURL(entry.url); } catch { /* ignore */ } }
-  imgCache.clear();
-  imgPending.clear();
-  imgRefs.clear();
-  cacheSub = nextSub;
-}
-
-function evictUnusedProtectedImages(keepKey?: string) {
-  if (imgCache.size <= 160) return;
-  const now = Date.now();
-  for (const [k, entry] of imgCache.entries()) {
-    if (imgCache.size <= 160) break;
-    // Never revoke the newly inserted key, any mounted image, or a freshly fetched
-    // entry that React has not yet had a tick to pin via its mount effect.
-    if (k === keepKey || (imgRefs.get(k) ?? 0) > 0 || now - entry.at < 10_000) continue;
-    imgCache.delete(k);
-    try { URL.revokeObjectURL(entry.url); } catch { /* ignore */ }
-  }
-}
-
 function loadProtectedImageUrl(session: unknown, sub: string, attachment: CommunityInteractionAttachment): Promise<string> {
-  syncProtectedImgCache(sub);
-  const key = `${sub}:${attachment.id}`;
-  const hit = imgCache.get(key);
-  if (hit) { imgCache.delete(key); imgCache.set(key, hit); return Promise.resolve(hit.url); }
-  const inflight = imgPending.get(key);
-  if (inflight) return inflight;
-  const task = downloadCloudCommunityChatAttachment({ session, attachmentId: attachment.id })
-    .then((bytes) => {
-      if (cacheSub !== sub) throw new Error("stale");
-      const raw = String(attachment.mime || bytes.type || "").trim().toLowerCase();
-      const ext = RASTER_EXT.exec(attachment.name)?.[1]?.toLowerCase() ?? "";
-      const mime = raw.startsWith("image/") && !raw.includes("svg") ? raw : (MIME_BY_EXT[ext] ?? "image/png");
-      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-      imgCache.set(key, { url, at: Date.now() });
-      evictUnusedProtectedImages(key);
-      return url;
-    })
-    .finally(() => { imgPending.delete(key); });
-  imgPending.set(key, task);
-  return task;
+  return loadProtectedImageBlobUrl({
+    sessionKey: sub,
+    scopedKey: `channel:${attachment.id}`,
+    loader: () => downloadCloudCommunityChatAttachment({ session, attachmentId: attachment.id }),
+    mimeHint: attachment.mime,
+    fileName: attachment.name,
+  });
 }
 
 // Render a post's non-image protected attachment as an explicit click-to-open download chip.
@@ -891,9 +857,14 @@ export function InteractionAttachments(props: {
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   const [retryNonce, setRetryNonce] = useState(0);
   const readCached = (sub: string | null) => {
-    syncProtectedImgCache(sub);
+    syncProtectedBlobCache(sub);
     const hits: Record<string, string> = {};
-    if (sub) for (const a of protectedImages) { const hit = imgCache.get(`${sub}:${a.id}`); if (hit) hits[a.id] = hit.url; }
+    if (sub) {
+      for (const a of protectedImages) {
+        const hit = getCachedProtectedBlobUrl(sub, `channel:${a.id}`);
+        if (hit) hits[a.id] = hit;
+      }
+    }
     return hits;
   };
   const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>(() => readCached(authSubject));
@@ -906,23 +877,14 @@ export function InteractionAttachments(props: {
   }, [authSubject, protectedKey]);
 
   // Keep ref-counts on mounted protected image URLs so LRU eviction never revokes an image on screen.
-  const resolvedKeys = authSubject
-    ? protectedImages.filter((a) => Boolean(resolvedUrls[a.id])).map((a) => `${authSubject}:${a.id}`)
+  const resolvedScopedKeys = authSubject
+    ? protectedImages.filter((a) => Boolean(resolvedUrls[a.id])).map((a) => `channel:${a.id}`)
     : [];
-  const resolvedKeysSig = resolvedKeys.join(",");
+  const resolvedKeysSig = resolvedScopedKeys.join(",");
   useEffect(() => {
-    if (!resolvedKeys.length) return;
-    for (const k of resolvedKeys) imgRefs.set(k, (imgRefs.get(k) ?? 0) + 1);
-    return () => {
-      for (const k of resolvedKeys) {
-        const next = (imgRefs.get(k) ?? 1) - 1;
-        if (next <= 0) imgRefs.delete(k);
-        else imgRefs.set(k, next);
-      }
-      evictUnusedProtectedImages();
-    };
+    return retainProtectedBlobKeys(authSubject, resolvedScopedKeys);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedKeysSig]);
+  }, [authSubject, resolvedKeysSig]);
 
   useEffect(() => {
     if (visible || !protectedImages.length || !containerRef.current) return;
@@ -956,18 +918,40 @@ export function InteractionAttachments(props: {
     if (target) window.open(target, "_blank", "noopener,noreferrer");
   });
 
-  const allSlots: Array<{ id: string; name: string; image?: CommunityChatMediaImage; failed?: boolean }> = [
+  const allSlots: Array<{ id: string; name: string; width?: number | null; height?: number | null; image?: CommunityChatMediaImage; failed?: boolean }> = [
     ...imageAttachments.map((item) => ({
       id: item.attachment.id,
       name: item.name,
-      image: { id: item.attachment.id, url: item.url, previewUrl: item.previewUrl, fullUrl: item.fullUrl, name: item.name },
+      width: item.attachment.width ?? null,
+      height: item.attachment.height ?? null,
+      image: {
+        id: item.attachment.id,
+        url: item.url,
+        previewUrl: item.previewUrl,
+        fullUrl: item.fullUrl,
+        name: item.name,
+        width: item.attachment.width ?? null,
+        height: item.attachment.height ?? null,
+      },
     })),
     ...protectedImages.map((a) => {
       const url = resolvedUrls[a.id];
       return {
         id: a.id,
         name: a.name,
-        image: url ? { id: a.id, url, previewUrl: url, fullUrl: url, name: a.name } : undefined,
+        width: a.width ?? null,
+        height: a.height ?? null,
+        image: url
+          ? {
+              id: a.id,
+              url,
+              previewUrl: url,
+              fullUrl: url,
+              name: a.name,
+              width: a.width ?? null,
+              height: a.height ?? null,
+            }
+          : undefined,
         failed: Boolean(failedIds[a.id] || !scope?.session),
       };
     }),
@@ -983,22 +967,24 @@ export function InteractionAttachments(props: {
         ) : (
           <div className={`chat-media-grid count-${Math.min(allSlots.length, 4)}`}>
             {allSlots.map((slot) => {
+              const aspectRatio = allSlots.length === 1 ? clampedMediaAspectRatio(slot.width, slot.height) : undefined;
+              const slotStyle = aspectRatio ? { aspectRatio } : undefined;
               if (slot.image) {
                 const idx = loadedImages.indexOf(slot.image);
                 return (
-                  <button key={slot.id} type="button" className="chat-media-item" onClick={() => openImage(loadedImages, Math.max(0, idx))} title={slot.name} aria-label={slot.name}>
-                    <img src={slot.image.previewUrl || slot.image.url} alt={slot.name} loading="lazy" />
+                  <button key={slot.id} type="button" className="chat-media-item" style={slotStyle} onClick={() => openImage(loadedImages, Math.max(0, idx))} title={slot.name} aria-label={slot.name}>
+                    <img src={slot.image.previewUrl || slot.image.url} alt={slot.name} width={slot.width ?? undefined} height={slot.height ?? undefined} loading="lazy" decoding="async" />
                   </button>
                 );
               }
               return slot.failed ? (
-                <button key={slot.id} type="button" className="chat-media-item chat-media-item-error" disabled={!scope?.session} title={slot.name}
+                <button key={slot.id} type="button" className="chat-media-item chat-media-item-error" style={slotStyle} disabled={!scope?.session} title={slot.name}
                   onClick={() => { setFailedIds((p) => { const n = { ...p }; delete n[slot.id]; return n; }); setRetryNonce((n) => n + 1); }}>
                   <strong>{slot.name}</strong>
                   <span>{scope?.session ? "Couldn't load image · Tap to retry" : "Sign in to view image"}</span>
                 </button>
               ) : (
-                <div key={slot.id} className="chat-media-item chat-media-item-static chat-media-item-loading" role="status" aria-busy="true" aria-label={`Loading ${slot.name}`} />
+                <div key={slot.id} className="chat-media-item chat-media-item-static chat-media-item-loading" style={slotStyle} role="status" aria-busy="true" aria-label={`Loading ${slot.name}`} />
               );
             })}
           </div>
@@ -1458,13 +1444,7 @@ export function CommunityInteractionFeedList(props: CommunityInteractionFeedList
                                 ) : root.reply_count > 0 ? (
                                   <div className="community-interaction-thread-row">
                                     {(() => {
-                                      const replierIds = (
-                                        root.recent_reply_actor_user_ids?.length
-                                          ? root.recent_reply_actor_user_ids
-                                          : root.last_reply_actor_user_id
-                                            ? [root.last_reply_actor_user_id]
-                                            : []
-                                      ).slice(0, 3);
+                                      const replierIds = resolveThreadReplierIds(root);
                                       return replierIds.length > 0 ? (
                                         <span className="community-interaction-thread-avatars">
                                           {replierIds.map((replierId) => (

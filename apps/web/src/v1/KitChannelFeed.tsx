@@ -4,7 +4,7 @@
 // tools on hover. Every behaviour is the app's own (communityInteractionFeed):
 // profiles, mentions, attachments, edit, delete, pin, retry, threads, typing.
 import { askInApp } from "../../../../shared/inAppConfirm";
-import { Fragment } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { MessageSquare } from "lucide-react";
 import {
   ActorAvatar,
@@ -24,7 +24,7 @@ import {
   stripSharedAttachmentSummary,
   type CommunityInteractionFeedListProps,
 } from "../components/communityInteractionFeed";
-import { groupInteractionFeed, resolveFirstUnreadRootId } from "../components/groupInteractionFeed";
+import { groupInteractionFeed, resolveFirstUnreadRootId, resolveThreadReplierIds } from "../components/groupInteractionFeed";
 import { EmojiPickerButton } from "../components/communityInteractionRowParts";
 import { interactionMentionsViewer } from "../controllers/communityMentionAttention";
 import { ChannelFeedSkeleton } from "../components/WebLoadingSkeleton";
@@ -59,6 +59,13 @@ function KitReactions(props: {
 }
 
 export function KitChannelFeed(props: CommunityInteractionFeedListProps) {
+  const seenRootIds = useRef<Set<string>>(new Set());
+  const rootsLoadedOnce = useRef(false);
+  useEffect(() => {
+    if (!rootsLoadedOnce.current && props.roots.length === 0 && props.isLoadingRoots) return;
+    for (const bundle of props.roots) seenRootIds.current.add(bundle.root.id);
+    rootsLoadedOnce.current = true;
+  }, [props.roots, props.isLoadingRoots]);
   const { editing, editText } = props;
   const unreadBoundary = typeof props.chatLastSeenAt === "number" ? props.chatLastSeenAt : null;
   const firstUnreadRootId = resolveFirstUnreadRootId(props.roots, props.chatLastSeenAt, props.currentUserId);
@@ -179,10 +186,11 @@ export function KitChannelFeed(props: CommunityInteractionFeedListProps) {
               const expansion = isFirstRoot ? props.firstRootBodyExpansion : undefined;
               const showFooter = root.reply_count > 0 || root.reaction_summary.length > 0 || threadTypers.length > 0;
               const mentioned = interactionMentionsViewer(bundle.mentions, props.currentUserId, root.actor_user_id);
+              const isNewRoot = rootsLoadedOnce.current && !seenRootIds.current.has(root.id);
               return (
                 <div
                   key={root.id}
-                  className={cx("msg", isGuide && "g", index > 0 && "cont", selected && "on", bundle.pending && "pending", mentioned && "mention")}
+                  className={cx("msg", isGuide && "g", index > 0 && "cont", selected && "on", bundle.pending && "pending", mentioned && "mention") + (isNewRoot ? " is-new" : "")}
                   data-root-id={root.id}
                 >
                   {index > 0 ? (
@@ -259,13 +267,7 @@ export function KitChannelFeed(props: CommunityInteractionFeedListProps) {
                         ) : root.reply_count > 0 ? (
                           <button type="button" className={cx("th")} onClick={() => props.onSelectRoot(root.id)} aria-label={`${root.reply_count === 1 ? "1 reply" : `${root.reply_count} replies`}${threadHasUnread ? ", new" : ""}`}>
                             {(() => {
-                              const replierIds = (
-                                root.recent_reply_actor_user_ids?.length
-                                  ? root.recent_reply_actor_user_ids
-                                  : root.last_reply_actor_user_id
-                                    ? [root.last_reply_actor_user_id]
-                                    : []
-                              ).slice(0, 3);
+                              const replierIds = resolveThreadReplierIds(root);
                               return replierIds.length > 0 ? (
                                 <span className={cx("stack")}>
                                   {replierIds.map((replierId) => (
