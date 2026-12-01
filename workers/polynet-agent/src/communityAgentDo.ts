@@ -73,6 +73,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   private activeTurnInFlight = false;
   private activeTurnActorToken: string | null = null;
   private activeSnapshot: LiveTurnSnapshot | null = null;
+  private activeTurnStopRequested = false;
   private readonly connectionTokens = new Map<string, string>();
 
   constructor(ctx: DurableObjectState, env: AgentWorkerEnv) {
@@ -236,11 +237,13 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         onActiveTurn: (handle) => {
           this.activeTurnHandle = handle;
         },
+        shouldAbortBeforeStart: () => this.activeTurnStopRequested,
       });
     } finally {
       this.activeTurnHandle = null;
       this.activeTurnInFlight = false;
       this.activeTurnActorToken = null;
+      this.activeTurnStopRequested = false;
       this.activeSnapshot = null;
     }
   }
@@ -281,6 +284,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
 
     this.activeTurnInFlight = true;
     this.activeTurnActorToken = params.actorBearerToken;
+    this.activeTurnStopRequested = false;
     const bridge = createConvexBridgeClient({
       convexSiteUrl: this.env.CONVEX_SITE_URL,
       bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET,
@@ -349,8 +353,11 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
 
     if (cmd.type === "stop") {
-      if (this.activeTurnHandle && this.isAuthorizedForActiveTurn(actorToken)) {
-        await this.activeTurnHandle.stop();
+      if ((this.activeTurnInFlight || this.activeTurnHandle) && this.isAuthorizedForActiveTurn(actorToken)) {
+        this.activeTurnStopRequested = true;
+        if (this.activeTurnHandle) {
+          await this.activeTurnHandle.stop();
+        }
       }
       return;
     }
@@ -459,7 +466,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
 
     if (request.method === "POST" && pathname === "/api/agent/stop") {
-      if (!this.activeTurnHandle) {
+      if (!this.activeTurnInFlight && !this.activeTurnHandle) {
         return jsonResponse(200, { ok: true, active: false, run_id: null });
       }
       if (!this.isAuthorizedForActiveTurn(actorToken)) {
@@ -469,8 +476,11 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
           message: "Not authorized to stop this active turn.",
         });
       }
-      const runId = this.activeTurnHandle.runId;
-      await this.activeTurnHandle.stop();
+      this.activeTurnStopRequested = true;
+      const runId = this.activeTurnHandle?.runId ?? this.activeSnapshot?.runId ?? null;
+      if (this.activeTurnHandle) {
+        await this.activeTurnHandle.stop();
+      }
       return jsonResponse(200, { ok: true, active: true, stopping: true, run_id: runId });
     }
 
@@ -542,6 +552,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       const requestId = request.headers.get("x-arx-request-id") ?? undefined;
       this.activeTurnInFlight = true;
       this.activeTurnActorToken = actorToken;
+      this.activeTurnStopRequested = false;
       const bridge = createConvexBridgeClient({
         convexSiteUrl: this.env.CONVEX_SITE_URL,
         bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET,
@@ -555,6 +566,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       } catch (error) {
         this.activeTurnInFlight = false;
         this.activeTurnActorToken = null;
+        this.activeTurnStopRequested = false;
         const status =
           error instanceof ConvexBridgeError && error.status >= 400 && error.status <= 599
             ? error.status

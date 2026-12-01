@@ -68,6 +68,7 @@ export interface ExecuteAdmittedTurnOptions {
   createModelsForTurn: (admitted: AdmittedLiveTurn) => Models;
   onEvent?: (event: AgentStreamEvent) => void;
   onActiveTurn?: (handle: ActiveTurnHandle | null, admitted: AdmittedLiveTurn | null) => void;
+  shouldAbortBeforeStart?: () => boolean;
   safetyTimeoutMs?: number;
 }
 
@@ -162,6 +163,60 @@ export async function executeAdmittedTurn(
       status: "ok",
       content: admitted.content,
       settled: null,
+    };
+  }
+
+  // Early Stop arrived while awaiting /admit: settle cancelled immediately with zero model calls.
+  if (options.shouldAbortBeforeStart?.()) {
+    let settled: SettleTurnResponse | null = null;
+    try {
+      settled = await bridge.settleTurn({
+        run_id: admitted.run_id,
+        thread_id: admitted.thread_id,
+        thread_key: admitted.thread_key,
+        community_id: admitted.community_id,
+        outcome: "cancelled",
+        provider_started: false,
+        requested_model_id: admitted.admitted_model_id,
+        assistant_text: "",
+        reason: "user_cancelled",
+        error_code: "user_cancelled",
+        error_message: "Run cancelled by user before model execution.",
+        funding_session: admitted.funding_session,
+        usage: {
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          usage_complete: true,
+        },
+      });
+    } catch {
+      settled = null;
+    }
+    onEvent?.({
+      event: "done",
+      data: {
+        run_id: admitted.run_id,
+        content: "",
+        full_content: "",
+        status: "cancelled",
+        replay: false,
+        engine_id: "cloudflare_pi_do",
+        assistant_message_id: settled?.assistant_message_id ?? null,
+        assistant_message_key: settled?.assistant_message_key ?? null,
+        assistant_message_seq: settled?.assistant_message_seq ?? null,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+      },
+    });
+    return {
+      ok: false,
+      replay: false,
+      runId: admitted.run_id,
+      status: "cancelled",
+      content: "",
+      settled,
+      errorCode: "user_cancelled",
+      errorMessage: "Run cancelled by user before model execution.",
     };
   }
 
@@ -280,13 +335,19 @@ export async function executeAdmittedTurn(
       }
     });
 
-    safetyTimer = setTimeout(() => {
-      timedOut = true;
-      void session.abort().catch(() => undefined);
-    }, safetyTimeoutMs);
+    let piResult: { status: "done" | "unanswered"; reason?: string; text?: string };
+    if (options.shouldAbortBeforeStart?.() || stopRequested) {
+      stopRequested = true;
+      piResult = { status: "unanswered", reason: "aborted" };
+    } else {
+      safetyTimer = setTimeout(() => {
+        timedOut = true;
+        void session.abort().catch(() => undefined);
+      }, safetyTimeoutMs);
 
-    const receipt = await session.submit(latestUserInput, { operationId: admitted.run_id });
-    const piResult = await session.wait(receipt.operationId);
+      const receipt = await session.submit(latestUserInput, { operationId: admitted.run_id });
+      piResult = await session.wait(receipt.operationId);
+    }
 
     if (safetyTimer) {
       clearTimeout(safetyTimer);

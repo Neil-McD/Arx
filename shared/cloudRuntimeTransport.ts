@@ -9,6 +9,7 @@ const CANONICAL_CONVERSATION_THREAD_KEY_RE =
   /^community-conversation:([^:\s/]+):episode:([1-9][0-9]*)$/;
 export const CF_AGENT_HARNESS_LOCAL_STORAGE_KEY = "polynet:cf_agent_harness";
 const CF_AGENT_HARNESS_FALLBACK_STATUSES = new Set([404, 405, 503]);
+const CF_AGENT_STOP_TIMEOUT_MS = 1_500;
 
 // Tracks threads whose latest turn was routed through Cloudflare's /api/agent/turn
 // so Stop sends an instant /api/agent/stop alongside Convex /runtime/runtime_cancel.
@@ -130,6 +131,8 @@ export async function invokeCloudRuntimeTurn<SessionT>(params: {
   const threadKey = typeof payloadRecord?.thread_id === "string" ? payloadRecord.thread_id.trim() : "";
 
   if (shouldUseCloudflareAgentHarness(params.payload, params.cfAgentOptInEnv)) {
+    // Track before awaiting admission so pressing Stop during /admit still sends /api/agent/stop.
+    if (threadKey) activeCloudflareAgentThreadKeys.add(threadKey);
     try {
       const cfResponse = await params.transport.fetchAuth(
         "/api/agent/turn",
@@ -142,11 +145,12 @@ export async function invokeCloudRuntimeTurn<SessionT>(params: {
         params.session,
       );
       if (!CF_AGENT_HARNESS_FALLBACK_STATUSES.has(cfResponse.status)) {
-        if (threadKey) activeCloudflareAgentThreadKeys.add(threadKey);
         return cfResponse;
       }
+      if (threadKey) activeCloudflareAgentThreadKeys.delete(threadKey);
     } catch (error) {
       if (params.signal?.aborted) throw error;
+      if (threadKey) activeCloudflareAgentThreadKeys.delete(threadKey);
       // Fall back cleanly to Convex /runtime/runtime_turn on pre-stream transport errors.
     }
   }
@@ -171,42 +175,51 @@ export async function cancelCloudRuntimeTurn<SessionT>(params: {
   runId: string;
 }): Promise<Response> {
   const threadKey = String(params.threadId ?? "").trim();
-  const stopDoPromise =
+  const shouldStopDo = Boolean(
     threadKey &&
-    CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey) &&
-    activeCloudflareAgentThreadKeys.has(threadKey)
-      ? params.transport
-          .fetchAuth(
-            "/api/agent/stop",
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                thread_id: threadKey,
-                run_id: params.runId,
-              }),
-            },
-            params.session,
-          )
-          .catch(() => null)
-      : Promise.resolve(null);
-
+      CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey) &&
+      activeCloudflareAgentThreadKeys.has(threadKey),
+  );
   if (threadKey) activeCloudflareAgentThreadKeys.delete(threadKey);
 
-  const [convexCancelResponse] = await Promise.all([
-    params.transport.fetchAuth(
-      buildConvexRuntimeUrl(params.transport.baseUrl, "/runtime/runtime_cancel"),
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          thread_id: params.threadId,
-          run_id: params.runId,
-        }),
-      },
-      params.session,
-    ),
-    stopDoPromise,
-  ]);
-  return convexCancelResponse;
+  if (shouldStopDo) {
+    // Best-effort instant DO abort with a bounded timeout; never blocks authoritative Convex cancellation.
+    const stopController = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const stopTimer = stopController
+      ? setTimeout(() => {
+          stopController.abort();
+        }, CF_AGENT_STOP_TIMEOUT_MS)
+      : null;
+    void params.transport
+      .fetchAuth(
+        "/api/agent/stop",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            thread_id: threadKey,
+            run_id: params.runId,
+          }),
+          ...(stopController ? { signal: stopController.signal } : null),
+        },
+        params.session,
+      )
+      .catch(() => null)
+      .finally(() => {
+        if (stopTimer !== null) clearTimeout(stopTimer);
+      });
+  }
+
+  return await params.transport.fetchAuth(
+    buildConvexRuntimeUrl(params.transport.baseUrl, "/runtime/runtime_cancel"),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        thread_id: params.threadId,
+        run_id: params.runId,
+      }),
+    },
+    params.session,
+  );
 }

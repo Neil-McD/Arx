@@ -327,4 +327,53 @@ describe("Studio flag-gated Cloudflare Pi harness transport (Slice 3)", () => {
     expect(urls).toContain("/api/agent/stop");
     expect(urls).toContain("https://wry-hawk-715.convex.site/runtime/runtime_cancel");
   });
+
+  test("tracks Cloudflare turns before admission resolves and does not let a stalled /api/agent/stop block cancel", async () => {
+    const urls: string[] = [];
+    let releaseTurn!: (res: Response) => void;
+    let stopSignal: AbortSignal | null | undefined = null;
+
+    const transport = {
+      baseUrl: "https://wry-hawk-715.convex.site",
+      fetchAuth: async (input: string, init: RequestInit) => {
+        urls.push(input);
+        if (input === "/api/agent/turn") {
+          return await new Promise<Response>((resolve) => {
+            releaseTurn = resolve;
+          });
+        }
+        if (input === "/api/agent/stop") {
+          stopSignal = init.signal;
+          // Simulate a stalled Cloudflare stop endpoint that never resolves on its own.
+          return await new Promise<Response>(() => {});
+        }
+        return new Response("cancelled", { status: 200 });
+      },
+    };
+
+    const pendingTurn = invokeCloudRuntimeTurn({
+      transport,
+      session: {},
+      payload: canonicalPayload,
+      cfAgentOptInEnv: { localStorageValue: "1" },
+    });
+
+    // Press Stop while /api/agent/turn is still awaiting admission.
+    const cancelRes = await cancelCloudRuntimeTurn({
+      transport,
+      session: {},
+      threadId: CANONICAL_THREAD_KEY,
+      runId: "run_early_stop",
+    });
+    expect(cancelRes.status).toBe(200);
+    expect(urls).toEqual([
+      "/api/agent/turn",
+      "/api/agent/stop",
+      "https://wry-hawk-715.convex.site/runtime/runtime_cancel",
+    ]);
+    expect(stopSignal).toBeInstanceOf(AbortSignal);
+
+    releaseTurn(new Response("done", { status: 200 }));
+    await pendingTurn;
+  });
 });
