@@ -85,7 +85,7 @@ test("a member's post through the guide waits for their yes, then goes out under
   const words = "Saturday at 7, the boathouse. Who is in?";
   const before = await w.rows();
   const asked = await w.guide("member")("polynet_write", post(words, "post-1"));
-  expect(asked).toEqual({ ok: true, value: { ok: true, status: "waiting_for_person", question: "Post this in #General as you?", note: expect.any(String) } });
+  expect(asked).toEqual({ ok: true, value: { ok: true, status: "waiting_for_person", question: "Post this in #General as you?", question_id: expect.any(String), note: expect.any(String) } });
   const waiting = await w.rows();
   expect(waiting.roots).toEqual(before.roots);
   expect(waiting.receipts).toEqual(before.receipts);
@@ -371,7 +371,7 @@ test("removing a member through the guide waits for the owner's yes, every time,
   const w = await world();
   const remove = (who: "member" | "other", key: string) => call("community.members.remove", { members: [who] }, key);
   expect(await w.guide("owner")("polynet_call", remove("other", "rm-1"))).toEqual({ ok: true, value: { ok: true, status: "waiting_for_person",
-    question: "Remove other? They lose access and can ask to join again later. Anyone paying loses their subscription.", note: expect.any(String) } });
+    question: "Remove other? They lose access and can ask to join again later. Anyone paying loses their subscription.", question_id: expect.any(String), note: expect.any(String) } });
   // Nothing changes until the yes.
   expect((await membershipOf(w, "other")).state).toBe("active");
   const [question] = await w.questions("owner");

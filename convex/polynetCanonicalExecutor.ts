@@ -3821,7 +3821,7 @@ async function askPersonFirst(args: {
     return canonicalError("approvals_waiting", `The person already has ${OWN_AI_WAITING_MAX} requests from AIs waiting for their answer in Polynet. Wait for them to answer those first.`);
   }
   if (!asked.ok) return canonicalError("invalid_tool_args", "That is too long to ask the person about. Make it shorter.");
-  if (!ownAi) return { ok: true, value: waitingToolAnswer(question) };
+  if (!ownAi) return { ok: true, value: waitingToolAnswer(question, asked.questionId) };
   // The same request asked again: what the person answered, once they have.
   if (asked.settled) return ownAiSettledAnswer(asked.settled);
   // The card's own key: the one it was first asked with, if this is that card again.
@@ -3899,7 +3899,7 @@ async function askAboutMessage(args: {
     question, place: reply.name, text, ...(args.runId ? { runId: args.runId } : {}),
   });
   if (!asked.ok) return canonicalError("invalid_tool_args", "That is too long to ask the person about. Make it shorter.");
-  return { ok: true, value: waitingToolAnswer(question) };
+  return { ok: true, value: waitingToolAnswer(question, asked.questionId) };
 }
 
 // The named tool a person's own AI has for an action (shared/actionTools.ts).

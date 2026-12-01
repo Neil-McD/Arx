@@ -6,6 +6,8 @@ import { internal } from "./_generated/api";
 import schema from "./schema";
 import {
   handleAgentDoAdmitRequest,
+  handleAgentDoParkRequest,
+  handleAgentDoResumeRequest,
   handleAgentDoSettleRequest,
   handleAgentDoToolRequest,
   registerAgentDoBridgeRoutes,
@@ -63,11 +65,13 @@ function makeReq(path: string, body: unknown, opts: { secret?: string | null } =
 
 function createFakeConvexCtx(overrides: {
   membershipActive?: boolean;
+  fundingActive?: boolean;
   lens?: "member_private" | "builder_private";
   initialRunStatus?: "running" | "cancelled" | "ok";
   existingAssistant?: { _id: string; messageKey: string; seq: number; contentJson: unknown } | null;
 } = {}) {
   let membershipActive = overrides.membershipActive ?? true;
+  let fundingActive = overrides.fundingActive ?? true;
   const lens = overrides.lens ?? "member_private";
   const runs = new Map<
     string,
@@ -78,6 +82,20 @@ function createFakeConvexCtx(overrides: {
       communityId: string;
       modelId: string;
       status: string;
+      parkedQuestionId?: string;
+    }
+  >();
+  const questions = new Map<
+    string,
+    {
+      id: string;
+      communityId: string;
+      userId: string;
+      runId?: string;
+      question: string;
+      status: "waiting" | "done" | "declined" | "failed";
+      resultLine: string | null;
+      resultPath: string | null;
     }
   >();
   const runEvents: Array<{
@@ -117,6 +135,20 @@ function createFakeConvexCtx(overrides: {
   const ctx = {
     setMembershipActive(active: boolean) {
       membershipActive = active;
+    },
+    setFundingActive(active: boolean) {
+      fundingActive = active;
+    },
+    setQuestion(
+      id: string,
+      patch: Partial<{
+        status: "waiting" | "done" | "declined" | "failed";
+        resultLine: string | null;
+        resultPath: string | null;
+      }>,
+    ) {
+      const existing = questions.get(id);
+      if (existing) Object.assign(existing, patch);
     },
     setRunStatus(runId: string, status: string) {
       const existing = runs.get(runId);
@@ -180,6 +212,9 @@ function createFakeConvexCtx(overrides: {
         };
       }
       if (fnName === "founderInference:resolveCommunityInferenceFundingAdmissionInternal") {
+        if (!fundingActive) {
+          return { ok: false, code: "founder_subscription_inactive" };
+        }
         return {
           ok: true,
           mode: "platform_subscription",
@@ -187,6 +222,44 @@ function createFakeConvexCtx(overrides: {
           subscriptionId: "sub_1",
           modelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
         };
+      }
+      if (fnName === "threads:readAgentDoResumeStateInternal") {
+        const run = runs.get(String(args.runId ?? ""));
+        if (!run || run.ownerId !== String(args.ownerId ?? "") || run.threadId !== String(args.threadId ?? "") || run.communityId !== String(args.communityId ?? "")) {
+          return { ok: false, status: 404, code: "runtime_run_not_found" };
+        }
+        if (run.status !== "waiting_approval" || run.parkedQuestionId !== String(args.questionId ?? "")) {
+          return { ok: false, status: 409, code: "runtime_run_not_parked" };
+        }
+        const question = questions.get(String(args.questionId ?? ""));
+        if (!question) return { ok: false, status: 404, code: "guide_question_not_found" };
+        if (question.status === "waiting") {
+          return { ok: false, status: 409, code: "guide_question_still_waiting" };
+        }
+        return {
+          ok: true,
+          runId: run.runId,
+          threadId: run.threadId,
+          threadKey: String(args.threadKey ?? ""),
+          communityId: run.communityId,
+          modelId: run.modelId,
+          question: {
+            id: question.id,
+            question: question.question,
+            status: question.status,
+            resultLine: question.resultLine,
+            resultPath: question.resultPath,
+          },
+        };
+      }
+      if (fnName === "communityGuideQuestions:isAlwaysAllowedInternal") {
+        return false;
+      }
+      if (fnName === "communityChannels:getCommunityChannelBySlugInternal") {
+        return { _id: "chan_general", slug: "general", name: "General", communityId: "comm_1" };
+      }
+      if (fnName === "communityChannels:getChannelPostingRulesInternal") {
+        return { postingAllowed: true };
       }
       if (fnName === "founderInference:resolveCommunityInferenceModelInternal") {
         return COMMUNITY_OWNER_FUNDED_MODEL_ID;
@@ -314,7 +387,12 @@ function createFakeConvexCtx(overrides: {
       }
       if (fnName === "founderInference:claimCommunityInferenceReceiptInternal") {
         const receiptKey = String(args.receiptKey ?? "");
-        if (receipts.has(receiptKey)) {
+        const existing = receipts.get(receiptKey);
+        if (existing) {
+          if (existing.providerStartedAt !== undefined) {
+            existing.status = "indeterminate";
+            return { ok: false, errorCode: "inference_receipt_indeterminate" };
+          }
           return { ok: false, errorCode: "inference_receipt_in_progress" };
         }
         receipts.set(receiptKey, {
@@ -346,6 +424,69 @@ function createFakeConvexCtx(overrides: {
         receipt.promptTokens = Number(args.promptTokens ?? 0);
         receipt.completionTokens = Number(args.completionTokens ?? 0);
         return { ok: true, status: "settled" };
+      }
+      if (fnName === "communityGuideQuestions:askInternal") {
+        const questionId = `q_${seqCounter++}`;
+        questions.set(questionId, {
+          id: questionId,
+          communityId: String(args.communityId ?? "comm_1"),
+          userId: String(args.userId ?? ""),
+          runId: typeof args.runId === "string" ? args.runId : undefined,
+          question: String(args.question ?? "Post in #general?"),
+          status: "waiting",
+          resultLine: null,
+          resultPath: null,
+        });
+        return { ok: true, questionId };
+      }
+      if (fnName === "threads:parkAgentDoTurnAtomicInternal") {
+        const run = runs.get(String(args.runId ?? ""));
+        const receipt = receipts.get(String(args.receiptKey ?? ""));
+        if (!run) return { ok: false, status: 404, code: "runtime_run_not_found" };
+        if (!receipt || receipt.claimToken !== String(args.claimToken ?? "")) {
+          return { ok: false, status: 403, code: "founder_inference_receipt_claim_invalid" };
+        }
+        const question = questions.get(String(args.questionId ?? ""));
+        if (!question) return { ok: false, status: 404, code: "guide_question_not_found" };
+        if (run.status === "waiting_approval" && run.parkedQuestionId === question.id) {
+          return { ok: true, alreadyParked: true, status: "waiting_approval", receiptStatus: receipt.status };
+        }
+        receipt.status = "settled";
+        run.status = "waiting_approval";
+        run.parkedQuestionId = question.id;
+        return { ok: true, alreadyParked: false, status: "waiting_approval", receiptStatus: "settled" };
+      }
+      if (fnName === "threads:resumeAgentDoTurnAtomicInternal") {
+        const run = runs.get(String(args.runId ?? ""));
+        const question = questions.get(String(args.questionId ?? ""));
+        if (!run || !question) return { ok: false, status: 404, code: "runtime_run_not_found" };
+        if (run.status !== "waiting_approval" || run.parkedQuestionId !== question.id) {
+          return { ok: false, status: 409, code: "runtime_run_not_parked" };
+        }
+        if (question.status === "waiting") {
+          return { ok: false, status: 409, code: "guide_question_still_waiting" };
+        }
+        run.status = "running";
+        run.parkedQuestionId = undefined;
+        return {
+          ok: true,
+          runId: run.runId,
+          status: "running",
+          question: {
+            id: question.id,
+            question: question.question,
+            status: question.status,
+            resultLine: question.resultLine,
+            resultPath: question.resultPath,
+          },
+        };
+      }
+      if (fnName === "founderInference:failCommunityInferenceReceiptInternal") {
+        const receipt = receipts.get(String(args.receiptKey ?? ""));
+        if (receipt && receipt.claimToken === String(args.claimToken ?? "")) {
+          receipt.status = args.disposition === "indeterminate" ? "indeterminate" : "failed";
+        }
+        return { ok: true };
       }
       if (fnName === "threads:settleAgentDoTurnAtomicInternal") {
         const runId = String(args.runId ?? "");
@@ -475,9 +616,13 @@ describe("Convex Cloudflare DO Pi harness bridge (/runtime/agent_do/*)", () => {
       expect.arrayContaining([
         { path: "/runtime/agent_do/admit", method: "POST" },
         { path: "/runtime/agent_do/tool", method: "POST" },
+        { path: "/runtime/agent_do/park", method: "POST" },
+        { path: "/runtime/agent_do/resume", method: "POST" },
         { path: "/runtime/agent_do/settle", method: "POST" },
         { path: "/runtime/agent_do/admit", method: "OPTIONS" },
         { path: "/runtime/agent_do/tool", method: "OPTIONS" },
+        { path: "/runtime/agent_do/park", method: "OPTIONS" },
+        { path: "/runtime/agent_do/resume", method: "OPTIONS" },
         { path: "/runtime/agent_do/settle", method: "OPTIONS" },
       ]),
     );
@@ -490,6 +635,8 @@ describe("Convex Cloudflare DO Pi harness bridge (/runtime/agent_do/*)", () => {
     for (const [path, handler] of [
       ["/runtime/agent_do/admit", handleAgentDoAdmitRequest],
       ["/runtime/agent_do/tool", handleAgentDoToolRequest],
+      ["/runtime/agent_do/park", handleAgentDoParkRequest],
+      ["/runtime/agent_do/resume", handleAgentDoResumeRequest],
       ["/runtime/agent_do/settle", handleAgentDoSettleRequest],
     ] as const) {
       // Missing bridge secret -> 401
@@ -914,6 +1061,270 @@ describe("Convex Cloudflare DO Pi harness bridge (/runtime/agent_do/*)", () => {
     expect(raceBody.assistant_message_key).toBe(admitted.assistant_message_key);
     expect(ctx.messages.has("assistant:spoofed:key")).toBe(false);
   });
+
+  test("Slice 4A-1 HTTP bridge: /tool returns park descriptor, /park settles pre-park lease, /resume re-verifies lens & funding and issues fresh :resume receipt accepted by /settle", async () => {
+    process.env.ARX_AUTH_BRIDGE_SECRET = TEST_BRIDGE_SECRET;
+    const ctx = createFakeConvexCtx({ lens: "member_private" });
+
+    const admitRes = await handleAgentDoAdmitRequest({
+      ctx,
+      req: makeReq("/runtime/agent_do/admit", {
+        thread_id: buildCommunityConversationThreadKey("comm_1", 1),
+        invocation_surface: "member_agent_dock",
+        requested_agentic_tools: true,
+        idempotency_key: "run_cf_park_http_1",
+        user_message_key: "user_msg_park_http_1",
+        surface_context: {
+          version: 1,
+          kind: "community",
+          community_slug: "builders",
+          section: "agent",
+        },
+        message: { text: "Post a welcome message in #general" },
+      }),
+      jsonResponse,
+      requireAuthenticatedActor: okActor,
+    });
+    expect(admitRes.status).toBe(200);
+    const admitted = (await admitRes.json()) as Record<string, any>;
+
+    // 1. Simulate a tool call that asks a guide approval question (via cached do_tool_receipt)
+    const questionId = "q_approve_post_1";
+    ctx.runMutation(internal.communityGuideQuestions.askInternal, {
+      communityId: "comm_1",
+      userId: ACTOR.dbUserId,
+      runId: "run_cf_park_http_1",
+      question: "Post this in #general as you?",
+    });
+    // Seed the actual tool receipt emitted by waitingToolAnswer(question, questionId)
+    const waitingToolPayload = {
+      status: "waiting_for_person",
+      question: "Post this in #general as you?",
+      question_id: questionId,
+      instruction: "Tell the person clearly that you asked them to approve this.",
+    };
+    ctx.runEvents.push({
+      _id: "ev_cached_park_tool",
+      runId: "run_cf_park_http_1",
+      seq: 99,
+      eventType: "do_tool_receipt",
+      eventKey: "run_cf_park_http_1:do_tool_receipt:call_post_1",
+      payload: {
+        provider_call_id: "call_post_1",
+        tool_name: "polynet_read",
+        normalized_args: { path: "/communities/builders/community.md" },
+        tool_result: {
+          status: "ok",
+          outputText: JSON.stringify(waitingToolPayload),
+          errorCode: null,
+          errorMessage: null,
+        },
+      },
+      createdAt: Date.now(),
+    });
+
+    const toolRes = await handleAgentDoToolRequest({
+      ctx,
+      req: makeReq("/runtime/agent_do/tool", {
+        run_id: "run_cf_park_http_1",
+        thread_id: "thread_1",
+        thread_key: admitted.thread_key,
+        community_id: "comm_1",
+        provider_call_id: "call_post_1",
+        tool_name: "polynet_read",
+        iteration: 1,
+        args: { path: "/communities/builders/community.md" },
+      }),
+      jsonResponse,
+      requireAuthenticatedActor: okActor,
+    });
+    expect(toolRes.status).toBe(200);
+    const toolBody = (await toolRes.json()) as Record<string, any>;
+    expect(toolBody.park).toMatchObject({
+      question_id: questionId,
+      question: "Post this in #general as you?",
+    });
+    expect(typeof toolBody.park.wait_ms).toBe("number");
+    expect(toolBody.park.wait_ms).toBeGreaterThan(0);
+
+    // Seed matching questionId in fake ctx via askInternal (seqCounter was incremented)
+    const asked = (await ctx.runMutation(internal.communityGuideQuestions.askInternal, {
+      communityId: "comm_1",
+      userId: ACTOR.dbUserId,
+      runId: "run_cf_park_http_1",
+      question: "Post this in #general as you?",
+    })) as { questionId: string };
+    const realQuestionId = asked.questionId;
+
+    // 2. /park rejects mismatched receipt_key
+    const badParkRes = await handleAgentDoParkRequest({
+      ctx,
+      req: makeReq("/runtime/agent_do/park", {
+        run_id: "run_cf_park_http_1",
+        thread_id: "thread_1",
+        thread_key: admitted.thread_key,
+        community_id: "comm_1",
+        question_id: realQuestionId,
+        funding_session: { ...admitted.funding_session, receipt_key: "member_agent_dock:other_run" },
+      }),
+      jsonResponse,
+      requireAuthenticatedActor: okActor,
+    });
+    expect(badParkRes.status).toBe(403);
+
+    // 3. Valid /park settles pre-park funding and transitions run to waiting_approval
+    const parkRes = await handleAgentDoParkRequest({
+      ctx,
+      req: makeReq("/runtime/agent_do/park", {
+        run_id: "run_cf_park_http_1",
+        thread_id: "thread_1",
+        thread_key: admitted.thread_key,
+        community_id: "comm_1",
+        question_id: realQuestionId,
+        funding_session: admitted.funding_session,
+        usage: { prompt_tokens: 210, completion_tokens: 30, usage_complete: true },
+      }),
+      jsonResponse,
+      requireAuthenticatedActor: okActor,
+    });
+    expect(parkRes.status).toBe(200);
+    expect(await parkRes.json()).toMatchObject({
+      ok: true,
+      status: "waiting_approval",
+      receipt_status: "settled",
+    });
+
+    // 4. /resume rejects while question is still waiting (409)
+    const waitingResumeRes = await handleAgentDoResumeRequest({
+      ctx,
+      req: makeReq("/runtime/agent_do/resume", {
+        run_id: "run_cf_park_http_1",
+        thread_id: "thread_1",
+        thread_key: admitted.thread_key,
+        community_id: "comm_1",
+        question_id: realQuestionId,
+      }),
+      jsonResponse,
+      requireAuthenticatedActor: okActor,
+    });
+    expect(waitingResumeRes.status).toBe(409);
+    expect(((await waitingResumeRes.json()) as { code: string }).code).toBe("guide_question_still_waiting");
+
+    // 5. Mark question answered, then verify /resume fails closed on revoked membership (403) and revoked funding (403)
+    ctx.setQuestion(realQuestionId, {
+      status: "done",
+      resultLine: "Posted in #general as you.",
+      resultPath: "/c/builders/chat/general",
+    });
+
+    ctx.setMembershipActive(false);
+    const revokedMemberResume = await handleAgentDoResumeRequest({
+      ctx,
+      req: makeReq("/runtime/agent_do/resume", {
+        run_id: "run_cf_park_http_1",
+        thread_id: "thread_1",
+        thread_key: admitted.thread_key,
+        community_id: "comm_1",
+        question_id: realQuestionId,
+      }),
+      jsonResponse,
+      requireAuthenticatedActor: okActor,
+    });
+    expect(revokedMemberResume.status).toBe(403);
+    expect(((await revokedMemberResume.json()) as { code: string }).code).toBe("community_lens_unavailable");
+    ctx.setMembershipActive(true);
+
+    ctx.setFundingActive(false);
+    const unfundedResume = await handleAgentDoResumeRequest({
+      ctx,
+      req: makeReq("/runtime/agent_do/resume", {
+        run_id: "run_cf_park_http_1",
+        thread_id: "thread_1",
+        thread_key: admitted.thread_key,
+        community_id: "comm_1",
+        question_id: realQuestionId,
+      }),
+      jsonResponse,
+      requireAuthenticatedActor: okActor,
+    });
+    expect(unfundedResume.status).toBe(403);
+    expect(((await unfundedResume.json()) as { code: string }).code).toBe("community_ai_unavailable");
+    ctx.setFundingActive(true);
+
+    // 6. Concurrent /resume requests: both read waiting_approval, only ONE wins the atomic
+    // transition & claims the fresh :resume:<questionId> receipt, and the losing duplicate
+    // fails closed with 409 BEFORE touching claimCommunityInferenceReceiptInternal.
+    const resumeBodyPayload = {
+      run_id: "run_cf_park_http_1",
+      thread_id: "thread_1",
+      thread_key: admitted.thread_key,
+      community_id: "comm_1",
+      question_id: realQuestionId,
+    };
+    const [resumeResA, resumeResB] = await Promise.all([
+      handleAgentDoResumeRequest({
+        ctx,
+        req: makeReq("/runtime/agent_do/resume", resumeBodyPayload),
+        jsonResponse,
+        requireAuthenticatedActor: okActor,
+      }),
+      handleAgentDoResumeRequest({
+        ctx,
+        req: makeReq("/runtime/agent_do/resume", resumeBodyPayload),
+        jsonResponse,
+        requireAuthenticatedActor: okActor,
+      }),
+    ]);
+    const resumeStatuses = [resumeResA.status, resumeResB.status].sort((a, b) => a - b);
+    expect(resumeStatuses).toEqual([200, 409]);
+    const winningResumeRes = resumeResA.status === 200 ? resumeResA : resumeResB;
+    const resumed = (await winningResumeRes.json()) as Record<string, any>;
+    expect(resumed).toMatchObject({
+      ok: true,
+      run_id: "run_cf_park_http_1",
+      lens: "member_private",
+      admitted_model_id: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      funding_session: {
+        receipt_key: `member_agent_dock:run_cf_park_http_1:resume:${realQuestionId}`,
+        funding_mode: "platform_subscription",
+        model_id: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      },
+      decision: {
+        question_id: realQuestionId,
+        status: "done",
+        result_line: "Posted in #general as you.",
+        result_path: "/c/builders/chat/general",
+      },
+    });
+    expect(resumed.decision.answer_line_for_guide).toContain("Posted in #general as you.");
+    // Winning post-resume receipt MUST still be authorized (not clobbered to indeterminate)
+    expect(ctx.receipts.get(`member_agent_dock:run_cf_park_http_1:resume:${realQuestionId}`)?.status).toBe("authorized");
+
+    // 7. /settle accepts the fresh :resume:<questionId> funding_session and finishes the turn
+    const finalSettleRes = await handleAgentDoSettleRequest({
+      ctx,
+      req: makeReq("/runtime/agent_do/settle", {
+        run_id: "run_cf_park_http_1",
+        thread_id: "thread_1",
+        thread_key: admitted.thread_key,
+        community_id: "comm_1",
+        outcome: "completed",
+        assistant_text: "Posted your welcome note in #general!",
+        assistant_message_key: admitted.assistant_message_key,
+        funding_session: resumed.funding_session,
+        usage: { prompt_tokens: 320, completion_tokens: 40, usage_complete: true },
+      }),
+      jsonResponse,
+      requireAuthenticatedActor: okActor,
+    });
+    expect(finalSettleRes.status).toBe(200);
+    expect(await finalSettleRes.json()).toMatchObject({
+      ok: true,
+      already_settled: false,
+      status: "ok",
+      receipt_status: "settled",
+    });
+  });
 });
 
 describe("Atomic Convex DO settlement & lease-expiry invariants (convex-test)", () => {
@@ -1181,5 +1592,391 @@ describe("Atomic Convex DO settlement & lease-expiry invariants (convex-test)", 
       incomplete: true,
       status: "cancelled",
     });
+  });
+
+  test("Slice 4A-1: atomic park settles pre-park lease, refuses resume while waiting, resumes with fresh funding slice, and settles", async () => {
+    const t = convexTest(schema, convexModules);
+    const { receiptKey, ownerId, asOwner, threadId, threadKey, communityId } = await seedFundedDoRun(t, {
+      runId: "run_park_resume_1",
+      claimToken: "claim_pre_park_1",
+    });
+
+    // Seed a waiting approval question owned by this user for this run
+    const questionId = await t.run(async (ctx) => {
+      return await ctx.db.insert("communityGuideQuestions", {
+        communityId,
+        userId: ownerId,
+        kind: "post",
+        toolName: "polynet_write",
+        inputJson: JSON.stringify({ path: "/communities/builders/channels/general/posts", mode: "create" }),
+        question: "Post this in #general as you?",
+        place: "general",
+        text: "Welcome everyone!",
+        status: "waiting",
+        runId: "run_park_resume_1",
+        createdAt: BASE_NOW + 100,
+      });
+    });
+
+    // 1. Park settles the pre-park receipt atomically and moves run -> waiting_approval
+    const preParkRequests = [
+      {
+        requestId: "resp_pre_park_1",
+        modelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+        serviceTier: "default",
+        promptTokens: 300,
+        completionTokens: 45,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    ];
+    const parked = await t.mutation(internal.threads.parkAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+      receiptKey,
+      claimToken: "claim_pre_park_1",
+      promptTokens: 300,
+      completionTokens: 45,
+      providerRequests: preParkRequests,
+      usageComplete: true,
+      nowMs: BASE_NOW + 200,
+    });
+    expect(parked).toMatchObject({
+      ok: true,
+      alreadyParked: false,
+      status: "waiting_approval",
+      receiptStatus: "settled",
+    });
+
+    // Retry of park is idempotent
+    const parkedRepeat = await t.mutation(internal.threads.parkAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+      receiptKey,
+      claimToken: "claim_pre_park_1",
+      promptTokens: 300,
+      completionTokens: 45,
+      providerRequests: preParkRequests,
+      usageComplete: true,
+      nowMs: BASE_NOW + 210,
+    });
+    expect(parkedRepeat).toMatchObject({ ok: true, alreadyParked: true, status: "waiting_approval" });
+
+    // 2. Resume state rejects while question is still waiting (409)
+    const waitingState = await t.query(internal.threads.readAgentDoResumeStateInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+    });
+    expect(waitingState).toMatchObject({ ok: false, status: 409, code: "guide_question_still_waiting" });
+
+    // 3. User clicks Yes -> question becomes "done" with authoritative resultLine
+    await t.run(async (ctx) => {
+      await ctx.db.patch(questionId, {
+        status: "done",
+        answeredAt: BASE_NOW + 600_000,
+        resultLine: "Posted in #general as you.",
+        resultPath: "/c/builders/chat/general",
+      });
+    });
+
+    const readyState = await t.query(internal.threads.readAgentDoResumeStateInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+    });
+    expect(readyState).toMatchObject({
+      ok: true,
+      runId: "run_park_resume_1",
+      question: {
+        id: String(questionId),
+        status: "done",
+        resultLine: "Posted in #general as you.",
+      },
+    });
+
+    // 4. Acquire exclusive resume fence (waiting_approval -> running) BEFORE claiming fresh receipt
+    const resumed = await t.mutation(internal.threads.resumeAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+      nowMs: BASE_NOW + 600_500,
+    });
+    expect(resumed).toMatchObject({ ok: true, runId: "run_park_resume_1", status: "running" });
+
+    // A racing duplicate resume MUST fail closed with 409 BEFORE touching any funding receipt
+    const duplicateResume = await t.mutation(internal.threads.resumeAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+      nowMs: BASE_NOW + 600_510,
+    });
+    expect(duplicateResume).toMatchObject({ ok: false, status: 409, code: "runtime_run_not_parked" });
+
+    // Only the single winner claims the fresh post-resume funding receipt and marks provider started
+    const resumeReceiptKey = `member_agent_dock:run_park_resume_1:resume:${String(questionId)}`;
+    const resumeClaim = await t.mutation(internal.founderInference.claimCommunityInferenceReceiptInternal, {
+      receiptKey: resumeReceiptKey,
+      sourceRunId: "run_park_resume_1",
+      communityId,
+      actorUserId: ownerId,
+      expectedPayerUserId: ownerId,
+      expectedFundingMode: "platform_operator_grant",
+      surface: "member_agent_dock",
+      claimToken: "claim_post_resume_1",
+      nowMs: BASE_NOW + 600_550,
+    });
+    expect(resumeClaim.ok).toBe(true);
+
+    const resumeStarted = await t.mutation(
+      internal.founderInference.markCommunityInferenceProviderStartedInternal,
+      {
+        receiptKey: resumeReceiptKey,
+        claimToken: "claim_post_resume_1",
+        nowMs: BASE_NOW + 600_650,
+      },
+    );
+    expect(resumeStarted.ok).toBe(true);
+
+    // Delayed duplicate /park for q1 arriving AFTER resume MUST stay idempotent and NOT re-park the active run!
+    const delayedDupPark = await t.mutation(internal.threads.parkAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+      receiptKey,
+      claimToken: "claim_pre_park_1",
+      promptTokens: 300,
+      completionTokens: 45,
+      providerRequests: preParkRequests,
+      usageComplete: true,
+      nowMs: BASE_NOW + 600_700,
+    });
+    expect(delayedDupPark).toMatchObject({
+      ok: true,
+      alreadyParked: true,
+      status: "already_resumed",
+    });
+
+    // And an already-settled older receipt MUST NOT be allowed to park a brand-new question q2 on the resumed run
+    const secondQuestionId = await t.run(async (ctx) => {
+      return await ctx.db.insert("communityGuideQuestions", {
+        communityId,
+        userId: ownerId,
+        kind: "post",
+        toolName: "polynet_write",
+        inputJson: "{}",
+        question: "Post a second message?",
+        status: "waiting",
+        runId: "run_park_resume_1",
+        createdAt: BASE_NOW + 600_710,
+      });
+    });
+    const staleReceiptPark = await t.mutation(internal.threads.parkAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId: secondQuestionId,
+      receiptKey,
+      claimToken: "claim_pre_park_1",
+      promptTokens: 300,
+      completionTokens: 45,
+      usageComplete: true,
+      nowMs: BASE_NOW + 600_720,
+    });
+    expect(staleReceiptPark).toMatchObject({
+      ok: false,
+      status: 409,
+      code: "funding_receipt_not_authorized",
+    });
+
+    // Run MUST still be "running" and winning post-resume receipt MUST still be "authorized"
+    const liveRunAfterRaces = await t.run(async (ctx) =>
+      await ctx.db
+        .query("runtimeRuns")
+        .withIndex("by_owner_runId", (q) => q.eq("ownerId", ownerId).eq("runId", "run_park_resume_1"))
+        .first(),
+    );
+    expect(liveRunAfterRaces?.status).toBe("running");
+
+    // 5. Final settle reconciles the post-resume receipt atomically and persists the final reply
+    const settled = await t.mutation(internal.threads.settleAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      outcome: "completed",
+      receiptKey: resumeReceiptKey,
+      claimToken: "claim_post_resume_1",
+      promptTokens: 410,
+      completionTokens: 60,
+      providerRequests: [
+        {
+          requestId: "resp_post_resume_1",
+          modelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+          serviceTier: "default",
+          promptTokens: 410,
+          completionTokens: 60,
+          cachedInputTokens: 0,
+          cacheWriteTokens: 0,
+        },
+      ],
+      usageComplete: true,
+      providerStarted: true,
+      requestedModelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      assistantText: "Done! I posted your welcome message to #general.",
+      nowMs: BASE_NOW + 601_000,
+    });
+    expect(settled).toMatchObject({
+      ok: true,
+      alreadySettled: false,
+      status: "ok",
+      receiptStatus: "settled",
+    });
+
+    const storedMsg = await asOwner.query(internal.threads.getCloudThreadMessageByOwnerMessageKey, {
+      ownerId,
+      threadId,
+      messageKey: `assistant:${threadKey}:run_park_resume_1`,
+    });
+    expect((storedMsg?.contentJson as any)?.text).toBe(
+      "Done! I posted your welcome message to #general.",
+    );
+  });
+
+  test("Slice 4A-1: new turn supersedes parked run and concurrent cancel fences park atomically", async () => {
+    const t = convexTest(schema, convexModules);
+    const { receiptKey, ownerId, asOwner, threadId, threadKey, communityId } = await seedFundedDoRun(t, {
+      runId: "run_park_supersede_1",
+      claimToken: "claim_sup_1",
+    });
+
+    const questionId = await t.run(async (ctx) => {
+      return await ctx.db.insert("communityGuideQuestions", {
+        communityId,
+        userId: ownerId,
+        kind: "post",
+        toolName: "polynet_write",
+        inputJson: JSON.stringify({ path: "/communities/builders/channels/general/posts" }),
+        question: "Post in #general?",
+        status: "waiting",
+        runId: "run_park_supersede_1",
+        createdAt: BASE_NOW + 50,
+      });
+    });
+
+    const parked = await t.mutation(internal.threads.parkAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_supersede_1",
+      questionId,
+      receiptKey,
+      claimToken: "claim_sup_1",
+      promptTokens: 100,
+      completionTokens: 20,
+      usageComplete: true,
+      nowMs: BASE_NOW + 100,
+    });
+    expect(parked).toMatchObject({ ok: true, status: "waiting_approval" });
+
+    // User moves on and starts a fresh turn on the exact same thread -> supersedes parked run!
+    const newRun = await asOwner.mutation(internal.threads.ensureCloudRuntimeRunStarted, {
+      ownerId,
+      threadId,
+      runId: "run_newer_turn_2",
+      lane: "platform",
+      communityId,
+      modelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      nowMs: BASE_NOW + 500,
+    });
+    expect(newRun?.status).toBe("running");
+
+    // Even if the old question is later marked done, the superseded run MUST NOT resume
+    await t.run(async (ctx) => {
+      await ctx.db.patch(questionId, { status: "done", answeredAt: BASE_NOW + 600, resultLine: "Done." });
+    });
+    const resumeState = await t.query(internal.threads.readAgentDoResumeStateInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_supersede_1",
+      questionId,
+    });
+    expect(resumeState).toMatchObject({
+      ok: false,
+      status: 409,
+      code: "runtime_run_not_parked",
+      runStatus: "cancelled",
+    });
+
+    // Separate test: cancelling while running fences a racing /park atomically
+    const run2 = await seedFundedDoRun(t, {
+      runId: "run_cancel_before_park",
+      claimToken: "claim_cbp_1",
+    });
+    const q2Id = await t.run(async (ctx) => {
+      return await ctx.db.insert("communityGuideQuestions", {
+        communityId: run2.communityId,
+        userId: run2.ownerId,
+        kind: "post",
+        toolName: "polynet_write",
+        inputJson: "{}",
+        question: "Post?",
+        status: "waiting",
+        runId: "run_cancel_before_park",
+        createdAt: BASE_NOW + 50,
+      });
+    });
+    // Cancel run_cancel_before_park first
+    await t.mutation(internal.threads.cancelCloudRuntimeRunByThreadKeyInternal, {
+      ownerId: run2.ownerId,
+      threadKey: run2.threadKey,
+      runId: "run_cancel_before_park",
+      nowMs: BASE_NOW + 200,
+    });
+    // Racing park MUST respect cancellation fence
+    const fencedPark = await t.mutation(internal.threads.parkAgentDoTurnAtomicInternal, {
+      ownerId: run2.ownerId,
+      threadId: run2.threadId,
+      threadKey: run2.threadKey,
+      communityId: run2.communityId,
+      runId: "run_cancel_before_park",
+      questionId: q2Id,
+      receiptKey: run2.receiptKey,
+      claimToken: "claim_cbp_1",
+      promptTokens: 50,
+      completionTokens: 10,
+      usageComplete: false,
+      nowMs: BASE_NOW + 250,
+    });
+    expect(fencedPark).toMatchObject({ ok: true, status: "cancelled", receiptStatus: "indeterminate" });
   });
 });

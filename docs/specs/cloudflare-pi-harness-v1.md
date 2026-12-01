@@ -94,13 +94,39 @@ Executes one tool call on behalf of an active DO run:
 - Normalizes arguments (returning structured `invalid_tool_arguments` on malformed input),
   enforces `checkCommunityTurnToolCall`, executes `runAgentTool`, records
   `tool_call_started`, `tool_call_finished`, and `do_tool_receipt`, touches the run
-  heartbeat, and returns the tool result.
+  heartbeat, and returns the tool result (including a structured `park` descriptor
+  `{ question_id, question, wait_ms }` whenever `communityGuideQuestions` creates a
+  waiting approval card).
+
+### `POST /runtime/agent_do/park` (Slice 4A)
+Atomically settles the pre-park founder funding slice and transitions a running DO turn to
+`status: "waiting_approval"` (`internal.threads.parkAgentDoTurnAtomicInternal`) so the
+10-minute funding lease is cleanly released before the Durable Object hibernates:
+- Verifies double auth, thread/run ownership, matching waiting `communityGuideQuestions`
+  row, and `claim_token`.
+- Enforces the same atomic cancellation fence as `/settle` (`run.status === "cancelled"`
+  prevents parking and settles as cancelled).
+- Idempotent on retry. Any newer turn started on the same thread automatically supersedes
+  an unanswered parked run (`superseded_by_new_turn`).
+
+### `POST /runtime/agent_do/resume` (Slice 4A)
+Re-authorizes and resumes a parked DO turn once the person has answered the approval card:
+- Verifies double auth (`X-Arx-Auth-Bridge-Secret` + fresh actor WorkOS Bearer JWT) and
+  reads the authoritative server-stored `communityGuideQuestions` outcome (`done`,
+  `declined`, or `failed` — fails closed `409` while still `waiting`).
+- Re-derives live membership, active community state, live `TalkLens`, and founder funding
+  admission; atomically acquires the exclusive resume fence (`waiting_approval -> running`
+  in `internal.threads.resumeAgentDoTurnAtomicInternal`) BEFORE claiming the fresh
+  post-resume receipt (`member_agent_dock:${runId}:resume:${questionId}`) so racing
+  duplicates fail closed with `409` and never clobber the winner's active receipt; and
+  marks provider handoff before returning the runnable resume packet.
 
 ### `POST /runtime/agent_do/settle`
 Finalizes a DO run and reconciles its founder funding claim in **one atomic Convex
 transaction** (`internal.threads.settleAgentDoTurnAtomicInternal`):
 - Verifies thread/run ownership (`actor.dbUserId`, `thread_id`, `thread_key`,
-  `community_id`), `receipt_key === "member_agent_dock:" + run_id`, and the receipt's
+  `community_id`), `receipt_key` (`member_agent_dock:${runId}` or
+  `member_agent_dock:${runId}:resume:${questionId}`), and the receipt's
   `claim_token` + identity before mutating any state.
 - **Atomic cancellation fencing:** Checks live `run.status` inside the same serializable
   transaction as assistant message persistence. If `/runtime/runtime_cancel` committed
