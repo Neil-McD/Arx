@@ -215,8 +215,11 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `communityCallRooms` + `httpCallWebhooks` (built-in Polynet Rooms & Pod Rooms
   via Cloudflare RealtimeKit: Guide up to 25 / 5k min/mo, Chief of Staff up to
   100 / 25k min/mo; lazy per-occurrence room creation, membership/pod gating,
-  signed RSA-SHA256 `/runtime/call_webhooks/cloudflare` webhook feeding
-  speaker-labeled transcripts straight into Call Memory), `communityCallMemory`
+  direct-to-R2 MP4 recording via `storage_config` + short-lived SigV4 playback
+  URLs, signed RSA-SHA256 `/runtime/call_webhooks/cloudflare` webhook feeding
+  speaker-labeled transcripts and recordings straight into Call Memory and
+  Knowledge/Pod Knowledge call archives with 1-click Members/Hosts-only toggle),
+  `communityCallMemory`
   (Chief of Staff call memory & autonomous
   post-call loop: 15-minute cron nudges hosts privately after ended calls,
   inline Home "Needs you" drop-in & room recap post approval cards, host-consented

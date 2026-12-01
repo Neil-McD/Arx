@@ -87,6 +87,17 @@ export function KitEventForm(props: {
         ) : null}
         {draft.location_type === "online" && draft.call_room_provider === "polynet" ? (
           <>
+            <div className={cx("evswitch")}>
+              <span>Record video replay to Knowledge<small>Chief of Staff automatically saves the MP4 replay and recap after the call.</small></span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.call_recording_enabled}
+                aria-label="Record video replay to Knowledge"
+                className={cx("evsw", draft.call_recording_enabled && "on")}
+                onClick={() => set("call_recording_enabled", !draft.call_recording_enabled)}
+              ><i /></button>
+            </div>
             <div className={cx("evfield")}><span>Recap &amp; replay access</span>
               <Seg
                 label="Recap and replay access"
@@ -99,7 +110,7 @@ export function KitEventForm(props: {
               />
             </div>
             <span className={cx("evp-note")}>
-              Built-in video room inside Polynet (Guide: up to 25 people; Chief of Staff: up to 100 + automatic Call Memory &amp; Knowledge recap).
+              Built-in video room inside Polynet (Guide: up to 25 people; Chief of Staff: up to 100 + automatic Call Memory &amp; Knowledge replay).
             </span>
           </>
         ) : (

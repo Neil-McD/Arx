@@ -43,6 +43,7 @@ import {
   normalizeCallReplayUrl,
   normalizeCallTranscript,
   parseCallMemoryExtraction,
+  type CallMemoryVisibility,
   type CallRecapPostStatus,
   type CloudCallMemoryHomeInbox,
   type CloudCallMemoryHostView,
@@ -50,6 +51,7 @@ import {
   type CloudCallMemoryMemberView,
   type CloudCallRecapDraftView,
   type CloudCallRecapSummary,
+  type CloudCommunityCallLibrary,
   type CloudEndedCallPrompt,
 } from "../shared/communityCallMemory";
 import { DEFAULT_COMMUNITY_EVENT_DURATION_MS } from "../shared/communityEventLifecycle";
@@ -97,6 +99,17 @@ function callEvidenceRef(callMemoryId: unknown): string {
 }
 
 function toMemberView(row: any): CloudCallMemoryMemberView {
+  const recordingStatus =
+    row.recordingStatus === "ready" ||
+    row.recordingStatus === "recording" ||
+    row.recordingStatus === "failed"
+      ? row.recordingStatus
+      : null;
+  const hasRecording = Boolean(
+    recordingStatus === "ready" &&
+      typeof row.recordingStorageKey === "string" &&
+      row.recordingStorageKey.trim(),
+  );
   return {
     id: String(row._id),
     event_id: String(row.eventId),
@@ -104,6 +117,13 @@ function toMemberView(row: any): CloudCallMemoryMemberView {
     title: String(row.title ?? ""),
     replay_url: typeof row.replayUrl === "string" && row.replayUrl ? row.replayUrl : null,
     visibility: row.visibility === "hosts_only" ? "hosts_only" : "members",
+    has_recording: hasRecording,
+    recording_status: recordingStatus,
+    recording_duration_seconds:
+      typeof row.recordingDurationSeconds === "number" &&
+      Number.isFinite(row.recordingDurationSeconds)
+        ? row.recordingDurationSeconds
+        : null,
     summary_md: String(row.summaryMd ?? ""),
     takeaways: Array.isArray(row.takeaways) ? row.takeaways.map(String) : [],
     decisions: Array.isArray(row.decisions) ? row.decisions.map(String) : [],
@@ -1433,5 +1453,134 @@ export const nudgeHostsAfterEndedCallsInternal = internalMutation({
     }
 
     return { nudged, checked };
+  },
+});
+
+// Knowledge page & Pod Knowledge call archive: returns completed call recaps
+// and/or ready video recordings for the requested scope, enforcing pod access
+// and the hosts_only privacy wall. Never returns raw transcriptText.
+export const listCommunityCallLibrary = query({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    podChannelId: v.optional(v.id("communityChannels")),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<CloudCommunityCallLibrary> => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    await requireCommunityChatAccess({ ctx, communityId: args.communityId, userId });
+
+    const targetScopeEvent = {
+      communityId: args.communityId,
+      ...(args.podChannelId ? { podChannelId: args.podChannelId } : {}),
+    };
+    if (args.podChannelId) {
+      const channel: any = await ctx.db.get(args.podChannelId);
+      if (!channel || String(channel.communityId) !== String(args.communityId)) {
+        throw new Error("community_pod_not_found");
+      }
+      if (!(await eventViewer(ctx, args.communityId, userId)(targetScopeEvent))) {
+        return { calls: [], can_manage: false };
+      }
+    }
+
+    const canManage = await canManageEventCall(ctx, targetScopeEvent, userId);
+    const scope = args.podChannelId
+      ? podScopeKey(args.podChannelId)
+      : communityScopeKey(args.communityId);
+    const maxItems = Math.max(1, Math.min(50, Math.floor(args.limit ?? 30)));
+    const rows = await callMemoriesByUpdated(ctx, scope).order("desc").take(maxItems * 2);
+
+    const calls: CloudCallMemoryMemberView[] = [];
+    for (const row of rows) {
+      const hasReadyRecap = row.status === "ready";
+      const hasReadyRecording = Boolean(
+        row.recordingStatus === "ready" &&
+          typeof row.recordingStorageKey === "string" &&
+          row.recordingStorageKey.trim(),
+      );
+      if (!hasReadyRecap && !hasReadyRecording) continue;
+      if (!canManage && row.visibility === "hosts_only") continue;
+      calls.push(toMemberView(row));
+      if (calls.length >= maxItems) break;
+    }
+
+    calls.sort((a, b) => b.occurrence_starts_at - a.occurrence_starts_at);
+    return { calls, can_manage: canManage };
+  },
+});
+
+// Hosts/pod-hosts toggle a call between "members" and "hosts_only" right from
+// Knowledge (or Events). Flipping to hosts_only immediately removes any
+// single-source guide notes learned from this call and skips any pending room draft.
+export const setCallMemoryVisibility = mutation({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    callMemoryId: v.string(),
+    visibility: v.union(v.literal("members"), v.literal("hosts_only")),
+  },
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ ok: true; visibility: CallMemoryVisibility; removedNotes: number }> => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    await requireCommunityChatAccess({ ctx, communityId: args.communityId, userId });
+
+    const normalizedId = ctx.db.normalizeId("communityCallMemories", args.callMemoryId);
+    const row: any = normalizedId ? await ctx.db.get(normalizedId) : null;
+    if (!row || String(row.communityId) !== String(args.communityId)) {
+      throw new Error("call_memory_not_found");
+    }
+
+    const event: any = await ctx.db.get(row.eventId);
+    const manageTarget = event ?? {
+      communityId: row.communityId,
+      podChannelId: row.podChannelId,
+    };
+    await requireManageEventCall(ctx, manageTarget, userId);
+
+    const nowMs = Date.now();
+    let removedNotes = 0;
+
+    if (args.visibility === "hosts_only") {
+      const scope = String(row.scopeKey) as ScopeKey;
+      const ref = callEvidenceRef(row._id);
+      const existingNotes = await notesByUpdated(ctx, scope).take(
+        COMMUNITY_NOTES_MAX_PER_COMMUNITY + 1,
+      );
+      for (const note of existingNotes) {
+        if (noteAuthorKind(note) !== "guide") continue;
+        const refs = Array.isArray(note.evidenceRefs) ? note.evidenceRefs : [];
+        if (refs.length === 1 && refs[0] === ref) {
+          await ctx.db.delete(note._id);
+          removedNotes += 1;
+        }
+      }
+    }
+
+    await ctx.db.patch(row._id, {
+      visibility: args.visibility,
+      ...(args.visibility === "hosts_only" && row.recapPostStatus === "waiting"
+        ? { recapPostStatus: "skipped" as const, recapPostUpdatedAt: nowMs }
+        : {}),
+      ...(args.visibility === "hosts_only" && removedNotes > 0
+        ? { learnedNoteSlugs: [] }
+        : {}),
+      updatedByUserId: userId,
+      updatedAt: nowMs,
+    });
+
+    return { ok: true, visibility: args.visibility, removedNotes };
   },
 });

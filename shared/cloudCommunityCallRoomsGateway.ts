@@ -4,6 +4,12 @@ import type {
   CloudJoinEventCallRoomResult,
 } from "./polynetCallRoom";
 
+export type CloudCallRecordingPlaybackUrl = {
+  playback_url: string;
+  expires_at: number;
+  duration_seconds: number | null;
+};
+
 export async function getCloudEventCallRoomStatus<SessionT>(params: {
   session: SessionT;
   communityId: string;
@@ -32,4 +38,17 @@ export async function joinCloudEventCallRoom<SessionT>(params: {
     eventId: params.eventId,
     occurrenceStartsAt: params.occurrenceStartsAt,
   })) as CloudJoinEventCallRoomResult;
+}
+
+export async function getCloudCallRecordingPlaybackUrl<SessionT>(params: {
+  session: SessionT;
+  communityId: string;
+  callMemoryId: string;
+}): Promise<CloudCallRecordingPlaybackUrl> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
+  return (await client.action("communityCallRooms:getCallRecordingPlaybackUrl" as any, {
+    authSubject,
+    communityId: params.communityId,
+    callMemoryId: params.callMemoryId,
+  })) as CloudCallRecordingPlaybackUrl;
 }

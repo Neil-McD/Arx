@@ -28,6 +28,7 @@ export type LiveQueryName =
   | "communityBrain:getBrainMap"
   | "communityBrain:getPodBrainShape"
   | "communityEvents:listCommunityEvents"
+  | "communityCallMemory:listCommunityCallLibrary"
   | "communityPods:listCommunityPods"
   | "communityPods:getPod"
   | "communityPodNotes:listPodNotes"

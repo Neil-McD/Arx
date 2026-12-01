@@ -40,6 +40,7 @@ export type EventDraft = {
   location_label: string;
   url: string;
   call_room_provider: "external" | "polynet";
+  call_recording_enabled: boolean;
   call_visibility: "members" | "hosts_only";
   recurrence_frequency: "none" | "daily" | "weekly" | "monthly";
   recurrence_until: string;
@@ -124,6 +125,7 @@ function makeDraft(dayKey: string | null): EventDraft {
     location_label: "",
     url: "",
     call_room_provider: "external",
+    call_recording_enabled: true,
     call_visibility: "members",
     recurrence_frequency: "none",
     recurrence_until: "",
@@ -144,6 +146,7 @@ function makeDraftFromEvent(event: CommunityEvent): EventDraft {
     location_label: event.location_label ?? "",
     url: event.url ?? "",
     call_room_provider: event.call_room_provider === "polynet" ? "polynet" : "external",
+    call_recording_enabled: event.call_recording_enabled !== false,
     call_visibility: event.call_visibility === "hosts_only" ? "hosts_only" : "members",
     recurrence_frequency: event.recurrence_frequency,
     recurrence_until: event.recurrence_until
@@ -297,6 +300,10 @@ export function WebCommunityEventsSection(props: WebCommunityEventsSectionProps)
             : nextDraft.url.trim() || null,
         call_room_provider:
           nextDraft.location_type === "online" ? nextDraft.call_room_provider : "external",
+        call_recording_enabled:
+          nextDraft.location_type === "online" && nextDraft.call_room_provider === "polynet"
+            ? nextDraft.call_recording_enabled
+            : undefined,
         call_visibility:
           nextDraft.location_type === "online" && nextDraft.call_room_provider === "polynet"
             ? nextDraft.call_visibility

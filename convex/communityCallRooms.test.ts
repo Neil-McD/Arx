@@ -518,4 +518,172 @@ describe("convex/communityCallRooms", () => {
     );
     expect(costRows.some((r) => r.component === "call_room_realtimekit")).toBe(true);
   });
+
+  test("records direct-to-R2, lists Knowledge & Pod call libraries, mints scoped playback URLs, and enforces instant visibility flip", async () => {
+    process.env.CLOUDFLARE_ACCOUNT_ID = "cf_acct_1";
+    process.env.CLOUDFLARE_REALTIMEKIT_APP_ID = "rtk_app_1";
+    process.env.CLOUDFLARE_REALTIMEKIT_API_TOKEN = "cf_tok_1";
+    process.env.CLOUDFLARE_R2_BUCKET = "polynet-call-recordings";
+    process.env.CLOUDFLARE_R2_ACCESS_KEY_ID = "AKIA_R2_TEST";
+    process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY = "SECRET_R2_TEST";
+
+    const recordingPosts: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        if (String(url).endsWith("/meetings")) {
+          return new Response(JSON.stringify({ data: { id: "cf-meeting-r2-1" } }), { status: 201 });
+        }
+        if (String(url).endsWith("/recordings")) {
+          recordingPosts.push(body);
+          return new Response(JSON.stringify({ data: { id: "rec-r2-1" } }), { status: 201 });
+        }
+        if (String(url).includes("/participants")) {
+          return new Response(JSON.stringify({ data: { token: "jwt-host-r2" } }), { status: 201 });
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    const { t, asOwner, asMember, asOutsider, ids } = await makeFixture({ tier: "chief_of_staff" });
+    const event = await asOwner.mutation(api.communityEvents.saveCommunityEvent, {
+      userId: ids.ownerId,
+      eventId: null,
+      payload: {
+        community_id: String(ids.communityId),
+        title: "Weekly Friday All-Hands",
+        starts_at: new Date(CALL_START).toISOString(),
+        ends_at: new Date(CALL_END).toISOString(),
+        timezone: "UTC",
+        location_type: "online",
+        call_room_provider: "polynet",
+        call_recording_enabled: true,
+        call_visibility: "members",
+      },
+    });
+
+    // First join triggers /recordings with direct R2 storage_config
+    const joined = await asOwner.action(api.communityCallRooms.joinEventCallRoom, {
+      userId: ids.ownerId,
+      communityId: ids.communityId,
+      eventId: event.parent_event_id,
+      occurrenceStartsAt: CALL_START,
+    });
+    expect(joined.record_on_start).toBe(true);
+    expect(recordingPosts).toHaveLength(1);
+    expect(recordingPosts[0].storage_config.bucket).toBe("polynet-call-recordings");
+    expect(recordingPosts[0].storage_config.type).toBe("cloudflare");
+
+    // 1. recording.statusUpdate arrives BEFORE meeting.transcript (race-order test)
+    const recRes: any = await t.mutation(
+      internal.communityCallRooms.recordRealtimeKitWebhookEventInternal,
+      {
+        eventType: "recording.statusUpdate",
+        webhookUuid: "wh-rec-1",
+        meetingId: "cf-meeting-r2-1",
+        recordingId: "rec-r2-1",
+        recordingStatus: "UPLOADED",
+        recordingDurationSeconds: 1800,
+        recordingPath: recordingPosts[0].storage_config.path,
+        recordingFileName: recordingPosts[0].output_file_name,
+        nowMs: CALL_START + 31 * 60_000,
+      },
+    );
+    expect(recRes.recordingReady).toBe(true);
+    const callMemoryId = recRes.callMemoryId;
+
+    // 2. Commit ready recap + a learned guide note
+    const memDoc: any = await t.run(async ({ db }) => db.get(callMemoryId));
+    await t.mutation(internal.communityCallMemory.commitCallMemoryResultInternal, {
+      callMemoryId,
+      expectedUpdatedAt: Number(memDoc.updatedAt),
+      summaryMd: "We launched Polynet Rooms with automatic Knowledge replays.",
+      takeaways: ["Replays land automatically in Knowledge."],
+      decisions: ["Run Friday calls inside Polynet Rooms."],
+      actionItems: [],
+      openQuestions: [],
+      notes: [
+        {
+          title: "Friday Call Format",
+          body: "Weekly Friday calls run inside Polynet Rooms with automatic replays in Knowledge.",
+        },
+      ],
+      nowMs: CALL_START + 32 * 60_000,
+    });
+
+    // 3. Community Knowledge library shows the call to regular members with has_recording: true
+    const memberLib = await asMember.query(api.communityCallMemory.listCommunityCallLibrary, {
+      userId: ids.memberId,
+      communityId: ids.communityId,
+    });
+    expect(memberLib.calls).toHaveLength(1);
+    expect(memberLib.calls[0]!.has_recording).toBe(true);
+    expect(memberLib.calls[0]!.recording_duration_seconds).toBe(1800);
+
+    // Pod library does NOT leak community calls
+    const podLib = await asMember.query(api.communityCallMemory.listCommunityCallLibrary, {
+      userId: ids.memberId,
+      communityId: ids.communityId,
+      podChannelId: ids.podChannelId,
+    });
+    expect(podLib.calls).toHaveLength(0);
+
+    // 4. Member can mint a SigV4 presigned playback URL while call is visible to members
+    const playback = await asMember.action(api.communityCallRooms.getCallRecordingPlaybackUrl, {
+      userId: ids.memberId,
+      communityId: ids.communityId,
+      callMemoryId: String(callMemoryId),
+    });
+    expect(playback.playback_url).toContain("https://cf_acct_1.r2.cloudflarestorage.com/polynet-call-recordings/");
+    expect(playback.playback_url).toContain("X-Amz-Signature=");
+    expect(playback.duration_seconds).toBe(1800);
+
+    // 5. Host flips visibility to hosts_only -> removes learned note, skips pending draft, blocks member playback & library read
+    const flipped = await asOwner.mutation(api.communityCallMemory.setCallMemoryVisibility, {
+      userId: ids.ownerId,
+      communityId: ids.communityId,
+      callMemoryId: String(callMemoryId),
+      visibility: "hosts_only",
+    });
+    expect(flipped.visibility).toBe("hosts_only");
+    expect(flipped.removedNotes).toBe(1);
+
+    const memberLibAfter = await asMember.query(api.communityCallMemory.listCommunityCallLibrary, {
+      userId: ids.memberId,
+      communityId: ids.communityId,
+    });
+    expect(memberLibAfter.calls).toHaveLength(0);
+
+    const hostLibAfter = await asOwner.query(api.communityCallMemory.listCommunityCallLibrary, {
+      userId: ids.ownerId,
+      communityId: ids.communityId,
+    });
+    expect(hostLibAfter.calls).toHaveLength(1);
+    expect(hostLibAfter.calls[0]!.visibility).toBe("hosts_only");
+
+    await expect(
+      asMember.action(api.communityCallRooms.getCallRecordingPlaybackUrl, {
+        userId: ids.memberId,
+        communityId: ids.communityId,
+        callMemoryId: String(callMemoryId),
+      }),
+    ).rejects.toThrow("call_recording_not_found");
+
+    // Host still gets playback URL on hosts_only call
+    const hostPlayback = await asOwner.action(api.communityCallRooms.getCallRecordingPlaybackUrl, {
+      userId: ids.ownerId,
+      communityId: ids.communityId,
+      callMemoryId: String(callMemoryId),
+    });
+    expect(hostPlayback.playback_url).toContain("X-Amz-Signature=");
+
+    // Non-pod outsider cannot list pod call library
+    const outsiderPodLib = await asOutsider.query(api.communityCallMemory.listCommunityCallLibrary, {
+      userId: ids.outsiderPodMemberId,
+      communityId: ids.communityId,
+      podChannelId: ids.podChannelId,
+    });
+    expect(outsiderPodLib.calls).toHaveLength(0);
+  });
 });

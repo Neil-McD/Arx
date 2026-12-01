@@ -14,6 +14,7 @@ export const CALL_RECAP_POST_EDIT_MAX_CHARS = 3_000;
 export type CallMemoryStatus = "processing" | "ready" | "failed";
 export type CallRecapPostStatus = "waiting" | "posted" | "skipped";
 export type CallMemoryVisibility = "members" | "hosts_only";
+export type CallRecordingStatus = "recording" | "ready" | "failed";
 
 export type CloudCallMemoryMemberView = {
   id: string;
@@ -22,6 +23,9 @@ export type CloudCallMemoryMemberView = {
   title: string;
   replay_url: string | null;
   visibility?: CallMemoryVisibility;
+  has_recording?: boolean;
+  recording_status?: CallRecordingStatus | null;
+  recording_duration_seconds?: number | null;
   summary_md: string;
   takeaways: string[];
   decisions: string[];
@@ -73,6 +77,11 @@ export type CloudCallRecapDraftView = {
 export type CloudCallMemoryHomeInbox = {
   ended_calls: CloudEndedCallPrompt[];
   recap_drafts: CloudCallRecapDraftView[];
+};
+
+export type CloudCommunityCallLibrary = {
+  calls: CloudCallMemoryMemberView[];
+  can_manage: boolean;
 };
 
 export type CloudCallRecapSummary = {

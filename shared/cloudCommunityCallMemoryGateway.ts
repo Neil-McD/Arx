@@ -3,9 +3,11 @@ import { bootstrapConvexAuthenticatedClient } from "./convexAuthenticatedClient"
 import { readConvexRuntimeUrl } from "./convexRuntime";
 import {
   CALL_AUDIO_MAX_BYTES,
+  type CallMemoryVisibility,
   type CloudCallMemoryHomeInbox,
   type CloudCallMemoryHostView,
   type CloudCallMemoryLookup,
+  type CloudCommunityCallLibrary,
 } from "./communityCallMemory";
 
 const VOICE_TRANSCRIBE_PATH = "/runtime/voice_transcribe";
@@ -76,6 +78,38 @@ export async function listCloudCallMemoryHomeInbox<SessionT>(params: {
     communityId: params.communityId,
   });
   return payload as CloudCallMemoryHomeInbox;
+}
+
+export async function listCloudCommunityCallLibrary<SessionT>(params: {
+  session: SessionT;
+  communityId: string;
+  podChannelId?: string | null;
+  limit?: number;
+}): Promise<CloudCommunityCallLibrary> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
+  const payload = await client.query("communityCallMemory:listCommunityCallLibrary" as any, {
+    authSubject,
+    communityId: params.communityId,
+    ...(params.podChannelId ? { podChannelId: params.podChannelId } : {}),
+    ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+  });
+  return payload as CloudCommunityCallLibrary;
+}
+
+export async function setCloudCallMemoryVisibility<SessionT>(params: {
+  session: SessionT;
+  communityId: string;
+  callMemoryId: string;
+  visibility: CallMemoryVisibility;
+}): Promise<{ ok: true; visibility: CallMemoryVisibility; removedNotes: number }> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
+  const payload = await client.mutation("communityCallMemory:setCallMemoryVisibility" as any, {
+    authSubject,
+    communityId: params.communityId,
+    callMemoryId: params.callMemoryId,
+    visibility: params.visibility,
+  });
+  return payload as { ok: true; visibility: CallMemoryVisibility; removedNotes: number };
 }
 
 export async function postCloudEventCallRecap<SessionT>(params: {

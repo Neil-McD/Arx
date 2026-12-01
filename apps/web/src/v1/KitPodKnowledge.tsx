@@ -14,6 +14,7 @@ import {
 import { Btn, Icon, cx } from "./kit";
 import { PanelAction, PanelLearned, PanelLine, PanelPart } from "./KitPanel";
 import { PanelBrainMap, useBrainMap } from "./KitBrain";
+import { KitKnowledgeCalls } from "./KitKnowledgeCalls";
 import { resolveAuthSubject, type AuthSessionLike } from "../../../../shared/authSession";
 import { useLiveAnswer } from "../../../../shared/liveQuery";
 
@@ -66,12 +67,32 @@ export function KitPodKnowledge(props: { session: unknown; communityId: string; 
   const { map: brain } = useBrainMap(props.session, props.communityId, props.channelId);
   const [now] = useState(() => Date.now());
 
-  if (!state) return null;
+  if (!state) {
+    return (
+      <KitKnowledgeCalls
+        session={props.session}
+        communityId={props.communityId}
+        podChannelId={props.channelId}
+        compact
+        asMember={props.asMember}
+      />
+    );
+  }
   const canWrite = state.can_write && !props.asMember;
   const canPublish = state.can_publish && !props.asMember;
   const words = filter.trim().toLowerCase();
   const notes = words ? state.notes.filter((note) => `${note.title}\n${note.body_md}`.toLowerCase().includes(words)) : state.notes;
-  if (!state.notes.length && !canWrite) return null;
+  if (!state.notes.length && !canWrite) {
+    return (
+      <KitKnowledgeCalls
+        session={props.session}
+        communityId={props.communityId}
+        podChannelId={props.channelId}
+        compact
+        asMember={props.asMember}
+      />
+    );
+  }
 
   const headerAction = !draft && (state.notes.length > 0 || canWrite) ? (
     <span className={cx("la-group")}>
@@ -89,7 +110,8 @@ export function KitPodKnowledge(props: { session: unknown; communityId: string; 
   ) : null;
 
   return (
-    <PanelPart label="What this pod knows" fact={state.notes.length ? String(state.notes.length) : null} action={headerAction}>
+    <>
+      <PanelPart label="What this pod knows" fact={state.notes.length ? String(state.notes.length) : null} action={headerAction}>
       {draft ? (
         <div className={cx("podform")} style={{ marginTop: 0 }}>
           <input value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder="Title" aria-label="Note title" maxLength={120} autoFocus />
@@ -167,5 +189,13 @@ export function KitPodKnowledge(props: { session: unknown; communityId: string; 
         </>
       )}
     </PanelPart>
+    <KitKnowledgeCalls
+      session={props.session}
+      communityId={props.communityId}
+      podChannelId={props.channelId}
+      compact
+      asMember={props.asMember}
+    />
+    </>
   );
 }

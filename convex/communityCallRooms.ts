@@ -51,9 +51,15 @@ import {
   type CloudEventCallRoomStatus,
   type CloudJoinEventCallRoomResult,
 } from "../shared/polynetCallRoom";
+import {
+  buildCallRecordingR2Location,
+  resolveCallRecordingR2Key,
+  signR2PresignedGetUrl,
+} from "../shared/r2Presign";
 
 const internalRefs = internal as any;
 const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
+const REALTIMEKIT_RECORDING_EXPORT_USD_PER_MIN = 0.01;
 const MIN_EVENT_DURATION_MS = 5 * 60 * 1000;
 const MAX_EVENT_DURATION_MS = 12 * 60 * 60 * 1000;
 const ROOM_MONTHLY_SCAN_LIMIT = 500;
@@ -68,6 +74,22 @@ function readRealtimeKitEnv(): {
   const apiToken = String(process.env.CLOUDFLARE_REALTIMEKIT_API_TOKEN ?? "").trim();
   if (!accountId || !appId || !apiToken) return null;
   return { accountId, appId, apiToken };
+}
+
+function readR2RecordingEnv(): {
+  accountId: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+} | null {
+  const accountId = String(
+    process.env.CLOUDFLARE_R2_ACCOUNT_ID ?? process.env.CLOUDFLARE_ACCOUNT_ID ?? "",
+  ).trim();
+  const bucket = String(process.env.CLOUDFLARE_R2_BUCKET ?? "").trim();
+  const accessKeyId = String(process.env.CLOUDFLARE_R2_ACCESS_KEY_ID ?? "").trim();
+  const secretAccessKey = String(process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY ?? "").trim();
+  if (!accountId || !bucket || !accessKeyId || !secretAccessKey) return null;
+  return { accountId, bucket, accessKeyId, secretAccessKey };
 }
 
 function scopeForEvent(event: { communityId: unknown; podChannelId?: unknown }): ScopeKey {
@@ -368,7 +390,7 @@ export const prepareJoinEventCallRoomInternal = internalQuery({
       title: String(resolved.event.title ?? "Community call").slice(0, 140),
       isHost: resolved.isHost,
       transcribeOnEnd: resolved.status.auto_transcribe,
-      recordOnStart: false, // Enabled in Wave 2 with R2 storage_config
+      recordOnStart: Boolean(resolved.status.auto_record && readR2RecordingEnv()),
       callVisibility: resolved.status.call_visibility,
       existingMeetingId: resolved.room?.providerMeetingId
         ? String(resolved.room.providerMeetingId)
@@ -475,6 +497,7 @@ export const joinEventCallRoom = action({
     };
 
     let meetingId: string = prep.existingMeetingId ?? "";
+    const createdFreshMeeting = !meetingId;
     if (!meetingId) {
       const createRes = await fetch(`${baseUrl}/meetings`, {
         method: "POST",
@@ -524,7 +547,51 @@ export const joinEventCallRoom = action({
         nowMs: Date.now(),
       },
     );
+    const wonCreationRace = createdFreshMeeting && ensured.providerMeetingId === meetingId;
     meetingId = ensured.providerMeetingId;
+
+    // Best-effort direct-to-R2 recording start on Chief of Staff rooms when R2 env is set.
+    // Never blocks joining the live room if recording initiation hiccups.
+    const r2Env = readR2RecordingEnv();
+    if (wonCreationRace && prep.recordOnStart && r2Env) {
+      const r2Location = buildCallRecordingR2Location({
+        communityId: String(prep.communityId),
+        eventId: String(prep.eventId),
+        occurrenceStartsAt: prep.occurrenceStartsAt,
+      });
+      try {
+        const recRes = await fetch(`${baseUrl}/recordings`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            meeting_id: meetingId,
+            output_file_name: r2Location.fileName,
+            storage_config: {
+              type: "cloudflare",
+              account_id: r2Env.accountId,
+              bucket: r2Env.bucket,
+              region: "auto",
+              path: r2Location.path,
+              access_key: r2Env.accessKeyId,
+              secret_key: r2Env.secretAccessKey,
+            },
+          }),
+        });
+        if (!recRes.ok) {
+          const text = await recRes.text().catch(() => "");
+          console.warn("realtimekit_start_recording_failed", {
+            status: recRes.status,
+            meeting_id: meetingId,
+            body: text.slice(0, 200),
+          });
+        }
+      } catch (error) {
+        console.warn("realtimekit_start_recording_error", {
+          meeting_id: meetingId,
+          error: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+        });
+      }
+    }
 
     const participantBody: Record<string, unknown> = {
       name: prep.userDisplayName,
@@ -584,6 +651,11 @@ export const recordRealtimeKitWebhookEventInternal = internalMutation({
     startedAtIso: v.optional(v.string()),
     endedAtIso: v.optional(v.string()),
     transcriptDownloadUrl: v.optional(v.string()),
+    recordingId: v.optional(v.string()),
+    recordingStatus: v.optional(v.string()),
+    recordingDurationSeconds: v.optional(v.number()),
+    recordingPath: v.optional(v.string()),
+    recordingFileName: v.optional(v.string()),
     nowMs: v.number(),
   },
   handler: async (ctx, args) => {
@@ -685,6 +757,124 @@ export const recordRealtimeKitWebhookEventInternal = internalMutation({
       }
 
       return { ok: true, matched: true, scheduledIngest: Boolean(room.transcribeOnEnd) };
+    }
+
+    if (args.eventType === "recording.statusUpdate") {
+      const normalizedRecStatus = String(args.recordingStatus ?? "").trim().toUpperCase();
+      const scope = String(room.scopeKey) as ScopeKey;
+      const existingMemory = await callMemoryForOccurrence(
+        ctx,
+        scope,
+        room.eventId,
+        Number(room.occurrenceStartsAt),
+      );
+      const event: any = await ctx.db.get(room.eventId);
+
+      if (normalizedRecStatus === "UPLOADED") {
+        const fallback = buildCallRecordingR2Location({
+          communityId: String(room.communityId),
+          eventId: String(room.eventId),
+          occurrenceStartsAt: Number(room.occurrenceStartsAt),
+        });
+        const storageKey = resolveCallRecordingR2Key({
+          path: args.recordingPath,
+          fileName: args.recordingFileName,
+          fallbackKey: fallback.objectKey,
+        });
+        const recDuration =
+          typeof args.recordingDurationSeconds === "number" &&
+          Number.isFinite(args.recordingDurationSeconds) &&
+          args.recordingDurationSeconds > 0
+            ? Math.round(args.recordingDurationSeconds)
+            : typeof room.durationSeconds === "number" && room.durationSeconds > 0
+              ? room.durationSeconds
+              : undefined;
+
+        let callMemoryId: any = existingMemory?._id ?? null;
+        if (existingMemory) {
+          await ctx.db.patch(existingMemory._id, {
+            recordingStorageKey: storageKey,
+            ...(recDuration ? { recordingDurationSeconds: recDuration } : {}),
+            recordingStatus: "ready",
+            updatedAt: args.nowMs,
+          });
+        } else {
+          const visibility: CallMemoryVisibility = normalizeCallVisibility(event?.callVisibility);
+          callMemoryId = await insertCallMemory(ctx, scope, {
+            communityId: room.communityId,
+            eventId: room.eventId,
+            occurrenceStartsAt: Number(room.occurrenceStartsAt),
+            ...(room.podChannelId ? { podChannelId: room.podChannelId } : {}),
+            title: String(event?.title ?? "Community call"),
+            visibility,
+            recordingStorageKey: storageKey,
+            ...(recDuration ? { recordingDurationSeconds: recDuration } : {}),
+            recordingStatus: "ready",
+            consentConfirmedAt: Number(room.startedAt ?? args.nowMs),
+            consentConfirmedByUserId: room.createdByUserId,
+            transcriptText: "",
+            summaryMd: "",
+            takeaways: [],
+            decisions: [],
+            actionItems: [],
+            openQuestions: [],
+            status: room.transcribeOnEnd ? "processing" : "ready",
+            createdByUserId: room.createdByUserId,
+            updatedByUserId: room.createdByUserId,
+            createdAt: args.nowMs,
+            updatedAt: args.nowMs,
+          });
+        }
+
+        await ctx.db.patch(room._id, {
+          ...(callMemoryId ? { callMemoryId } : {}),
+          ...(args.webhookUuid ? { lastWebhookUuid: args.webhookUuid } : {}),
+          updatedAt: args.nowMs,
+        });
+
+        if (recDuration && recDuration > 0) {
+          const exportCostUsd =
+            Math.round((recDuration / 60) * REALTIMEKIT_RECORDING_EXPORT_USD_PER_MIN * 100_000) /
+            100_000;
+          await recordProviderCostEntry(ctx, {
+            costKey: `realtimekit_recording:${args.recordingId || `${args.meetingId}:${args.nowMs}`}`,
+            communityId: room.communityId,
+            userId: room.createdByUserId,
+            category: "voice",
+            component: "call_room_realtimekit",
+            provider: "cloudflare_realtimekit",
+            resourceId: args.recordingId ?? args.meetingId,
+            periodStart: Number(room.startedAt ?? args.nowMs),
+            periodEnd: args.nowMs,
+            quantityKind: "recording_seconds",
+            quantity: recDuration,
+            rawVendorCostUsd: exportCostUsd,
+            evidence: "estimated",
+            billingDisposition: "platform_absorbed",
+            metadata: {
+              kind: "recording_export",
+              event_id: String(room.eventId),
+              occurrence_starts_at: room.occurrenceStartsAt,
+              storage_key: storageKey,
+            },
+            nowMs: args.nowMs,
+          });
+        }
+
+        return { ok: true, matched: true, recordingReady: true, callMemoryId };
+      }
+
+      if (normalizedRecStatus === "ERRORED" || normalizedRecStatus === "FAILED") {
+        if (existingMemory) {
+          await ctx.db.patch(existingMemory._id, {
+            recordingStatus: "failed",
+            updatedAt: args.nowMs,
+          });
+        }
+        return { ok: true, matched: true, recordingFailed: true };
+      }
+
+      return { ok: true, matched: true, recordingStatus: normalizedRecStatus || "unknown" };
     }
 
     return { ok: true, matched: true, ignored: true };
@@ -890,5 +1080,94 @@ export const ingestRealtimeKitTranscriptInternal = internalAction({
         nowMs: Date.now(),
       },
     );
+  },
+});
+
+export const authorizeCallRecordingPlaybackInternal = internalQuery({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    callMemoryId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    await requireCommunityChatAccess({ ctx, communityId: args.communityId, userId });
+
+    const normalizedId = ctx.db.normalizeId("communityCallMemories", args.callMemoryId);
+    const memory: any = normalizedId ? await ctx.db.get(normalizedId) : null;
+    if (!memory || String(memory.communityId) !== String(args.communityId)) {
+      throw new Error("call_recording_not_found");
+    }
+
+    const event: any = await ctx.db.get(memory.eventId);
+    const audienceTarget = event ?? {
+      communityId: memory.communityId,
+      podChannelId: memory.podChannelId,
+    };
+    if (!(await eventViewer(ctx, args.communityId, userId)(audienceTarget))) {
+      throw new Error("call_recording_not_found");
+    }
+
+    const isHost = await canHostEventCall(ctx, audienceTarget, userId);
+    if (memory.visibility === "hosts_only" && !isHost) {
+      throw new Error("call_recording_not_found");
+    }
+
+    const storageKey =
+      typeof memory.recordingStorageKey === "string" && memory.recordingStorageKey.trim()
+        ? memory.recordingStorageKey.trim()
+        : null;
+    if (!storageKey || memory.recordingStatus !== "ready") {
+      throw new Error("call_recording_unavailable");
+    }
+
+    return {
+      storageKey,
+      durationSeconds:
+        typeof memory.recordingDurationSeconds === "number" &&
+        Number.isFinite(memory.recordingDurationSeconds)
+          ? memory.recordingDurationSeconds
+          : null,
+    };
+  },
+});
+
+export const getCallRecordingPlaybackUrl = action({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    callMemoryId: v.string(),
+  },
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ playback_url: string; expires_at: number; duration_seconds: number | null }> => {
+    const r2Env = readR2RecordingEnv();
+    if (!r2Env) {
+      throw new Error("call_recording_storage_not_configured");
+    }
+    const authz = await ctx.runQuery(
+      internalRefs.communityCallRooms.authorizeCallRecordingPlaybackInternal,
+      args,
+    );
+    const signed = await signR2PresignedGetUrl({
+      accountId: r2Env.accountId,
+      bucket: r2Env.bucket,
+      key: authz.storageKey,
+      accessKeyId: r2Env.accessKeyId,
+      secretAccessKey: r2Env.secretAccessKey,
+      expiresSeconds: 900,
+    });
+    return {
+      playback_url: signed.url,
+      expires_at: signed.expiresAtMs,
+      duration_seconds: authz.durationSeconds,
+    };
   },
 });

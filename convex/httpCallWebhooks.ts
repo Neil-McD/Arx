@@ -164,18 +164,39 @@ export function registerCallWebhookRoutes(args: RegisterCallWebhookRoutesArgs): 
 
       const eventType = readString(payload.event ?? payload.type);
       const meeting = asRecord(payload.meeting);
-      const meetingId = readString(meeting.id ?? payload.meetingId ?? payload.meeting_id);
+      const data = asRecord(payload.data);
+      const recording = asRecord(payload.recording);
+      const recSource = Object.keys(data).length > 0 ? data : recording;
+      const meetingId = readString(
+        meeting.id ??
+          recSource.meeting_id ??
+          recSource.meetingId ??
+          payload.meetingId ??
+          payload.meeting_id,
+      );
       if (!eventType || !meetingId) {
         return jsonResponse(req, 200, { ok: true, ignored: true });
       }
 
-      const sessionId = readString(meeting.sessionId ?? meeting.session_id ?? payload.sessionId);
+      const sessionId = readString(
+        meeting.sessionId ?? meeting.session_id ?? recSource.session_id ?? payload.sessionId,
+      );
       const startedAtIso = readString(meeting.startedAt ?? meeting.started_at);
       const endedAtIso = readString(meeting.endedAt ?? meeting.ended_at);
       const transcriptDownloadUrl = readString(
         payload.transcriptDownloadUrl ??
           payload.transcript_download_url ??
           asRecord(payload.transcript).downloadUrl,
+      );
+      const recordingId = readString(recSource.id ?? recSource.recording_id);
+      const recordingStatus = readString(recSource.status);
+      const rawRecDuration = Number(recSource.duration ?? recSource.duration_seconds);
+      const recordingDurationSeconds =
+        Number.isFinite(rawRecDuration) && rawRecDuration > 0 ? Math.round(rawRecDuration) : undefined;
+      const storageConfig = asRecord(recSource.storage_config ?? recSource.storageConfig);
+      const recordingPath = readString(storageConfig.path);
+      const recordingFileName = readString(
+        recSource.output_file_name ?? recSource.outputFileName ?? recSource.file_name,
       );
 
       const result = await ctx.runMutation(
@@ -188,6 +209,11 @@ export function registerCallWebhookRoutes(args: RegisterCallWebhookRoutesArgs): 
           ...(startedAtIso ? { startedAtIso } : {}),
           ...(endedAtIso ? { endedAtIso } : {}),
           ...(transcriptDownloadUrl ? { transcriptDownloadUrl } : {}),
+          ...(recordingId ? { recordingId } : {}),
+          ...(recordingStatus ? { recordingStatus } : {}),
+          ...(recordingDurationSeconds !== undefined ? { recordingDurationSeconds } : {}),
+          ...(recordingPath ? { recordingPath } : {}),
+          ...(recordingFileName ? { recordingFileName } : {}),
           nowMs: Date.now(),
         },
       );

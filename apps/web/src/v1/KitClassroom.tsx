@@ -56,6 +56,7 @@ import { useDragOrder } from "./useDragOrder";
 import { askInApp } from "../../../../shared/inAppConfirm";
 import { recallKnowledgeRail, rememberKnowledgeRail, shouldReserveKnowledgeRail } from "../../../../shared/channelRowsMemory";
 import { KitKnowledgeAddButtons, KitKnowledgeList, type KnowledgeAddResult } from "./KitKnowledgeList";
+import { KitKnowledgeCalls } from "./KitKnowledgeCalls";
 import { useCommunityAgentOn } from "../controllers/communityAgentOn";
 
 const DEFAULT_SHELF_SIZE = shelfPageSize(0);
@@ -1099,6 +1100,11 @@ export function KitClassroom(props: {
           </div>
         ) : null}
         </>) : null}
+        <KitKnowledgeCalls
+          session={props.session}
+          communityId={props.communityId}
+          asMember={!props.canManage}
+        />
       </div>
     );
   }
