@@ -338,10 +338,9 @@ export async function steerCloudRuntimeTurn<SessionT>(params: {
 }): Promise<SteerCloudRuntimeTurnResult> {
   const threadKey = String(params.threadId ?? "").trim();
   const text = String(params.text ?? "").trim();
-  if (!threadKey || !CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey) || !text) {
+  if (!CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey) || !text) {
     return { status: "error", httpStatus: 400, message: "Invalid steer request." };
   }
-
   let response: Response;
   try {
     response = await params.transport.fetchAuth(
@@ -357,29 +356,16 @@ export async function steerCloudRuntimeTurn<SessionT>(params: {
       },
       params.session,
     );
-  } catch (error) {
-    return {
-      status: "unavailable",
-      httpStatus: 0,
-    };
+  } catch {
+    return { status: "unavailable", httpStatus: 0 };
   }
-
   let body: Record<string, unknown> | null = null;
   try {
     const parsed: unknown = await response.json();
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      body = parsed as Record<string, unknown>;
-    }
-  } catch {
-    body = null;
-  }
-
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+  } catch {}
   if (response.ok) {
-    return {
-      status: "steered",
-      httpStatus: response.status,
-      runId: typeof body?.run_id === "string" ? body.run_id : null,
-    };
+    return { status: "steered", httpStatus: response.status, runId: typeof body?.run_id === "string" ? body.run_id : null };
   }
   if (response.status === 409) {
     markCloudflareAgentTurnActive(threadKey, false);
@@ -391,10 +377,7 @@ export async function steerCloudRuntimeTurn<SessionT>(params: {
   return {
     status: "error",
     httpStatus: response.status,
-    message:
-      typeof body?.message === "string" && body.message.trim()
-        ? body.message.trim()
-        : `Steer failed (${response.status}).`,
+    message: typeof body?.message === "string" && body.message.trim() ? body.message.trim() : `Steer failed (${response.status}).`,
   };
 }
 
@@ -404,14 +387,9 @@ export function buildCloudflareAgentWsUrl(
 ): string | null {
   const trimmed = String(threadKey ?? "").trim();
   if (!CANONICAL_CONVERSATION_THREAD_KEY_RE.test(trimmed)) return null;
-  const loc =
-    locationOverride ??
-    (typeof window !== "undefined" && window.location
-      ? { protocol: window.location.protocol, host: window.location.host }
-      : null);
-  if (!loc || !loc.host) return null;
-  const wsProtocol = loc.protocol === "http:" ? "ws:" : "wss:";
-  return `${wsProtocol}//${loc.host}/api/agent/ws?threadKey=${encodeURIComponent(trimmed)}`;
+  const loc = locationOverride ?? (typeof window !== "undefined" ? window.location : null);
+  if (!loc?.host) return null;
+  return `${loc.protocol === "http:" ? "ws:" : "wss:"}//${loc.host}/api/agent/ws?threadKey=${encodeURIComponent(trimmed)}`;
 }
 
 export interface CloudflareAgentWsLike {
@@ -428,28 +406,22 @@ export interface CloudflareAgentWsHandle {
   readonly url: string;
   close(): void;
   sendPing(): void;
-  sendStop(): void;
-  sendSteer(text: string, operationId?: string): void;
 }
 
 export function openCloudflareAgentWebSocket(params: {
   threadKey: string;
-  onOpen?: () => void;
   onEvent: (event: CloudflareAgentStreamEvent) => void;
-  onClose?: (info: { code: number; reason: string }) => void;
-  onError?: () => void;
+  onClose?: (info: { code: number }) => void;
   locationOverride?: { protocol: string; host: string };
   WebSocketCtor?: new (url: string) => CloudflareAgentWsLike;
 }): CloudflareAgentWsHandle | null {
   const url = buildCloudflareAgentWsUrl(params.threadKey, params.locationOverride);
-  if (!url) return null;
-
   const WsCtor =
     params.WebSocketCtor ??
     (typeof WebSocket !== "undefined"
       ? (WebSocket as unknown as new (url: string) => CloudflareAgentWsLike)
       : null);
-  if (!WsCtor) return null;
+  if (!url || !WsCtor) return null;
 
   let socket: CloudflareAgentWsLike;
   try {
@@ -458,81 +430,35 @@ export function openCloudflareAgentWebSocket(params: {
     return null;
   }
 
-  let closedByClient = false;
-
-  socket.onopen = () => {
-    if (closedByClient) return;
-    params.onOpen?.();
-  };
-
-  socket.onmessage = (messageEvent) => {
-    if (closedByClient) return;
-    if (typeof messageEvent.data !== "string") return;
-    let parsed: unknown;
+  let closed = false;
+  socket.onmessage = (ev) => {
+    if (closed || typeof ev.data !== "string") return;
     try {
-      parsed = JSON.parse(messageEvent.data);
-    } catch {
-      return;
-    }
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      typeof (parsed as { event?: unknown }).event === "string" &&
-      (parsed as { data?: unknown }).data &&
-      typeof (parsed as { data?: unknown }).data === "object"
-    ) {
-      params.onEvent(parsed as CloudflareAgentStreamEvent);
-    }
+      const p = JSON.parse(ev.data) as { event?: unknown; data?: unknown };
+      if (p && typeof p === "object" && typeof p.event === "string" && p.data && typeof p.data === "object") {
+        params.onEvent(p as CloudflareAgentStreamEvent);
+      }
+    } catch {}
   };
-
-  socket.onerror = () => {
-    if (closedByClient) return;
-    params.onError?.();
-  };
-
-  socket.onclose = (closeEvent) => {
-    if (closedByClient) return;
-    params.onClose?.({
-      code: typeof closeEvent?.code === "number" ? closeEvent.code : 1006,
-      reason: typeof closeEvent?.reason === "string" ? closeEvent.reason : "",
-    });
-  };
-
-  const safeSend = (payload: unknown) => {
-    if (closedByClient || socket.readyState !== 1) return;
-    try {
-      socket.send(JSON.stringify(payload));
-    } catch {
-      // Ignore transient socket send failures.
-    }
+  socket.onclose = (ev) => {
+    if (!closed) params.onClose?.({ code: typeof ev?.code === "number" ? ev.code : 1006 });
   };
 
   return {
     url,
     close() {
-      if (closedByClient) return;
-      closedByClient = true;
+      if (closed) return;
+      closed = true;
       try {
-        socket.close(1000, "client_close");
-      } catch {
-        // Ignore already-closed sockets.
-      }
+        socket.close(1000);
+      } catch {}
     },
     sendPing() {
-      safeSend({ type: "ping" });
-    },
-    sendStop() {
-      safeSend({ type: "stop" });
-    },
-    sendSteer(text: string, operationId?: string) {
-      const trimmed = String(text ?? "").trim();
-      if (!trimmed) return;
-      safeSend({
-        type: "steer",
-        text: trimmed,
-        ...(operationId ? { operation_id: operationId } : null),
-      });
+      if (!closed && socket.readyState === 1) {
+        try {
+          socket.send('{"type":"ping"}');
+        } catch {}
+      }
     },
   };
 }

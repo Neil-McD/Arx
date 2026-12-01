@@ -503,15 +503,11 @@ describe("Slice 3B: Mid-turn Steer + Hibernating WebSocket live sync", () => {
     handle!.sendPing();
     expect(sent).toHaveLength(0);
 
-    // Open socket and send commands
+    // Open socket and send ping
     latestSocket!.readyState = 1;
     latestSocket!.onopen?.({});
     handle!.sendPing();
-    handle!.sendSteer("Keep it short", "op_1");
-    expect(sent.map((s) => JSON.parse(s))).toEqual([
-      { type: "ping" },
-      { type: "steer", text: "Keep it short", operation_id: "op_1" },
-    ]);
+    expect(sent.map((s) => JSON.parse(s))).toEqual([{ type: "ping" }]);
 
     // Malformed frame is ignored; valid status & delta frames are delivered
     latestSocket!.onmessage?.({ data: "not json" });
@@ -609,16 +605,30 @@ describe("Slice 3B: Mid-turn Steer + Hibernating WebSocket live sync", () => {
     expect(step4.shouldReloadMessages).toBe(true);
     expect(step4.cfTurnActive).toBe(false);
 
-    // 4. Idle status { active: false } on a fresh page does NOT trigger a redundant reload
-    const idle = applyCloudflareWsEventToStreamingState({
+    // 4. Idle status { active: false } on initial connect does NOT trigger a redundant reload,
+    //    but on a resync (reconnect / visibilitychange ping) it DOES reload canonical messages.
+    const idleInitial = applyCloudflareWsEventToStreamingState({
       current: null,
+      isResync: false,
       event: {
         event: "status",
         data: { active: false, run_id: null, full_content: "", tools: [] },
       },
     });
-    expect(idle.nextState).toBeNull();
-    expect(idle.shouldReloadMessages).toBe(false);
-    expect(idle.cfTurnActive).toBe(false);
+    expect(idleInitial.nextState).toBeNull();
+    expect(idleInitial.shouldReloadMessages).toBe(false);
+    expect(idleInitial.cfTurnActive).toBe(false);
+
+    const idleResync = applyCloudflareWsEventToStreamingState({
+      current: null,
+      isResync: true,
+      event: {
+        event: "status",
+        data: { active: false, run_id: null, full_content: "", tools: [] },
+      },
+    });
+    expect(idleResync.nextState).toBeNull();
+    expect(idleResync.shouldReloadMessages).toBe(true);
+    expect(idleResync.cfTurnActive).toBe(false);
   });
 });

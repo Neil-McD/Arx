@@ -26,12 +26,11 @@ export function buildRuntimeToolEventFromCloudflareAgent(params: {
   errorMessage?: string | null;
   createdAt?: string;
 }): ThreadStreamingRuntimeEvent {
-  const eventType = params.phase === "started" ? "tool_call_started" : "tool_call_finished";
   return {
     id: `cf_tool:${params.runId}:${params.callId}:${params.phase}`,
     run_id: params.runId,
     seq: Math.max(0, Math.floor(params.seq)),
-    event_type: eventType,
+    event_type: params.phase === "started" ? "tool_call_started" : "tool_call_finished",
     payload: {
       tool_call_id: params.callId,
       provider_call_id: params.callId,
@@ -49,24 +48,46 @@ export function mergeRuntimeEvents(
   incoming: readonly ThreadStreamingRuntimeEvent[],
 ): ThreadStreamingRuntimeEvent[] {
   if (incoming.length === 0) return [...existing];
-  const byId = new Map<string, ThreadStreamingRuntimeEvent>();
-  for (const row of existing) byId.set(row.id, row);
+  const byId = new Map(existing.map((row) => [row.id, row]));
   for (const row of incoming) {
     if (!byId.has(row.id)) byId.set(row.id, row);
   }
   return Array.from(byId.values()).sort((a, b) => a.seq - b.seq);
 }
 
-export function applyCloudflareWsEventToStreamingState<
-  MemoryUsedItemT,
-  HistoryUsedItemT,
-  CommunityEvidenceUsedT,
->(params: {
-  current: ThreadStreamingState<MemoryUsedItemT, HistoryUsedItemT, CommunityEvidenceUsedT> | null;
+function makeWsBaseState<M, H, C>(
+  runId: string,
+  current: ThreadStreamingState<M, H, C> | null,
+  overrides?: { engineId?: string; modelId?: string | null; content?: string },
+): ThreadStreamingState<M, H, C> {
+  if (current && current.runId === runId && !overrides?.engineId) return current;
+  return {
+    runId,
+    meta:
+      !overrides?.engineId && current?.meta
+        ? current.meta
+        : {
+            engine_id: overrides?.engineId || "cloudflare_pi_do",
+            model_id: overrides?.modelId ?? null,
+            inference_source: null,
+            memory_used: [],
+            history_used: [],
+            community_evidence_used: null,
+          },
+    content: overrides?.content ?? current?.content ?? "",
+    streamTransport: "ws",
+    runtimeEvents: [],
+    lastRuntimeEventSeq: 0,
+  };
+}
+
+export function applyCloudflareWsEventToStreamingState<M, H, C>(params: {
+  current: ThreadStreamingState<M, H, C> | null;
   event: CloudflareAgentStreamEvent;
+  isResync?: boolean;
   nowIso?: string;
 }): {
-  nextState: ThreadStreamingState<MemoryUsedItemT, HistoryUsedItemT, CommunityEvidenceUsedT> | null;
+  nextState: ThreadStreamingState<M, H, C> | null;
   shouldReloadMessages: boolean;
   cfTurnActive: boolean | null;
   errorMessage?: string | null;
@@ -112,15 +133,7 @@ export function applyCloudflareWsEventToStreamingState<
       const lastSeq = mergedEvents.reduce((max, row) => Math.max(max, row.seq), 0);
       return {
         nextState: {
-          runId,
-          meta: current?.meta ?? {
-            engine_id: "cloudflare_pi_do",
-            model_id: null,
-            inference_source: null,
-            memory_used: [],
-            history_used: [],
-            community_evidence_used: null,
-          },
+          ...makeWsBaseState(runId, current, { content: event.data.full_content ?? current?.content ?? "" }),
           content: event.data.full_content ?? current?.content ?? "",
           streamTransport: "ws",
           runtimeEvents: mergedEvents,
@@ -131,17 +144,10 @@ export function applyCloudflareWsEventToStreamingState<
       };
     }
 
-    // Active === false: if we were hydrated via WebSocket, clear streaming state and reload canonical Convex messages.
-    if (current?.streamTransport === "ws") {
-      return {
-        nextState: null,
-        shouldReloadMessages: true,
-        cfTurnActive: false,
-      };
-    }
+    const hadWsStream = current?.streamTransport === "ws";
     return {
-      nextState: current,
-      shouldReloadMessages: false,
+      nextState: hadWsStream ? null : current,
+      shouldReloadMessages: hadWsStream || Boolean(params.isResync),
       cfTurnActive: false,
     };
   }
@@ -150,19 +156,12 @@ export function applyCloudflareWsEventToStreamingState<
     const runId = event.data.run_id;
     return {
       nextState: {
-        runId,
-        meta: {
-          engine_id: event.data.engine_id || "cloudflare_pi_do",
-          model_id: event.data.model_id ?? null,
-          inference_source: null,
-          memory_used: [],
-          history_used: [],
-          community_evidence_used: null,
-        },
-        content: "",
-        streamTransport: "ws",
+        ...makeWsBaseState(runId, null, {
+          engineId: event.data.engine_id || "cloudflare_pi_do",
+          modelId: event.data.model_id ?? null,
+          content: "",
+        }),
         runtimeEvents: [buildRunStartedEventFromCloudflareAgent({ runId, createdAt: nowIso })],
-        lastRuntimeEventSeq: 0,
       },
       shouldReloadMessages: false,
       cfTurnActive: true,
@@ -170,63 +169,23 @@ export function applyCloudflareWsEventToStreamingState<
   }
 
   if (event.event === "delta") {
-    const runId = event.data.run_id;
-    const base: ThreadStreamingState<MemoryUsedItemT, HistoryUsedItemT, CommunityEvidenceUsedT> =
-      current && current.runId === runId
-        ? current
-        : {
-            runId,
-            meta: current?.meta ?? {
-              engine_id: "cloudflare_pi_do",
-              model_id: null,
-              inference_source: null,
-              memory_used: [],
-              history_used: [],
-              community_evidence_used: null,
-            },
-            content: "",
-            streamTransport: "ws",
-            runtimeEvents: [],
-            lastRuntimeEventSeq: 0,
-          };
+    const base = makeWsBaseState(event.data.run_id, current, { content: "" });
     const nextContent =
       typeof event.data.full_content === "string"
         ? event.data.full_content
         : `${base.content ?? ""}${event.data.delta ?? ""}`;
     return {
-      nextState: {
-        ...base,
-        content: nextContent,
-        streamTransport: "ws",
-      },
+      nextState: { ...base, content: nextContent, streamTransport: "ws" },
       shouldReloadMessages: false,
       cfTurnActive: true,
     };
   }
 
   if (event.event === "tool_start" || event.event === "tool_finish") {
-    const runId = event.data.run_id;
-    const base: ThreadStreamingState<MemoryUsedItemT, HistoryUsedItemT, CommunityEvidenceUsedT> =
-      current && current.runId === runId
-        ? current
-        : {
-            runId,
-            meta: current?.meta ?? {
-              engine_id: "cloudflare_pi_do",
-              model_id: null,
-              inference_source: null,
-              memory_used: [],
-              history_used: [],
-              community_evidence_used: null,
-            },
-            content: current?.content ?? "",
-            streamTransport: "ws",
-            runtimeEvents: [],
-            lastRuntimeEventSeq: 0,
-          };
+    const base = makeWsBaseState(event.data.run_id, current);
     const nextSeq = Math.max(0, Math.floor(base.lastRuntimeEventSeq ?? 0)) + 1;
     const translated = buildRuntimeToolEventFromCloudflareAgent({
-      runId,
+      runId: event.data.run_id,
       callId: event.data.call_id,
       toolName: event.data.tool_name,
       phase: event.event === "tool_start" ? "started" : "finished",
@@ -237,39 +196,26 @@ export function applyCloudflareWsEventToStreamingState<
       createdAt: nowIso,
     });
     const merged = mergeRuntimeEvents(base.runtimeEvents ?? [], [translated]);
-    const lastSeq = merged.reduce((max, row) => Math.max(max, row.seq), nextSeq);
     return {
       nextState: {
         ...base,
         streamTransport: "ws",
         runtimeEvents: merged,
-        lastRuntimeEventSeq: lastSeq,
+        lastRuntimeEventSeq: merged.reduce((max, row) => Math.max(max, row.seq), nextSeq),
       },
       shouldReloadMessages: false,
       cfTurnActive: true,
     };
   }
 
-  if (event.event === "done") {
+  if (event.event === "done" || event.event === "error") {
     return {
       nextState: null,
       shouldReloadMessages: true,
       cfTurnActive: false,
+      ...(event.event === "error" ? { errorMessage: event.data.message || null } : null),
     };
   }
 
-  if (event.event === "error") {
-    return {
-      nextState: null,
-      shouldReloadMessages: true,
-      cfTurnActive: false,
-      errorMessage: event.data.message || null,
-    };
-  }
-
-  return {
-    nextState: current,
-    shouldReloadMessages: false,
-    cfTurnActive: null,
-  };
+  return { nextState: current, shouldReloadMessages: false, cfTurnActive: null };
 }

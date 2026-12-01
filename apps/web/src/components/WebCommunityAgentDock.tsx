@@ -728,7 +728,7 @@ function WebCommunityAgentDock(props, ref) {
     let wsHandle: CloudflareAgentWsHandle | null = null;
     let reconnectTimer: number | null = null;
     let reconnectAttempts = 0;
-    const MAX_RECONNECT_ATTEMPTS = 5;
+    let pendingResync = false;
 
     const clearReconnectTimer = () => {
       if (reconnectTimer !== null) {
@@ -737,41 +737,44 @@ function WebCommunityAgentDock(props, ref) {
       }
     };
 
-    const connect = () => {
+    const connect = (isResync: boolean) => {
       if (disposed || !isCurrentScope(scope)) return;
       clearReconnectTimer();
       wsHandle?.close();
+      if (isResync) pendingResync = true;
       wsHandle = openCloudflareAgentWebSocket({
         threadKey: activeKey,
         onEvent: (event) => {
           if (disposed || !isCurrentScope(scope)) return;
           reconnectAttempts = 0;
-          applyCloudflareAgentWsEvent(activeKey, event);
+          const resyncFlag = event.event === "status" ? pendingResync : false;
+          if (event.event === "status") pendingResync = false;
+          applyCloudflareAgentWsEvent(activeKey, event, { isResync: resyncFlag });
         },
         onClose: ({ code }) => {
           wsHandle = null;
           if (disposed || !isCurrentScope(scope)) return;
-          // 1008 = auth policy rejection; do not spin reconnects.
           if (code === 1008 || code === 1000) return;
           if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-          if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) return;
+          if (reconnectAttempts >= 5) return;
           const delayMs = Math.min(8_000, 1_000 * 2 ** reconnectAttempts);
           reconnectAttempts += 1;
-          reconnectTimer = window.setTimeout(connect, delayMs);
+          reconnectTimer = window.setTimeout(() => connect(true), delayMs);
         },
       });
     };
 
-    connect();
+    connect(false);
 
     const handleVisibilityChange = () => {
       if (disposed || !isCurrentScope(scope)) return;
       if (typeof document === "undefined" || document.visibilityState !== "visible") return;
       if (wsHandle) {
+        pendingResync = true;
         wsHandle.sendPing();
       } else {
         reconnectAttempts = 0;
-        connect();
+        connect(true);
       }
     };
 
@@ -1044,9 +1047,20 @@ function WebCommunityAgentDock(props, ref) {
       setLocalError(null);
       draftTextRef.current = "";
       setInput("");
+      const restoreSteerDraft = () => {
+        const currentText = draftTextRef.current.trim();
+        const restoredText = currentText ? `${steerText}\n${currentText}` : steerText;
+        draftTextRef.current = restoredText;
+        setInput(restoredText);
+      };
       try {
         const usableSession = await props.ensureSession(session, "member_agent_dock_steer");
-        if (!usableSession || !isCurrentScope(steerScope)) return;
+        if (!isCurrentScope(steerScope)) return;
+        if (!usableSession) {
+          restoreSteerDraft();
+          setLocalError("Please sign in again to steer your guide.");
+          return;
+        }
         const steerResult = await steerStreamingTurn(
           usableSession,
           threadKey,
@@ -1059,11 +1073,7 @@ function WebCommunityAgentDock(props, ref) {
           setSteeredNotice(`Steered: ${snippet}`);
           return;
         }
-        // Restore input text if the turn already finished or steer failed.
-        const currentText = draftTextRef.current.trim();
-        const restoredText = currentText ? `${steerText}\n${currentText}` : steerText;
-        draftTextRef.current = restoredText;
-        setInput(restoredText);
+        restoreSteerDraft();
         if (steerResult.status === "no_active_run" && !submitInFlightRef.current) {
           fellThroughFromSteer = true;
         } else if (steerResult.status !== "no_active_run") {
@@ -1076,6 +1086,15 @@ function WebCommunityAgentDock(props, ref) {
         } else {
           return;
         }
+      } catch (error) {
+        if (!isCurrentScope(steerScope)) return;
+        restoreSteerDraft();
+        setLocalError(
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : "Could not steer the active turn. Try again.",
+        );
+        return;
       } finally {
         steerInFlightRef.current = false;
       }

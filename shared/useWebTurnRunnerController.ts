@@ -454,7 +454,11 @@ export function useWebTurnRunnerController<
   );
 
   const applyCloudflareAgentWsEvent = useCallback(
-    (threadId: string, event: CloudflareAgentStreamEvent): void => {
+    (
+      threadId: string,
+      event: CloudflareAgentStreamEvent,
+      options?: { isResync?: boolean },
+    ): void => {
       const trimmedThreadId = String(threadId ?? "").trim();
       if (!trimmedThreadId) return;
       // While a local SSE reader on this tab is actively driving the turn, let SSE own UI updates.
@@ -465,6 +469,7 @@ export function useWebTurnRunnerController<
       const reduced = applyCloudflareWsEventToStreamingState({
         current: existing,
         event,
+        isResync: options?.isResync,
       });
 
       if (reduced.cfTurnActive !== null) {
