@@ -1638,7 +1638,7 @@ describe("Atomic Convex DO settlement & lease-expiry invariants (convex-test)", 
         text: "Welcome everyone!",
         status: "waiting",
         runId: "run_park_resume_1",
-        createdAt: BASE_NOW + 100,
+        createdAt: Date.now(),
       });
     });
 

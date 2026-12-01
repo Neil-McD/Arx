@@ -13,6 +13,7 @@ export const PROVIDER_COST_COMPONENTS = [
   "daytona_codex_runtime_active",
   "voice_transcription",
   "knowledge_model_inference",
+  "call_room_realtimekit",
 ] as const;
 
 export type ProviderCostComponent = (typeof PROVIDER_COST_COMPONENTS)[number];

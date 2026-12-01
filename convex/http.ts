@@ -5,6 +5,7 @@ import { registerRuntimeAuthRoutes } from "./httpAuth";
 import { registerRuntimeBillingRoutes } from "./httpBilling";
 import { registerRuntimeMcpRoutes } from "./httpMcp";
 import { registerEmailRoutes } from "./httpEmail";
+import { registerCallWebhookRoutes } from "./httpCallWebhooks";
 import { identityProfileFromClaims, readAuthenticatedIdentityProfile, type AuthenticatedIdentityProfile } from "./authIdentity";
 import { aiAppNameFromClaims, bearerToken, verifyMcpAccessToken } from "../shared/mcpAccessToken.ts";
 import { parseOptionalString } from "./httpInferenceConfig";
@@ -250,6 +251,13 @@ registerRuntimeBillingRoutes({
 });
 
 registerEmailRoutes({
+  http,
+  httpAction,
+  jsonResponse,
+  optionsResponse,
+});
+
+registerCallWebhookRoutes({
   http,
   httpAction,
   jsonResponse,

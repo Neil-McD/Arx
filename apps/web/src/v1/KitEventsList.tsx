@@ -9,16 +9,26 @@
 // Nobody is asked whether they are coming (Neil, Nov 14 and Nov 15: not
 // needed). Who came and recaps are not shown either: calls happen off
 // Polynet, so it can't know.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarPlus, ChevronDown, ChevronRight, MapPin, Plus, Repeat, Video, X } from "lucide-react";
+import { getCloudEventCallRoomStatus } from "../../../../shared/cloudCommunityCallRoomsGateway";
 import type {
   CloudCommunityEvent,
   CloudCommunityEventCancelOptions,
 } from "../../../../shared/cloudCommunityEventsGateway";
 import { communityEventPhase } from "../../../../shared/communityEventLifecycle";
+import { resolveUsableSession } from "../../../../shared/ensureUsableSession";
+import type { CloudEventCallRoomStatus } from "../../../../shared/polynetCallRoom";
 import { useRouteDetail, writeRouteDetail } from "../../../../shared/routeDetails";
 import { eventAddressKey, eventIdFromAddressKey } from "../../../../shared/webAppRouteState";
+import { resilientImport } from "../lib/resilientLazy";
 import { registerMobilePageBack } from "../components/CommunityPageHeader";
+
+const KitCallRoomModal = lazy(() =>
+  resilientImport(() => import("./KitCallRoomModal")).then((module) => ({
+    default: module.KitCallRoomModal,
+  })),
+);
 import {
   buildRollingEventsCalendar,
   formatCalendarDayHeading,
@@ -235,6 +245,12 @@ export function KitEventsList(props: {
   const [cancelNote, setCancelNote] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [pastOpen, setPastOpen] = useState(false);
+  const [activeCallRoom, setActiveCallRoom] = useState<{
+    eventId: string;
+    occurrenceStartsAt: number;
+    title: string;
+  } | null>(null);
+  const [pickedRoomStatus, setPickedRoomStatus] = useState<CloudEventCallRoomStatus | null>(null);
 
   const featured = props.featured;
   const label = featured ? featuredEventLabel(featured, props.now) : null;
@@ -252,6 +268,41 @@ export function KitEventsList(props: {
   // An event that is gone (past or not in the months shown) is simply
   // not shown; the address is left alone, since the list may still be loading.
   useEffect(() => { setAsking(false); setCancelNote(""); }, [pickedId]);
+  // Load live Polynet Room status when a Polynet Room event is selected.
+  useEffect(() => {
+    setPickedRoomStatus(null);
+    if (
+      !picked ||
+      picked.call_room_provider !== "polynet" ||
+      picked.status === "cancelled" ||
+      !props.communityId ||
+      !props.ensureSession
+    ) {
+      return;
+    }
+    const occStart = Date.parse(picked.starts_at);
+    if (!Number.isFinite(occStart)) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const usable = await resolveUsableSession(props.session ?? null, props.ensureSession!);
+        if (!usable || cancelled) return;
+        const status = await getCloudEventCallRoomStatus({
+          session: usable,
+          communityId: props.communityId!,
+          eventId: picked.parent_event_id,
+          occurrenceStartsAt: occStart,
+        });
+        if (!cancelled) setPickedRoomStatus(status);
+      } catch {
+        // Silent if unauthenticated or unavailable.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picked?.id, picked?.call_room_provider, picked?.status, props.communityId, activeCallRoom]);
   // Escape puts down what was picked (the form has its own).
   useEffect(() => {
     if (!pickedId || props.form) return;
@@ -343,6 +394,8 @@ export function KitEventsList(props: {
           eventId={picked.parent_event_id}
           occurrenceStartsAt={Date.parse(picked.starts_at)}
           isPodCall={Boolean(picked.pod_channel_id)}
+          isFuture={Date.parse(picked.starts_at) > props.now && !isPast(picked)}
+          isPolynetRoom={picked.call_room_provider === "polynet"}
           session={props.session ?? null}
           ensureSession={props.ensureSession}
         />
@@ -361,8 +414,34 @@ export function KitEventsList(props: {
         ) : null
       ) : !isPast(picked) ? (
         <div className={cx("evp-foot")}>
-          {picked.url ? <a className={cx("btn go")} href={picked.url} target="_blank" rel="noreferrer">{joinLabel(picked)}</a> : null}
-          <a className={cx(picked.url ? "btn" : "btn go")} href={props.calendarUrl(picked)} target="_blank" rel="noreferrer"><CalendarPlus size={15} aria-hidden="true" />Add to calendar</a>
+          {picked.call_room_provider === "polynet" && props.communityId ? (
+            <>
+              <button
+                type="button"
+                className={cx("btn go")}
+                disabled={pickedRoomStatus !== null && !pickedRoomStatus.can_join_now}
+                onClick={() =>
+                  setActiveCallRoom({
+                    eventId: picked.parent_event_id,
+                    occurrenceStartsAt: Date.parse(picked.starts_at),
+                    title: picked.title,
+                  })
+                }
+              >
+                {pickedRoomStatus?.status === "live"
+                  ? `Join room (${pickedRoomStatus.attendee_count} joined)`
+                  : pickedRoomStatus?.join_blocked_reason === "too_early"
+                    ? "Room opens 15m before start"
+                    : "Join Polynet Room"}
+              </button>
+              {pickedRoomStatus?.status === "transcribing" ? (
+                <span className={cx("evp-note")}>Call ended — building recap &amp; Knowledge notes…</span>
+              ) : null}
+            </>
+          ) : picked.url ? (
+            <a className={cx("btn go")} href={picked.url} target="_blank" rel="noreferrer">{joinLabel(picked)}</a>
+          ) : null}
+          <a className={cx(picked.url || picked.call_room_provider === "polynet" ? "btn" : "btn go")} href={props.calendarUrl(picked)} target="_blank" rel="noreferrer"><CalendarPlus size={15} aria-hidden="true" />Add to calendar</a>
           {props.canManage ? (
             asking ? (
               <div className={cx("evp-ask")} role="group" aria-label={`Cancel ${picked.title}`}>
@@ -601,8 +680,24 @@ export function KitEventsList(props: {
                   ) : null}
                   {featured.description_md ? <p className={cx("evnext-say")}>{featured.description_md}</p> : null}
                   <div className={cx("evnext-acts")}>
-                    {featured.url ? <a className={cx("btn go")} href={featured.url} target="_blank" rel="noreferrer">{label.live ? "Join now" : "Join when it starts"}</a> : null}
-                    <a className={cx(featured.url ? "btn" : "btn go")} href={props.calendarUrl(featured)} target="_blank" rel="noreferrer"><CalendarPlus size={15} aria-hidden="true" />Add to calendar</a>
+                    {featured.call_room_provider === "polynet" && props.communityId ? (
+                      <button
+                        type="button"
+                        className={cx("btn go")}
+                        onClick={() =>
+                          setActiveCallRoom({
+                            eventId: featured.parent_event_id,
+                            occurrenceStartsAt: Date.parse(featured.starts_at),
+                            title: featured.title,
+                          })
+                        }
+                      >
+                        {label.live ? "Join Polynet Room" : "Open room"}
+                      </button>
+                    ) : featured.url ? (
+                      <a className={cx("btn go")} href={featured.url} target="_blank" rel="noreferrer">{label.live ? "Join now" : "Join when it starts"}</a>
+                    ) : null}
+                    <a className={cx(featured.url || featured.call_room_provider === "polynet" ? "btn" : "btn go")} href={props.calendarUrl(featured)} target="_blank" rel="noreferrer"><CalendarPlus size={15} aria-hidden="true" />Add to calendar</a>
                     <Btn onClick={() => pick(featured)}>Details</Btn>
                   </div>
                 </div>
@@ -644,6 +739,19 @@ export function KitEventsList(props: {
         </div>
       </KitApp>
       {wide && rail ? props.renderRail(rail) : null}
+      {activeCallRoom && props.communityId ? (
+        <Suspense fallback={null}>
+          <KitCallRoomModal
+            communityId={props.communityId}
+            eventId={activeCallRoom.eventId}
+            occurrenceStartsAt={activeCallRoom.occurrenceStartsAt}
+            title={activeCallRoom.title}
+            session={props.session ?? null}
+            ensureSession={props.ensureSession}
+            onClose={() => setActiveCallRoom(null)}
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }

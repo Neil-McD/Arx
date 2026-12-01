@@ -13,6 +13,7 @@ export const CALL_RECAP_POST_EDIT_MAX_CHARS = 3_000;
 
 export type CallMemoryStatus = "processing" | "ready" | "failed";
 export type CallRecapPostStatus = "waiting" | "posted" | "skipped";
+export type CallMemoryVisibility = "members" | "hosts_only";
 
 export type CloudCallMemoryMemberView = {
   id: string;
@@ -20,6 +21,7 @@ export type CloudCallMemoryMemberView = {
   occurrence_starts_at: number;
   title: string;
   replay_url: string | null;
+  visibility?: CallMemoryVisibility;
   summary_md: string;
   takeaways: string[];
   decisions: string[];

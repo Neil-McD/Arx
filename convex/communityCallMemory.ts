@@ -103,6 +103,7 @@ function toMemberView(row: any): CloudCallMemoryMemberView {
     occurrence_starts_at: Number(row.occurrenceStartsAt),
     title: String(row.title ?? ""),
     replay_url: typeof row.replayUrl === "string" && row.replayUrl ? row.replayUrl : null,
+    visibility: row.visibility === "hosts_only" ? "hosts_only" : "members",
     summary_md: String(row.summaryMd ?? ""),
     takeaways: Array.isArray(row.takeaways) ? row.takeaways.map(String) : [],
     decisions: Array.isArray(row.decisions) ? row.decisions.map(String) : [],
@@ -335,7 +336,7 @@ export async function readCallRecapForOccurrence(
 ): Promise<CloudCallRecapSummary | null> {
   const scope = scopeForEvent(event);
   const row = await callMemoryForOccurrence(ctx, scope, event._id, occurrenceStartsAt);
-  if (!row || row.status !== "ready") return null;
+  if (!row || row.status !== "ready" || row.visibility === "hosts_only") return null;
   return {
     id: String(row._id),
     title: String(row.title ?? ""),
@@ -433,10 +434,11 @@ export const getEventCallMemory = query({
       };
     }
 
-    // Regular members never see unfinished/failed rows and NEVER receive raw transcript text.
+    // Regular members never see unfinished/failed rows, NEVER see hosts_only private calls,
+    // and NEVER receive raw transcript text.
     if (!canManage) {
       return {
-        memory: row.status === "ready" ? toMemberView(row) : null,
+        memory: row.status === "ready" && row.visibility !== "hosts_only" ? toMemberView(row) : null,
         can_manage: false,
         chief_of_staff_enabled: chiefOfStaffEnabled,
       };
@@ -679,8 +681,9 @@ export const commitCallMemoryResultInternal = internalMutation({
     const existingNotes = await notesByUpdated(ctx, scope).take(COMMUNITY_NOTES_MAX_PER_COMMUNITY + 1);
     const takenSlugs = new Set<string>(existingNotes.map((n: any) => String(n.slug)));
     const writtenSlugs: string[] = [];
+    const isPrivateHostCall = row.visibility === "hosts_only";
 
-    if (!memoryEvidenceWasRemoved([ref], removals)) {
+    if (!isPrivateHostCall && !memoryEvidenceWasRemoved([ref], removals)) {
       for (const candidate of args.notes.slice(0, CALL_MAX_LEARNED_NOTES)) {
         const title = normalizeCommunityNoteTitle(candidate.title);
         const body = normalizeCommunityNoteBody(candidate.body);
@@ -756,7 +759,7 @@ export const commitCallMemoryResultInternal = internalMutation({
       : null;
     const alreadyPosted = row.recapPostStatus === "posted";
     const recapPostPatch =
-      !alreadyPosted && targetChannel
+      !isPrivateHostCall && !alreadyPosted && targetChannel
         ? {
             recapPostStatus: "waiting" as const,
             recapPostDraftMd: formatCallRecapChannelPost({
@@ -1254,11 +1257,26 @@ export const listCallMemoryHomeInbox = query({
 
     const endedCalls: CloudEndedCallPrompt[] = [];
     for (const candidate of endedCandidates.slice(0, 20)) {
-      const [existingMemory, followup] = await Promise.all([
+      const [existingMemory, followup, callRoom] = await Promise.all([
         callMemoryForOccurrence(ctx, scope, candidate.event._id, candidate.startsAt),
         callFollowupForOccurrence(ctx, scope, candidate.event._id, candidate.startsAt),
+        ctx.db
+          .query("communityCallRooms")
+          .withIndex("by_event_occurrence", (q: any) =>
+            q.eq("eventId", candidate.event._id).eq("occurrenceStartsAt", candidate.startsAt),
+          )
+          .first(),
       ]);
-      if (existingMemory?.status === "ready" || followup?.dismissedAt) continue;
+      if (
+        existingMemory?.status === "ready" ||
+        followup?.dismissedAt ||
+        (callRoom &&
+          (callRoom.status === "live" ||
+            callRoom.status === "transcribing" ||
+            callRoom.status === "completed"))
+      ) {
+        continue;
+      }
       endedCalls.push({
         event_id: String(candidate.event._id),
         occurrence_starts_at: candidate.startsAt,
@@ -1348,11 +1366,25 @@ export const nudgeHostsAfterEndedCallsInternal = internalMutation({
         if (nudged >= NUDGE_PER_RUN_LIMIT) break;
         checked += 1;
 
-        const [existingMemory, existingFollowup] = await Promise.all([
+        const [existingMemory, existingFollowup, callRoom] = await Promise.all([
           callMemoryForOccurrence(ctx, scope, event._id, occ.startsAt),
           callFollowupForOccurrence(ctx, scope, event._id, occ.startsAt),
+          ctx.db
+            .query("communityCallRooms")
+            .withIndex("by_event_occurrence", (q: any) =>
+              q.eq("eventId", event._id).eq("occurrenceStartsAt", occ.startsAt),
+            )
+            .first(),
         ]);
-        if (existingMemory || existingFollowup?.nudgedAt || existingFollowup?.dismissedAt) {
+        if (
+          existingMemory ||
+          existingFollowup?.nudgedAt ||
+          existingFollowup?.dismissedAt ||
+          (callRoom &&
+            (callRoom.status === "live" ||
+              callRoom.status === "transcribing" ||
+              callRoom.status === "completed"))
+        ) {
           continue;
         }
 

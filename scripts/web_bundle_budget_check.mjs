@@ -12,6 +12,9 @@ const limits = {
   // protected blob cache/lightbox across all 4 chat surfaces).
   maxTotalJsBytes: readLimit("WEB_BUNDLE_MAX_TOTAL_JS_BYTES", 3_460_000),
   maxHostOnlyJsBytes: readLimit("WEB_BUNDLE_MAX_HOST_ONLY_JS_BYTES", 800_000),
+  // On-demand live video room SDK (Cloudflare RealtimeKit): loaded strictly
+  // when a member clicks "Join room" on a Polynet Room event.
+  maxCallRoomJsBytes: readLimit("WEB_BUNDLE_MAX_CALL_ROOM_JS_BYTES", 4_200_000),
 };
 
 // Chunks only hosts load, on demand (the lesson editor, the host's Members
@@ -24,6 +27,7 @@ const HOST_ONLY_CHUNK = /^(LessonEditor|KitMembersPage|KitGuideSuggests|WebCommu
 // member or a host, so it counts toward neither budget; it is listed so it
 // can't grow unseen.
 const LAB_CHUNK = /^DesignLab-/;
+const CALL_ROOM_CHUNK = /^(KitCallRoomModal|CallRoom-vendor|rtk-)/;
 
 function readLimit(name, fallback) {
   const value = Number(process.env[name]);
@@ -55,13 +59,14 @@ try {
   throw error;
 }
 
-const totalJsBytes = files.filter((file) => !HOST_ONLY_CHUNK.test(file.name) && !LAB_CHUNK.test(file.name)).reduce((sum, file) => sum + file.bytes, 0);
+const totalJsBytes = files.filter((file) => !HOST_ONLY_CHUNK.test(file.name) && !LAB_CHUNK.test(file.name) && !CALL_ROOM_CHUNK.test(file.name)).reduce((sum, file) => sum + file.bytes, 0);
 const labJsBytes = files.filter((file) => LAB_CHUNK.test(file.name)).reduce((sum, file) => sum + file.bytes, 0);
 const hostOnlyJsBytes = files.filter((file) => HOST_ONLY_CHUNK.test(file.name)).reduce((sum, file) => sum + file.bytes, 0);
+const callRoomJsBytes = files.filter((file) => CALL_ROOM_CHUNK.test(file.name)).reduce((sum, file) => sum + file.bytes, 0);
 const largest = files[0] ?? null;
 const indexChunk = files.find((file) => file.name.startsWith("index-"));
 
-if (largest && largest.bytes > limits.maxSingleJsBytes) {
+if (largest && !CALL_ROOM_CHUNK.test(largest.name) && largest.bytes > limits.maxSingleJsBytes) {
   fail(
     `largest JS chunk ${largest.name} is ${formatBytes(largest.bytes)}, limit ${formatBytes(limits.maxSingleJsBytes)}`,
   );
@@ -83,6 +88,12 @@ if (hostOnlyJsBytes > limits.maxHostOnlyJsBytes) {
   );
 }
 
+if (callRoomJsBytes > limits.maxCallRoomJsBytes) {
+  fail(
+    `call-room JS is ${formatBytes(callRoomJsBytes)}, limit ${formatBytes(limits.maxCallRoomJsBytes)}`,
+  );
+}
+
 if (process.exitCode) {
   console.error("Largest JS chunks:");
   for (const file of files.slice(0, 8)) {
@@ -90,6 +101,6 @@ if (process.exitCode) {
   }
 } else {
   console.log(
-    `web_bundle_budget_check: ok (${files.length} JS chunks, total ${formatBytes(totalJsBytes)}, host-only ${formatBytes(hostOnlyJsBytes)}, design lab ${formatBytes(labJsBytes)})`,
+    `web_bundle_budget_check: ok (${files.length} JS chunks, total ${formatBytes(totalJsBytes)}, host-only ${formatBytes(hostOnlyJsBytes)}, call-room ${formatBytes(callRoomJsBytes)}, design lab ${formatBytes(labJsBytes)})`,
   );
 }

@@ -462,6 +462,7 @@ export default defineSchema({
       v.literal("daytona_codex_runtime_active"),
       v.literal("voice_transcription"),
       v.literal("knowledge_model_inference"),
+      v.literal("call_room_realtimekit"),
     ),
     provider: v.string(),
     resourceId: v.optional(v.string()),
@@ -3591,6 +3592,9 @@ export default defineSchema({
     locationType: v.union(v.literal("online"), v.literal("physical"), v.literal("tbd")),
     locationLabel: v.optional(v.string()),
     url: v.optional(v.string()),
+    callRoomProvider: v.optional(v.union(v.literal("external"), v.literal("polynet"))),
+    callRecordingEnabled: v.optional(v.boolean()),
+    callVisibility: v.optional(v.union(v.literal("members"), v.literal("hosts_only"))),
     visibility: v.union(v.literal("members"), v.literal("public")),
     // A pod's call: visible only to people who can enter that pod
     // (convex/communityEventAudience.ts is the one rule).
@@ -3637,6 +3641,12 @@ export default defineSchema({
     podChannelId: v.optional(v.id("communityChannels")),
     title: v.string(),
     replayUrl: v.optional(v.string()),
+    visibility: v.optional(v.union(v.literal("members"), v.literal("hosts_only"))),
+    recordingStorageKey: v.optional(v.string()),
+    recordingDurationSeconds: v.optional(v.number()),
+    recordingStatus: v.optional(
+      v.union(v.literal("recording"), v.literal("ready"), v.literal("failed")),
+    ),
     consentConfirmedAt: v.number(),
     consentConfirmedByUserId: v.id("users"),
     transcriptText: v.string(),
@@ -3678,6 +3688,44 @@ export default defineSchema({
   })
     .index("by_scope_event_occurrence", ["scopeKey", "eventId", "occurrenceStartsAt"])
     .index("by_scope_updatedAt", ["scopeKey", "updatedAt"]),
+
+  // Built-in Polynet Call Rooms (Cloudflare RealtimeKit): one row per event
+  // occurrence, created lazily on first Join so every Friday has an exact 1:1
+  // Cloudflare meeting ID for webhooks, attendance, and automatic Call Memory.
+  communityCallRooms: defineTable({
+    communityId: v.id("communities"),
+    scopeKey: v.string(),
+    eventId: v.id("communityEvents"),
+    occurrenceStartsAt: v.number(),
+    podChannelId: v.optional(v.id("communityChannels")),
+    provider: v.literal("cloudflare_realtimekit"),
+    providerMeetingId: v.string(),
+    latestSessionId: v.optional(v.string()),
+    status: v.union(
+      v.literal("live"),
+      v.literal("ended"),
+      v.literal("transcribing"),
+      v.literal("completed"),
+      v.literal("failed"),
+    ),
+    transcribeOnEnd: v.boolean(),
+    recordOnStart: v.boolean(),
+    createdByUserId: v.id("users"),
+    attendedUserIds: v.array(v.id("users")),
+    startedAt: v.number(),
+    endedAt: v.optional(v.number()),
+    durationSeconds: v.optional(v.number()),
+    estimatedParticipantMinutes: v.optional(v.number()),
+    callMemoryId: v.optional(v.id("communityCallMemories")),
+    failureMessage: v.optional(v.string()),
+    lastWebhookUuid: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_event_occurrence", ["eventId", "occurrenceStartsAt"])
+    .index("by_providerMeetingId", ["providerMeetingId"])
+    .index("by_community_startedAt", ["communityId", "startedAt"])
+    .index("by_scope_event_occurrence", ["scopeKey", "eventId", "occurrenceStartsAt"]),
 
   communityEvidenceRetrievalLogs: defineTable({
     communityId: v.id("communities"),

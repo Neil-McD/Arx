@@ -6,6 +6,8 @@ type CloudCommunityEventsGatewayParams<SessionT> = {
 };
 
 export type CloudCommunityEventLocationType = "online" | "physical" | "tbd";
+export type CloudCommunityEventCallRoomProvider = "external" | "polynet";
+export type CloudCommunityEventCallVisibility = "members" | "hosts_only";
 export type CloudCommunityEventVisibility = "members" | "public";
 export type CloudCommunityEventStatus = "live" | "cancelled";
 export type CloudCommunityEventCancellationScope = "occurrence" | "series";
@@ -26,6 +28,9 @@ export type CloudCommunityEvent = {
   location_type: CloudCommunityEventLocationType;
   location_label: string | null;
   url: string | null;
+  call_room_provider?: CloudCommunityEventCallRoomProvider;
+  call_recording_enabled?: boolean;
+  call_visibility?: CloudCommunityEventCallVisibility;
   visibility: CloudCommunityEventVisibility;
   status: CloudCommunityEventStatus;
   cancellation_scope?: CloudCommunityEventCancellationScope | null;
@@ -55,6 +60,9 @@ export type CloudCommunityEventSavePayload = {
   location_type?: CloudCommunityEventLocationType;
   location_label?: string | null;
   url?: string | null;
+  call_room_provider?: CloudCommunityEventCallRoomProvider;
+  call_recording_enabled?: boolean;
+  call_visibility?: CloudCommunityEventCallVisibility;
   visibility?: CloudCommunityEventVisibility;
   status?: CloudCommunityEventStatus;
   recurrence_frequency?: CloudCommunityEventRecurrenceFrequency;

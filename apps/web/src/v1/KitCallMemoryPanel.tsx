@@ -78,6 +78,8 @@ export function KitCallMemoryPanel<SessionT>(props: {
   eventId: string;
   occurrenceStartsAt: number;
   isPodCall: boolean;
+  isFuture?: boolean;
+  isPolynetRoom?: boolean;
   session: SessionT | null;
   ensureSession: EnsureSessionFn<SessionT>;
   embedded?: boolean;
@@ -628,7 +630,13 @@ export function KitCallMemoryPanel<SessionT>(props: {
         </div>
       ) : canManage && chiefOfStaffEnabled ? (
         <p className="kit-callmem-hint">
-          Drop in the transcript or recording after this call so the Guide can remember key decisions and answer questions about it.
+          {props.isFuture
+            ? props.isPolynetRoom
+              ? "Chief of Staff will automatically write the recap and Knowledge notes once this Polynet Room ends."
+              : "Call recap will be available once this call starts. For an earlier date, open Past below."
+            : props.isPolynetRoom
+              ? "Chief of Staff automatically builds the recap once the Polynet Room finishes — or you can add a transcript manually."
+              : "Drop in the transcript or recording after this call so the Guide can remember key decisions and answer questions about it."}
         </p>
       ) : null}
     </>
@@ -642,7 +650,7 @@ export function KitCallMemoryPanel<SessionT>(props: {
     <PanelPart
       label="Call recap"
       action={
-        canManage && chiefOfStaffEnabled && !editing ? (
+        canManage && chiefOfStaffEnabled && !editing && (!props.isFuture || Boolean(memory)) ? (
           <PanelAction onClick={() => void openEditor()}>
             {memory ? "Edit" : "Add call memory"}
           </PanelAction>

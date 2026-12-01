@@ -77,7 +77,7 @@ test("earlierCancelledForEvent surfaces only an earlier upcoming cancelled occur
   expect(earlierCancelledForEvent(afterParts.featured!, afterParts.cancelled)).toBeNull();
 });
 
-test("a repeating event shows once: its next date coming up, its latest date in past", () => {
+test("a repeating event shows once coming up and keeps all recent past occurrences browsable", () => {
   const weekly = (id: string, starts: string, ends: string | null = null) => ({ ...ev(id, starts, { ends_at: ends }), parent_event_id: "call" });
   const parts = splitCommunityEvents([
     weekly("call:13", at(13, 10)), weekly("call:20", at(20, 10)), weekly("call:27", at(27, 10)),
@@ -86,7 +86,7 @@ test("a repeating event shows once: its next date coming up, its latest date in 
   ], now);
   expect(parts.featured?.id).toBe("call:13");
   expect(parts.comingUp.map((event) => event.id)).toEqual(["teardown"]);
-  expect(parts.past.map((event) => event.id)).toEqual(["call:6"]);
+  expect(parts.past.map((event) => event.id)).toEqual(["call:6", "call:30"]);
 });
 
 test("an event that has started is still featured until it ends", () => {

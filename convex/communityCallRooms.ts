@@ -1,0 +1,894 @@
+// Built-in Polynet Call Rooms (Cloudflare RealtimeKit):
+// - Lazily creates one RealtimeKit meeting per (eventId, occurrenceStartsAt) on
+//   first Join so every recurring Friday call maps 1:1 to a Cloudflare meeting ID.
+// - Enforces community/pod authorization, plan tiers (Guide 25 / Chief of Staff 100),
+//   monthly participant-minute pools, and join windows.
+// - Receives post-call Cloudflare webhooks -> speaker-labeled transcript ->
+//   existing Call Memory pipeline (processCallMemoryInternal).
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+import {
+  action,
+  internalAction,
+  internalMutation,
+  internalQuery,
+  query,
+} from "./_generated/server";
+import { resolveUserIdForAuthenticatedRequest } from "./authActor";
+import { communityAgentIsOn } from "./communityApps";
+import { requireCommunityChatAccess, requireCommunityManager } from "./communityCore";
+import { eventViewer, isPodEvent, requirePodEventManager } from "./communityEventAudience";
+import {
+  callMemoryForOccurrence,
+  communityScopeKey,
+  insertCallMemory,
+  podScopeKey,
+  type ScopeKey,
+} from "./communityNotesStore";
+import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
+import { recordProviderCostEntry } from "./providerCostCore";
+import { CALL_TRANSCRIPT_MIN_CHARS, normalizeCallTranscript } from "../shared/communityCallMemory";
+import { DEFAULT_COMMUNITY_EVENT_DURATION_MS } from "../shared/communityEventLifecycle";
+import {
+  getCommunityEventOccurrenceStartsInRange,
+  normalizeCommunityEventRecurrenceFrequency,
+  normalizeCommunityEventRecurrenceInterval,
+} from "../shared/communityEventTime";
+import { communityIsActive } from "../shared/communityLifecycle";
+import { founderPlanTierHasProactiveAgent } from "../shared/founderPlan";
+import {
+  estimateRealtimeKitCallCostUsd,
+  evaluateCallRoomJoinWindow,
+  formatRealtimeKitTranscript,
+  isAllowedRealtimeKitDownloadUrl,
+  normalizeCallRoomProvider,
+  normalizeCallVisibility,
+  resolveCallRoomPlanLimits,
+  type CallMemoryVisibility,
+  type CallRoomPlanLimits,
+  type CallRoomPlanTier,
+  type CallRoomStatus,
+  type CloudEventCallRoomStatus,
+  type CloudJoinEventCallRoomResult,
+} from "../shared/polynetCallRoom";
+
+const internalRefs = internal as any;
+const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
+const MIN_EVENT_DURATION_MS = 5 * 60 * 1000;
+const MAX_EVENT_DURATION_MS = 12 * 60 * 60 * 1000;
+const ROOM_MONTHLY_SCAN_LIMIT = 500;
+
+function readRealtimeKitEnv(): {
+  accountId: string;
+  appId: string;
+  apiToken: string;
+} | null {
+  const accountId = String(process.env.CLOUDFLARE_ACCOUNT_ID ?? "").trim();
+  const appId = String(process.env.CLOUDFLARE_REALTIMEKIT_APP_ID ?? "").trim();
+  const apiToken = String(process.env.CLOUDFLARE_REALTIMEKIT_API_TOKEN ?? "").trim();
+  if (!accountId || !appId || !apiToken) return null;
+  return { accountId, appId, apiToken };
+}
+
+function scopeForEvent(event: { communityId: unknown; podChannelId?: unknown }): ScopeKey {
+  return isPodEvent(event) ? podScopeKey(event.podChannelId) : communityScopeKey(event.communityId);
+}
+
+function occurrenceEndsAtMs(event: { startsAt: number; endsAt?: number }, occurrenceStartsAt: number): number {
+  const raw =
+    typeof event.endsAt === "number" && Number.isFinite(event.endsAt) && event.endsAt > event.startsAt
+      ? event.endsAt - event.startsAt
+      : DEFAULT_COMMUNITY_EVENT_DURATION_MS;
+  const durationMs = Math.max(MIN_EVENT_DURATION_MS, Math.min(MAX_EVENT_DURATION_MS, raw));
+  return occurrenceStartsAt + durationMs;
+}
+
+function isOccurrenceCancelled(event: any, occurrenceStartsAt: number): boolean {
+  if (!event || event.status !== "live") return true;
+  if (!Array.isArray(event.cancelledOccurrences)) return false;
+  return event.cancelledOccurrences.some(
+    (entry: any) => Number(entry?.startsAt) === occurrenceStartsAt,
+  );
+}
+
+function validateEventOccurrence(event: any, occurrenceStartsAt: number): boolean {
+  if (!Number.isSafeInteger(occurrenceStartsAt) || occurrenceStartsAt <= 0) return false;
+  const starts = getCommunityEventOccurrenceStartsInRange({
+    startsAt: Number(event.startsAt),
+    rangeStart: occurrenceStartsAt,
+    rangeEnd: occurrenceStartsAt,
+    frequency: normalizeCommunityEventRecurrenceFrequency(event.recurrenceFrequency),
+    interval: normalizeCommunityEventRecurrenceInterval(event.recurrenceInterval),
+    recurrenceUntil: typeof event.recurrenceUntil === "number" ? event.recurrenceUntil : null,
+    timeZone: String(event.timezone ?? "UTC"),
+    limit: 1,
+  });
+  return starts.includes(occurrenceStartsAt);
+}
+
+async function resolveCommunityCallRoomTier(
+  ctx: any,
+  communityId: any,
+  nowMs: number,
+): Promise<CallRoomPlanTier> {
+  const admission = await resolveCommunityInferenceFundingAdmission(ctx, communityId, nowMs);
+  if (!admission.ok) return "free";
+  return founderPlanTierHasProactiveAgent(admission.planTier) ? "chief_of_staff" : "guide";
+}
+
+async function canHostEventCall(ctx: any, event: any, userId: any): Promise<boolean> {
+  if (isPodEvent(event)) {
+    return await requirePodEventManager(ctx, event.communityId, event.podChannelId, userId)
+      .then(() => true)
+      .catch(() => false);
+  }
+  return await requireCommunityManager({ ctx, communityId: event.communityId, userId })
+    .then(() => true)
+    .catch(() => false);
+}
+
+function utcMonthStartMs(nowMs: number): number {
+  const d = new Date(nowMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1, 0, 0, 0, 0);
+}
+
+async function readMonthlyParticipantMinutesUsed(
+  ctx: any,
+  communityId: any,
+  nowMs: number,
+): Promise<number> {
+  const monthStart = utcMonthStartMs(nowMs);
+  const rows: any[] = await ctx.db
+    .query("communityCallRooms")
+    .withIndex("by_community_startedAt", (q: any) =>
+      q.eq("communityId", communityId).gte("startedAt", monthStart),
+    )
+    .take(ROOM_MONTHLY_SCAN_LIMIT);
+  let total = 0;
+  for (const row of rows) {
+    if (typeof row.estimatedParticipantMinutes === "number" && row.estimatedParticipantMinutes > 0) {
+      total += row.estimatedParticipantMinutes;
+    } else if (row.status === "live") {
+      // Conservative in-flight estimate while a room is open
+      const elapsedMinutes = Math.max(1, Math.ceil((nowMs - Number(row.startedAt ?? nowMs)) / 60_000));
+      const count = Array.isArray(row.attendedUserIds) ? Math.max(1, row.attendedUserIds.length) : 1;
+      total += elapsedMinutes * count;
+    }
+  }
+  return total;
+}
+
+function pickUserDisplayName(user: any): string {
+  const candidate = String(
+    user?.displayName ?? user?.name ?? user?.username ?? user?.handle ?? "Member",
+  )
+    .replace(/\s+/g, " ")
+    .trim();
+  return (candidate || "Member").slice(0, 80);
+}
+
+function pickUserAvatarUrl(user: any): string | null {
+  const raw = String(user?.avatarUrl ?? user?.imageUrl ?? "").trim();
+  if (!raw || raw.length > 1_000) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseIsoMsSafe(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+}
+
+async function computeRoomStatusForViewer(params: {
+  ctx: any;
+  communityId: any;
+  eventIdRaw: string;
+  occurrenceStartsAt: number;
+  userId: any;
+  nowMs: number;
+}): Promise<{
+  status: CloudEventCallRoomStatus;
+  event: any;
+  room: any | null;
+  limits: CallRoomPlanLimits;
+  isHost: boolean;
+  agentOn: boolean;
+  userDisplayName: string;
+  userAvatarUrl: string | null;
+  alreadyAttended: boolean;
+}> {
+  const { ctx, communityId, eventIdRaw, occurrenceStartsAt, userId, nowMs } = params;
+  await requireCommunityChatAccess({ ctx, communityId, userId });
+
+  const eventId = ctx.db.normalizeId("communityEvents", eventIdRaw);
+  const event: any = eventId ? await ctx.db.get(eventId) : null;
+  if (
+    !event ||
+    String(event.communityId) !== String(communityId) ||
+    !(await eventViewer(ctx, communityId, userId)(event)) ||
+    !validateEventOccurrence(event, occurrenceStartsAt) ||
+    isOccurrenceCancelled(event, occurrenceStartsAt)
+  ) {
+    throw new Error("community_event_not_found");
+  }
+
+  const community: any = await ctx.db.get(communityId);
+  if (!community || !communityIsActive(community)) {
+    throw new Error("community_not_found");
+  }
+
+  const [tier, isHost, agentOn, room, monthlyUsed, userDoc] = await Promise.all([
+    resolveCommunityCallRoomTier(ctx, communityId, nowMs),
+    canHostEventCall(ctx, event, userId),
+    communityAgentIsOn(ctx, communityId),
+    ctx.db
+      .query("communityCallRooms")
+      .withIndex("by_event_occurrence", (q: any) =>
+        q.eq("eventId", event._id).eq("occurrenceStartsAt", occurrenceStartsAt),
+      )
+      .first(),
+    readMonthlyParticipantMinutesUsed(ctx, communityId, nowMs),
+    ctx.db.get(userId),
+  ]);
+
+  const limits = resolveCallRoomPlanLimits(tier);
+  const provider = normalizeCallRoomProvider(event.callRoomProvider);
+  const callVisibility = normalizeCallVisibility(event.callVisibility);
+  const configured = Boolean(readRealtimeKitEnv());
+  const roomStatus: CallRoomStatus = room ? (room.status as CallRoomStatus) : "idle";
+  const attendedIds: string[] = Array.isArray(room?.attendedUserIds)
+    ? room.attendedUserIds.map(String)
+    : [];
+  const alreadyAttended = attendedIds.includes(String(userId));
+  const attendeeCount = attendedIds.length;
+  const endsAtMs = occurrenceEndsAtMs(event, occurrenceStartsAt);
+
+  let joinBlockedReason: CloudEventCallRoomStatus["join_blocked_reason"] = null;
+  if (provider !== "polynet") {
+    joinBlockedReason = "not_polynet_room";
+  } else if (!limits.allowed) {
+    joinBlockedReason = "plan_required";
+  } else if (!configured) {
+    joinBlockedReason = "not_configured";
+  } else {
+    const windowResult = evaluateCallRoomJoinWindow({
+      nowMs,
+      startsAtMs: occurrenceStartsAt,
+      endsAtMs,
+      isHost,
+      roomStatus,
+    });
+    if (!windowResult.ok) {
+      joinBlockedReason = windowResult.reason;
+    } else if (!alreadyAttended && attendeeCount >= limits.maxParticipants) {
+      joinBlockedReason = "room_full";
+    } else if (
+      !alreadyAttended &&
+      roomStatus !== "live" &&
+      monthlyUsed >= limits.monthlyParticipantMinutes
+    ) {
+      joinBlockedReason = "monthly_limit_reached";
+    }
+  }
+
+  return {
+    status: {
+      event_id: String(event._id),
+      occurrence_starts_at: occurrenceStartsAt,
+      call_room_provider: provider,
+      call_visibility: callVisibility,
+      status: roomStatus,
+      attendee_count: attendeeCount,
+      max_participants: limits.maxParticipants,
+      monthly_minutes_used: monthlyUsed,
+      monthly_minutes_limit: limits.monthlyParticipantMinutes,
+      can_join_now: joinBlockedReason === null,
+      join_blocked_reason: joinBlockedReason,
+      is_host: isHost,
+      auto_transcribe: Boolean(limits.autoTranscribe && agentOn),
+      auto_record: Boolean(limits.autoRecord && event.callRecordingEnabled !== false),
+      realtimekit_configured: configured,
+    },
+    event,
+    room,
+    limits,
+    isHost,
+    agentOn,
+    userDisplayName: pickUserDisplayName(userDoc),
+    userAvatarUrl: pickUserAvatarUrl(userDoc),
+    alreadyAttended,
+  };
+}
+
+export const getEventCallRoomStatus = query({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    eventId: v.string(),
+    occurrenceStartsAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<CloudEventCallRoomStatus> => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    const resolved = await computeRoomStatusForViewer({
+      ctx,
+      communityId: args.communityId,
+      eventIdRaw: args.eventId,
+      occurrenceStartsAt: args.occurrenceStartsAt,
+      userId,
+      nowMs: Date.now(),
+    });
+    return resolved.status;
+  },
+});
+
+export const prepareJoinEventCallRoomInternal = internalQuery({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    eventId: v.string(),
+    occurrenceStartsAt: v.number(),
+    nowMs: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    const resolved = await computeRoomStatusForViewer({
+      ctx,
+      communityId: args.communityId,
+      eventIdRaw: args.eventId,
+      occurrenceStartsAt: args.occurrenceStartsAt,
+      userId,
+      nowMs: args.nowMs,
+    });
+    if (!resolved.status.can_join_now) {
+      throw new Error(`call_room_${resolved.status.join_blocked_reason ?? "unavailable"}`);
+    }
+    return {
+      userId,
+      communityId: args.communityId,
+      eventId: resolved.event._id,
+      podChannelId: resolved.event.podChannelId ?? undefined,
+      scopeKey: scopeForEvent(resolved.event),
+      occurrenceStartsAt: args.occurrenceStartsAt,
+      title: String(resolved.event.title ?? "Community call").slice(0, 140),
+      isHost: resolved.isHost,
+      transcribeOnEnd: resolved.status.auto_transcribe,
+      recordOnStart: false, // Enabled in Wave 2 with R2 storage_config
+      callVisibility: resolved.status.call_visibility,
+      existingMeetingId: resolved.room?.providerMeetingId
+        ? String(resolved.room.providerMeetingId)
+        : null,
+      existingRoomId: resolved.room?._id ?? null,
+      userDisplayName: resolved.userDisplayName,
+      userAvatarUrl: resolved.userAvatarUrl,
+      maxParticipants: resolved.limits.maxParticipants,
+    };
+  },
+});
+
+export const ensureCallRoomRecordInternal = internalMutation({
+  args: {
+    communityId: v.id("communities"),
+    scopeKey: v.string(),
+    eventId: v.id("communityEvents"),
+    occurrenceStartsAt: v.number(),
+    podChannelId: v.optional(v.id("communityChannels")),
+    providerMeetingId: v.string(),
+    transcribeOnEnd: v.boolean(),
+    recordOnStart: v.boolean(),
+    userId: v.id("users"),
+    maxParticipants: v.number(),
+    nowMs: v.number(),
+  },
+  handler: async (ctx, args): Promise<{ roomId: any; providerMeetingId: string }> => {
+    const existing: any = await ctx.db
+      .query("communityCallRooms")
+      .withIndex("by_event_occurrence", (q: any) =>
+        q.eq("eventId", args.eventId).eq("occurrenceStartsAt", args.occurrenceStartsAt),
+      )
+      .first();
+
+    if (existing) {
+      const prevIds: any[] = Array.isArray(existing.attendedUserIds) ? existing.attendedUserIds : [];
+      const alreadyIn = prevIds.some((id: any) => String(id) === String(args.userId));
+      if (!alreadyIn && prevIds.length >= args.maxParticipants) {
+        throw new Error("call_room_room_full");
+      }
+      const nextAttended = alreadyIn ? prevIds : [...prevIds, args.userId];
+      await ctx.db.patch(existing._id, {
+        status: existing.status === "completed" ? "completed" : "live",
+        attendedUserIds: nextAttended,
+        updatedAt: args.nowMs,
+      });
+      return {
+        roomId: existing._id,
+        providerMeetingId: String(existing.providerMeetingId),
+      };
+    }
+
+    const roomId = await ctx.db.insert("communityCallRooms", {
+      communityId: args.communityId,
+      scopeKey: args.scopeKey,
+      eventId: args.eventId,
+      occurrenceStartsAt: args.occurrenceStartsAt,
+      ...(args.podChannelId ? { podChannelId: args.podChannelId } : {}),
+      provider: "cloudflare_realtimekit",
+      providerMeetingId: args.providerMeetingId,
+      status: "live",
+      transcribeOnEnd: args.transcribeOnEnd,
+      recordOnStart: args.recordOnStart,
+      createdByUserId: args.userId,
+      attendedUserIds: [args.userId],
+      startedAt: args.nowMs,
+      createdAt: args.nowMs,
+      updatedAt: args.nowMs,
+    });
+    return { roomId, providerMeetingId: args.providerMeetingId };
+  },
+});
+
+export const joinEventCallRoom = action({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    eventId: v.string(),
+    occurrenceStartsAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<CloudJoinEventCallRoomResult> => {
+    const env = readRealtimeKitEnv();
+    if (!env) {
+      throw new Error("call_room_not_configured");
+    }
+    const nowMs = Date.now();
+    const prep = await ctx.runQuery(
+      internalRefs.communityCallRooms.prepareJoinEventCallRoomInternal,
+      {
+        userId: args.userId,
+        authSubject: args.authSubject,
+        communityId: args.communityId,
+        eventId: args.eventId,
+        occurrenceStartsAt: args.occurrenceStartsAt,
+        nowMs,
+      },
+    );
+
+    const baseUrl = `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(env.accountId)}/realtime/kit/${encodeURIComponent(env.appId)}`;
+    const authHeaders = {
+      Authorization: `Bearer ${env.apiToken}`,
+      "Content-Type": "application/json",
+    };
+
+    let meetingId: string = prep.existingMeetingId ?? "";
+    if (!meetingId) {
+      const createRes = await fetch(`${baseUrl}/meetings`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: prep.title,
+          transcribe_on_end: Boolean(prep.transcribeOnEnd),
+          summarize_on_end: false,
+          ...(prep.transcribeOnEnd
+            ? {
+                ai_config: {
+                  transcription: { language: "en" },
+                },
+              }
+            : {}),
+        }),
+      });
+      if (!createRes.ok) {
+        const text = await createRes.text().catch(() => "");
+        console.error("realtimekit_create_meeting_failed", {
+          status: createRes.status,
+          body: text.slice(0, 300),
+        });
+        throw new Error("call_room_provider_create_failed");
+      }
+      const createJson: any = await createRes.json();
+      meetingId = String(createJson?.data?.id ?? createJson?.result?.id ?? createJson?.id ?? "").trim();
+      if (!meetingId) {
+        throw new Error("call_room_provider_create_failed");
+      }
+    }
+
+    // Dedupe concurrent first-join races: always use the winning room's providerMeetingId.
+    const ensured = await ctx.runMutation(
+      internalRefs.communityCallRooms.ensureCallRoomRecordInternal,
+      {
+        communityId: prep.communityId,
+        scopeKey: prep.scopeKey,
+        eventId: prep.eventId,
+        occurrenceStartsAt: prep.occurrenceStartsAt,
+        podChannelId: prep.podChannelId,
+        providerMeetingId: meetingId,
+        transcribeOnEnd: prep.transcribeOnEnd,
+        recordOnStart: prep.recordOnStart,
+        userId: prep.userId,
+        maxParticipants: prep.maxParticipants,
+        nowMs: Date.now(),
+      },
+    );
+    meetingId = ensured.providerMeetingId;
+
+    const participantBody: Record<string, unknown> = {
+      name: prep.userDisplayName,
+      preset_name: prep.isHost ? "group_call_host" : "group_call_participant",
+      custom_participant_id: String(prep.userId),
+    };
+    if (prep.userAvatarUrl) {
+      participantBody.picture = prep.userAvatarUrl;
+    }
+
+    const joinRes = await fetch(
+      `${baseUrl}/meetings/${encodeURIComponent(meetingId)}/participants`,
+      {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify(participantBody),
+      },
+    );
+    if (!joinRes.ok) {
+      const text = await joinRes.text().catch(() => "");
+      console.error("realtimekit_add_participant_failed", {
+        status: joinRes.status,
+        body: text.slice(0, 300),
+      });
+      throw new Error("call_room_provider_join_failed");
+    }
+    const joinJson: any = await joinRes.json();
+    const authToken = String(
+      joinJson?.data?.token ??
+        joinJson?.data?.authToken ??
+        joinJson?.result?.token ??
+        joinJson?.token ??
+        "",
+    ).trim();
+    if (!authToken) {
+      throw new Error("call_room_provider_join_failed");
+    }
+
+    return {
+      auth_token: authToken,
+      meeting_id: meetingId,
+      title: prep.title,
+      is_host: prep.isHost,
+      transcribe_on_end: prep.transcribeOnEnd,
+      record_on_start: prep.recordOnStart,
+      call_visibility: prep.callVisibility,
+    };
+  },
+});
+
+export const recordRealtimeKitWebhookEventInternal = internalMutation({
+  args: {
+    eventType: v.string(),
+    webhookUuid: v.optional(v.string()),
+    meetingId: v.string(),
+    sessionId: v.optional(v.string()),
+    startedAtIso: v.optional(v.string()),
+    endedAtIso: v.optional(v.string()),
+    transcriptDownloadUrl: v.optional(v.string()),
+    nowMs: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const room: any = await ctx.db
+      .query("communityCallRooms")
+      .withIndex("by_providerMeetingId", (q: any) => q.eq("providerMeetingId", args.meetingId))
+      .first();
+    if (!room) {
+      return { ok: true, matched: false };
+    }
+    if (args.webhookUuid && room.lastWebhookUuid === args.webhookUuid) {
+      return { ok: true, matched: true, duplicate: true };
+    }
+
+    const startedMs = parseIsoMsSafe(args.startedAtIso) ?? Number(room.startedAt ?? args.nowMs);
+    const endedMs = parseIsoMsSafe(args.endedAtIso) ?? args.nowMs;
+    const durationSeconds = Math.max(0, Math.round((endedMs - startedMs) / 1000));
+    const attendeeCount = Array.isArray(room.attendedUserIds)
+      ? Math.max(1, room.attendedUserIds.length)
+      : 1;
+
+    if (args.eventType === "meeting.ended") {
+      const cost = estimateRealtimeKitCallCostUsd({
+        durationSeconds,
+        participantCount: attendeeCount,
+        transcribed: Boolean(room.transcribeOnEnd),
+      });
+      const nextStatus =
+        room.status === "completed"
+          ? "completed"
+          : room.transcribeOnEnd
+            ? "transcribing"
+            : "ended";
+
+      await ctx.db.patch(room._id, {
+        status: nextStatus,
+        ...(args.sessionId ? { latestSessionId: args.sessionId } : {}),
+        endedAt: endedMs,
+        durationSeconds,
+        estimatedParticipantMinutes: cost.participantMinutes,
+        ...(args.webhookUuid ? { lastWebhookUuid: args.webhookUuid } : {}),
+        updatedAt: args.nowMs,
+      });
+
+      if (durationSeconds > 0) {
+        const sessionKey = args.sessionId || `${args.meetingId}:${endedMs}`;
+        await recordProviderCostEntry(ctx, {
+          costKey: `realtimekit_call:${sessionKey}`,
+          communityId: room.communityId,
+          userId: room.createdByUserId,
+          category: "voice",
+          component: "call_room_realtimekit",
+          provider: "cloudflare_realtimekit",
+          resourceId: args.meetingId,
+          periodStart: startedMs,
+          periodEnd: endedMs,
+          quantityKind: "participant_minutes",
+          quantity: cost.participantMinutes,
+          rawVendorCostUsd: cost.totalUsd,
+          evidence: "estimated",
+          billingDisposition: "platform_absorbed",
+          metadata: {
+            event_id: String(room.eventId),
+            occurrence_starts_at: room.occurrenceStartsAt,
+            duration_seconds: durationSeconds,
+            participant_count: attendeeCount,
+            transcribed: Boolean(room.transcribeOnEnd),
+          },
+          nowMs: args.nowMs,
+        });
+      }
+
+      return { ok: true, matched: true, status: nextStatus };
+    }
+
+    if (args.eventType === "meeting.transcript") {
+      if (room.status === "completed" && room.callMemoryId) {
+        return { ok: true, matched: true, alreadyCompleted: true };
+      }
+      await ctx.db.patch(room._id, {
+        status: "transcribing",
+        ...(args.sessionId ? { latestSessionId: args.sessionId } : {}),
+        ...(args.webhookUuid ? { lastWebhookUuid: args.webhookUuid } : {}),
+        updatedAt: args.nowMs,
+      });
+
+      if (room.transcribeOnEnd) {
+        await ctx.scheduler.runAfter(
+          0,
+          internalRefs.communityCallRooms.ingestRealtimeKitTranscriptInternal,
+          {
+            roomId: room._id,
+            meetingId: args.meetingId,
+            sessionId: args.sessionId ?? room.latestSessionId ?? undefined,
+            transcriptDownloadUrl: args.transcriptDownloadUrl ?? undefined,
+            nowMs: args.nowMs,
+          },
+        );
+      }
+
+      return { ok: true, matched: true, scheduledIngest: Boolean(room.transcribeOnEnd) };
+    }
+
+    return { ok: true, matched: true, ignored: true };
+  },
+});
+
+export const readCallRoomForIngestInternal = internalQuery({
+  args: {
+    roomId: v.id("communityCallRooms"),
+  },
+  handler: async (ctx, args) => {
+    const room: any = await ctx.db.get(args.roomId);
+    if (!room) return null;
+    const event: any = await ctx.db.get(room.eventId);
+    if (!event) return null;
+    return {
+      roomId: room._id,
+      communityId: room.communityId,
+      scopeKey: String(room.scopeKey) as ScopeKey,
+      eventId: room.eventId,
+      occurrenceStartsAt: Number(room.occurrenceStartsAt),
+      podChannelId: room.podChannelId ?? undefined,
+      title: String(event.title ?? "Community call"),
+      callVisibility: normalizeCallVisibility(event.callVisibility),
+      createdByUserId: room.createdByUserId,
+      startedAt: Number(room.startedAt),
+      status: String(room.status),
+      callMemoryId: room.callMemoryId ?? null,
+    };
+  },
+});
+
+export const commitRealtimeKitCallMemoryInternal = internalMutation({
+  args: {
+    roomId: v.id("communityCallRooms"),
+    transcriptText: v.optional(v.string()),
+    failureMessage: v.optional(v.string()),
+    nowMs: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const room: any = await ctx.db.get(args.roomId);
+    if (!room) return { ok: false };
+
+    if (args.failureMessage) {
+      await ctx.db.patch(room._id, {
+        status: "failed",
+        failureMessage: args.failureMessage.slice(0, 300),
+        updatedAt: args.nowMs,
+      });
+      return { ok: false, failed: true };
+    }
+
+    const cleanedTranscript = normalizeCallTranscript(args.transcriptText ?? "");
+    if (cleanedTranscript.length < CALL_TRANSCRIPT_MIN_CHARS) {
+      // Short/silent room (e.g., someone joined and left immediately): complete cleanly.
+      await ctx.db.patch(room._id, {
+        status: "completed",
+        failureMessage: undefined,
+        updatedAt: args.nowMs,
+      });
+      return { ok: true, skippedTooShort: true };
+    }
+
+    const event: any = await ctx.db.get(room.eventId);
+    if (!event) {
+      await ctx.db.patch(room._id, {
+        status: "failed",
+        failureMessage: "Event not found for call room.",
+        updatedAt: args.nowMs,
+      });
+      return { ok: false };
+    }
+
+    const scope = String(room.scopeKey) as ScopeKey;
+    const visibility: CallMemoryVisibility = normalizeCallVisibility(event.callVisibility);
+    const existing = await callMemoryForOccurrence(
+      ctx,
+      scope,
+      room.eventId,
+      Number(room.occurrenceStartsAt),
+    );
+
+    let callMemoryId: any;
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        title: String(event.title ?? existing.title ?? "Community call"),
+        visibility,
+        consentConfirmedAt: Number(room.startedAt ?? args.nowMs),
+        consentConfirmedByUserId: room.createdByUserId,
+        transcriptText: cleanedTranscript,
+        status: "processing",
+        errorMessage: undefined,
+        updatedByUserId: room.createdByUserId,
+        updatedAt: args.nowMs,
+      });
+      callMemoryId = existing._id;
+    } else {
+      callMemoryId = await insertCallMemory(ctx, scope, {
+        communityId: room.communityId,
+        eventId: room.eventId,
+        occurrenceStartsAt: Number(room.occurrenceStartsAt),
+        ...(room.podChannelId ? { podChannelId: room.podChannelId } : {}),
+        title: String(event.title ?? "Community call"),
+        visibility,
+        consentConfirmedAt: Number(room.startedAt ?? args.nowMs),
+        consentConfirmedByUserId: room.createdByUserId,
+        transcriptText: cleanedTranscript,
+        summaryMd: "",
+        takeaways: [],
+        decisions: [],
+        actionItems: [],
+        openQuestions: [],
+        status: "processing",
+        createdByUserId: room.createdByUserId,
+        updatedByUserId: room.createdByUserId,
+        createdAt: args.nowMs,
+        updatedAt: args.nowMs,
+      });
+    }
+
+    await ctx.db.patch(room._id, {
+      status: "completed",
+      callMemoryId,
+      failureMessage: undefined,
+      updatedAt: args.nowMs,
+    });
+
+    await ctx.scheduler.runAfter(0, internalRefs.communityCallMemory.processCallMemoryInternal, {
+      callMemoryId,
+      expectedUpdatedAt: args.nowMs,
+    });
+
+    return { ok: true, callMemoryId };
+  },
+});
+
+export const ingestRealtimeKitTranscriptInternal = internalAction({
+  args: {
+    roomId: v.id("communityCallRooms"),
+    meetingId: v.string(),
+    sessionId: v.optional(v.string()),
+    transcriptDownloadUrl: v.optional(v.string()),
+    nowMs: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const job = await ctx.runQuery(
+      internalRefs.communityCallRooms.readCallRoomForIngestInternal,
+      { roomId: args.roomId },
+    );
+    if (!job || (job.status === "completed" && job.callMemoryId)) {
+      return { ok: true, skipped: true };
+    }
+
+    let rawTranscriptBody = "";
+    const downloadUrl = String(args.transcriptDownloadUrl ?? "").trim();
+
+    try {
+      if (downloadUrl) {
+        if (!isAllowedRealtimeKitDownloadUrl(downloadUrl)) {
+          throw new Error("untrusted_transcript_download_url");
+        }
+        // Presigned R2 URL: never forward Cloudflare API Bearer token.
+        const res = await fetch(downloadUrl, { method: "GET" });
+        if (!res.ok) {
+          throw new Error(`transcript_download_http_${res.status}`);
+        }
+        rawTranscriptBody = await res.text();
+      } else if (args.sessionId) {
+        const env = readRealtimeKitEnv();
+        if (!env) throw new Error("realtimekit_not_configured");
+        const url = `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(env.accountId)}/realtime/kit/${encodeURIComponent(env.appId)}/sessions/${encodeURIComponent(args.sessionId)}/transcript?format=JSON`;
+        const res = await fetch(url, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${env.apiToken}` },
+        });
+        if (!res.ok) {
+          throw new Error(`transcript_api_http_${res.status}`);
+        }
+        rawTranscriptBody = await res.text();
+      } else {
+        throw new Error("missing_transcript_source");
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message.slice(0, 200) : "transcript_fetch_failed";
+      await ctx.runMutation(
+        internalRefs.communityCallRooms.commitRealtimeKitCallMemoryInternal,
+        {
+          roomId: args.roomId,
+          failureMessage: `Couldn't fetch call transcript (${message}). You can still paste or upload it manually.`,
+          nowMs: Date.now(),
+        },
+      );
+      return { ok: false, error: message };
+    }
+
+    const formatted = formatRealtimeKitTranscript(rawTranscriptBody);
+    return await ctx.runMutation(
+      internalRefs.communityCallRooms.commitRealtimeKitCallMemoryInternal,
+      {
+        roomId: args.roomId,
+        transcriptText: formatted,
+        nowMs: Date.now(),
+      },
+    );
+  },
+});

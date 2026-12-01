@@ -99,8 +99,17 @@ export type CloudPodDetail = {
   what_you_get: string[];
   about_md?: string;
   cover?: CloudPodCover;
-  // The pod's next call, with its link.
-  next_call: { event_id: string; title: string; starts_at: string; url: string | null; recurrence_frequency: string } | null;
+  // The pod's next call, with its link or built-in Polynet Room info.
+  next_call: {
+    event_id: string;
+    title: string;
+    starts_at: string;
+    ends_at?: string | null;
+    url: string | null;
+    call_room_provider?: "external" | "polynet";
+    call_visibility?: "members" | "hosts_only";
+    recurrence_frequency: string;
+  } | null;
   slug: string;
   hosts: string[];
   host_people?: CloudPodPerson[];

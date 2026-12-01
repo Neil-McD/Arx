@@ -211,16 +211,22 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 ### 6. Events — Keep
 
 - **Code:** `communityEvents` (create, edit, single-date or whole-series cancel,
-  and restore), `communityCallMemory` (Chief of Staff call memory & autonomous
+  and restore; supports built-in `polynet` rooms or `external` links),
+  `communityCallRooms` + `httpCallWebhooks` (built-in Polynet Rooms & Pod Rooms
+  via Cloudflare RealtimeKit: Guide up to 25 / 5k min/mo, Chief of Staff up to
+  100 / 25k min/mo; lazy per-occurrence room creation, membership/pod gating,
+  signed RSA-SHA256 `/runtime/call_webhooks/cloudflare` webhook feeding
+  speaker-labeled transcripts straight into Call Memory), `communityCallMemory`
+  (Chief of Staff call memory & autonomous
   post-call loop: 15-minute cron nudges hosts privately after ended calls,
   inline Home "Needs you" drop-in & room recap post approval cards, host-consented
   transcripts/audio turned into clean member-safe recaps, scope-locked
-  community or pod living notes, Guide/MCP event context, and open-call Morning
-  Brief highlights), `eventReminders` (cron: 24-hour reminder emails skipping
-  cancelled dates, plus automatic `event_cancelled` email fanout on upcoming
-  community-wide cancellations), no "I'll be there" (removed Nov 14; its table
-  and rows went Nov 16).
-- **Tables:** `communityEvents`, `communityCallMemories`, `communityCallFollowups`.
+  community or pod living notes, `hosts_only` visibility wall, Guide/MCP event
+  context, and open-call Morning Brief highlights), `eventReminders` (cron:
+  24-hour reminder emails skipping cancelled dates, plus automatic
+  `event_cancelled` email fanout on upcoming community-wide cancellations), no
+  "I'll be there" (removed Nov 14; its table and rows went Nov 16).
+- **Tables:** `communityEvents`, `communityCallRooms`, `communityCallMemories`, `communityCallFollowups`.
 
 ### 7. Community notes — Keep (protected)
 

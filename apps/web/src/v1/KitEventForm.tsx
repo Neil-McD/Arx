@@ -59,14 +59,58 @@ export function KitEventForm(props: {
         ) : null}
         <div className={cx("evfield")}><span>Where</span>
           {/* Not decided: the place named before goes too, or members would still see it. */}
-          <Seg label="Where" value={draft.location_type} onChange={(value) => onChange({ ...draft, location_type: value, location_label: value === "tbd" ? "" : draft.location_label })}
+          <Seg label="Where" value={draft.location_type} onChange={(value) => onChange({
+            ...draft,
+            location_type: value,
+            location_label: value === "tbd" ? "" : draft.location_label,
+            call_room_provider: value === "online" ? draft.call_room_provider : "external",
+          })}
             choices={[{ value: "online", label: "Online" }, { value: "physical", label: "A place" }, { value: "tbd", label: "To be decided" }]} />
         </div>
-        {draft.location_type !== "tbd" ? (
-          <label><span>{draft.location_type === "physical" ? "Address or place" : "What it's on"}</span>
-            <input value={draft.location_label} onChange={(event) => set("location_label", event.target.value)} placeholder={draft.location_type === "physical" ? "The Foundry, 12 Mill St" : "Zoom"} /></label>
+        {draft.location_type === "online" ? (
+          <div className={cx("evfield")}><span>Call room</span>
+            <Seg
+              label="Call room"
+              value={draft.call_room_provider}
+              onChange={(value) => onChange({
+                ...draft,
+                call_room_provider: value,
+                url: value === "polynet" ? "" : draft.url,
+                location_label: value === "polynet" ? "Polynet Room" : draft.location_label === "Polynet Room" ? "" : draft.location_label,
+              })}
+              choices={[
+                { value: "polynet", label: "Polynet Room" },
+                { value: "external", label: "External link" },
+              ]}
+            />
+          </div>
         ) : null}
-        <label><span>{draft.location_type === "online" ? "Link to join" : "Link (if there is one)"}</span><input value={draft.url} onChange={(event) => set("url", event.target.value)} placeholder="https://" /></label>
+        {draft.location_type === "online" && draft.call_room_provider === "polynet" ? (
+          <>
+            <div className={cx("evfield")}><span>Recap &amp; replay access</span>
+              <Seg
+                label="Recap and replay access"
+                value={draft.call_visibility}
+                onChange={(value) => set("call_visibility", value)}
+                choices={[
+                  { value: "members", label: "Members" },
+                  { value: "hosts_only", label: "Private (hosts only)" },
+                ]}
+              />
+            </div>
+            <span className={cx("evp-note")}>
+              Built-in video room inside Polynet (Guide: up to 25 people; Chief of Staff: up to 100 + automatic Call Memory &amp; Knowledge recap).
+            </span>
+          </>
+        ) : (
+          <>
+            {draft.location_type !== "tbd" ? (
+              <label><span>{draft.location_type === "physical" ? "Address or place" : "What it's on"}</span>
+                <input value={draft.location_label} onChange={(event) => set("location_label", event.target.value)} placeholder={draft.location_type === "physical" ? "The Foundry, 12 Mill St" : "Zoom"} /></label>
+            ) : null}
+            <label><span>{draft.location_type === "online" ? "Link to join" : "Link (if there is one)"}</span><input value={draft.url} onChange={(event) => set("url", event.target.value)} placeholder="https://" /></label>
+          </>
+        )}
         <label><span>What to know</span><textarea rows={3} value={draft.description_md} onChange={(event) => set("description_md", event.target.value)} placeholder="What should people bring or expect?" /></label>
         {props.canBePublic ? (
           <div className={cx("evswitch")}>

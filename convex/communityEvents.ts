@@ -2,6 +2,11 @@ import { internal } from "./_generated/api";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { eventViewer, requirePodEventManager, visibleEvents } from "./communityEventAudience";
 import { readCallRecapForOccurrence } from "./communityCallMemory";
+import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
+import {
+  normalizeCallRoomProvider,
+  normalizeCallVisibility,
+} from "../shared/polynetCallRoom";
 import { v } from "convex/values";
 import { DEFAULT_COMMUNITY_EVENT_DURATION_MS } from "../shared/communityEventLifecycle";
 import {
@@ -43,6 +48,9 @@ type CommunityEventLike = {
   locationType: "online" | "physical" | "tbd";
   locationLabel?: string;
   url?: string;
+  callRoomProvider?: "external" | "polynet";
+  callRecordingEnabled?: boolean;
+  callVisibility?: "members" | "hosts_only";
   visibility: "members" | "public";
   status: "live" | "cancelled";
   cancellationNote?: string;
@@ -248,6 +256,9 @@ function mapCommunityEventRow(row: CommunityEventLike, occurrenceStartsAt?: numb
     location_type: row.locationType,
     location_label: row.locationLabel ?? null,
     url: row.url ?? null,
+    call_room_provider: row.callRoomProvider === "polynet" ? ("polynet" as const) : ("external" as const),
+    call_recording_enabled: row.callRecordingEnabled !== false,
+    call_visibility: row.callVisibility === "hosts_only" ? ("hosts_only" as const) : ("members" as const),
     visibility: row.visibility,
     // A pod's call (null for a community event).
     pod_channel_id: row.podChannelId ? normalizeIdValue(row.podChannelId) : null,
@@ -602,6 +613,31 @@ async function saveCommunityEventCore(ctx: any, userId: any, args: { eventId?: s
       if (recurrenceFrequency !== "none" && typeof recurrenceUntil === "number" && recurrenceUntil < startsAt) {
         throw new Error("community_event_recurrence_until_invalid");
       }
+      const nextLocationType = normalizeLocationType(
+        Object.prototype.hasOwnProperty.call(payload, "location_type")
+          ? payload.location_type
+          : existing.locationType,
+      );
+      const nextCallRoomProvider =
+        nextLocationType === "online"
+          ? normalizeCallRoomProvider(
+              Object.prototype.hasOwnProperty.call(payload, "call_room_provider")
+                ? payload.call_room_provider
+                : existing.callRoomProvider,
+            )
+          : "external";
+      if (nextCallRoomProvider === "polynet") {
+        const admission = await resolveCommunityInferenceFundingAdmission(ctx, existing.communityId, nowMs);
+        if (!admission.ok) {
+          throw new Error("call_room_plan_required");
+        }
+      }
+      const nextCallRecordingEnabled = Object.prototype.hasOwnProperty.call(payload, "call_recording_enabled")
+        ? Boolean(payload.call_recording_enabled)
+        : existing.callRecordingEnabled;
+      const nextCallVisibility = Object.prototype.hasOwnProperty.call(payload, "call_visibility")
+        ? normalizeCallVisibility(payload.call_visibility)
+        : existing.callVisibility;
       await ctx.db.patch(existing._id as any, {
         title,
         descriptionMd: normalizeOptionalText(
@@ -615,20 +651,31 @@ async function saveCommunityEventCore(ctx: any, userId: any, args: { eventId?: s
         timezone: Object.prototype.hasOwnProperty.call(payload, "timezone")
           ? requireCommunityEventTimeZone(payload.timezone)
           : normalizeCommunityEventTimeZone(existing.timezone),
-        locationType: normalizeLocationType(
-          Object.prototype.hasOwnProperty.call(payload, "location_type")
-            ? payload.location_type
-            : existing.locationType,
-        ),
-        locationLabel: normalizeOptionalText(
-          Object.prototype.hasOwnProperty.call(payload, "location_label")
-            ? payload.location_label
-            : existing.locationLabel,
-          500,
-        ),
-        url: normalizeOptionalUrl(
-          Object.prototype.hasOwnProperty.call(payload, "url") ? payload.url : existing.url,
-        ),
+        locationType: nextLocationType,
+        locationLabel:
+          nextCallRoomProvider === "polynet"
+            ? "Polynet Room"
+            : normalizeOptionalText(
+                Object.prototype.hasOwnProperty.call(payload, "location_label")
+                  ? payload.location_label
+                  : existing.locationLabel,
+                500,
+              ),
+        url:
+          nextCallRoomProvider === "polynet"
+            ? undefined
+            : normalizeOptionalUrl(
+                Object.prototype.hasOwnProperty.call(payload, "url") ? payload.url : existing.url,
+              ),
+        callRoomProvider: nextCallRoomProvider === "polynet" ? "polynet" : undefined,
+        callRecordingEnabled:
+          nextCallRoomProvider === "polynet" && typeof nextCallRecordingEnabled === "boolean"
+            ? nextCallRecordingEnabled
+            : undefined,
+        callVisibility:
+          nextCallRoomProvider === "polynet" && nextCallVisibility
+            ? nextCallVisibility
+            : undefined,
         // A pod's call is never public.
         visibility: existing.podChannelId ? "members" as const : normalizeVisibility(
           Object.prototype.hasOwnProperty.call(payload, "visibility") ? payload.visibility : existing.visibility,
@@ -680,6 +727,24 @@ async function saveCommunityEventCore(ctx: any, userId: any, args: { eventId?: s
     if (recurrenceFrequency !== "none" && typeof recurrenceUntil === "number" && recurrenceUntil < startsAt) {
       throw new Error("community_event_recurrence_until_invalid");
     }
+    const requestedCallRoomProvider = normalizeCallRoomProvider(payload.call_room_provider);
+    const locationType =
+      requestedCallRoomProvider === "polynet" ? "online" : normalizeLocationType(payload.location_type);
+    const callRoomProvider = locationType === "online" ? requestedCallRoomProvider : "external";
+    if (callRoomProvider === "polynet") {
+      const admission = await resolveCommunityInferenceFundingAdmission(ctx, community._id, nowMs);
+      if (!admission.ok) {
+        throw new Error("call_room_plan_required");
+      }
+    }
+    const callRecordingEnabled =
+      callRoomProvider === "polynet" && Object.prototype.hasOwnProperty.call(payload, "call_recording_enabled")
+        ? Boolean(payload.call_recording_enabled)
+        : undefined;
+    const callVisibility =
+      callRoomProvider === "polynet" && Object.prototype.hasOwnProperty.call(payload, "call_visibility")
+        ? normalizeCallVisibility(payload.call_visibility)
+        : undefined;
 
     const id = await ctx.db.insert("communityEvents" as any, {
       communityId: community._id,
@@ -689,9 +754,15 @@ async function saveCommunityEventCore(ctx: any, userId: any, args: { eventId?: s
       startsAt,
       endsAt: endsAt ?? undefined,
       timezone: requireCommunityEventTimeZone(payload.timezone),
-      locationType: normalizeLocationType(payload.location_type),
-      locationLabel: normalizeOptionalText(payload.location_label, 500),
-      url: normalizeOptionalUrl(payload.url),
+      locationType,
+      locationLabel:
+        callRoomProvider === "polynet"
+          ? "Polynet Room"
+          : normalizeOptionalText(payload.location_label, 500),
+      url: callRoomProvider === "polynet" ? undefined : normalizeOptionalUrl(payload.url),
+      ...(callRoomProvider === "polynet" ? { callRoomProvider: "polynet" as const } : {}),
+      ...(typeof callRecordingEnabled === "boolean" ? { callRecordingEnabled } : {}),
+      ...(callVisibility ? { callVisibility } : {}),
       visibility: podChannelId ? "members" : normalizeVisibility(payload.visibility),
       ...(podChannelId ? { podChannelId } : {}),
       status: "live",

@@ -368,7 +368,13 @@ export const getPod = query({
       next_call: await (async () => {
         const call = await nextPodCall(ctx, args.channelId, Date.now());
         return call ? {
-          event_id: call.parent_event_id, title: call.title, starts_at: call.starts_at, url: call.url,
+          event_id: call.parent_event_id,
+          title: call.title,
+          starts_at: call.starts_at,
+          ends_at: call.ends_at ?? null,
+          url: call.url,
+          call_room_provider: call.call_room_provider ?? "external",
+          call_visibility: call.call_visibility ?? "members",
           recurrence_frequency: call.recurrence_frequency,
         } : null;
       })(),

@@ -266,6 +266,9 @@ export default defineConfig(({ mode }) => {
             if (normalizedId.includes("/node_modules/lucide-react/")) {
               return "ui-vendor";
             }
+            if (normalizedId.includes("/node_modules/@cloudflare/realtimekit")) {
+              return "CallRoom-vendor";
+            }
             return undefined;
           }
         }

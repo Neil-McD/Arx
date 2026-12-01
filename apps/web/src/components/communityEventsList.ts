@@ -33,7 +33,9 @@ export function splitCommunityEvents<T extends ListedEvent>(events: T[], now: nu
     return list.filter((event) => (seen.has(series(event)) ? false : (seen.add(series(event)), true)));
   };
   const notOver = nextOnly(live.filter((event) => phase(event) !== "past" && phase(event) !== "invalid").sort(byStart));
-  const past = nextOnly(live.filter((event) => phase(event) === "past").sort((a, b) => byStart(b, a)));
+  // Keep every recent past occurrence of a repeating series so members can
+  // browse earlier weekly recaps directly inside Events -> Past.
+  const past = live.filter((event) => phase(event) === "past").sort((a, b) => byStart(b, a));
   // Upcoming cancelled dates stay visible so members immediately see when a
   // session was called off. Single cancelled dates each show on their own date,
   // while a fully cancelled recurring series shows once on its next date.

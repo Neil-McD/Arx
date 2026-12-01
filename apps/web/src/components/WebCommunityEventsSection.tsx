@@ -39,6 +39,8 @@ export type EventDraft = {
   location_type: "online" | "physical" | "tbd";
   location_label: string;
   url: string;
+  call_room_provider: "external" | "polynet";
+  call_visibility: "members" | "hosts_only";
   recurrence_frequency: "none" | "daily" | "weekly" | "monthly";
   recurrence_until: string;
   // Members only, or also on the community's public page.
@@ -121,6 +123,8 @@ function makeDraft(dayKey: string | null): EventDraft {
     location_type: "online",
     location_label: "",
     url: "",
+    call_room_provider: "external",
+    call_visibility: "members",
     recurrence_frequency: "none",
     recurrence_until: "",
     visibility: "members",
@@ -139,6 +143,8 @@ function makeDraftFromEvent(event: CommunityEvent): EventDraft {
     location_type: event.location_type,
     location_label: event.location_label ?? "",
     url: event.url ?? "",
+    call_room_provider: event.call_room_provider === "polynet" ? "polynet" : "external",
+    call_visibility: event.call_visibility === "hosts_only" ? "hosts_only" : "members",
     recurrence_frequency: event.recurrence_frequency,
     recurrence_until: event.recurrence_until
       ? toCommunityEventDateTimeInputValue(new Date(event.recurrence_until), timezone)
@@ -281,8 +287,20 @@ export function WebCommunityEventsSection(props: WebCommunityEventsSectionProps)
         ends_at: endsAt,
         timezone,
         location_type: nextDraft.location_type,
-        location_label: nextDraft.location_label.trim() || null,
-        url: nextDraft.url.trim() || null,
+        location_label:
+          nextDraft.location_type === "online" && nextDraft.call_room_provider === "polynet"
+            ? "Polynet Room"
+            : nextDraft.location_label.trim() || null,
+        url:
+          nextDraft.location_type === "online" && nextDraft.call_room_provider === "polynet"
+            ? null
+            : nextDraft.url.trim() || null,
+        call_room_provider:
+          nextDraft.location_type === "online" ? nextDraft.call_room_provider : "external",
+        call_visibility:
+          nextDraft.location_type === "online" && nextDraft.call_room_provider === "polynet"
+            ? nextDraft.call_visibility
+            : "members",
         visibility: nextDraft.visibility,
         recurrence_frequency: nextDraft.recurrence_frequency,
         recurrence_interval: nextDraft.recurrence_interval,
