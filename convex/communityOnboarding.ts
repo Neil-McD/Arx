@@ -586,6 +586,168 @@ async function buildArrivalForContext(args: {
   });
 }
 
+function normalizeChannelMatchKey(raw: string | null | undefined): string {
+  return String(raw ?? "")
+    .trim()
+    .replace(/^#+/, "")
+    .toLowerCase();
+}
+
+function stepMatchesChannelName(
+  step: { kind: string; targetKind?: string; target_kind?: string; targetValue?: string | null; target_value?: string | null },
+  channelNameOrSlug: string | null | undefined,
+): boolean {
+  const targetKind = step.target_kind ?? step.targetKind;
+  if (step.kind !== "channel" && targetKind !== "channel") return false;
+  const stepTarget = normalizeChannelMatchKey(step.target_value ?? step.targetValue);
+  const candidate = normalizeChannelMatchKey(channelNameOrSlug);
+  if (!stepTarget || !candidate) return true;
+  return stepTarget === candidate;
+}
+
+async function reconcileStartingPlanStepsWithMemberActivity(args: {
+  ctx: any;
+  communityId: any;
+  userId: any;
+  steps: OnboardingPersistedPlanStep[];
+  introPostedAt?: number | null;
+}): Promise<OnboardingPersistedPlanStep[]> {
+  const { ctx, communityId, userId, steps, introPostedAt } = args;
+  if (steps.length === 0 || steps.every((step) => step.completed_at !== null)) {
+    return steps;
+  }
+
+  const needsChannelCheck = steps.some(
+    (step) =>
+      step.completed_at === null &&
+      (step.kind === "channel" || step.target_kind === "channel"),
+  );
+  const needsCourseCheck = steps.some(
+    (step) =>
+      step.completed_at === null &&
+      (step.kind === "course" || step.target_kind === "knowledge"),
+  );
+
+  const [roots, replies, channels, lessonProgress] = await Promise.all([
+    needsChannelCheck
+      ? ctx.db
+          .query("communityInteractionRoots")
+          .withIndex("by_community_actorUser_createdAt", (q: any) =>
+            q.eq("communityId", communityId).eq("actorUserId", userId),
+          )
+          .order("desc")
+          .take(25)
+      : Promise.resolve([]),
+    needsChannelCheck
+      ? ctx.db
+          .query("communityInteractionReplies")
+          .withIndex("by_community_actorUser_createdAt", (q: any) =>
+            q.eq("communityId", communityId).eq("actorUserId", userId),
+          )
+          .order("desc")
+          .take(25)
+      : Promise.resolve([]),
+    needsChannelCheck
+      ? ctx.db
+          .query("communityChannels")
+          .withIndex("by_community_access_status_position", (q: any) =>
+            q
+              .eq("communityId", communityId)
+              .eq("accessMode", "all_members")
+              .eq("status", "active"),
+          )
+          .take(CHANNELS_SCAN_CAP)
+      : Promise.resolve([]),
+    needsCourseCheck
+      ? ctx.db
+          .query("communityLessonProgress")
+          .withIndex("by_community_user", (q: any) =>
+            q.eq("communityId", communityId).eq("userId", userId),
+          )
+          .first()
+      : Promise.resolve(null),
+  ]);
+
+  const liveChannelActivityByChannelId = new Map<string, number>();
+  let anyLiveChannelActivityAt: number | null =
+    typeof introPostedAt === "number" && Number.isFinite(introPostedAt)
+      ? introPostedAt
+      : null;
+  for (const row of [...roots, ...replies]) {
+    if (!row || row.status !== "live") continue;
+    const createdAt = typeof row.createdAt === "number" ? row.createdAt : null;
+    if (createdAt === null) continue;
+    if (anyLiveChannelActivityAt === null || createdAt < anyLiveChannelActivityAt) {
+      anyLiveChannelActivityAt = createdAt;
+    }
+    const chKey = normalizeIdValue(row.channelId);
+    if (chKey) {
+      const existing = liveChannelActivityByChannelId.get(chKey);
+      if (existing === undefined || createdAt < existing) {
+        liveChannelActivityByChannelId.set(chKey, createdAt);
+      }
+    }
+  }
+
+  const channelIdsByMatchKey = new Map<string, string[]>();
+  for (const ch of channels) {
+    const id = normalizeIdValue(ch._id);
+    if (!id) continue;
+    for (const key of [
+      normalizeChannelMatchKey(ch.name),
+      normalizeChannelMatchKey(ch.slug),
+    ]) {
+      if (!key) continue;
+      const list = channelIdsByMatchKey.get(key) ?? [];
+      if (!list.includes(id)) list.push(id);
+      channelIdsByMatchKey.set(key, list);
+    }
+  }
+
+  const lessonCompletedAt =
+    typeof lessonProgress?.completedAt === "number" && Number.isFinite(lessonProgress.completedAt)
+      ? lessonProgress.completedAt
+      : null;
+
+  return steps.map((step) => {
+    if (step.completed_at !== null) return step;
+
+    if (step.kind === "channel" || step.target_kind === "channel") {
+      if (typeof introPostedAt === "number" && Number.isFinite(introPostedAt)) {
+        return { ...step, completed_at: introPostedAt };
+      }
+      const targetKey = normalizeChannelMatchKey(step.target_value);
+      if (!targetKey) {
+        return anyLiveChannelActivityAt !== null
+          ? { ...step, completed_at: anyLiveChannelActivityAt }
+          : step;
+      }
+      const matchingChannelIds = channelIdsByMatchKey.get(targetKey) ?? [];
+      if (matchingChannelIds.length === 0) {
+        return anyLiveChannelActivityAt !== null
+          ? { ...step, completed_at: anyLiveChannelActivityAt }
+          : step;
+      }
+      let matchedAt: number | null = null;
+      for (const chId of matchingChannelIds) {
+        const at = liveChannelActivityByChannelId.get(chId);
+        if (at !== undefined && (matchedAt === null || at < matchedAt)) {
+          matchedAt = at;
+        }
+      }
+      return matchedAt !== null ? { ...step, completed_at: matchedAt } : step;
+    }
+
+    if (step.kind === "course" || step.target_kind === "knowledge") {
+      return lessonCompletedAt !== null
+        ? { ...step, completed_at: lessonCompletedAt }
+        : step;
+    }
+
+    return step;
+  });
+}
+
 export const getMemberOnboardingArrival = query({
   args: {
     authSubject: v.optional(v.string()),
@@ -650,6 +812,16 @@ export const getMemberOnboardingArrival = query({
     const status: MemberOnboardingStatus =
       (record?.status as MemberOnboardingStatus | undefined) ?? "not_started";
     const storedSteps = mapStoredSteps(record?.startingPlanSteps);
+    const reconciledSteps =
+      status === "completed" && storedSteps.length > 0
+        ? await reconcileStartingPlanStepsWithMemberActivity({
+            ctx,
+            communityId: community._id,
+            userId,
+            steps: storedSteps,
+            introPostedAt: record?.introPostedAt ?? null,
+          })
+        : storedSteps;
     const [tierState, signals] = await Promise.all([
       resolveCommunityOnboardingTier(ctx, community._id, nowMs),
       status === "not_started" || status === "skipped"
@@ -672,7 +844,7 @@ export const getMemberOnboardingArrival = query({
       agentOn: tierState.agentOn,
       status,
       dismissedAt: record?.dismissedAt ?? null,
-      hasActivePlanSteps: storedSteps.length > 0,
+      hasActivePlanSteps: reconciledSteps.length > 0,
       hasGuideContext: signals.hasGuideContext,
       hasCommunityParticipation: signals.hasCommunityParticipation,
       isReturningMember: signals.isReturningMember,
@@ -690,7 +862,7 @@ export const getMemberOnboardingArrival = query({
         communityName: String(community.name ?? "Community"),
         activeMemberCount: Number(community.activeMemberCount ?? 1),
         introPosted: Boolean(record?.introPostedAt),
-        startingPlanSteps: storedSteps,
+        startingPlanSteps: reconciledSteps,
       });
     }
 
@@ -704,7 +876,7 @@ export const getMemberOnboardingArrival = query({
       status,
       dismissedAt: record?.dismissedAt ?? null,
       introPosted: Boolean(record?.introPostedAt),
-      startingPlanSteps: storedSteps,
+      startingPlanSteps: reconciledSteps,
       isHostRole: false,
       isPreview: false,
       hasGuideContext: signals.hasGuideContext,
@@ -1255,12 +1427,21 @@ export const completeMemberConciergeOnboarding = mutation({
     }
 
     // 4) Persist member onboarding completion & starting plan steps cleanly.
+    //    If the member just posted their intro hello, auto-check the matching channel step.
+    const persistedSteps =
+      introPosted && typeof introPostedAt === "number"
+        ? cleanSteps.map((step) =>
+            stepMatchesChannelName(step, introChannelName)
+              ? { ...step, completedAt: introPostedAt }
+              : step,
+          )
+        : cleanSteps;
     if (existing) {
       await ctx.db.patch(existing._id, {
         status: "completed",
         completedAt: existing.completedAt ?? nowMs,
         dismissedAt: undefined,
-        startingPlanSteps: cleanSteps,
+        startingPlanSteps: persistedSteps,
         ...(introPostedAt ? { introPostedAt } : {}),
         updatedAt: nowMs,
       });
@@ -1271,7 +1452,7 @@ export const completeMemberConciergeOnboarding = mutation({
         activationSequence,
         status: "completed",
         completedAt: nowMs,
-        startingPlanSteps: cleanSteps,
+        startingPlanSteps: persistedSteps,
         ...(introPostedAt ? { introPostedAt } : {}),
         createdAt: nowMs,
         updatedAt: nowMs,

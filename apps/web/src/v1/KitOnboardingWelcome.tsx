@@ -231,10 +231,12 @@ export function KitOnboardingActivePlan(props: {
       return;
     }
     if (step.target_kind === "events") {
+      if (!step.completed_at) props.onToggleStep(step.key, true);
       props.onOpenEvents?.();
       return;
     }
     if (step.target_kind === "app" && step.target_value) {
+      if (!step.completed_at) props.onToggleStep(step.key, true);
       window.open(step.target_value, "_blank", "noopener,noreferrer");
     }
   };

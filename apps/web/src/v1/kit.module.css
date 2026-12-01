@@ -262,6 +262,8 @@
 .app.on-v-guide .n-guide .ic,.app.on-v-manage .n-manage .ic{color:var(--ink)}
 .app .foot{margin-top:auto;display:flex;flex-direction:column;gap:2px}
 .app .foot .me{margin-top:6px}
+.app .swap{margin-left:auto;font-size:12px;color:var(--ink3);padding:4px 8px;border-radius:7px;border:1px solid var(--line);transition:all .16s var(--ease);white-space:nowrap}
+.app .swap:hover{color:var(--ink);border-color:var(--line2);background:var(--s1)}
 .app .row.add{color:var(--ink3)}
 .app .figs{display:grid;grid-template-columns:1fr 1fr;gap:20px 16px}
 .app .fig span{display:block;font-size:12px;color:var(--ink3);font-weight:500}

@@ -1394,4 +1394,103 @@ describe("communityOnboarding Slice 1", () => {
     expect(afterContextCos.show).toBe(false);
     expect(afterContextCos.mode).toBe("none");
   });
+
+  test("auto-checks starting plan boxes when the member posts in the target channel or completes a lesson", async () => {
+    const t = convexTest(schema, modules);
+    const ids = await seedCommunityFixture(t, "chief_of_staff");
+    const asMember = t.withIdentity({ subject: "member-chief_of_staff" });
+
+    // Complete onboarding without posting the intro yet -> both steps start unchecked.
+    await asMember.mutation(api.communityOnboarding.completeMemberConciergeOnboarding, {
+      communityId: ids.communityId,
+      facts: [{ kind: "goal", body: "Ship my first product" }],
+      startingPlanSteps: [
+        {
+          key: "course",
+          kind: "course",
+          title: "Start Quickstart",
+          detail: "Lesson 1 of 1",
+          targetKind: "knowledge",
+        },
+        {
+          key: "intro",
+          kind: "channel",
+          title: "Say hello in #general",
+          detail: "Introduce yourself",
+          targetKind: "channel",
+          targetValue: "general",
+        },
+      ],
+      postIntro: false,
+    });
+
+    const before = await asMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: ids.communityId },
+    );
+    expect(before.mode).toBe("active_plan");
+    expect(before.starting_plan_steps.find((s) => s.key === "course")?.completed_at).toBeNull();
+    expect(before.starting_plan_steps.find((s) => s.key === "intro")?.completed_at).toBeNull();
+
+    // Member says hello directly in #general -> "intro" step auto-checks without manual click!
+    const generalChannelId = await t.run(async (ctx) => {
+      const ch = await ctx.db
+        .query("communityChannels")
+        .withIndex("by_community_access_status_position", (q: any) =>
+          q.eq("communityId", ids.communityId).eq("accessMode", "all_members").eq("status", "active"),
+        )
+        .first();
+      return ch?._id;
+    });
+    const postTime = Date.now() - 5_000;
+    await t.run(async (ctx) => {
+      await ctx.db.insert("communityInteractionRoots", {
+        communityId: ids.communityId,
+        channelId: generalChannelId!,
+        actorType: "human",
+        actorUserId: ids.memberId,
+        kind: "discussion",
+        status: "live",
+        visibilityScope: "community",
+        contentSummary: "Hey everyone!",
+        replyCount: 0,
+        reactionSummary: [],
+        idempotencyKey: "auto-check-hello-1",
+        createdAt: postTime,
+        updatedAt: postTime,
+      } as any);
+    });
+
+    const afterHello = await asMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: ids.communityId },
+    );
+    expect(afterHello.starting_plan_steps.find((s) => s.key === "intro")?.completed_at).toBe(postTime);
+    expect(afterHello.starting_plan_steps.find((s) => s.key === "course")?.completed_at).toBeNull();
+
+    // Member completes a lesson -> "course" step auto-checks too!
+    const lessonId = await t.run(async (ctx) => {
+      const row = await ctx.db
+        .query("communityResources")
+        .withIndex("by_community_createdAt", (q: any) => q.eq("communityId", ids.communityId))
+        .first();
+      return row?._id;
+    });
+    const lessonDoneAt = Date.now() - 2_000;
+    await t.run(async (ctx) => {
+      await ctx.db.insert("communityLessonProgress", {
+        communityId: ids.communityId,
+        userId: ids.memberId,
+        resourceId: lessonId!,
+        completedAt: lessonDoneAt,
+      });
+    });
+
+    const afterLesson = await asMember.query(
+      api.communityOnboarding.getMemberOnboardingArrival,
+      { communityId: ids.communityId },
+    );
+    expect(afterLesson.starting_plan_steps.find((s) => s.key === "intro")?.completed_at).toBe(postTime);
+    expect(afterLesson.starting_plan_steps.find((s) => s.key === "course")?.completed_at).toBe(lessonDoneAt);
+  });
 });
