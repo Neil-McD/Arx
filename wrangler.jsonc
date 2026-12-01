@@ -10,6 +10,12 @@
   "observability": {
     "enabled": true
   },
+  "services": [
+    {
+      "binding": "AGENT_WORKER",
+      "service": "polynet-agent"
+    }
+  ],
   "assets": {
     "directory": "./apps/web/dist",
     "binding": "ASSETS",
@@ -49,7 +55,13 @@
       "keep_vars": true,
       "vars": {
         "CLOUDFLARE_ENV": "staging"
-      }
+      },
+      "services": [
+        {
+          "binding": "AGENT_WORKER",
+          "service": "polynet-agent-staging"
+        }
+      ]
     },
     "production": {
       "name": "polynet-web",
@@ -57,7 +69,13 @@
       "keep_vars": true,
       "vars": {
         "CLOUDFLARE_ENV": "production"
-      }
+      },
+      "services": [
+        {
+          "binding": "AGENT_WORKER",
+          "service": "polynet-agent"
+        }
+      ]
     }
   }
 }

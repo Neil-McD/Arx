@@ -1,3 +1,4 @@
+import { handleAgentProxyRequest } from "./agentProxy";
 import {
   handleAuthLogout,
   handleAuthRefresh,
@@ -89,12 +90,21 @@ export async function handleEdgeRequest(request: Request, env: EdgeEnv): Promise
     return withSecurityHeaders(await handleAuthLogout(request, env), pathname);
   }
 
-  // 2. Community checkout & source URL fetch API routes
+  // 2. Community checkout, source URL fetch, & Cloudflare Pi agent worker routes
   if (pathname === "/api/community-checkout") {
     return withSecurityHeaders(await handleCommunityCheckout(request, env), pathname);
   }
   if (pathname === "/api/source-url-fetch") {
     return withSecurityHeaders(await handleSourceUrlFetch(request, env), pathname);
+  }
+  if (pathname.startsWith("/api/agent/")) {
+    const response = await handleAgentProxyRequest(request, env);
+    // Preserve WebSocket upgrade responses (status 101) untouched so Cloudflare
+    // does not drop the attached WebSocket handle.
+    if (response.status === 101) {
+      return response;
+    }
+    return withSecurityHeaders(response, pathname);
   }
 
   // 3. Official Polynet MCP + OAuth discovery proxy routes

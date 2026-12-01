@@ -227,6 +227,7 @@ export type AgentStreamEvent =
       data: {
         run_id: string;
         content: string;
+        full_content: string;
         status: "ok" | "cancelled";
         replay: boolean;
         engine_id: "cloudflare_pi_do";

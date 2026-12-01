@@ -26,7 +26,10 @@ function validEnv(overrides: Record<string, string> = {}) {
 
 function defaultCapture(
   onDeploy?: () => void,
-  overrides: { cfSecrets?: Array<{ name: string; type: string }> } = {},
+  overrides: {
+    cfSecrets?: Array<{ name: string; type: string }>;
+    cfAgentSecrets?: Array<{ name: string; type: string }>;
+  } = {},
 ) {
   return (_cmd: string, args: string[]) => {
     if (args.includes("env") && args.includes("ls")) {
@@ -39,6 +42,14 @@ function defaultCapture(
       });
     }
     if (args.includes("secret") && args.includes("list")) {
+      if (args.includes("workers/polynet-agent/wrangler.jsonc")) {
+        return JSON.stringify(
+          overrides.cfAgentSecrets ?? [
+            { name: "ARX_AUTH_BRIDGE_SECRET", type: "secret_text" },
+            { name: "OPENAI_API_KEY", type: "secret_text" },
+          ],
+        );
+      }
       return JSON.stringify(
         overrides.cfSecrets ?? [
           { name: "ARX_AUTH_BRIDGE_SECRET", type: "secret_text" },
@@ -211,6 +222,10 @@ describe("cloud production deploy pipeline", () => {
           order.push("run:worker-typecheck");
           return;
         }
+        if (cmd === "npm" && args.includes("workers/polynet-agent")) {
+          order.push("run:agent-worker-typecheck");
+          return;
+        }
         if (cmd === "npm" && args[1] === "build") {
           expect(env.VITE_CONVEX_URL).toBe(PRODUCTION_AUTHORITY.convexUrl);
           expect(env.VITE_CONVEX_SITE_URL).toBe(PRODUCTION_AUTHORITY.convexSiteUrl);
@@ -227,6 +242,10 @@ describe("cloud production deploy pipeline", () => {
           return;
         }
         if (cmd === "npx" && args.includes("wrangler@4") && args.includes("deploy")) {
+          if (args.includes("workers/polynet-agent/wrangler.jsonc")) {
+            order.push("run:cloudflare-agent-deploy");
+            return;
+          }
           cfDeployed = true;
           wranglerDeployArgs = args;
           order.push("run:cloudflare-deploy");
@@ -265,11 +284,14 @@ describe("cloud production deploy pipeline", () => {
     expect(wranglerDeployArgs).toContain(`VITE_CONVEX_SITE_URL:${PRODUCTION_AUTHORITY.convexSiteUrl}`);
     expect(order).toEqual([
       "run:worker-typecheck",
+      "run:agent-worker-typecheck",
       "run:web-build",
       "run:bundle-budget",
       "preflight",
       "run:convex deploy",
       "convex_deployed",
+      "run:cloudflare-agent-deploy",
+      "cloudflare_agent_deployed",
       "run:cloudflare-deploy",
       "cloudflare_deployed",
       "capture:vercel-deploy",

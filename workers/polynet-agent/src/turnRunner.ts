@@ -23,6 +23,7 @@ import {
 } from "./piAdapter";
 import type {
   AdmitTurnRequest,
+  AdmitTurnResponse,
   AgentStreamEvent,
   SettleTurnResponse,
 } from "./types";
@@ -61,6 +62,7 @@ export interface PiBackendAdapter {
 
 export interface ExecuteAdmittedTurnOptions {
   admitRequest: AdmitTurnRequest;
+  preAdmitted?: AdmitTurnResponse;
   bridge: ConvexBridgeClient;
   backend: PiBackendAdapter;
   createModelsForTurn: (admitted: AdmittedLiveTurn) => Models;
@@ -86,9 +88,9 @@ export async function executeAdmittedTurn(
   const { admitRequest, bridge, backend, createModelsForTurn, onEvent, onActiveTurn } = options;
   const safetyTimeoutMs = Math.max(1_000, Math.floor(options.safetyTimeoutMs ?? DEFAULT_TURN_SAFETY_TIMEOUT_MS));
 
-  let admitted;
+  let admitted: AdmitTurnResponse;
   try {
-    admitted = await bridge.admitTurn(admitRequest);
+    admitted = options.preAdmitted ?? (await bridge.admitTurn(admitRequest));
   } catch (error) {
     const code = error instanceof ConvexBridgeError ? error.code : "admit_failed";
     const status = error instanceof ConvexBridgeError ? error.status : 500;
@@ -142,6 +144,7 @@ export async function executeAdmittedTurn(
       data: {
         run_id: admitted.run_id,
         content: admitted.content,
+        full_content: admitted.content,
         status: "ok",
         replay: true,
         engine_id: "cloudflare_pi_do",
@@ -386,6 +389,7 @@ export async function executeAdmittedTurn(
         data: {
           run_id: admitted.run_id,
           content: extracted.assistantText,
+          full_content: extracted.assistantText,
           status: finalStatus,
           replay: false,
           engine_id: "cloudflare_pi_do",
