@@ -339,9 +339,13 @@ function WebCommunityAgentDock(props, ref) {
     const dockEl = kitDockRef.current;
     const scrollEl = scrollRef.current;
     if (!dockEl || !scrollEl) return;
+    const viewEl = scrollEl.parentElement;
     const sync = () => {
       const h = Math.ceil(dockEl.getBoundingClientRect().height);
-      if (h > 0) scrollEl.style.setProperty("--kit-home-dock-height", `${h}px`);
+      if (h > 0) {
+        scrollEl.style.setProperty("--kit-home-dock-height", `${h}px`);
+        viewEl?.style.setProperty("--kit-home-dock-height", `${h}px`);
+      }
     };
     sync();
     if (typeof ResizeObserver === "undefined") return;
@@ -350,6 +354,7 @@ function WebCommunityAgentDock(props, ref) {
     return () => {
       observer.disconnect();
       scrollEl.style.removeProperty("--kit-home-dock-height");
+      viewEl?.style.removeProperty("--kit-home-dock-height");
     };
   }, [props.isVisible, props.pageMode, props.community?.id, Boolean(props.home)]);
   // Home is a page whose main thing is its box, so opening it puts the cursor

@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type RefObject,
@@ -97,6 +98,7 @@ export function useStickyBottomScroll(options: UseStickyBottomScrollOptions) {
   const previousScopeKeyRef = useRef<string | null>(null);
   const previousEnabledRef = useRef<boolean>(enabled);
   const previousTailKeyRef = useRef<string | number>(tailKey);
+  const attachedScrollElRef = useRef<HTMLElement | null>(null);
 
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -176,18 +178,23 @@ export function useStickyBottomScroll(options: UseStickyBottomScrollOptions) {
     const el = scrollRef.current;
     const scopeChanged = previousScopeKeyRef.current !== scopeKey;
     const enabledChanged = previousEnabledRef.current !== enabled;
+    const elChanged = attachedScrollElRef.current !== el;
+    if (scopeChanged) {
+      pendingAnchorRef.current = null;
+    }
     previousScopeKeyRef.current = scopeKey;
     previousEnabledRef.current = enabled;
+    attachedScrollElRef.current = el;
 
     if (!el) return;
     if (!enabled) {
-      if (topWhenDisabled && (enabledChanged || scopeChanged)) {
+      if (topWhenDisabled && (enabledChanged || scopeChanged || elChanged)) {
         el.scrollTop = 0;
         setShowJumpToLatest(false);
       }
       return;
     }
-    if (scopeChanged || enabledChanged) {
+    if (scopeChanged || enabledChanged || elChanged) {
       previousTailKeyRef.current = tailKey;
       snapToBottom("instant", true);
       const frame =
@@ -292,7 +299,7 @@ export function useStickyBottomScroll(options: UseStickyBottomScrollOptions) {
       el.removeEventListener("keydown", handleKeyDown);
       el.removeEventListener("scroll", handleScroll);
     };
-  }, [scopeKey, scrollRef, setPinned]);
+  }, [enabled, scopeKey, scrollRef, setPinned]);
 
   // Inner content, viewport, and composer ResizeObserver: keeps bottom pinned across
   // image decodes, protected blob loads, font paints, streaming reflows, and composer growth.
@@ -317,18 +324,32 @@ export function useStickyBottomScroll(options: UseStickyBottomScrollOptions) {
     const composerEl = composerRef?.current ?? null;
     if (composerEl) resizeObserver.observe(composerEl);
 
-    let observedContentEl: Element | null = contentRef?.current ?? el.firstElementChild;
-    if (observedContentEl) resizeObserver.observe(observedContentEl);
+    const observedChildren = new Set<Element>();
+    const syncObservedChildren = () => {
+      const explicitContent = contentRef?.current ?? null;
+      const nextTargets = explicitContent ? [explicitContent] : Array.from(el.children);
+      const nextSet = new Set<Element>(nextTargets);
+      for (const existing of observedChildren) {
+        if (!nextSet.has(existing)) {
+          resizeObserver.unobserve(existing);
+          observedChildren.delete(existing);
+        }
+      }
+      for (const target of nextSet) {
+        if (!observedChildren.has(target)) {
+          resizeObserver.observe(target);
+          observedChildren.add(target);
+        }
+      }
+    };
+    syncObservedChildren();
 
-    // If skeleton swaps out for the real feed container, re-observe the new child element.
+    // If children mount/swap (e.g., skeleton -> feed, sibling DM messages, thread reply list),
+    // keep all direct children observed without recreating the ResizeObserver.
     let mutationObserver: MutationObserver | null = null;
     if (!contentRef && typeof MutationObserver !== "undefined") {
       mutationObserver = new MutationObserver(() => {
-        const nextChild = el.firstElementChild;
-        if (nextChild === observedContentEl) return;
-        if (observedContentEl) resizeObserver.unobserve(observedContentEl);
-        observedContentEl = nextChild;
-        if (observedContentEl) resizeObserver.observe(observedContentEl);
+        syncObservedChildren();
         keepPinnedOnResize();
       });
       mutationObserver.observe(el, { childList: true });
@@ -340,13 +361,16 @@ export function useStickyBottomScroll(options: UseStickyBottomScrollOptions) {
     };
   }, [composerRef, contentRef, enabled, scopeKey, scrollRef]);
 
-  return {
-    isPinnedRef,
-    showJumpToLatest,
-    setShowJumpToLatest,
-    jumpToLatest,
-    snapToBottom,
-    captureScrollAnchor,
-    restoreScrollAnchor,
-  };
+  return useMemo(
+    () => ({
+      isPinnedRef,
+      showJumpToLatest,
+      setShowJumpToLatest,
+      jumpToLatest,
+      snapToBottom,
+      captureScrollAnchor,
+      restoreScrollAnchor,
+    }),
+    [captureScrollAnchor, jumpToLatest, restoreScrollAnchor, showJumpToLatest, snapToBottom],
+  );
 }

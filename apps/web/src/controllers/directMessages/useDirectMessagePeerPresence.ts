@@ -23,6 +23,11 @@ export function useDirectMessagePeerPresence<SessionT>(params: {
   const peerPresenceFetchRef = useRef<{ key: string; atMs: number }>({ key: "", atMs: 0 });
 
   useEffect(() => {
+    setPeerPresenceByUserId({});
+    peerPresenceFetchRef.current = { key: "", atMs: 0 };
+  }, [sessionUserId]);
+
+  useEffect(() => {
     if (networkPeople.length === 0) return;
     setPeerPresenceByUserId((previous) => {
       const next = { ...previous };

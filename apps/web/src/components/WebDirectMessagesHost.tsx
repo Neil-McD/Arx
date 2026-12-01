@@ -447,11 +447,18 @@ export function WebDirectMessagesHost<SessionT>(props: WebDirectMessagesHostProp
     }
   }, [ensureSession, hasMorePeople, networkPeople, searchValue, session]);
 
+  const sessionUserIdRef = useRef(sessionUserId);
+  sessionUserIdRef.current = sessionUserId;
+
   useEffect(() => {
     readMarkSeqByConversationRef.current = {};
     draftsByConversationRef.current = {};
     echoesByConversationRef.current = {};
     virtualToRealConversationIdRef.current = {};
+    loadingOlderConversationRef.current = null;
+    setOlderMessagesByConversationId({});
+    setOlderExhaustedByConversationId({});
+    setIsLoadingOlderMessages(false);
   }, [sessionUserId]);
 
   useEffect(() => {
@@ -846,6 +853,7 @@ export function WebDirectMessagesHost<SessionT>(props: WebDirectMessagesHostProp
       return;
     }
     loadingOlderConversationRef.current = conversationId;
+    const requestSessionUserId = sessionUserIdRef.current;
     setIsLoadingOlderMessages(true);
     try {
       const usableSession = await resolveDirectMessageSession(
@@ -853,7 +861,7 @@ export function WebDirectMessagesHost<SessionT>(props: WebDirectMessagesHostProp
         ensureSession,
         "direct_messages_load_older",
       );
-      if (!usableSession) return;
+      if (!usableSession || sessionUserIdRef.current !== requestSessionUserId) return;
       const pageLimit = 60;
       const olderPage = await listCloudDirectMessagesPage<SessionT, DirectMessage>({
         session: usableSession,
@@ -861,6 +869,7 @@ export function WebDirectMessagesHost<SessionT>(props: WebDirectMessagesHostProp
         beforeSeq: earliestSeq,
         limit: pageLimit,
       });
+      if (sessionUserIdRef.current !== requestSessionUserId) return;
       setOlderMessagesByConversationId((prev) => {
         const existing = prev[conversationId] ?? [];
         const byId = new Map<string, DirectMessage>();

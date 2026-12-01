@@ -327,6 +327,222 @@ function SentAttachment(props: {
   );
 }
 
+function isSentRasterImageAttachment(attachment: DirectMessageAttachment): boolean {
+  const mime = String(attachment.mime ?? "").trim().toLowerCase();
+  return attachment.type === "image" && /^image\//.test(mime) && !mime.includes("svg");
+}
+
+function SentImageGallery(props: {
+  images: DirectMessageAttachment[];
+  sessionKey: string | null;
+  onLoad?: (attachmentId: string) => Promise<Blob>;
+  onOpenImage?: (images: CommunityChatMediaImage[], index: number) => void;
+}) {
+  const { images, sessionKey, onLoad, onOpenImage } = props;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === "undefined");
+  const [retryMap, setRetryMap] = useState<Record<string, number>>({});
+  const [urlsById, setUrlsById] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const attachment of images) {
+      const cached = getCachedProtectedBlobUrl(sessionKey, `dm:${attachment.id}`);
+      if (cached) initial[attachment.id] = cached;
+    }
+    return initial;
+  });
+  const [failedById, setFailedById] = useState<Record<string, boolean>>({});
+  const imageIdsKey = images.map((item) => item.id).join("|");
+  const retryKey = images.map((item) => `${item.id}:${retryMap[item.id] ?? 0}`).join("|");
+
+  useEffect(() => {
+    if (inView) return;
+    const node = containerRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "240px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [inView]);
+
+  useEffect(() => {
+    const next: Record<string, string> = {};
+    for (const attachment of images) {
+      const cached = getCachedProtectedBlobUrl(sessionKey, `dm:${attachment.id}`);
+      if (cached) next[attachment.id] = cached;
+    }
+    setUrlsById(next);
+    setFailedById({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imageIdsKey, sessionKey]);
+
+  const loadedScopedKeys = useMemo(
+    () =>
+      images
+        .filter((attachment) => Boolean(urlsById[attachment.id]))
+        .map((attachment) => `dm:${attachment.id}`),
+    [images, urlsById],
+  );
+  const loadedScopedKeysSignature = loadedScopedKeys.join("|");
+
+  useEffect(() => {
+    if (!sessionKey || loadedScopedKeys.length === 0) return;
+    return retainProtectedBlobKeys(sessionKey, loadedScopedKeys);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedScopedKeysSignature, sessionKey]);
+
+  useEffect(() => {
+    if (!inView || !onLoad || !sessionKey) return;
+    let live = true;
+    for (const attachment of images) {
+      if (urlsById[attachment.id]) continue;
+      const scopedKey = `dm:${attachment.id}`;
+      const cached = getCachedProtectedBlobUrl(sessionKey, scopedKey);
+      if (cached) {
+        setUrlsById((prev) => (prev[attachment.id] === cached ? prev : { ...prev, [attachment.id]: cached }));
+        continue;
+      }
+      void loadProtectedImageBlobUrl({
+        sessionKey,
+        scopedKey,
+        loader: () => onLoad(attachment.id),
+        mimeHint: attachment.mime,
+        fileName: attachment.name,
+      }).then(
+        (cachedUrl) => {
+          if (!live) return;
+          setUrlsById((prev) => (prev[attachment.id] === cachedUrl ? prev : { ...prev, [attachment.id]: cachedUrl }));
+          setFailedById((prev) => (prev[attachment.id] ? { ...prev, [attachment.id]: false } : prev));
+        },
+        () => {
+          if (!live) return;
+          setFailedById((prev) => (prev[attachment.id] ? prev : { ...prev, [attachment.id]: true }));
+        },
+      );
+    }
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imageIdsKey, inView, onLoad, retryKey, sessionKey]);
+
+  const loadedMediaImages = useMemo<CommunityChatMediaImage[]>(() => {
+    const out: CommunityChatMediaImage[] = [];
+    for (const attachment of images) {
+      const resolvedUrl = urlsById[attachment.id];
+      if (!resolvedUrl) continue;
+      out.push({
+        id: attachment.id,
+        url: resolvedUrl,
+        previewUrl: resolvedUrl,
+        fullUrl: resolvedUrl,
+        name: attachment.name,
+        width: attachment.width ?? null,
+        height: attachment.height ?? null,
+      });
+    }
+    return out;
+  }, [images, urlsById]);
+
+  const allLoaded = loadedMediaImages.length === images.length && images.length > 0;
+  if (allLoaded) {
+    return (
+      <div ref={containerRef}>
+        <CommunityChatMediaGrid
+          images={loadedMediaImages}
+          className="community-dm-media-grid"
+          onOpenImage={(gallery, index) => {
+            if (onOpenImage) onOpenImage(gallery, index);
+            else openAttachmentUrl(gallery[index]?.fullUrl ?? gallery[index]?.url ?? null);
+          }}
+        />
+      </div>
+    );
+  }
+
+  const countClass = Math.min(Math.max(images.length, 1), 4);
+  return (
+    <div
+      ref={containerRef}
+      className={
+        images.length > 1
+          ? `chat-media-grid count-${countClass} community-dm-media-grid`
+          : "community-dm-sent-files"
+      }
+    >
+      {images.map((attachment) => {
+        const resolvedUrl = urlsById[attachment.id];
+        const aspectRatio = clampedMediaAspectRatio(attachment.width, attachment.height);
+        const frameStyle = images.length === 1 && aspectRatio ? { aspectRatio } : undefined;
+        const waitingStyle = images.length === 1 && aspectRatio ? { aspectRatio, height: "auto" } : undefined;
+        if (resolvedUrl) {
+          const galleryIndex = Math.max(
+            0,
+            loadedMediaImages.findIndex((item) => item.id === attachment.id),
+          );
+          return (
+            <button
+              key={attachment.id}
+              type="button"
+              className={images.length > 1 ? "chat-media-item" : "community-dm-sent-image"}
+              style={frameStyle}
+              onClick={() => {
+                if (onOpenImage) onOpenImage(loadedMediaImages, galleryIndex);
+                else openAttachmentUrl(resolvedUrl);
+              }}
+              aria-label={`Open ${attachment.name}`}
+            >
+              <img
+                src={resolvedUrl}
+                alt={attachment.name}
+                width={attachment.width ?? undefined}
+                height={attachment.height ?? undefined}
+                decoding="async"
+              />
+            </button>
+          );
+        }
+        if (failedById[attachment.id]) {
+          return (
+            <button
+              key={attachment.id}
+              type="button"
+              className="community-dm-sent-image is-waiting is-failed"
+              style={waitingStyle}
+              onClick={() => {
+                dropProtectedBlobUrl(sessionKey, `dm:${attachment.id}`);
+                setFailedById((prev) => ({ ...prev, [attachment.id]: false }));
+                setRetryMap((prev) => ({ ...prev, [attachment.id]: (prev[attachment.id] ?? 0) + 1 }));
+              }}
+            >
+              Couldn&apos;t load image · Tap to retry
+            </button>
+          );
+        }
+        return (
+          <div
+            key={attachment.id}
+            className="community-dm-sent-image is-waiting"
+            style={waitingStyle}
+            role="status"
+            aria-busy="true"
+            aria-label={`Loading ${attachment.name}`}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 // A message's files: one still on its way shows the picture the sender picked;
 // a sent one is fetched from the server.
 function MessageAttachments(props: {
@@ -337,12 +553,22 @@ function MessageAttachments(props: {
 }) {
   const local = props.attachments.filter((attachment) => attachment.url);
   const sent = props.attachments.filter((attachment) => !attachment.url);
+  const sentImages = sent.filter(isSentRasterImageAttachment);
+  const sentOther = sent.filter((attachment) => !isSentRasterImageAttachment(attachment));
   return (
     <>
       {local.length ? <DirectMessageAttachmentViews attachments={local} onOpenImage={props.onOpenImage} /> : null}
-      {sent.length ? (
+      {sentImages.length ? (
+        <SentImageGallery
+          images={sentImages}
+          sessionKey={props.sessionKey}
+          onLoad={props.onLoad}
+          onOpenImage={props.onOpenImage}
+        />
+      ) : null}
+      {sentOther.length ? (
         <div className="community-dm-sent-files">
-          {sent.map((attachment) => (
+          {sentOther.map((attachment) => (
             <SentAttachment
               key={attachment.id}
               attachment={attachment}
@@ -715,7 +941,10 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
   };
 
   const firstMessageId = props.messages[0]?.id ?? "";
-  const previousFirstMessageIdRef = useRef<string>(firstMessageId);
+  const previousFirstMessageRef = useRef<{ conversationId: string; firstId: string }>({
+    conversationId: props.conversation.id,
+    firstId: firstMessageId,
+  });
   const requestedOlderRef = useRef(false);
 
   const handleDirectNearTop = useCallback(() => {
@@ -753,12 +982,20 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
   }, [props.isLoadingOlderMessages]);
 
   useLayoutEffect(() => {
-    const prevFirst = previousFirstMessageIdRef.current;
-    previousFirstMessageIdRef.current = firstMessageId;
-    if (prevFirst && firstMessageId && prevFirst !== firstMessageId) {
+    const prev = previousFirstMessageRef.current;
+    previousFirstMessageRef.current = {
+      conversationId: props.conversation.id,
+      firstId: firstMessageId,
+    };
+    if (
+      prev.conversationId === props.conversation.id &&
+      prev.firstId &&
+      firstMessageId &&
+      prev.firstId !== firstMessageId
+    ) {
       dmScroll.restoreScrollAnchor();
     }
-  }, [dmScroll, firstMessageId]);
+  }, [dmScroll, firstMessageId, props.conversation.id]);
 
   const scrollMessagesToBottom = useCallback(() => {
     dmScroll.snapToBottom("instant");
@@ -768,12 +1005,12 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
     const messagesElement = messagesRef.current;
     const composerFloat = composerFloatRef.current;
     if (!messagesElement || !composerFloat) return;
+    const railElement = composerFloat.parentElement;
 
     const syncComposerClearance = () => {
-      messagesElement.style.setProperty(
-        "--community-dm-composer-float-height",
-        `${Math.ceil(composerFloat.getBoundingClientRect().height)}px`,
-      );
+      const heightPx = `${Math.ceil(composerFloat.getBoundingClientRect().height)}px`;
+      messagesElement.style.setProperty("--community-dm-composer-float-height", heightPx);
+      railElement?.style.setProperty("--chat-composer-height", heightPx);
       if (dmScroll.isPinnedRef.current) {
         requestAnimationFrame(scrollMessagesToBottom);
       }
@@ -786,6 +1023,7 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
     return () => {
       observer.disconnect();
       messagesElement.style.removeProperty("--community-dm-composer-float-height");
+      railElement?.style.removeProperty("--chat-composer-height");
     };
   }, [dmScroll.isPinnedRef, scrollMessagesToBottom]);
 

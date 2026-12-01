@@ -206,16 +206,13 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
   const composerRef = useRef<HTMLDivElement | null>(null);
   const drawerScrollRef = useRef<HTMLDivElement | null>(null);
   const drawerComposerRef = useRef<HTMLDivElement | null>(null);
-  const isNearBottomRef = useRef(true);
   const isMainComposerFocusedRef = useRef(false);
   const mobileReadingModeStateRef = useRef(createMobileReadingModeState());
   const pendingMobileScrollFrameRef = useRef<number | null>(null);
   const mobileScrollSettleTimerRef = useRef<number | null>(null);
   const requestedOlderRootsRef = useRef(false);
-  const pendingOlderAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const seenReplyIds = useRef<Set<string>>(new Set());
   const repliesLoadedOnce = useRef(false);
-  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [editing, setEditing] = useState<{ type: "root" | "reply"; id: string } | null>(null);
   const [editText, setEditText] = useState("");
 
@@ -259,76 +256,113 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
     setEditing(null);
   };
 
+  const selectedRoot = resolveSelectedCommunityInteractionRoot(
+    props.roots,
+    props.selectedRoot,
+    props.pinnedRoot,
+    props.selectedRootId,
+  );
+
+  const channelScopeKey = `${props.communityId ?? ""}:${props.activeChannel?.id ?? "default"}`;
+  const lastRootBundle = props.roots[props.roots.length - 1] ?? null;
+  const firstRootId = props.roots[0]?.root.id ?? "";
+  const channelTailKey = `${props.roots.length}:${lastRootBundle?.root.id ?? ""}:${lastRootBundle?.root.edited_at ?? ""}`;
+  const lastRootIsOwn = Boolean(
+    props.currentUserId &&
+    lastRootBundle?.root.actor_user_id &&
+    lastRootBundle.root.actor_user_id === props.currentUserId,
+  );
+  const channelScrollCaptureRef = useRef<(() => void) | null>(null);
+  const handleChannelNearTop = useCallback(() => {
+    if (!props.canLoadOlderRoots || props.isLoadingOlderRoots || requestedOlderRootsRef.current) return;
+    requestedOlderRootsRef.current = true;
+    channelScrollCaptureRef.current?.();
+    props.onLoadOlderRoots?.();
+  }, [props.canLoadOlderRoots, props.isLoadingOlderRoots, props.onLoadOlderRoots]);
+
+  const channelScroll = useStickyBottomScroll({
+    scrollRef,
+    composerRef,
+    scopeKey: channelScopeKey,
+    tailKey: channelTailKey,
+    enabled: !props.isLoadingRoots && props.rootChangeReason !== "reset",
+    ownTail: lastRootIsOwn,
+    isPrepending: Boolean(props.isLoadingOlderRoots) || props.rootChangeReason === "older",
+    nearBottomThresholdPx: 120,
+    nearTopThresholdPx: 180,
+    onBeforeProgrammaticScroll: (mode) => {
+      prepareProgrammaticMobileScroll(
+        mode === "smooth"
+          ? MOBILE_READING_MODE_POLICY.smoothProgrammaticScrollLockMs
+          : MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
+        true,
+      );
+    },
+    onReachBottom: () => {
+      props.onCaughtUp?.();
+    },
+    onNearTop: handleChannelNearTop,
+  });
+  channelScrollCaptureRef.current = channelScroll.captureScrollAnchor;
+
+  const previousFirstRootRef = useRef<{ scopeKey: string; firstId: string }>({
+    scopeKey: channelScopeKey,
+    firstId: firstRootId,
+  });
+  useLayoutEffect(() => {
+    const prev = previousFirstRootRef.current;
+    previousFirstRootRef.current = { scopeKey: channelScopeKey, firstId: firstRootId };
+    if (
+      props.rootChangeReason === "older" &&
+      prev.scopeKey === channelScopeKey &&
+      prev.firstId &&
+      firstRootId &&
+      prev.firstId !== firstRootId
+    ) {
+      channelScroll.restoreScrollAnchor();
+    }
+  }, [channelScopeKey, channelScroll, firstRootId, props.rootChangeReason]);
+
   const scrollToLatest = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    prepareProgrammaticMobileScroll(
-      MOBILE_READING_MODE_POLICY.smoothProgrammaticScrollLockMs,
-      true,
-    );
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    setShowJumpToLatest(false);
+    channelScroll.jumpToLatest("smooth");
   };
 
-  const processFeedScroll = () => {
+  const processMobileReadingScroll = () => {
     pendingMobileScrollFrameRef.current = null;
+    if (!props.onMobileReadingModeChange) return;
     const el = scrollRef.current;
     if (!el) return;
     const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    const clampedScrollTop = Math.min(Math.max(0, el.scrollTop), maxScrollTop);
-    const distanceFromBottom = maxScrollTop - clampedScrollTop;
-    isNearBottomRef.current = distanceFromBottom < 120;
+    const result = advanceMobileReadingMode(mobileReadingModeStateRef.current, {
+      scrollTop: el.scrollTop,
+      maxScrollTop,
+      nowMs: performance.now(),
+      composerFocused: isMainComposerFocusedRef.current,
+    });
+    mobileReadingModeStateRef.current = result.state;
+    if (result.changed) publishMobileReadingMode(result.state.active);
+  };
 
-    if (props.onMobileReadingModeChange) {
-      const result = advanceMobileReadingMode(mobileReadingModeStateRef.current, {
+  const handleFeedScroll = () => {
+    if (!props.onMobileReadingModeChange) return;
+    if (mobileScrollSettleTimerRef.current !== null) {
+      window.clearTimeout(mobileScrollSettleTimerRef.current);
+    }
+    mobileScrollSettleTimerRef.current = window.setTimeout(() => {
+      mobileScrollSettleTimerRef.current = null;
+      const el = scrollRef.current;
+      if (!el) return;
+      const result = settleMobileReadingMode(mobileReadingModeStateRef.current, {
         scrollTop: el.scrollTop,
-        maxScrollTop,
+        maxScrollTop: Math.max(0, el.scrollHeight - el.clientHeight),
         nowMs: performance.now(),
         composerFocused: isMainComposerFocusedRef.current,
       });
       mobileReadingModeStateRef.current = result.state;
       if (result.changed) publishMobileReadingMode(result.state.active);
-    }
-    if (distanceFromBottom < 120) {
-      setShowJumpToLatest(false);
-      props.onCaughtUp?.();
-    }
-    if (
-      el.scrollTop < 180
-      && props.canLoadOlderRoots
-      && !props.isLoadingOlderRoots
-      && !requestedOlderRootsRef.current
-    ) {
-      pendingOlderAnchorRef.current = {
-        scrollHeight: el.scrollHeight,
-        scrollTop: el.scrollTop,
-      };
-      requestedOlderRootsRef.current = true;
-      props.onLoadOlderRoots?.();
-    }
-  };
-
-  const handleFeedScroll = () => {
-    if (props.onMobileReadingModeChange) {
-      if (mobileScrollSettleTimerRef.current !== null) {
-        window.clearTimeout(mobileScrollSettleTimerRef.current);
-      }
-      mobileScrollSettleTimerRef.current = window.setTimeout(() => {
-        mobileScrollSettleTimerRef.current = null;
-        const el = scrollRef.current;
-        if (!el) return;
-        const result = settleMobileReadingMode(mobileReadingModeStateRef.current, {
-          scrollTop: el.scrollTop,
-          maxScrollTop: Math.max(0, el.scrollHeight - el.clientHeight),
-          nowMs: performance.now(),
-          composerFocused: isMainComposerFocusedRef.current,
-        });
-        mobileReadingModeStateRef.current = result.state;
-        if (result.changed) publishMobileReadingMode(result.state.active);
-      }, MOBILE_READING_MODE_POLICY.scrollSettleMs);
-    }
+    }, MOBILE_READING_MODE_POLICY.scrollSettleMs);
     if (pendingMobileScrollFrameRef.current !== null) return;
-    pendingMobileScrollFrameRef.current = requestAnimationFrame(processFeedScroll);
+    pendingMobileScrollFrameRef.current = requestAnimationFrame(processMobileReadingScroll);
   };
 
   const handleFeedTouchStart = () => {
@@ -373,26 +407,14 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
     const composer = composerRef.current;
     if (!main || !composer) {
       main?.style.removeProperty("--mobile-community-composer-height");
+      main?.style.removeProperty("--chat-composer-height");
       return;
     }
 
     const syncComposerHeight = () => {
-      main.style.setProperty(
-        "--mobile-community-composer-height",
-        `${Math.ceil(composer.getBoundingClientRect().height)}px`,
-      );
-      if (props.floatingComposers && isNearBottomRef.current) {
-        requestAnimationFrame(() => {
-          const scroll = scrollRef.current;
-          if (scroll) {
-            prepareProgrammaticMobileScroll(
-              MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
-              true,
-            );
-            scroll.scrollTop = scroll.scrollHeight;
-          }
-        });
-      }
+      const heightPx = `${Math.ceil(composer.getBoundingClientRect().height)}px`;
+      main.style.setProperty("--mobile-community-composer-height", heightPx);
+      main.style.setProperty("--chat-composer-height", heightPx);
     };
     syncComposerHeight();
     if (typeof ResizeObserver === "undefined") return;
@@ -401,54 +423,35 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
     return () => {
       observer.disconnect();
       main.style.removeProperty("--mobile-community-composer-height");
+      main.style.removeProperty("--chat-composer-height");
     };
-  }, [prepareProgrammaticMobileScroll, props.floatingComposers, props.mainComposer]);
+  }, [props.floatingComposers, props.mainComposer]);
 
-  // Keep channel feed pinned to bottom when inner content resizes (image decodes,
-  // protected blob loads, font paints) while the reader is already at the bottom.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const keepChannelPinned = () => {
-      if (!isNearBottomRef.current || props.isLoadingOlderRoots || pendingOlderAnchorRef.current) return;
-      const current = scrollRef.current;
-      if (!current) return;
-      if (current.scrollHeight - current.scrollTop - current.clientHeight <= 1) return;
-      prepareProgrammaticMobileScroll(
-        MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
-        true,
-      );
-      current.scrollTop = current.scrollHeight;
+  useLayoutEffect(() => {
+    const composer = drawerComposerRef.current;
+    const surface = composer?.parentElement ?? null;
+    if (!composer || !surface) return;
+    const syncDrawerComposerHeight = () => {
+      const heightPx = `${Math.ceil(composer.getBoundingClientRect().height)}px`;
+      surface.style.setProperty("--chat-composer-height", heightPx);
     };
-    const resizeObserver = new ResizeObserver(keepChannelPinned);
-    resizeObserver.observe(el);
-    let childEl: Element | null = el.firstElementChild;
-    if (childEl) resizeObserver.observe(childEl);
-    const mutationObserver =
-      typeof MutationObserver !== "undefined"
-        ? new MutationObserver(() => {
-            const nextChild = el.firstElementChild;
-            if (nextChild === childEl) return;
-            if (childEl) resizeObserver.unobserve(childEl);
-            childEl = nextChild;
-            if (childEl) resizeObserver.observe(childEl);
-            keepChannelPinned();
-          })
-        : null;
-    mutationObserver?.observe(el, { childList: true });
+    syncDrawerComposerHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncDrawerComposerHeight);
+    observer.observe(composer);
     return () => {
-      mutationObserver?.disconnect();
-      resizeObserver.disconnect();
+      observer.disconnect();
+      surface.style.removeProperty("--chat-composer-height");
     };
-  }, [prepareProgrammaticMobileScroll, props.isLoadingOlderRoots]);
+  }, [props.drawerComposer, selectedRoot?.root.id]);
 
   const lastDrawerReply = props.replies[props.replies.length - 1] ?? null;
   const drawerScroll = useStickyBottomScroll({
     scrollRef: drawerScrollRef,
     composerRef: drawerComposerRef,
-    scopeKey: props.selectedRootId,
+    scopeKey: selectedRoot?.root.id ?? null,
     tailKey: `${props.replies.length}:${lastDrawerReply?.reply.id ?? ""}:${lastDrawerReply?.reply.edited_at ?? ""}`,
-    enabled: Boolean(props.selectedRootId),
+    enabled: Boolean(selectedRoot),
     ownTail: Boolean(
       props.currentUserId &&
       lastDrawerReply?.reply.actor_user_id &&
@@ -456,10 +459,6 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
     ),
   });
 
-  const rootWindowSignature = useMemo(
-    () => props.roots.map((bundle) => bundle.root.id).join("|"),
-    [props.roots],
-  );
   const activityWindowSignature = useMemo(
     () => props.activityEvents.map((event) => event.id).join("|"),
     [props.activityEvents],
@@ -468,70 +467,11 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
   // Silent member_joined arrivals follow the bottom only when already pinned there;
   // they never pop the "New messages" pill while the reader is scrolled up.
   useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !activityWindowSignature) return;
-    if (isNearBottomRef.current) {
-      prepareProgrammaticMobileScroll(
-        MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
-        true,
-      );
-      el.scrollTop = el.scrollHeight;
+    if (!activityWindowSignature) return;
+    if (channelScroll.isPinnedRef.current) {
+      channelScroll.snapToBottom("instant");
     }
-  }, [activityWindowSignature, prepareProgrammaticMobileScroll]);
-
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const reason = props.rootChangeReason ?? "newer";
-    if (reason === "reset") {
-      pendingOlderAnchorRef.current = null;
-      prepareProgrammaticMobileScroll(
-        MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
-        true,
-      );
-      setShowJumpToLatest(false);
-      return;
-    }
-    if (reason === "older") {
-      const anchor = pendingOlderAnchorRef.current;
-      pendingOlderAnchorRef.current = null;
-      if (anchor) {
-        prepareProgrammaticMobileScroll(
-          MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
-        );
-        el.scrollTop = Math.max(0, el.scrollHeight - anchor.scrollHeight + anchor.scrollTop);
-      }
-      return;
-    }
-    if (reason === "initial") {
-      prepareProgrammaticMobileScroll(
-        MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
-        true,
-      );
-      el.scrollTop = el.scrollHeight;
-      isNearBottomRef.current = true;
-      setShowJumpToLatest(false);
-      props.onCaughtUp?.();
-      return;
-    }
-    if (reason === "newer") {
-      if (isNearBottomRef.current) {
-        prepareProgrammaticMobileScroll(
-          MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
-          true,
-        );
-        el.scrollTop = el.scrollHeight;
-        setShowJumpToLatest(false);
-        props.onCaughtUp?.();
-      } else {
-        setShowJumpToLatest(true);
-      }
-    }
-  }, [
-    prepareProgrammaticMobileScroll,
-    props.rootChangeReason,
-    rootWindowSignature,
-  ]);
+  }, [activityWindowSignature, channelScroll]);
 
   // Reset reply animation tracking on thread switch so a thread's initial replies don't animate.
   useEffect(() => {
@@ -543,13 +483,6 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
     for (const bundle of props.replies) seenReplyIds.current.add(bundle.reply.id);
     repliesLoadedOnce.current = true;
   }, [props.replies]);
-
-  const selectedRoot = resolveSelectedCommunityInteractionRoot(
-    props.roots,
-    props.selectedRoot,
-    props.pinnedRoot,
-    props.selectedRootId,
-  );
   const selectedRootLabel = selectedRoot
     ? actorLabel(selectedRoot.root, props.displayName, props.activeCommunityName)
     : "";
@@ -699,6 +632,11 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
           onScroll={handleFeedScroll}
           onTouchStart={handleFeedTouchStart}
         >
+          {props.isLoadingOlderRoots ? (
+            <div className="community-interaction-older-status" role="status">
+              Loading older messages…
+            </div>
+          ) : null}
           {kitFeed ? (
             // Design system v1 on desktop: the mock's feed, from the kit.
             <KitApp view="wins" part="flow" className="kit-channel-feed-part">
@@ -724,7 +662,7 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
             />
           )}
         </div>
-        {showJumpToLatest ? (
+        {channelScroll.showJumpToLatest ? (
           <button type="button" className="community-interaction-jump-latest" onClick={scrollToLatest}>
             <span aria-hidden="true">↓</span> New messages
           </button>
