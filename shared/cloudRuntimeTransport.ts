@@ -337,6 +337,15 @@ export type CloudflareAgentStreamEvent =
       };
     }
   | {
+      event: "parked";
+      data: {
+        run_id: string;
+        question_id: string;
+        question?: string;
+        wait_ms?: number;
+      };
+    }
+  | {
       event: "done";
       data: {
         run_id: string;
@@ -413,6 +422,36 @@ export async function steerCloudRuntimeTurn<SessionT>(params: {
     httpStatus: response.status,
     message: typeof body?.message === "string" && body.message.trim() ? body.message.trim() : `Steer failed (${response.status}).`,
   };
+}
+
+export async function resumeCloudRuntimeTurn<SessionT>(params: {
+  fetchAuth: (input: string, init: RequestInit, session: SessionT) => Promise<Response>;
+  session: SessionT;
+  threadId: string;
+  questionId: string;
+}): Promise<{ resumed: boolean; httpStatus: number }> {
+  const threadKey = String(params.threadId ?? "").trim();
+  const questionId = String(params.questionId ?? "").trim();
+  if (!CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey) || !questionId) {
+    return { resumed: false, httpStatus: 400 };
+  }
+  try {
+    const res = await params.fetchAuth(
+      "/api/agent/resume",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread_id: threadKey, question_id: questionId }),
+      },
+      params.session,
+    );
+    if (!res.ok) return { resumed: false, httpStatus: res.status };
+    const body = (await res.json().catch(() => null)) as { resumed?: boolean } | null;
+    if (body?.resumed) activeCloudflareAgentThreadKeys.add(threadKey);
+    return { resumed: Boolean(body?.resumed), httpStatus: res.status };
+  } catch {
+    return { resumed: false, httpStatus: 0 };
+  }
 }
 
 export function buildCloudflareAgentWsUrl(

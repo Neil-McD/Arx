@@ -1,11 +1,17 @@
 import { describe, expect, test } from "vitest";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
   Harness,
   MemoryStorage,
   createRegistry,
   type AgentChange,
+  type Conversation,
+  type ConversationId,
   type ConversationInit,
+  type SignalResult,
+  type SignalToken,
+  type Submission,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import {
   createAssistantMessageEventStream,
@@ -21,8 +27,16 @@ import {
   parseCommunityThreadDoName,
 } from "./auth";
 import { ConvexBridgeError, createConvexBridgeClient, type ConvexBridgeClient } from "./bridgeClient";
+import { MemoryParkedTurnStore } from "./parkedTurnStore";
+import { buildExpiredApprovalFallbackExtension } from "./piAdapter";
 import { handleAgentWorkerFetch } from "./router";
-import { executeAdmittedTurn, type ActiveTurnHandle, type PiBackendAdapter } from "./turnRunner";
+import {
+  executeAdmittedTurn,
+  executeResumedTurn,
+  type ActiveTurnHandle,
+  type PiBackendAdapter,
+  type PiSessionAdapter,
+} from "./turnRunner";
 import type {
   AdmitTurnRequest,
   AdmitTurnResponse,
@@ -30,6 +44,10 @@ import type {
   AgentWorkerEnv,
   ExecuteToolRequest,
   ExecuteToolResponse,
+  ParkTurnRequest,
+  ParkTurnResponse,
+  ResumeTurnRequest,
+  ResumeTurnResponse,
   SettleTurnRequest,
   SettleTurnResponse,
 } from "./types";
@@ -202,13 +220,22 @@ function createFakeModels(steps: FakeStepHandler[], recordedContexts: AiContext[
   return models;
 }
 
-async function createMemoryPiBackend(): Promise<{
+function createPersistentMemoryStorage(): MemoryStorage {
+  const storage = new MemoryStorage();
+  // Simulate DO SQLite surviving Harness.close() across Durable Object evictions.
+  storage.close = async () => undefined;
+  return storage;
+}
+
+async function createMemoryPiBackend(existingStorage?: MemoryStorage): Promise<{
   backend: PiBackendAdapter;
+  storage: MemoryStorage;
+  harness: Harness;
   close: () => Promise<void>;
 }> {
   const registry = createRegistry();
   let currentModels = createFakeModels([], []);
-  const storage = new MemoryStorage();
+  const storage = existingStorage ?? createPersistentMemoryStorage();
   const harness = await Harness.open(
     storage,
     {
@@ -221,6 +248,78 @@ async function createMemoryPiBackend(): Promise<{
     },
     BACKGROUND_CONTEXT,
   );
+  harness.resume();
+
+  const submissionsByConvAndOp = new Map<string, Submission>();
+
+  const wrapConversationId = (sessionId: string): PiSessionAdapter => {
+    const convId = Number(sessionId) as ConversationId;
+    const getConv = async (): Promise<Conversation> => {
+      const found = await harness.conversation(convId, BACKGROUND_CONTEXT);
+      if (!found) throw new Error(`conversation_not_found:${sessionId}`);
+      return found;
+    };
+    return {
+      id: sessionId,
+      async submit(input, submitOpts) {
+        const conv = await getConv();
+        const sub = await conv.submit(
+          { type: "input", content: input, requestId: submitOpts.operationId },
+          BACKGROUND_CONTEXT,
+        );
+        submissionsByConvAndOp.set(`${sessionId}:${submitOpts.operationId}`, sub);
+        return { operationId: submitOpts.operationId };
+      },
+      async steer(input, steerOpts) {
+        const conv = await getConv();
+        await conv.submit(
+          {
+            type: "input",
+            content: input,
+            whenBusy: "steer",
+            requestId: steerOpts?.operationId,
+          },
+          BACKGROUND_CONTEXT,
+        );
+      },
+      async abort() {
+        const conv = await getConv();
+        await conv.abort(BACKGROUND_CONTEXT);
+      },
+      async wait(operationId, signal) {
+        const waitCtx = signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
+        let sub = submissionsByConvAndOp.get(`${sessionId}:${operationId}`);
+        if (!sub) {
+          // Reopened after simulated DO eviction: re-discover the pending submission from harness.inspect().
+          const inspected = await harness.inspect(BACKGROUND_CONTEXT);
+          const rec = inspected.submissions.find(
+            (item) => Number(item.conversationId) === Number(convId) && item.requestId === operationId,
+          );
+          if (!rec) {
+            return { status: "unanswered", reason: "submission_not_found" };
+          }
+          sub = await harness.submission(rec.id, BACKGROUND_CONTEXT);
+          if (!sub) {
+            return { status: "unanswered", reason: "submission_not_found" };
+          }
+        }
+        const settled = await sub.wait(waitCtx);
+        if (settled.status === "done") {
+          return { status: "done" };
+        }
+        return { status: "unanswered", reason: settled.reason };
+      },
+      async messages() {
+        const conv = await getConv();
+        const page = await conv.entries({ order: "ascending" }, 200, undefined, BACKGROUND_CONTEXT);
+        return [...page.items];
+      },
+      async watch() {
+        const conv = await getConv();
+        return await conv.watch(BACKGROUND_CONTEXT);
+      },
+    };
+  };
 
   const backend: PiBackendAdapter = {
     registry,
@@ -236,60 +335,44 @@ async function createMemoryPiBackend(): Promise<{
         },
         BACKGROUND_CONTEXT,
       );
-      const submissionsByOp = new Map<string, Awaited<ReturnType<typeof conv.submit>>>();
-      return {
-        id: String(conv.id),
-        async submit(input, submitOpts) {
-          const sub = await conv.submit(
-            { type: "input", content: input, requestId: submitOpts.operationId },
-            BACKGROUND_CONTEXT,
-          );
-          submissionsByOp.set(submitOpts.operationId, sub);
-          return { operationId: submitOpts.operationId };
-        },
-        async steer(input, steerOpts) {
-          await conv.submit(
-            {
-              type: "input",
-              content: input,
-              whenBusy: "steer",
-              requestId: steerOpts?.operationId,
-            },
-            BACKGROUND_CONTEXT,
-          );
-        },
-        async abort() {
-          await conv.abort(BACKGROUND_CONTEXT);
-        },
-        async wait(operationId) {
-          const sub = submissionsByOp.get(operationId);
-          if (!sub) {
-            return { status: "unanswered", reason: "submission_not_found" };
-          }
-          const settled = await sub.wait(BACKGROUND_CONTEXT);
-          if (settled.status === "done") {
-            return { status: "done" };
-          }
-          return { status: "unanswered", reason: settled.reason };
-        },
-        async messages() {
-          const page = await conv.entries({ order: "ascending" }, 200, undefined, BACKGROUND_CONTEXT);
-          return [...page.items];
-        },
-        async watch() {
-          return await conv.watch(BACKGROUND_CONTEXT);
-        },
-      };
+      return wrapConversationId(String(conv.id));
+    },
+    getSession(sessionId: string) {
+      return wrapConversationId(sessionId);
+    },
+    async signalTask<T>(
+      taskId: TaskId,
+      token: SignalToken<T>,
+      key: string,
+      value: T,
+    ): Promise<SignalResult> {
+      return await harness.signal(taskId, token, key, value, BACKGROUND_CONTEXT);
+    },
+    async isTaskSleeping(taskId: TaskId): Promise<boolean> {
+      const inspected = await harness.inspect(BACKGROUND_CONTEXT);
+      const task = inspected.tasks.find((entry) => Number(entry.record.id) === Number(taskId));
+      return task?.state.kind === "sleeping";
     },
   };
 
   return {
     backend,
+    storage,
+    harness,
     close: async () => {
       await harness.close(BACKGROUND_CONTEXT);
     },
   };
 }
+
+const unusedParkAndResume = {
+  parkTurn: async (_body: ParkTurnRequest): Promise<ParkTurnResponse> => {
+    throw new Error("parkTurn should not be called in this test");
+  },
+  resumeTurn: async (_body: ResumeTurnRequest): Promise<ResumeTurnResponse> => {
+    throw new Error("resumeTurn should not be called in this test");
+  },
+};
 
 describe("polynet-agent Worker routing and auth fail-closed", () => {
   test("GET /health succeeds and /api/agent/* enforces double auth + deterministic DO keying", async () => {
@@ -488,6 +571,7 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       const recordedContexts: AiContext[] = [];
       let settleCalls = 0;
       const bridge: ConvexBridgeClient = {
+        ...unusedParkAndResume,
         async admitTurn() {
           return {
             ok: true,
@@ -538,6 +622,7 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       const events: AgentStreamEvent[] = [];
 
       const bridge: ConvexBridgeClient = {
+        ...unusedParkAndResume,
         async admitTurn() {
           return makeAdmittedTurn();
         },
@@ -712,6 +797,7 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       const settleRequests: SettleTurnRequest[] = [];
 
       const bridge: ConvexBridgeClient = {
+        ...unusedParkAndResume,
         async admitTurn() {
           return makeAdmittedTurn({ run_id: "run_steer_1" });
         },
@@ -825,6 +911,7 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       const settleRequests: SettleTurnRequest[] = [];
 
       const bridge: ConvexBridgeClient = {
+        ...unusedParkAndResume,
         async admitTurn() {
           return makeAdmittedTurn({ run_id: "run_stop_1" });
         },
@@ -917,6 +1004,7 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       const settleRequests: SettleTurnRequest[] = [];
 
       const bridge: ConvexBridgeClient = {
+        ...unusedParkAndResume,
         async admitTurn() {
           return makeAdmittedTurn({ run_id: "run_revoked_1" });
         },
@@ -997,6 +1085,7 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       const settleRequests: SettleTurnRequest[] = [];
 
       const bridge: ConvexBridgeClient = {
+        ...unusedParkAndResume,
         async admitTurn() {
           return makeAdmittedTurn({ run_id: "run_timeout_1" });
         },
@@ -1083,6 +1172,7 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       const settleRequests: SettleTurnRequest[] = [];
 
       const bridge: ConvexBridgeClient = {
+        ...unusedParkAndResume,
         async admitTurn() {
           return makeAdmittedTurn({
             run_id: "run_budget_1",
@@ -1192,6 +1282,7 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       let modelFactoryCalled = false;
 
       const bridge: ConvexBridgeClient = {
+        ...unusedParkAndResume,
         admitTurn: async () =>
           makeAdmittedTurn({
             run_id: "run_early_cancel_1",
@@ -1242,6 +1333,479 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       expect(events.some((e) => e.event === "done" && e.data.status === "cancelled")).toBe(true);
     } finally {
       await close();
+    }
+  });
+});
+
+describe("Slice 4A-2: Durable ToolPark approval pause & PiHarness.signal() resume (real pi-durable)", () => {
+  test("parks mid-turn on approval card, survives simulated DO eviction/reopen, resumes via signal, and settles incremental post-resume tokens", async () => {
+    const parkedStore = new MemoryParkedTurnStore();
+    const { backend: backend1, storage, close: close1 } = await createMemoryPiBackend();
+    const recordedContexts: AiContext[] = [];
+    const parkRequests: ParkTurnRequest[] = [];
+    const settleRequests: SettleTurnRequest[] = [];
+    const phase1Events: AgentStreamEvent[] = [];
+    const phase2Events: AgentStreamEvent[] = [];
+
+    const admitted = makeAdmittedTurn({
+      run_id: "run_park_resume_do_1",
+      tools: [
+        {
+          type: "function",
+          name: "polynet_write",
+          description: "Post in a community channel",
+          parameters: {
+            type: "object",
+            properties: { path: { type: "string" }, text: { type: "string" } },
+            required: ["path", "text"],
+            additionalProperties: false,
+          },
+          strict: true,
+        },
+      ],
+      allowed_tool_names: ["polynet_write"],
+    });
+
+    const bridgePhase1: ConvexBridgeClient = {
+      ...unusedParkAndResume,
+      admitTurn: async () => admitted,
+      executeTool: async (body): Promise<ExecuteToolResponse> => ({
+        ok: true,
+        cached: false,
+        provider_call_id: body.provider_call_id,
+        tool_name: body.tool_name,
+        normalized_args: body.args,
+        tool_result: {
+          status: "ok",
+          exitCode: 0,
+          outputText: JSON.stringify({
+            ok: true,
+            status: "waiting_for_person",
+            question: "Post this in #General as you?",
+            question_id: "q_approval_1",
+            note: "Waiting for person.",
+          }),
+          errorCode: null,
+          errorMessage: null,
+        },
+        park: {
+          question_id: "q_approval_1",
+          question: "Post this in #General as you?",
+          wait_ms: 18 * 60 * 60 * 1000,
+        },
+      }),
+      parkTurn: async (body): Promise<ParkTurnResponse> => {
+        parkRequests.push(body);
+        return {
+          ok: true,
+          already_parked: false,
+          run_id: body.run_id,
+          question_id: body.question_id,
+          status: "waiting_approval",
+          receipt_status: "settled",
+          question_status: "waiting",
+        };
+      },
+      settleTurn: async (body): Promise<SettleTurnResponse> => {
+        settleRequests.push(body);
+        return {
+          ok: true,
+          already_settled: false,
+          run_id: body.run_id,
+          status: "ok",
+          receipt_status: "settled",
+          assistant_message_id: "msg_final_1",
+          assistant_message_key: admitted.assistant_message_key,
+          assistant_message_seq: 4,
+        };
+      },
+    };
+
+    // Phase 1: Model calls polynet_write -> Convex returns park descriptor -> DO parks & settles pre-park tokens
+    const phase1Models = createFakeModels(
+      [
+        () => ({
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "call_write_1",
+              name: "polynet_write",
+              arguments: { path: "/communities/builders/channels/general/", text: "Hello everyone!" },
+            },
+          ],
+          api: "openai-responses",
+          provider: "openai",
+          model: "gpt-5.4",
+          usage: {
+            input: 120,
+            output: 20,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 140,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "toolUse",
+          timestamp: Date.now(),
+        }),
+      ],
+      recordedContexts,
+    );
+
+    const phase1Result = await executeAdmittedTurn({
+      admitRequest: {
+        thread_id: admitted.thread_key,
+        idempotency_key: admitted.run_id,
+      },
+      bridge: bridgePhase1,
+      backend: backend1,
+      createModelsForTurn: () => phase1Models,
+      parkedTurnStore: parkedStore,
+      actorId: "user_member_1",
+      onEvent: (ev) => phase1Events.push(ev),
+    });
+
+    expect(phase1Result.ok).toBe(true);
+    expect(phase1Result.status).toBe("parked");
+    expect(phase1Result.parkedQuestionId).toBe("q_approval_1");
+    expect(settleRequests).toHaveLength(0); // Pre-park slice settled by /park, NOT /settle!
+    expect(parkRequests).toHaveLength(1);
+    expect(parkRequests[0]).toMatchObject({
+      run_id: "run_park_resume_do_1",
+      question_id: "q_approval_1",
+      funding_session: admitted.funding_session,
+      usage: {
+        prompt_tokens: 120,
+        completion_tokens: 20,
+        usage_complete: true,
+      },
+    });
+    expect(phase1Events.some((e) => e.event === "parked" && e.data.question_id === "q_approval_1")).toBe(true);
+
+    const savedRow = parkedStore.getByQuestionId("q_approval_1");
+    expect(savedRow).not.toBeNull();
+    // Verify ZERO secrets/JWTs/claim tokens are stored in parked metadata
+    expect(JSON.stringify(savedRow)).not.toContain("claim_tok_1");
+
+    // Simulate Durable Object eviction & cold restart hours later over the exact same durable storage!
+    await close1();
+    const { backend: backend2, close: close2 } = await createMemoryPiBackend(storage);
+
+    try {
+      const resumedFundingSession = {
+        receipt_key: "member_agent_dock:run_park_resume_do_1:resume:q_approval_1",
+        claim_token: "claim_tok_resume_2",
+        funding_mode: "platform_subscription" as const,
+        model_id: "gpt-5.4",
+        reserved_cost_micros: 5000,
+      };
+      const resumedPacket: ResumeTurnResponse = {
+        ok: true,
+        run_id: admitted.run_id,
+        thread_id: admitted.thread_id,
+        thread_key: admitted.thread_key,
+        community_id: admitted.community_id,
+        lens: "member_private",
+        admitted_model_id: "gpt-5.4",
+        max_output_tokens: 2048,
+        allowed_tool_names: ["polynet_write"],
+        budget: admitted.budget,
+        funding_session: resumedFundingSession,
+        decision: {
+          question_id: "q_approval_1",
+          question: "Post this in #General as you?",
+          status: "done",
+          result_line: "Posted in #General as you.",
+          result_path: "/c/builders/chat/general",
+          answer_line_for_guide: "They said Yes to 'Post this in #General as you?': Posted in #General as you.",
+        },
+      };
+
+      // Phase 2: Model receives the authoritative approval outcome and generates final confirmation
+      const phase2Models = createFakeModels(
+        [
+          (ctx) => {
+            // Verify the resumed model actually sees the authoritative tool result from ApprovalDecisionSignal!
+            const serialized = JSON.stringify(ctx.messages);
+            expect(serialized).toContain("Posted in #General as you.");
+            return {
+              role: "assistant",
+              content: [{ type: "text", text: "Done! I posted your welcome message in #General." }],
+              api: "openai-responses",
+              provider: "openai",
+              model: "gpt-5.4",
+              usage: {
+                input: 240,
+                output: 35,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 275,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: "stop",
+              timestamp: Date.now(),
+            };
+          },
+        ],
+        recordedContexts,
+      );
+
+      const phase2Result = await executeResumedTurn({
+        parkedRow: savedRow!,
+        resumed: resumedPacket,
+        bridge: bridgePhase1,
+        backend: backend2,
+        createModelsForResume: () => phase2Models,
+        parkedTurnStore: parkedStore,
+        actorId: "user_member_1",
+        onEvent: (ev) => phase2Events.push(ev),
+      });
+
+      expect(phase2Result.ok).toBe(true);
+      expect(phase2Result.status).toBe("ok");
+      expect(phase2Result.content).toBe("Done! I posted your welcome message in #General.");
+      expect(parkedStore.getByQuestionId("q_approval_1")).toBeNull();
+
+      // Final /settle MUST use the fresh :resume funding session and ONLY incremental post-resume tokens (no double-billing!)
+      expect(settleRequests).toHaveLength(1);
+      expect(settleRequests[0]).toMatchObject({
+        run_id: "run_park_resume_do_1",
+        outcome: "completed",
+        assistant_text: "Done! I posted your welcome message in #General.",
+        funding_session: resumedFundingSession,
+        usage: {
+          prompt_tokens: 240,
+          completion_tokens: 35,
+          usage_complete: true,
+        },
+      });
+      expect(phase2Events.some((e) => e.event === "done" && e.data.status === "ok")).toBe(true);
+    } finally {
+      await close2();
+    }
+  });
+
+  test("cancel fence before park aborts cleanly without persisting a parked turn", async () => {
+    const parkedStore = new MemoryParkedTurnStore();
+    const { backend, close } = await createMemoryPiBackend();
+    const recordedContexts: AiContext[] = [];
+    const settleRequests: SettleTurnRequest[] = [];
+
+    try {
+      const admitted = makeAdmittedTurn({
+        run_id: "run_park_cancelled_1",
+        tools: [
+          {
+            type: "function",
+            name: "polynet_write",
+            description: "Post in channel",
+            parameters: { type: "object", properties: { text: { type: "string" } } },
+          },
+        ],
+        allowed_tool_names: ["polynet_write"],
+      });
+
+      const bridge: ConvexBridgeClient = {
+        ...unusedParkAndResume,
+        admitTurn: async () => admitted,
+        executeTool: async (body) => ({
+          ok: true,
+          cached: false,
+          provider_call_id: body.provider_call_id,
+          tool_name: body.tool_name,
+          normalized_args: body.args,
+          tool_result: {
+            status: "ok",
+            exitCode: 0,
+            outputText: JSON.stringify({ status: "waiting_for_person", question_id: "q_cancel_1" }),
+            errorCode: null,
+            errorMessage: null,
+          },
+          park: {
+            question_id: "q_cancel_1",
+            question: "Post this?",
+            wait_ms: 60_000,
+          },
+        }),
+        parkTurn: async (body) => ({
+          ok: true,
+          already_parked: false,
+          run_id: body.run_id,
+          question_id: body.question_id,
+          status: "cancelled",
+          receipt_status: "indeterminate",
+        }),
+        settleTurn: async (body) => {
+          settleRequests.push(body);
+          return {
+            ok: true,
+            already_settled: false,
+            run_id: body.run_id,
+            status: "cancelled",
+            receipt_status: "indeterminate",
+            assistant_message_id: null,
+            assistant_message_key: null,
+            assistant_message_seq: null,
+          };
+        },
+      };
+
+      const models = createFakeModels(
+        [
+          () => ({
+            role: "assistant",
+            content: [{ type: "toolCall", id: "call_c1", name: "polynet_write", arguments: { text: "hi" } }],
+            api: "openai-responses",
+            provider: "openai",
+            model: "gpt-5.4",
+            usage: { input: 50, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 60, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          }),
+        ],
+        recordedContexts,
+      );
+
+      const res = await executeAdmittedTurn({
+        admitRequest: { thread_id: admitted.thread_key, idempotency_key: admitted.run_id },
+        bridge,
+        backend,
+        createModelsForTurn: () => models,
+        parkedTurnStore: parkedStore,
+      });
+
+      expect(res.status).toBe("cancelled");
+      expect(parkedStore.listAll()).toHaveLength(0);
+      expect(settleRequests).toHaveLength(1);
+      expect(settleRequests[0].outcome).toBe("cancelled");
+    } finally {
+      await close();
+    }
+  });
+
+  test("cold-start expired approval fallback terminates with zero model calls when wait_ms expires", async () => {
+    const parkedStore = new MemoryParkedTurnStore();
+    const { backend: backend1, storage, close: close1 } = await createMemoryPiBackend();
+    const recordedContexts: AiContext[] = [];
+    const expiredIds: string[] = [];
+
+    const admitted = makeAdmittedTurn({
+      run_id: "run_park_expire_1",
+      tools: [
+        {
+          type: "function",
+          name: "polynet_write",
+          description: "Post in channel",
+          parameters: { type: "object", properties: { text: { type: "string" } } },
+        },
+      ],
+      allowed_tool_names: ["polynet_write"],
+    });
+
+    const bridge: ConvexBridgeClient = {
+      ...unusedParkAndResume,
+      admitTurn: async () => admitted,
+      executeTool: async (body) => ({
+        ok: true,
+        cached: false,
+        provider_call_id: body.provider_call_id,
+        tool_name: body.tool_name,
+        normalized_args: body.args,
+        tool_result: {
+          status: "ok",
+          exitCode: 0,
+          outputText: JSON.stringify({ status: "waiting_for_person", question_id: "q_expire_1" }),
+          errorCode: null,
+          errorMessage: null,
+        },
+        park: {
+          question_id: "q_expire_1",
+          question: "Post this?",
+          wait_ms: 1_000, // 1s expiry for fast test
+        },
+      }),
+      parkTurn: async (body) => ({
+        ok: true,
+        already_parked: false,
+        run_id: body.run_id,
+        question_id: body.question_id,
+        status: "waiting_approval",
+        receipt_status: "settled",
+        question_status: "waiting",
+      }),
+      settleTurn: async () => {
+        throw new Error("should not settle");
+      },
+    };
+
+    const res = await executeAdmittedTurn({
+      admitRequest: { thread_id: admitted.thread_key, idempotency_key: admitted.run_id },
+      bridge,
+      backend: backend1,
+      createModelsForTurn: () =>
+        createFakeModels(
+          [
+            () => ({
+              role: "assistant",
+              content: [{ type: "toolCall", id: "call_exp_1", name: "polynet_write", arguments: { text: "hi" } }],
+              api: "openai-responses",
+              provider: "openai",
+              model: "gpt-5.4",
+              usage: { input: 50, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 60, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              stopReason: "toolUse",
+              timestamp: Date.now(),
+            }),
+          ],
+          recordedContexts,
+        ),
+      parkedTurnStore: parkedStore,
+    });
+    expect(res.status).toBe("parked");
+    const savedRow = parkedStore.getByQuestionId("q_expire_1")!;
+    expect(savedRow).not.toBeNull();
+    await close1();
+
+    // Wait for the 1s sleep deadline, then reopen with ONLY the cold-start expiry fallback extension
+    await new Promise((r) => setTimeout(r, 1_100));
+    let coldModelCalls = 0;
+    const coldRegistry = createRegistry();
+    coldRegistry.install(
+      buildExpiredApprovalFallbackExtension(savedRow.tools, (qId) => {
+        expiredIds.push(qId);
+        parkedStore.deleteByQuestionId(qId);
+      }),
+    );
+    const coldHarness = await Harness.open(
+      storage,
+      {
+        models: () =>
+          createFakeModels(
+            [
+              () => {
+                coldModelCalls += 1;
+                throw new Error("expired fallback must NOT call OpenAI!");
+              },
+            ],
+            [],
+          ),
+        registry: coldRegistry,
+        settings: { toolExecution: "sequential", compaction: { enabled: false } },
+      },
+      BACKGROUND_CONTEXT,
+    );
+    try {
+      coldHarness.resume();
+      const inspected = await coldHarness.inspect(BACKGROUND_CONTEXT);
+      const subRec = inspected.submissions.find((s) => s.requestId === savedRow.operation_id);
+      if (subRec) {
+        const sub = await coldHarness.submission(subRec.id, BACKGROUND_CONTEXT);
+        await sub?.wait(BACKGROUND_CONTEXT);
+      }
+      expect(coldModelCalls).toBe(0);
+      expect(expiredIds).toContain("q_expire_1");
+      expect(parkedStore.getByQuestionId("q_expire_1")).toBeNull();
+    } finally {
+      await coldHarness.close(BACKGROUND_CONTEXT);
     }
   });
 });

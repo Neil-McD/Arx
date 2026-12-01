@@ -6,12 +6,16 @@
 // tool authorization, stored messages, and memory.
 import { Agent, type Connection, type ConnectionContext, type WSMessage } from "agents";
 import { PiHarness } from "agents/harness/pi";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   Harness,
   createRegistry,
   type AgentChange,
   type ConversationInit,
   type Registry,
+  type SignalResult,
+  type SignalToken,
+  type TaskId,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { Models } from "@earendil-works/pi-ai/models";
@@ -28,12 +32,23 @@ import {
   createConvexBridgeClient,
   type ConvexBridgeClient,
 } from "./bridgeClient";
-import { buildOpenAIModels, type AdmittedLiveTurn } from "./piAdapter";
+import {
+  SqliteParkedTurnStore,
+  type ParkedTurnRecord,
+  type ParkedTurnStore,
+} from "./parkedTurnStore";
+import {
+  buildExpiredApprovalFallbackExtension,
+  buildOpenAIModels,
+  type AdmittedLiveTurn,
+} from "./piAdapter";
 import {
   DEFAULT_TURN_SAFETY_TIMEOUT_MS,
   executeAdmittedTurn,
+  executeResumedTurn,
   type ActiveTurnHandle,
   type PiBackendAdapter,
+  type PiSessionAdapter,
 } from "./turnRunner";
 import type {
   AdmitTurnRequest,
@@ -41,6 +56,7 @@ import type {
   AgentStreamEvent,
   AgentWorkerEnv,
   ClientWsCommand,
+  ResumeTurnResponse,
 } from "./types";
 
 function jsonResponse(status: number, payload: unknown): Response {
@@ -65,6 +81,7 @@ interface LiveTurnSnapshot {
 
 export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   private readonly registry: Registry<ToolRegistration> = createRegistry();
+  private readonly parkedTurns: ParkedTurnStore;
   private currentModels: Models | null = null;
   private readonly pi: PiHarness;
 
@@ -80,6 +97,25 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
 
   constructor(ctx: DurableObjectState, env: AgentWorkerEnv) {
     super(ctx, env);
+    this.parkedTurns = new SqliteParkedTurnStore(ctx.storage.sql);
+    // Cold-start fallback for unattended alarm expiry (e.g. 18-hour approval timeout):
+    // ensures expired parked tools terminate cleanly with zero OpenAI calls if no user
+    // resume request is active. Replaced synchronously on live /api/agent/resume.
+    try {
+      const existingParked = this.parkedTurns.listAll();
+      if (existingParked.length > 0) {
+        const allTools = existingParked.flatMap((row) => row.tools);
+        if (allTools.length > 0) {
+          this.registry.install(
+            buildExpiredApprovalFallbackExtension(allTools, (questionId) => {
+              this.parkedTurns.deleteByQuestionId(questionId);
+            }),
+          );
+        }
+      }
+    } catch {
+      // Best-effort cold-start fallback registration.
+    }
     this.pi = new PiHarness({
       harness: async ({ storage, context, onWake }) => {
         const fallbackModels = buildOpenAIModels({
@@ -108,6 +144,26 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     this.lifecycle.use(this.pi);
   }
 
+  private wrapPiSession(session: ReturnType<PiHarness["session"]>): PiSessionAdapter {
+    return {
+      id: session.id,
+      submit: (input, submitOpts) =>
+        session.submit(input, { operationId: submitOpts.operationId }),
+      steer: async (input, steerOpts) => {
+        await session.steer(
+          input,
+          steerOpts?.operationId ? { operationId: steerOpts.operationId } : undefined,
+        );
+      },
+      abort: async () => {
+        await session.abort();
+      },
+      wait: (operationId, signal) => session.wait(operationId, signal),
+      messages: () => session.messages(),
+      watch: () => session.watch(),
+    };
+  }
+
   private createBackendAdapter(): PiBackendAdapter {
     return {
       registry: this.registry,
@@ -119,22 +175,31 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
           agent: opts.agent,
           init: opts.init,
         });
-        return {
-          id: session.id,
-          submit: (input, submitOpts) =>
-            session.submit(input, { operationId: submitOpts.operationId }),
-          steer: async (input, steerOpts) => {
-            await session.steer(input, steerOpts?.operationId ? { operationId: steerOpts.operationId } : undefined);
-          },
-          abort: async () => {
-            await session.abort();
-          },
-          wait: (operationId) => session.wait(operationId),
-          messages: () => session.messages(),
-          watch: () => session.watch(),
-        };
+        return this.wrapPiSession(session);
+      },
+      getSession: (sessionId: string) => this.wrapPiSession(this.pi.session(sessionId)),
+      signalTask: <T,>(
+        taskId: TaskId,
+        token: SignalToken<T>,
+        key: string,
+        value: T,
+      ): Promise<SignalResult> => this.pi.signal(taskId, token, key, value),
+      isTaskSleeping: async (taskId: TaskId): Promise<boolean> => {
+        const pi = await this.pi.pi();
+        const inspection = await pi.inspect(BACKGROUND_CONTEXT);
+        const task = inspection.tasks.find((entry) => Number(entry.record.id) === Number(taskId));
+        return task?.state.kind === "sleeping";
       },
     };
+  }
+
+  private async abortAndClearParkedTurns(): Promise<void> {
+    const existing = this.parkedTurns.listAll();
+    if (existing.length === 0) return;
+    this.parkedTurns.clearAll();
+    for (const row of existing) {
+      await this.pi.session(row.pi_session_id).abort().catch(() => undefined);
+    }
   }
 
   private buildStatusEventForActor(actorToken: string, actorId: string | null): AgentStreamEvent {
@@ -180,7 +245,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         tool_name: event.data.tool_name,
         status: event.data.status,
       });
-    } else if (event.event === "done" || event.event === "error") {
+    } else if (event.event === "done" || event.event === "error" || event.event === "parked") {
       this.activeSnapshot = null;
     }
 
@@ -225,10 +290,14 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     admitRequest: AdmitTurnRequest;
     preAdmitted?: AdmitTurnResponse;
     bridge: ConvexBridgeClient;
+    actorBearerToken: string;
+    actorId: string | null;
+    requestId?: string;
     extraSink?: (event: AgentStreamEvent) => void;
   }): Promise<void> {
+    let autoResumeQuestionId: string | null = null;
     try {
-      await executeAdmittedTurn({
+      const result = await executeAdmittedTurn({
         admitRequest: params.admitRequest,
         preAdmitted: params.preAdmitted,
         bridge: params.bridge,
@@ -240,13 +309,23 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
             admittedModelId: admitted.admitted_model_id,
             maxOutputTokens: admitted.max_output_tokens,
           }),
+        parkedTurnStore: this.parkedTurns,
+        actorId: params.actorId,
         safetyTimeoutMs: DEFAULT_TURN_SAFETY_TIMEOUT_MS,
         onEvent: (event) => this.recordAndBroadcastEvent(event, params.extraSink),
+        onAdmittedLiveTurn: async () => {
+          // Only after Convex authoritatively admits a live turn for this actor,
+          // abort and clear any superseded parked approval session on this thread.
+          await this.abortAndClearParkedTurns();
+        },
         onActiveTurn: (handle) => {
           this.activeTurnHandle = handle;
         },
         shouldAbortBeforeStart: () => this.activeTurnStopRequested,
       });
+      if (result.autoResumeQuestionId) {
+        autoResumeQuestionId = result.autoResumeQuestionId;
+      }
     } finally {
       this.activeTurnHandle = null;
       this.activeTurnInFlight = false;
@@ -255,6 +334,128 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       this.activeTurnStopRequested = false;
       this.activeSnapshot = null;
     }
+
+    if (autoResumeQuestionId) {
+      this.ctx.waitUntil(
+        this.resumeParkedTurnInBackground({
+          questionId: autoResumeQuestionId,
+          actorBearerToken: params.actorBearerToken,
+          actorId: params.actorId,
+          requestId: params.requestId,
+        }),
+      );
+    }
+  }
+
+  private async executeLockedResumedTurn(params: {
+    parkedRow: ParkedTurnRecord;
+    resumed: ResumeTurnResponse;
+    bridge: ConvexBridgeClient;
+    actorBearerToken: string;
+    actorId: string | null;
+    requestId?: string;
+  }): Promise<void> {
+    let autoResumeQuestionId: string | null = null;
+    try {
+      const result = await executeResumedTurn({
+        parkedRow: params.parkedRow,
+        resumed: params.resumed,
+        bridge: params.bridge,
+        backend: this.createBackendAdapter(),
+        createModelsForResume: ({ admittedModelId, maxOutputTokens }) =>
+          buildOpenAIModels({
+            apiKey: this.env.OPENAI_API_KEY,
+            baseUrl: this.env.OPENAI_API_BASE_URL,
+            admittedModelId,
+            maxOutputTokens,
+          }),
+        parkedTurnStore: this.parkedTurns,
+        actorId: params.actorId,
+        safetyTimeoutMs: DEFAULT_TURN_SAFETY_TIMEOUT_MS,
+        onEvent: (event) => this.recordAndBroadcastEvent(event),
+        onActiveTurn: (handle) => {
+          this.activeTurnHandle = handle;
+        },
+        shouldAbortBeforeStart: () => this.activeTurnStopRequested,
+      });
+      if (result.autoResumeQuestionId) {
+        autoResumeQuestionId = result.autoResumeQuestionId;
+      }
+    } finally {
+      this.activeTurnHandle = null;
+      this.activeTurnInFlight = false;
+      this.activeTurnActorToken = null;
+      this.activeTurnActorId = null;
+      this.activeTurnStopRequested = false;
+      this.activeSnapshot = null;
+    }
+
+    if (autoResumeQuestionId) {
+      this.ctx.waitUntil(
+        this.resumeParkedTurnInBackground({
+          questionId: autoResumeQuestionId,
+          actorBearerToken: params.actorBearerToken,
+          actorId: params.actorId,
+          requestId: params.requestId,
+        }),
+      );
+    }
+  }
+
+  private async resumeParkedTurnInBackground(params: {
+    questionId: string;
+    actorBearerToken: string;
+    actorId: string | null;
+    requestId?: string;
+  }): Promise<void> {
+    if (this.activeTurnInFlight) return;
+    const parkedRow = this.parkedTurns.getByQuestionId(params.questionId);
+    if (!parkedRow) return;
+    if (parkedRow.actor_id && params.actorId && parkedRow.actor_id !== params.actorId) return;
+
+    this.activeTurnInFlight = true;
+    this.activeTurnActorToken = params.actorBearerToken;
+    this.activeTurnActorId = params.actorId;
+    this.activeTurnStopRequested = false;
+
+    const bridge = createConvexBridgeClient({
+      convexSiteUrl: this.env.CONVEX_SITE_URL,
+      bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET,
+      actorBearerToken: params.actorBearerToken,
+      requestId: params.requestId,
+    });
+
+    let resumed: ResumeTurnResponse;
+    try {
+      resumed = await bridge.resumeTurn({
+        run_id: parkedRow.run_id,
+        thread_id: parkedRow.thread_id,
+        thread_key: parkedRow.thread_key,
+        community_id: parkedRow.community_id,
+        question_id: parkedRow.question_id,
+      });
+    } catch (error) {
+      if (
+        error instanceof ConvexBridgeError &&
+        (error.code === "runtime_run_not_parked" || error.code === "runtime_run_already_resumed")
+      ) {
+        this.parkedTurns.deleteByQuestionId(parkedRow.question_id);
+      }
+      this.activeTurnInFlight = false;
+      this.activeTurnActorToken = null;
+      this.activeTurnActorId = null;
+      this.activeTurnStopRequested = false;
+      return;
+    }
+
+    await this.executeLockedResumedTurn({
+      parkedRow,
+      resumed,
+      bridge,
+      actorBearerToken: params.actorBearerToken,
+      actorId: params.actorId,
+      requestId: params.requestId,
+    });
   }
 
   private async runTurn(params: {
@@ -305,6 +506,9 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     await this.executeLockedTurn({
       admitRequest: params.admitRequest,
       bridge,
+      actorBearerToken: params.actorBearerToken,
+      actorId: params.actorId ?? null,
+      requestId: params.requestId,
       extraSink: params.extraSink,
     });
   }
@@ -484,6 +688,30 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
 
     if (request.method === "POST" && pathname === "/api/agent/stop") {
       if (!this.activeTurnInFlight && !this.activeTurnHandle) {
+        const parked = this.parkedTurns.listAll();
+        if (parked.length > 0) {
+          // Fail closed unless the edge-verified actorId strictly matches the parked turn owner.
+          const authorizedParked = parked.filter(
+            (row) => Boolean(row.actor_id && actorId && row.actor_id === actorId),
+          );
+          if (authorizedParked.length === 0) {
+            return jsonResponse(403, {
+              ok: false,
+              code: "auth_actor_mismatch",
+              message: "Not authorized to stop this parked turn.",
+            });
+          }
+          for (const row of authorizedParked) {
+            this.parkedTurns.deleteByQuestionId(row.question_id);
+            await this.pi.session(row.pi_session_id).abort().catch(() => undefined);
+          }
+          return jsonResponse(200, {
+            ok: true,
+            active: false,
+            stopping: true,
+            run_id: authorizedParked[0].run_id,
+          });
+        }
         return jsonResponse(200, { ok: true, active: false, run_id: null });
       }
       if (!this.isAuthorizedForActiveTurn(actorToken, actorId)) {
@@ -499,6 +727,133 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         await this.activeTurnHandle.stop();
       }
       return jsonResponse(200, { ok: true, active: true, stopping: true, run_id: runId });
+    }
+
+    if (request.method === "POST" && pathname === "/api/agent/resume") {
+      let body: { thread_id?: string; thread_key?: string; question_id?: string };
+      try {
+        body = (await request.json()) as {
+          thread_id?: string;
+          thread_key?: string;
+          question_id?: string;
+        };
+      } catch {
+        return jsonResponse(400, {
+          ok: false,
+          code: "invalid_request",
+          message: "Invalid JSON payload.",
+        });
+      }
+      const questionId = String(body.question_id ?? "").trim();
+      if (!questionId) {
+        return jsonResponse(400, {
+          ok: false,
+          code: "invalid_request",
+          message: "question_id is required.",
+        });
+      }
+      const scope = parseCommunityThreadDoName(this.name);
+      const requestedThreadKey = String(body.thread_id ?? body.thread_key ?? "").trim();
+      if (scope && requestedThreadKey && requestedThreadKey !== scope.threadKey) {
+        return jsonResponse(400, {
+          ok: false,
+          code: "agent_do_thread_mismatch",
+          message: `Request thread_id does not match Durable Object scope (${scope.threadKey}).`,
+        });
+      }
+
+      const parkedRow = this.parkedTurns.getByQuestionId(questionId);
+      if (!parkedRow || (scope && parkedRow.thread_key !== scope.threadKey)) {
+        return jsonResponse(200, {
+          ok: true,
+          resumed: false,
+          reason: "no_parked_turn",
+        });
+      }
+      if (parkedRow.actor_id && actorId && parkedRow.actor_id !== actorId) {
+        return jsonResponse(403, {
+          ok: false,
+          code: "auth_actor_mismatch",
+          message: "Not authorized to resume this parked turn.",
+        });
+      }
+      if (this.activeTurnInFlight) {
+        return jsonResponse(409, {
+          ok: false,
+          code: "thread_run_in_progress",
+          message: "This community AI turn is already in progress.",
+          run_id: this.activeSnapshot?.runId ?? parkedRow.run_id,
+        });
+      }
+
+      const requestId = request.headers.get("x-arx-request-id") ?? undefined;
+      this.activeTurnInFlight = true;
+      this.activeTurnActorToken = actorToken;
+      this.activeTurnActorId = actorId;
+      this.activeTurnStopRequested = false;
+
+      const bridge = createConvexBridgeClient({
+        convexSiteUrl: this.env.CONVEX_SITE_URL,
+        bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET,
+        actorBearerToken: actorToken,
+        requestId,
+      });
+
+      let resumed: ResumeTurnResponse;
+      try {
+        resumed = await bridge.resumeTurn({
+          run_id: parkedRow.run_id,
+          thread_id: parkedRow.thread_id,
+          thread_key: parkedRow.thread_key,
+          community_id: parkedRow.community_id,
+          question_id: parkedRow.question_id,
+        });
+      } catch (error) {
+        this.activeTurnInFlight = false;
+        this.activeTurnActorToken = null;
+        this.activeTurnActorId = null;
+        this.activeTurnStopRequested = false;
+        if (
+          error instanceof ConvexBridgeError &&
+          (error.code === "runtime_run_not_parked" ||
+            error.code === "runtime_run_already_resumed")
+        ) {
+          this.parkedTurns.deleteByQuestionId(parkedRow.question_id);
+          return jsonResponse(200, {
+            ok: true,
+            resumed: false,
+            reason: error.code,
+          });
+        }
+        const status =
+          error instanceof ConvexBridgeError && error.status >= 400 && error.status <= 599
+            ? error.status
+            : 502;
+        const code = error instanceof ConvexBridgeError ? error.code : "resume_failed";
+        const message = error instanceof Error ? error.message : "Failed to resume parked turn.";
+        return jsonResponse(status, {
+          ok: false,
+          code,
+          message,
+        });
+      }
+
+      const resumePromise = this.executeLockedResumedTurn({
+        parkedRow,
+        resumed,
+        bridge,
+        actorBearerToken: actorToken,
+        actorId,
+        requestId,
+      });
+      this.ctx.waitUntil(resumePromise);
+
+      return jsonResponse(200, {
+        ok: true,
+        resumed: true,
+        run_id: parkedRow.run_id,
+        question_id: parkedRow.question_id,
+      });
     }
 
     if (request.method === "POST" && pathname === "/api/agent/steer") {
@@ -611,6 +966,9 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         admitRequest,
         preAdmitted,
         bridge,
+        actorBearerToken: actorToken,
+        actorId,
+        requestId,
         extraSink: writeEvent,
       }).finally(() => {
         void writer.close().catch(() => undefined);

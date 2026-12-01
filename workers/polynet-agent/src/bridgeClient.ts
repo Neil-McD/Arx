@@ -5,6 +5,10 @@ import type {
   AdmitTurnResponse,
   ExecuteToolRequest,
   ExecuteToolResponse,
+  ParkTurnRequest,
+  ParkTurnResponse,
+  ResumeTurnRequest,
+  ResumeTurnResponse,
   SettleTurnRequest,
   SettleTurnResponse,
 } from "./types";
@@ -24,6 +28,8 @@ export class ConvexBridgeError extends Error {
 export interface ConvexBridgeClient {
   admitTurn(body: AdmitTurnRequest, opts?: { signal?: AbortSignal }): Promise<AdmitTurnResponse>;
   executeTool(body: ExecuteToolRequest, opts?: { signal?: AbortSignal }): Promise<ExecuteToolResponse>;
+  parkTurn(body: ParkTurnRequest, opts?: { signal?: AbortSignal }): Promise<ParkTurnResponse>;
+  resumeTurn(body: ResumeTurnRequest, opts?: { signal?: AbortSignal }): Promise<ResumeTurnResponse>;
   settleTurn(body: SettleTurnRequest, opts?: { signal?: AbortSignal }): Promise<SettleTurnResponse>;
 }
 
@@ -148,6 +154,18 @@ export function createConvexBridgeClient(options: CreateConvexBridgeClientOption
     executeTool(body, opts) {
       return postJson<ExecuteToolResponse>("/runtime/agent_do/tool", body, {
         retryable: true,
+        signal: opts?.signal,
+      });
+    },
+    parkTurn(body, opts) {
+      return postJson<ParkTurnResponse>("/runtime/agent_do/park", body, {
+        retryable: true,
+        signal: opts?.signal,
+      });
+    },
+    resumeTurn(body, opts) {
+      return postJson<ResumeTurnResponse>("/runtime/agent_do/resume", body, {
+        retryable: false,
         signal: opts?.signal,
       });
     },

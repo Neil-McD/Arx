@@ -45,6 +45,11 @@ export function GuideAsks(props: {
   session: unknown;
   communityId: string;
   questions: GuideQuestionView[];
+  onAnswered?: (info: {
+    question: GuideQuestionView;
+    answer: GuideQuestionAnswer;
+    result: GuideAnswerResult;
+  }) => void;
 }) {
   const [busy, setBusy] = useState<GuideQuestionAnswer | null>(null);
   const [result, setResult] = useState<GuideAnswerResult | null>(null);
@@ -54,7 +59,9 @@ export function GuideAsks(props: {
     if (!question || busy) return;
     setBusy(choice);
     try {
-      setResult(await answerGuideQuestion({ session: props.session, communityId: props.communityId, questionId: question.id, answer: choice }));
+      const answered = await answerGuideQuestion({ session: props.session, communityId: props.communityId, questionId: question.id, answer: choice });
+      setResult(answered);
+      props.onAnswered?.({ question, answer: choice, result: answered });
     } catch {
       setResult({ status: "failed", line: "That didn't go through. Try again.", path: null });
     }

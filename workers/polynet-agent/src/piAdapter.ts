@@ -10,6 +10,9 @@ import {
   type EntryRecord,
   type Extension,
   type LiveState,
+  type TaskId,
+  type ToolExecutionResult,
+  type ToolPark,
   type ToolRegistration,
   type Tx,
   type UserInput,
@@ -26,14 +29,20 @@ import type {
   TextContent,
   UserMessage,
 } from "@earendil-works/pi-ai";
+import {
+  ApprovalDecisionSignal,
+  type ApprovalParkCheckpoint,
+} from "./approvalSignal";
 import { ConvexBridgeError, type ConvexBridgeClient } from "./bridgeClient";
 import type {
   AdmitTurnResponse,
   AgentStreamEvent,
+  ApprovalParkDescriptor,
   NativeToolAwareMessage,
   NativeToolInputContentPart,
   ProviderRequestUsagePayload,
   ResponsesApiFunctionTool,
+  TurnBudgetPayload,
 } from "./types";
 
 export const POLYNET_TOOLS_EXTENSION_NAME = "polynet.tools";
@@ -233,11 +242,33 @@ export async function seedAdmittedHistory(
   }
 }
 
+export interface PolynetToolRunContext {
+  run_id: string;
+  thread_id: string;
+  thread_key: string;
+  community_id: string;
+  community_conversation: boolean;
+  tools: ResponsesApiFunctionTool[];
+  budget?: TurnBudgetPayload | null;
+}
+
+export type ToolParkRequestResult =
+  | { action: "park" }
+  | { action: "abort_cancelled" }
+  | { action: "continue_without_park" };
+
 export interface BuildPolynetToolsExtensionOptions {
-  admitted: AdmittedLiveTurn;
+  admitted: PolynetToolRunContext;
   bridge: ConvexBridgeClient;
   onEvent?: (event: AgentStreamEvent) => void;
   onFatalRunStop?: (info: { code: string; message: string; cancelled: boolean }) => void;
+  onParkRequested?: (info: {
+    taskId: TaskId;
+    callId: string;
+    toolName: string;
+    park: ApprovalParkDescriptor;
+  }) => Promise<ToolParkRequestResult>;
+  onApprovalExpired?: (questionId: string) => void;
 }
 
 function stableSerializeJson(value: unknown): string {
@@ -255,7 +286,7 @@ function stableSerializeJson(value: unknown): string {
 export function buildPolynetToolsExtension(
   options: BuildPolynetToolsExtensionOptions,
 ): Extension<ToolRegistration> {
-  const { admitted, bridge, onEvent, onFatalRunStop } = options;
+  const { admitted, bridge, onEvent, onFatalRunStop, onParkRequested, onApprovalExpired } = options;
   const maxToolSteps = Math.max(1, Math.floor(admitted.budget?.maxToolSteps || 50));
   const maxRepeatedIdenticalCalls = Math.max(
     1,
@@ -283,8 +314,83 @@ export function buildPolynetToolsExtension(
       // returns the exact cached receipt without re-executing side effects.
       replay: "safe",
       executionMode: "sequential",
-      async execute(args, api) {
+      async execute(args, api, context): Promise<ToolExecutionResult | ToolPark> {
         const callId = api.callId;
+
+        // Resuming from a durable ToolPark approval sleep: read the authoritative
+        // Convex decision delivered via PiHarness.signal() and feed it back into the turn.
+        if (api.wake !== undefined) {
+          const checkpoint = api.checkpoint as ApprovalParkCheckpoint | undefined;
+          const questionId = typeof checkpoint?.question_id === "string" ? checkpoint.question_id : "";
+          const sig = questionId
+            ? await api.readSignal(ApprovalDecisionSignal, questionId, context)
+            : undefined;
+          if (sig && sig.kind === "value") {
+            const decision = sig.value;
+            const isFailed = decision.status === "failed";
+            onEvent?.({
+              event: "tool_finish",
+              data: {
+                run_id: admitted.run_id,
+                call_id: callId,
+                tool_name: spec.name,
+                status: isFailed ? "error" : "ok",
+                error_code: isFailed ? "approval_execution_failed" : null,
+              },
+            });
+            return {
+              output: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    ok: decision.status === "done",
+                    status: decision.status,
+                    question_id: decision.question_id,
+                    question: decision.question,
+                    result_line: decision.result_line,
+                    result_path: decision.result_path,
+                    note: decision.answer_line_for_guide,
+                  }),
+                },
+              ],
+              isError: isFailed,
+              details: {
+                approvalStatus: decision.status,
+                questionId: decision.question_id,
+              },
+            };
+          }
+
+          if (questionId) {
+            onApprovalExpired?.(questionId);
+          }
+          onEvent?.({
+            event: "tool_finish",
+            data: {
+              run_id: admitted.run_id,
+              call_id: callId,
+              tool_name: spec.name,
+              status: "error",
+              error_code: "approval_expired",
+            },
+          });
+          return {
+            output: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: false,
+                  status: "expired",
+                  question_id: questionId || null,
+                  message: "Approval request expired without a response.",
+                }),
+              },
+            ],
+            isError: true,
+            control: { terminate: true },
+          };
+        }
+
         const normalizedInput =
           args && typeof args === "object" && !Array.isArray(args)
             ? (args as Record<string, unknown>)
@@ -366,6 +472,47 @@ export function buildPolynetToolsExtension(
               error_code: toolResult.errorCode,
             },
           });
+
+          // If the tool created a waiting approval card (communityGuideQuestions), park
+          // the Pi task durably on ApprovalDecisionSignal so the DO can hibernate at $0
+          // until the member clicks Yes/Always/No in Studio.
+          if (res.park && onParkRequested) {
+            const parkResult = await onParkRequested({
+              taskId: api.taskId,
+              callId,
+              toolName: spec.name,
+              park: res.park,
+            });
+            if (parkResult.action === "abort_cancelled") {
+              return {
+                output: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      error: "runtime_run_cancelled",
+                      message: "Run was cancelled before parking for approval.",
+                    }),
+                  },
+                ],
+                isError: true,
+                control: { terminate: true },
+              };
+            }
+            if (parkResult.action === "park") {
+              const waitMs = Math.max(1_000, Math.floor(res.park.wait_ms));
+              const parkObj: ToolPark<ApprovalParkCheckpoint> = {
+                kind: "sleep",
+                signals: [ApprovalDecisionSignal.key(res.park.question_id)],
+                until: api.now() + waitMs,
+                checkpoint: {
+                  question_id: res.park.question_id,
+                  question: res.park.question,
+                  tool_name: spec.name,
+                },
+              };
+              return parkObj;
+            }
+          }
 
           const isError = toolResult.status !== "ok";
           const outputText =
@@ -496,6 +643,64 @@ export function buildPolynetToolsExtension(
   return defineExtension({
     name: POLYNET_TOOLS_EXTENSION_NAME,
     tools,
+  });
+}
+
+// Cold-start fallback extension installed when a hibernated DO wakes up on an unattended
+// alarm (e.g. 18-hour approval expiry) without an active user JWT. Terminates expired
+// parked tools cleanly with zero OpenAI calls.
+export function buildExpiredApprovalFallbackExtension(
+  tools: readonly ResponsesApiFunctionTool[],
+  onExpired?: (questionId: string) => void,
+): Extension<ToolRegistration> {
+  const seenNames = new Set<string>();
+  const uniqueTools: ToolRegistration[] = [];
+  for (const spec of tools) {
+    if (!spec?.name || seenNames.has(spec.name)) continue;
+    seenNames.add(spec.name);
+    uniqueTools.push(
+      defineTool({
+        name: spec.name,
+        description: spec.description ?? `Polynet community tool: ${spec.name}`,
+        parameters: (spec.parameters ?? { type: "object", properties: {} }) as Record<string, unknown>,
+        replay: "safe",
+        executionMode: "sequential",
+        async execute(_args, api, context) {
+          const checkpoint = api.checkpoint as ApprovalParkCheckpoint | undefined;
+          const questionId = typeof checkpoint?.question_id === "string" ? checkpoint.question_id : "";
+          if (questionId && api.wake !== undefined) {
+            const sig = await api.readSignal(ApprovalDecisionSignal, questionId, context);
+            if (sig?.kind === "value") {
+              return {
+                output: [{ type: "text", text: JSON.stringify(sig.value) }],
+                isError: sig.value.status === "failed",
+                control: { terminate: true },
+              };
+            }
+            onExpired?.(questionId);
+          }
+          return {
+            output: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: false,
+                  status: "expired",
+                  question_id: questionId || null,
+                  message: "Approval request expired without a response.",
+                }),
+              },
+            ],
+            isError: true,
+            control: { terminate: true },
+          };
+        },
+      }),
+    );
+  }
+  return defineExtension({
+    name: POLYNET_TOOLS_EXTENSION_NAME,
+    tools: uniqueTools,
   });
 }
 
