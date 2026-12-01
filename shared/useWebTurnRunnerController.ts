@@ -7,9 +7,19 @@ import {
 import {
   cancelCloudRuntimeTurn,
   invokeCloudRuntimeTurn,
+  markCloudflareAgentTurnActive,
   requireCloudRuntimeBaseUrl,
+  steerCloudRuntimeTurn,
+  type CloudflareAgentStreamEvent,
   type CloudRuntimeTransport,
+  type SteerCloudRuntimeTurnResult,
 } from "./cloudRuntimeTransport";
+import {
+  applyCloudflareWsEventToStreamingState,
+  buildRunStartedEventFromCloudflareAgent,
+  buildRuntimeToolEventFromCloudflareAgent,
+  mergeRuntimeEvents,
+} from "./cloudflareAgentEventAdapter";
 import { sanitizeUserFacingAssistantText } from "./communityUserFacingOutputSanitizer";
 import {
   addCloudThreadMessage,
@@ -55,6 +65,7 @@ export function useWebTurnRunnerController<
   const threadStreamingDrainingRefById = useRef<Record<string, boolean>>({});
   const threadStreamingDrainResolversRefById = useRef<Record<string, Array<() => void>>>({});
   const threadStreamingUserCancelledRefById = useRef<Record<string, boolean>>({});
+  const threadStreamingDetachedRefById = useRef<Record<string, boolean>>({});
 
   const setThreadStreamingState = useCallback(
     (
@@ -187,6 +198,7 @@ export function useWebTurnRunnerController<
     delete threadStreamingDisplayContentRefById.current[threadId];
     delete threadStreamingDrainingRefById.current[threadId];
     delete threadStreamingUserCancelledRefById.current[threadId];
+    delete threadStreamingDetachedRefById.current[threadId];
     if (options?.preserveStreamingState !== true) {
       setThreadStreamingState(threadId, () => null);
     }
@@ -401,6 +413,100 @@ export function useWebTurnRunnerController<
     }
   }, [cancelRuntimeRun]);
 
+  const detachStreamingTurnLocally = useCallback(
+    (threadId?: string): void => {
+      const resolvedThreadId = (threadId ?? argsRef.current.activeThreadId ?? "").trim();
+      if (!resolvedThreadId) return;
+      const threadAbort = threadStreamingAbortRefById.current[resolvedThreadId] ?? null;
+      if (threadAbort) {
+        threadStreamingDetachedRefById.current[resolvedThreadId] = true;
+        threadAbort.abort();
+      } else {
+        resetThreadStreamingState(resolvedThreadId);
+      }
+    },
+    [resetThreadStreamingState],
+  );
+
+  const steerStreamingTurn = useCallback(
+    async (
+      session: SessionT,
+      threadId: string,
+      text: string,
+      operationId?: string,
+    ): Promise<SteerCloudRuntimeTurnResult> => {
+      const current = argsRef.current;
+      let baseUrl: string;
+      try {
+        baseUrl = requireCloudRuntimeBaseUrl(current.getCloudRuntimeBaseUrl);
+      } catch {
+        return { status: "unavailable", httpStatus: 0 };
+      }
+      return await steerCloudRuntimeTurn({
+        transport: { baseUrl, fetchAuth: current.fetchAuth },
+        session,
+        threadId,
+        text,
+        operationId,
+      });
+    },
+    [],
+  );
+
+  const applyCloudflareAgentWsEvent = useCallback(
+    (
+      threadId: string,
+      event: CloudflareAgentStreamEvent,
+      options?: { isResync?: boolean },
+    ): void => {
+      const trimmedThreadId = String(threadId ?? "").trim();
+      if (!trimmedThreadId) return;
+      // While a local SSE reader on this tab is actively driving the turn, let SSE own UI updates.
+      if (threadStreamingAbortRefById.current[trimmedThreadId]) return;
+
+      const current = argsRef.current;
+      const existing = current.threadStreamingStateById[trimmedThreadId] ?? null;
+      const reduced = applyCloudflareWsEventToStreamingState({
+        current: existing,
+        event,
+        isResync: options?.isResync,
+      });
+
+      if (reduced.cfTurnActive !== null) {
+        markCloudflareAgentTurnActive(trimmedThreadId, reduced.cfTurnActive);
+      }
+
+      if (reduced.nextState) {
+        const sanitized = sanitizeUserFacingAssistantText({
+          text: reduced.nextState.content ?? "",
+          blockedIds: [trimmedThreadId, reduced.nextState.runId],
+        });
+        threadStreamingContentRefById.current[trimmedThreadId] = sanitized;
+        threadStreamingDisplayContentRefById.current[trimmedThreadId] = sanitized;
+        const nextWithSanitized = {
+          ...reduced.nextState,
+          content: sanitized,
+        };
+        setThreadStreamingState(trimmedThreadId, () => nextWithSanitized);
+      } else {
+        delete threadStreamingContentRefById.current[trimmedThreadId];
+        delete threadStreamingDisplayContentRefById.current[trimmedThreadId];
+        setThreadStreamingState(trimmedThreadId, () => null);
+      }
+
+      if (reduced.errorMessage) {
+        current.setThreadErrorForThread(trimmedThreadId, reduced.errorMessage);
+      }
+
+      if (reduced.shouldReloadMessages && current.session) {
+        const activeSession = current.session;
+        void current.loadThreadMessages(trimmedThreadId, activeSession).catch(() => null);
+        void current.loadThreads(activeSession).catch(() => null);
+      }
+    },
+    [setThreadStreamingState],
+  );
+
   const runAgentTurn = useCallback(
     async (session: SessionT, threadId: string, params: RunAgentTurnParams): Promise<{ cancelled: boolean; error: string | null }> => {
       const current = argsRef.current;
@@ -425,6 +531,7 @@ export function useWebTurnRunnerController<
       const abort = new AbortController();
       threadStreamingAbortRefById.current[threadId] = abort;
       threadStreamingUserCancelledRefById.current[threadId] = false;
+      threadStreamingDetachedRefById.current[threadId] = false;
       threadStreamingContentRefById.current[threadId] = "";
       threadStreamingDisplayContentRefById.current[threadId] = "";
       threadStreamingDrainingRefById.current[threadId] = false;
@@ -592,6 +699,7 @@ export function useWebTurnRunnerController<
           if (eventName === "start") {
             if (typeof parsed?.run_id === "string") {
               runIdFromServer = parsed.run_id;
+              const isCloudflareDoEngine = parsed?.engine_id === "cloudflare_pi_do";
               if (exposeStreamingUi) {
                 setThreadStreamingState(threadId, (entry) =>
                   entry
@@ -599,6 +707,13 @@ export function useWebTurnRunnerController<
                         ...entry,
                         runId: parsed.run_id,
                         streamTransport: "sse",
+                        ...(isCloudflareDoEngine
+                          ? {
+                              runtimeEvents: mergeRuntimeEvents(entry.runtimeEvents ?? [], [
+                                buildRunStartedEventFromCloudflareAgent({ runId: parsed.run_id }),
+                              ]),
+                            }
+                          : null),
                       }
                     : null,
                 );
@@ -679,6 +794,56 @@ export function useWebTurnRunnerController<
                   return {
                     ...entry,
                     runId: entry.runId ?? runtimeEventRunId,
+                    streamTransport: "sse",
+                    runtimeEvents: nextRuntimeEvents,
+                    lastRuntimeEventSeq: Math.max(
+                      Math.max(0, Math.floor(entry.lastRuntimeEventSeq ?? 0)),
+                      runtimeEvent.seq,
+                    ),
+                  };
+                });
+              }
+            }
+          } else if (eventName === "tool_start" || eventName === "tool_finish") {
+            const toolCallId = typeof parsed?.call_id === "string" ? parsed.call_id.trim() : "";
+            const toolName = typeof parsed?.tool_name === "string" ? parsed.tool_name.trim() : "";
+            const toolRunId =
+              (typeof parsed?.run_id === "string" && parsed.run_id.trim()) ||
+              runIdFromServer ||
+              params.runIdHint;
+            if (toolCallId && toolName && toolRunId) {
+              const phase = eventName === "tool_start" ? "started" : "finished";
+              const status =
+                typeof parsed?.status === "string" && parsed.status.trim()
+                  ? parsed.status.trim()
+                  : phase === "started"
+                    ? "running"
+                    : "ok";
+              const errorCode =
+                typeof parsed?.error_code === "string" ? parsed.error_code : null;
+              const errorMessage =
+                typeof parsed?.error_message === "string" ? parsed.error_message : null;
+              if (exposeStreamingUi) {
+                setThreadStreamingState(threadId, (entry) => {
+                  if (!entry) return entry;
+                  const nextSeq = Math.max(0, Math.floor(entry.lastRuntimeEventSeq ?? 0)) + 1;
+                  const runtimeEvent = buildRuntimeToolEventFromCloudflareAgent({
+                    runId: toolRunId,
+                    callId: toolCallId,
+                    toolName,
+                    phase,
+                    status,
+                    seq: nextSeq,
+                    errorCode,
+                    errorMessage,
+                  });
+                  const nextRuntimeEvents = mergeRuntimeEvents(
+                    entry.runtimeEvents ?? [],
+                    [runtimeEvent],
+                  );
+                  return {
+                    ...entry,
+                    runId: entry.runId ?? toolRunId,
                     streamTransport: "sse",
                     runtimeEvents: nextRuntimeEvents,
                     lastRuntimeEventSeq: Math.max(
@@ -813,6 +978,9 @@ export function useWebTurnRunnerController<
           await current.loadThreads(session);
           return { cancelled: false, error: null };
       } catch (error) {
+        if (threadStreamingDetachedRefById.current[threadId]) {
+          return { cancelled: true, error: null };
+        }
         const cancelled =
           Boolean(threadStreamingUserCancelledRefById.current[threadId]) ||
           abort.signal.aborted ||
@@ -858,6 +1026,10 @@ export function useWebTurnRunnerController<
           error: details.length > 0 ? `${inferredMessage} (${details.join(", ")})` : inferredMessage,
         };
       } finally {
+        const wasDetached = Boolean(threadStreamingDetachedRefById.current[threadId]);
+        if (!preserveStreamingStateForRecovery && !wasDetached) {
+          markCloudflareAgentTurnActive(threadId, false);
+        }
         resetThreadStreamingState(threadId, {
           preserveStreamingState: preserveStreamingStateForRecovery,
         });
@@ -926,6 +1098,9 @@ export function useWebTurnRunnerController<
   return {
     stopStreamingTurn,
     stopAllStreamingTurns,
+    detachStreamingTurnLocally,
+    steerStreamingTurn,
+    applyCloudflareAgentWsEvent,
     runAgentTurn,
     createThreadMessage,
     createAssistantTextMessage,

@@ -17,9 +17,10 @@ import {
 import type { Models } from "@earendil-works/pi-ai/models";
 import {
   buildAuthorizedStatusPayload,
-  constantTimeEqual,
+  extractActorId,
   extractBearerToken,
   hasValidBridgeSecret,
+  isAuthorizedActorForActiveTurn,
   parseCommunityThreadDoName,
 } from "./auth";
 import {
@@ -67,14 +68,15 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   private currentModels: Models | null = null;
   private readonly pi: PiHarness;
 
-  // Ephemeral in-memory state for the currently executing turn and connected WS bearer tokens.
+  // Ephemeral in-memory state for the currently executing turn and connected WS credentials.
   // Bearer tokens are NEVER written to DO SQLite or broadcast in Agent state.
   private activeTurnHandle: ActiveTurnHandle | null = null;
   private activeTurnInFlight = false;
   private activeTurnActorToken: string | null = null;
+  private activeTurnActorId: string | null = null;
   private activeSnapshot: LiveTurnSnapshot | null = null;
   private activeTurnStopRequested = false;
-  private readonly connectionTokens = new Map<string, string>();
+  private readonly connectionAuth = new Map<string, { token: string; actorId: string | null }>();
 
   constructor(ctx: DurableObjectState, env: AgentWorkerEnv) {
     super(ctx, env);
@@ -135,12 +137,14 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     };
   }
 
-  private buildStatusEventForActor(actorToken: string): AgentStreamEvent {
+  private buildStatusEventForActor(actorToken: string, actorId: string | null): AgentStreamEvent {
     return {
       event: "status",
       data: buildAuthorizedStatusPayload({
         actorToken,
+        actorId,
         activeActorToken: this.activeTurnActorToken,
+        activeActorId: this.activeTurnActorId,
         activeSnapshot: this.activeSnapshot
           ? {
               runId: this.activeSnapshot.runId,
@@ -184,9 +188,9 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     const encoded = JSON.stringify(event);
     try {
       for (const conn of this.getConnections()) {
-        const token = this.connectionTokens.get(conn.id);
-        if (!token) continue;
-        if (!this.isAuthorizedForActiveTurn(token)) continue;
+        const auth = this.connectionAuth.get(conn.id);
+        if (!auth) continue;
+        if (!this.isAuthorizedForActiveTurn(auth.token, auth.actorId)) continue;
         try {
           conn.send(encoded);
         } catch {
@@ -208,9 +212,13 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     return null;
   }
 
-  private isAuthorizedForActiveTurn(actorToken: string): boolean {
-    if (!this.activeTurnActorToken) return true;
-    return constantTimeEqual(actorToken, this.activeTurnActorToken);
+  private isAuthorizedForActiveTurn(actorToken: string, actorId: string | null): boolean {
+    return isAuthorizedActorForActiveTurn({
+      actorToken,
+      actorId,
+      activeActorToken: this.activeTurnActorToken,
+      activeActorId: this.activeTurnActorId,
+    });
   }
 
   private async executeLockedTurn(params: {
@@ -243,6 +251,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       this.activeTurnHandle = null;
       this.activeTurnInFlight = false;
       this.activeTurnActorToken = null;
+      this.activeTurnActorId = null;
       this.activeTurnStopRequested = false;
       this.activeSnapshot = null;
     }
@@ -251,6 +260,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   private async runTurn(params: {
     admitRequest: AdmitTurnRequest;
     actorBearerToken: string;
+    actorId?: string | null;
     requestId?: string;
     extraSink?: (event: AgentStreamEvent) => void;
   }): Promise<void> {
@@ -284,6 +294,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
 
     this.activeTurnInFlight = true;
     this.activeTurnActorToken = params.actorBearerToken;
+    this.activeTurnActorId = params.actorId ?? null;
     this.activeTurnStopRequested = false;
     const bridge = createConvexBridgeClient({
       convexSiteUrl: this.env.CONVEX_SITE_URL,
@@ -308,12 +319,13 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       connection.close(1008, "auth_bearer_required");
       return;
     }
-    this.connectionTokens.set(connection.id, token);
-    connection.send(JSON.stringify(this.buildStatusEventForActor(token)));
+    const actorId = extractActorId(ctx.request);
+    this.connectionAuth.set(connection.id, { token, actorId });
+    connection.send(JSON.stringify(this.buildStatusEventForActor(token, actorId)));
   }
 
   override async onClose(connection: Connection): Promise<void> {
-    this.connectionTokens.delete(connection.id);
+    this.connectionAuth.delete(connection.id);
   }
 
   override async onMessage(connection: Connection, message: WSMessage): Promise<void> {
@@ -331,8 +343,8 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       return;
     }
 
-    const actorToken = this.connectionTokens.get(connection.id);
-    if (!actorToken) {
+    const auth = this.connectionAuth.get(connection.id);
+    if (!auth) {
       connection.send(
         JSON.stringify({
           event: "error",
@@ -348,12 +360,15 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
 
     if (cmd.type === "ping") {
-      connection.send(JSON.stringify(this.buildStatusEventForActor(actorToken)));
+      connection.send(JSON.stringify(this.buildStatusEventForActor(auth.token, auth.actorId)));
       return;
     }
 
     if (cmd.type === "stop") {
-      if ((this.activeTurnInFlight || this.activeTurnHandle) && this.isAuthorizedForActiveTurn(actorToken)) {
+      if (
+        (this.activeTurnInFlight || this.activeTurnHandle) &&
+        this.isAuthorizedForActiveTurn(auth.token, auth.actorId)
+      ) {
         this.activeTurnStopRequested = true;
         if (this.activeTurnHandle) {
           await this.activeTurnHandle.stop();
@@ -377,7 +392,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         );
         return;
       }
-      if (!this.isAuthorizedForActiveTurn(actorToken)) {
+      if (!this.isAuthorizedForActiveTurn(auth.token, auth.actorId)) {
         connection.send(
           JSON.stringify({
             event: "error",
@@ -428,7 +443,8 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       this.ctx.waitUntil(
         this.runTurn({
           admitRequest: cmd.payload,
-          actorBearerToken: actorToken,
+          actorBearerToken: auth.token,
+          actorId: auth.actorId,
         }),
       );
     }
@@ -450,26 +466,27 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         message: "Authenticated actor bearer token is required.",
       });
     }
+    const actorId = extractActorId(request);
 
     const url = new URL(request.url);
     const pathname = url.pathname;
 
     if (request.method === "GET" && pathname === "/api/agent/status") {
-      if (!this.isAuthorizedForActiveTurn(actorToken)) {
+      if (!this.isAuthorizedForActiveTurn(actorToken, actorId)) {
         return jsonResponse(403, {
           ok: false,
           code: "auth_actor_mismatch",
           message: "Not authorized to inspect this active turn.",
         });
       }
-      return jsonResponse(200, { ok: true, ...this.buildStatusEventForActor(actorToken).data });
+      return jsonResponse(200, { ok: true, ...this.buildStatusEventForActor(actorToken, actorId).data });
     }
 
     if (request.method === "POST" && pathname === "/api/agent/stop") {
       if (!this.activeTurnInFlight && !this.activeTurnHandle) {
         return jsonResponse(200, { ok: true, active: false, run_id: null });
       }
-      if (!this.isAuthorizedForActiveTurn(actorToken)) {
+      if (!this.isAuthorizedForActiveTurn(actorToken, actorId)) {
         return jsonResponse(403, {
           ok: false,
           code: "auth_actor_mismatch",
@@ -492,7 +509,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
           message: "No active turn to steer.",
         });
       }
-      if (!this.isAuthorizedForActiveTurn(actorToken)) {
+      if (!this.isAuthorizedForActiveTurn(actorToken, actorId)) {
         return jsonResponse(403, {
           ok: false,
           code: "auth_actor_mismatch",
@@ -552,6 +569,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       const requestId = request.headers.get("x-arx-request-id") ?? undefined;
       this.activeTurnInFlight = true;
       this.activeTurnActorToken = actorToken;
+      this.activeTurnActorId = actorId;
       this.activeTurnStopRequested = false;
       const bridge = createConvexBridgeClient({
         convexSiteUrl: this.env.CONVEX_SITE_URL,
@@ -566,6 +584,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       } catch (error) {
         this.activeTurnInFlight = false;
         this.activeTurnActorToken = null;
+        this.activeTurnActorId = null;
         this.activeTurnStopRequested = false;
         const status =
           error instanceof ConvexBridgeError && error.status >= 400 && error.status <= 599

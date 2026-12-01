@@ -394,6 +394,31 @@ describe("polynet-agent Worker routing and auth fail-closed", () => {
       full_content: "Secret member draft",
       tools: [{ call_id: "c1", tool_name: "polynet_read", status: "running" }],
     });
+    // Slice 3B: same sealed-cookie actor stays authorized across JWT rotation on refresh/tabs,
+    // while a different actorId fails closed even with an active snapshot.
+    expect(
+      buildAuthorizedStatusPayload({
+        actorToken: "jwt_owner_rotated_after_refresh",
+        actorId: "user_owner_1",
+        activeActorToken: "jwt_owner_actor",
+        activeActorId: "user_owner_1",
+        activeSnapshot,
+      }),
+    ).toEqual({
+      active: true,
+      run_id: "run_private_1",
+      full_content: "Secret member draft",
+      tools: [{ call_id: "c1", tool_name: "polynet_read", status: "running" }],
+    });
+    expect(
+      buildAuthorizedStatusPayload({
+        actorToken: "jwt_owner_actor",
+        actorId: "user_other_2",
+        activeActorToken: "jwt_owner_actor",
+        activeActorId: "user_owner_1",
+        activeSnapshot,
+      }),
+    ).toEqual({ active: false, run_id: null, full_content: "", tools: [] });
   });
 });
 

@@ -62,6 +62,12 @@ import {
   listConvexCloudNewestThreadMessagesByThreadKey,
   type CloudMessageTransportRow,
 } from "../../../../shared/cloudThreadsRead";
+import {
+  isCloudflareAgentHarnessEnabledForThread,
+  isCloudflareAgentTurnActive,
+  openCloudflareAgentWebSocket,
+  type CloudflareAgentWsHandle,
+} from "../../../../shared/cloudRuntimeTransport";
 import { DEFAULT_ACTIVE_MODEL_ID } from "../../../../shared/modelCatalog";
 import { COMMUNITY_AGENT_LIMIT_REACHED_CODE } from "../../../../shared/founderInference";
 import { uploadCloudCommunityAgentImageFile } from "../../../../shared/cloudThreadsGateway";
@@ -286,6 +292,7 @@ function WebCommunityAgentDock(props, ref) {
   const [isStartingNewChat, setIsStartingNewChat] = useState(false);
   const [talkFromBrief, setTalkFromBrief] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [steeredNotice, setSteeredNotice] = useState<string | null>(null);
   const [inferenceIssue, setInferenceIssue] = useState<InferenceIssueModalState | null>(null);
   const [sendingByThread, setSendingByThread] = useState<Record<string, boolean>>({});
   const [streamingByThread, setStreamingByThread] = useState<
@@ -354,6 +361,7 @@ function WebCommunityAgentDock(props, ref) {
   const attachmentsRef = useRef<CommunityAgentImageDraft[]>([]);
   const draftTextRef = useRef(input);
   const submitInFlightRef = useRef(false);
+  const steerInFlightRef = useRef(false);
   const sendSuggestionRef = useRef<(text: string) => void>(() => undefined);
   const askReadyRef = useRef(false);
   const retryRef = useRef<CommunityAgentRetryState | null>(null);
@@ -509,6 +517,9 @@ function WebCommunityAgentDock(props, ref) {
     createThreadMessage,
     runAgentTurn,
     stopStreamingTurn,
+    detachStreamingTurnLocally,
+    steerStreamingTurn,
+    applyCloudflareAgentWsEvent,
   } = useWebTurnRunnerController<
     AuthSession,
     CommunityAgentMessage,
@@ -559,7 +570,13 @@ function WebCommunityAgentDock(props, ref) {
     const opening = !scopeResetRanRef.current;
     scopeResetRanRef.current = true;
     const previousThreadKey = activeThreadKeyRef.current;
-    if (previousThreadKey) stopStreamingTurn(previousThreadKey);
+    if (previousThreadKey) {
+      if (isCloudflareAgentTurnActive(previousThreadKey)) {
+        detachStreamingTurnLocally(previousThreadKey);
+      } else {
+        stopStreamingTurn(previousThreadKey);
+      }
+    }
     activeThreadKeyRef.current = null;
     activeThreadContextRef.current = null;
     setThreadKey(null);
@@ -579,16 +596,23 @@ function WebCommunityAgentDock(props, ref) {
     clearAttachmentDrafts();
     setIsUploadingAttachments(false);
     setLocalError(null);
+    setSteeredNotice(null);
     setInferenceIssue(null);
     retryRef.current = null;
-  }, [clearAttachmentDrafts, props.session?.user.id, communityId, stopStreamingTurn]);
+  }, [clearAttachmentDrafts, props.session?.user.id, communityId, detachStreamingTurnLocally, stopStreamingTurn]);
 
   useEffect(() => () => {
     agentScopeRef.current = { ...agentScopeRef.current, generation: agentScopeRef.current.generation + 1 };
     const previousThreadKey = activeThreadKeyRef.current;
     activeThreadKeyRef.current = null;
-    if (previousThreadKey) stopStreamingTurn(previousThreadKey);
-  }, [stopStreamingTurn]);
+    if (previousThreadKey) {
+      if (isCloudflareAgentTurnActive(previousThreadKey)) {
+        detachStreamingTurnLocally(previousThreadKey);
+      } else {
+        stopStreamingTurn(previousThreadKey);
+      }
+    }
+  }, [detachStreamingTurnLocally, stopStreamingTurn]);
 
   const previousSurfaceKeyRef = useRef(surfaceKey);
   useEffect(() => {
@@ -673,11 +697,127 @@ function WebCommunityAgentDock(props, ref) {
     isCurrentScope,
   ]);
 
+  const communitySlugForCfHarness =
+    props.surfaceContext?.kind === "community"
+      ? props.surfaceContext.community_slug
+      : props.community?.slug ?? null;
+
+  // Refresh-proof Hibernating WebSocket observer for opted-in Cloudflare Pi DO turns.
+  // Hydrates an in-flight turn on page reload / tab switch and streams live deltas + tool events.
+  useEffect(() => {
+    if (
+      !isConversationSurfaceActive ||
+      !props.isVisible ||
+      !threadKey ||
+      !props.session
+    ) {
+      return;
+    }
+    if (
+      !isCloudflareAgentHarnessEnabledForThread({
+        threadKey,
+        communitySlug: communitySlugForCfHarness,
+      })
+    ) {
+      return;
+    }
+
+    const activeKey = threadKey;
+    const scope = agentScopeRef.current;
+    let disposed = false;
+    let wsHandle: CloudflareAgentWsHandle | null = null;
+    let reconnectTimer: number | null = null;
+    let reconnectAttempts = 0;
+    let pendingResync = false;
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const connect = (isResync: boolean) => {
+      if (disposed || !isCurrentScope(scope)) return;
+      clearReconnectTimer();
+      wsHandle?.close();
+      if (isResync) pendingResync = true;
+      wsHandle = openCloudflareAgentWebSocket({
+        threadKey: activeKey,
+        onEvent: (event) => {
+          if (disposed || !isCurrentScope(scope)) return;
+          reconnectAttempts = 0;
+          const resyncFlag = event.event === "status" ? pendingResync : false;
+          if (event.event === "status") pendingResync = false;
+          applyCloudflareAgentWsEvent(activeKey, event, { isResync: resyncFlag });
+        },
+        onClose: ({ code }) => {
+          wsHandle = null;
+          if (disposed || !isCurrentScope(scope)) return;
+          if (code === 1008 || code === 1000) return;
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+          if (reconnectAttempts >= 5) return;
+          const delayMs = Math.min(8_000, 1_000 * 2 ** reconnectAttempts);
+          reconnectAttempts += 1;
+          reconnectTimer = window.setTimeout(() => connect(true), delayMs);
+        },
+      });
+    };
+
+    connect(false);
+
+    const handleVisibilityChange = () => {
+      if (disposed || !isCurrentScope(scope)) return;
+      if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+      if (wsHandle) {
+        pendingResync = true;
+        wsHandle.sendPing();
+      } else {
+        reconnectAttempts = 0;
+        connect(true);
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
+    return () => {
+      disposed = true;
+      clearReconnectTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+      wsHandle?.close();
+      wsHandle = null;
+    };
+  }, [
+    applyCloudflareAgentWsEvent,
+    communitySlugForCfHarness,
+    isConversationSurfaceActive,
+    isCurrentScope,
+    props.isVisible,
+    props.session,
+    threadKey,
+  ]);
+
   const streamingState = threadKey ? streamingByThread[threadKey] ?? null : null;
   const runtimeEvents = streamingState?.runtimeEvents ?? [];
   const streamedText = streamingState?.content?.trim() ?? "";
   const isSending = Boolean(threadKey && sendingByThread[threadKey]);
   const turnIsActive = isSending || Boolean(streamingState);
+  const canSteerActiveTurn = Boolean(
+    turnIsActive &&
+      threadKey &&
+      isCloudflareAgentTurnActive(threadKey) &&
+      attachments.length === 0 &&
+      !isUploadingAttachments &&
+      !isPreparing &&
+      !isStartingNewChat,
+  );
+  useEffect(() => {
+    if (!turnIsActive) setSteeredNotice(null);
+  }, [turnIsActive]);
   const composerIsBusy = turnIsActive || isUploadingAttachments || isSubmitting;
   const visibleMessages = messages.filter((message) => message.role !== "system");
   const memberLimitNotice =
@@ -883,11 +1023,86 @@ function WebCommunityAgentDock(props, ref) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (submitInFlightRef.current) return;
     const surfaceContext = props.surfaceContext;
     const session = props.session;
+    let fellThroughFromSteer = false;
+
+    // Mid-turn Steer: when a Cloudflare Pi DO turn is actively streaming,
+    // typing a text message injects a live steer into the DO's Pi inbox.
     if (
-      composerIsBusy ||
+      turnIsActive &&
+      threadKey &&
+      isCloudflareAgentTurnActive(threadKey) &&
+      attachmentsRef.current.length === 0 &&
+      !isUploadingAttachments &&
+      !isPreparing &&
+      !isStartingNewChat &&
+      session
+    ) {
+      if (steerInFlightRef.current) return;
+      const steerText = draftTextRef.current.trim();
+      if (!steerText) return;
+      const steerScope = agentScopeRef.current;
+      steerInFlightRef.current = true;
+      setLocalError(null);
+      draftTextRef.current = "";
+      setInput("");
+      const restoreSteerDraft = () => {
+        const currentText = draftTextRef.current.trim();
+        const restoredText = currentText ? `${steerText}\n${currentText}` : steerText;
+        draftTextRef.current = restoredText;
+        setInput(restoredText);
+      };
+      try {
+        const usableSession = await props.ensureSession(session, "member_agent_dock_steer");
+        if (!isCurrentScope(steerScope)) return;
+        if (!usableSession) {
+          restoreSteerDraft();
+          setLocalError("Please sign in again to steer your guide.");
+          return;
+        }
+        const steerResult = await steerStreamingTurn(
+          usableSession,
+          threadKey,
+          steerText,
+          crypto.randomUUID(),
+        );
+        if (!isCurrentScope(steerScope)) return;
+        if (steerResult.status === "steered") {
+          const snippet = steerText.length > 72 ? `${steerText.slice(0, 72)}…` : steerText;
+          setSteeredNotice(`Steered: ${snippet}`);
+          return;
+        }
+        restoreSteerDraft();
+        if (steerResult.status === "no_active_run" && !submitInFlightRef.current) {
+          fellThroughFromSteer = true;
+        } else if (steerResult.status !== "no_active_run") {
+          setLocalError(
+            steerResult.status === "error"
+              ? steerResult.message
+              : "Could not steer the active turn. Try again.",
+          );
+          return;
+        } else {
+          return;
+        }
+      } catch (error) {
+        if (!isCurrentScope(steerScope)) return;
+        restoreSteerDraft();
+        setLocalError(
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : "Could not steer the active turn. Try again.",
+        );
+        return;
+      } finally {
+        steerInFlightRef.current = false;
+      }
+    }
+
+    if (submitInFlightRef.current) return;
+    if (
+      (!fellThroughFromSteer && composerIsBusy) ||
       isPreparing ||
       isStartingNewChat ||
       !surfaceContext ||
@@ -1182,6 +1397,11 @@ function WebCommunityAgentDock(props, ref) {
                   <span>Getting oriented in {presentation.surfaceLabel}</span>
                 </div>
               ) : null}
+              {steeredNotice && turnIsActive ? (
+                <div className="community-agent-dock-reasoning" role="status">
+                  <span>{steeredNotice}</span>
+                </div>
+              ) : null}
               {shouldRenderStreamedText && kit ? (
                 <Theirs>
                   <GuideVoice>{renderMarkdown(streamedText)}</GuideVoice>
@@ -1268,8 +1488,9 @@ function WebCommunityAgentDock(props, ref) {
     window.requestAnimationFrame(() => composerFormRef.current?.requestSubmit());
   };
   sendSuggestionRef.current = sendSuggestion;
-  const kitComposerPlaceholder =
-    (kitTalking || conversationNeedsYou) && talkFromBrief
+  const kitComposerPlaceholder = canSteerActiveTurn
+    ? "Steer your guide mid-reply…"
+    : (kitTalking || conversationNeedsYou) && talkFromBrief
       ? "Ask about today's brief, or tell your guide what to handle…"
       : presentation.composerLabel;
   const kitBody = kitHome && props.home ? (
@@ -1398,6 +1619,16 @@ function WebCommunityAgentDock(props, ref) {
               >
                 <Icon name="mic" />
               </button>
+              {canSteerActiveTurn && input.trim() ? (
+                <button
+                  type="submit"
+                  className={cx("send")}
+                  aria-label="Steer guide"
+                  title="Steer guide"
+                >
+                  <Icon name="up" />
+                </button>
+              ) : null}
               {runtimeEvents.length > 0 && threadKey ? (
                 <button type="button" className={cx("send")} onClick={() => stopStreamingTurn(threadKey)} aria-label="Stop" title="Stop">
                   <Square aria-hidden="true" size={14} />
@@ -1572,8 +1803,8 @@ function WebCommunityAgentDock(props, ref) {
                   event.currentTarget.form?.requestSubmit();
                 }
               }}
-              placeholder={presentation.composerLabel}
-              aria-label={presentation.composerLabel}
+              placeholder={canSteerActiveTurn ? "Steer your guide mid-reply…" : presentation.composerLabel}
+              aria-label={canSteerActiveTurn ? "Steer your guide mid-reply…" : presentation.composerLabel}
               rows={1}
               disabled={isPreparing || isStartingNewChat}
             />
@@ -1596,15 +1827,29 @@ function WebCommunityAgentDock(props, ref) {
               }
             />}
               sendControl={runtimeEvents.length > 0 && threadKey ? (
-              <button
-                className="chat-send ask-send-btn ask-send-btn-v2"
-                type="button"
-                onClick={() => stopStreamingTurn(threadKey)}
-                aria-label="Stop"
-                title="Stop"
-              >
-                <Square aria-hidden="true" />
-              </button>
+              <>
+                {canSteerActiveTurn && input.trim() ? (
+                  <button
+                    className="chat-send ask-send-btn ask-send-btn-v2"
+                    type="submit"
+                    aria-label="Steer guide"
+                    title="Steer guide"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 17V8M8.5 11.5 12 8l3.5 3.5" />
+                    </svg>
+                  </button>
+                ) : null}
+                <button
+                  className="chat-send ask-send-btn ask-send-btn-v2"
+                  type="button"
+                  onClick={() => stopStreamingTurn(threadKey)}
+                  aria-label="Stop"
+                  title="Stop"
+                >
+                  <Square aria-hidden="true" />
+                </button>
+              </>
             ) : (
               <button
                 className="chat-send ask-send-btn ask-send-btn-v2"

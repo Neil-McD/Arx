@@ -94,6 +94,34 @@ function isOptInFlagActive(params: {
   return Boolean(slug && entries.includes(slug));
 }
 
+export function isCloudflareAgentHarnessEnabledForThread(params: {
+  threadKey: string | null | undefined;
+  communitySlug?: string | null;
+  envOverride?: CloudflareAgentHarnessOptInEnv;
+}): boolean {
+  const threadKey = String(params.threadKey ?? "").trim();
+  if (!CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey)) return false;
+  return isOptInFlagActive({
+    communitySlug: params.communitySlug ?? null,
+    env: params.envOverride ?? readBrowserOptInEnv(),
+  });
+}
+
+export function isCloudflareAgentTurnActive(threadKey: string | null | undefined): boolean {
+  const trimmed = String(threadKey ?? "").trim();
+  return Boolean(trimmed && activeCloudflareAgentThreadKeys.has(trimmed));
+}
+
+export function markCloudflareAgentTurnActive(
+  threadKey: string | null | undefined,
+  active: boolean,
+): void {
+  const trimmed = String(threadKey ?? "").trim();
+  if (!trimmed) return;
+  if (active) activeCloudflareAgentThreadKeys.add(trimmed);
+  else activeCloudflareAgentThreadKeys.delete(trimmed);
+}
+
 export function shouldUseCloudflareAgentHarness(
   payload: unknown,
   envOverride?: CloudflareAgentHarnessOptInEnv,
@@ -102,8 +130,6 @@ export function shouldUseCloudflareAgentHarness(
   const record = payload as Record<string, unknown>;
   if (record.invocation_surface !== "member_agent_dock") return false;
   const threadKey = typeof record.thread_id === "string" ? record.thread_id.trim() : "";
-  if (!CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey)) return false;
-
   const surfaceContext =
     record.surface_context && typeof record.surface_context === "object" && !Array.isArray(record.surface_context)
       ? (record.surface_context as Record<string, unknown>)
@@ -111,9 +137,10 @@ export function shouldUseCloudflareAgentHarness(
   const communitySlug =
     typeof surfaceContext?.community_slug === "string" ? surfaceContext.community_slug : null;
 
-  return isOptInFlagActive({
+  return isCloudflareAgentHarnessEnabledForThread({
+    threadKey,
     communitySlug,
-    env: envOverride ?? readBrowserOptInEnv(),
+    envOverride,
   });
 }
 
@@ -222,4 +249,216 @@ export async function cancelCloudRuntimeTurn<SessionT>(params: {
     },
     params.session,
   );
+}
+
+export type CloudflareAgentStreamEvent =
+  | {
+      event: "status";
+      data: {
+        active: boolean;
+        run_id: string | null;
+        full_content: string;
+        tools: Array<{ call_id: string; tool_name: string; status: string }>;
+      };
+    }
+  | {
+      event: "start";
+      data: {
+        run_id: string;
+        thread_id?: string;
+        thread_key?: string;
+        community_id?: string;
+        model_id?: string;
+        engine_id?: string;
+        stage?: string;
+      };
+    }
+  | {
+      event: "delta";
+      data: {
+        run_id: string;
+        delta: string;
+        full_content: string;
+        stage?: string;
+      };
+    }
+  | {
+      event: "tool_start";
+      data: {
+        run_id: string;
+        call_id: string;
+        tool_name: string;
+        status: "running";
+      };
+    }
+  | {
+      event: "tool_finish";
+      data: {
+        run_id: string;
+        call_id: string;
+        tool_name: string;
+        status: "ok" | "error";
+        error_code?: string | null;
+        error_message?: string | null;
+      };
+    }
+  | {
+      event: "done";
+      data: {
+        run_id: string;
+        content?: string;
+        full_content?: string;
+        status: "ok" | "cancelled" | "error";
+        replay?: boolean;
+        assistant_message_id?: string | null;
+      };
+    }
+  | {
+      event: "error";
+      data: {
+        run_id: string | null;
+        code: string;
+        message: string;
+        status?: number;
+      };
+    };
+
+export type SteerCloudRuntimeTurnResult =
+  | { status: "steered"; httpStatus: number; runId: string | null }
+  | { status: "no_active_run"; httpStatus: number }
+  | { status: "unavailable"; httpStatus: number }
+  | { status: "error"; httpStatus: number; message: string };
+
+export async function steerCloudRuntimeTurn<SessionT>(params: {
+  transport: CloudRuntimeTransport<SessionT>;
+  session: SessionT;
+  threadId: string;
+  text: string;
+  operationId?: string;
+}): Promise<SteerCloudRuntimeTurnResult> {
+  const threadKey = String(params.threadId ?? "").trim();
+  const text = String(params.text ?? "").trim();
+  if (!CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey) || !text) {
+    return { status: "error", httpStatus: 400, message: "Invalid steer request." };
+  }
+  let response: Response;
+  try {
+    response = await params.transport.fetchAuth(
+      "/api/agent/steer",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          thread_id: threadKey,
+          text,
+          ...(params.operationId ? { operation_id: params.operationId } : null),
+        }),
+      },
+      params.session,
+    );
+  } catch {
+    return { status: "unavailable", httpStatus: 0 };
+  }
+  let body: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = await response.json();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+  } catch {}
+  if (response.ok) {
+    return { status: "steered", httpStatus: response.status, runId: typeof body?.run_id === "string" ? body.run_id : null };
+  }
+  if (response.status === 409) {
+    markCloudflareAgentTurnActive(threadKey, false);
+    return { status: "no_active_run", httpStatus: 409 };
+  }
+  if (CF_AGENT_HARNESS_FALLBACK_STATUSES.has(response.status)) {
+    return { status: "unavailable", httpStatus: response.status };
+  }
+  return {
+    status: "error",
+    httpStatus: response.status,
+    message: typeof body?.message === "string" && body.message.trim() ? body.message.trim() : `Steer failed (${response.status}).`,
+  };
+}
+
+export function buildCloudflareAgentWsUrl(
+  threadKey: string,
+  locationOverride?: { protocol: string; host: string },
+): string | null {
+  const trimmed = String(threadKey ?? "").trim();
+  if (!CANONICAL_CONVERSATION_THREAD_KEY_RE.test(trimmed)) return null;
+  const loc = locationOverride ?? (typeof window !== "undefined" ? window.location : null);
+  if (!loc?.host) return null;
+  return `${loc.protocol === "http:" ? "ws:" : "wss:"}//${loc.host}/api/agent/ws?threadKey=${encodeURIComponent(trimmed)}`;
+}
+
+export interface CloudflareAgentWsLike {
+  readonly readyState: number;
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onclose: ((event: { code?: number; reason?: string }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface CloudflareAgentWsHandle {
+  readonly url: string;
+  close(): void;
+  sendPing(): void;
+}
+
+export function openCloudflareAgentWebSocket(params: {
+  threadKey: string;
+  onEvent: (event: CloudflareAgentStreamEvent) => void;
+  onClose?: (info: { code: number }) => void;
+  locationOverride?: { protocol: string; host: string };
+  WebSocketCtor?: new (url: string) => CloudflareAgentWsLike;
+}): CloudflareAgentWsHandle | null {
+  const url = buildCloudflareAgentWsUrl(params.threadKey, params.locationOverride);
+  const WsCtor =
+    params.WebSocketCtor ??
+    (typeof WebSocket !== "undefined"
+      ? (WebSocket as unknown as new (url: string) => CloudflareAgentWsLike)
+      : null);
+  if (!url || !WsCtor) return null;
+
+  let socket: CloudflareAgentWsLike;
+  try {
+    socket = new WsCtor(url);
+  } catch {
+    return null;
+  }
+
+  let closed = false;
+  socket.onmessage = (ev) => {
+    if (closed || typeof ev.data !== "string") return;
+    try {
+      const p = JSON.parse(ev.data) as { event?: unknown; data?: unknown };
+      if (p && typeof p === "object" && typeof p.event === "string" && p.data && typeof p.data === "object") {
+        params.onEvent(p as CloudflareAgentStreamEvent);
+      }
+    } catch {}
+  };
+  socket.onclose = (ev) => {
+    if (!closed) params.onClose?.({ code: typeof ev?.code === "number" ? ev.code : 1006 });
+  };
+
+  return {
+    url,
+    close() {
+      if (closed) return;
+      closed = true;
+      try {
+        socket.close(1000);
+      } catch {}
+    },
+    sendPing() {
+      if (!closed && socket.readyState === 1) {
+        try {
+          socket.send('{"type":"ping"}');
+        } catch {}
+      }
+    },
+  };
 }

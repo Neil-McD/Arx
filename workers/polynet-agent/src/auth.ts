@@ -26,6 +26,31 @@ export function extractBearerToken(req: Request): string | null {
   return token.length > 0 ? token : null;
 }
 
+export function extractActorId(req: Request): string | null {
+  const raw = String(req.headers.get("x-polynet-actor-id") ?? "").trim();
+  if (!raw || raw.length > 128 || /\s/.test(raw)) return null;
+  return raw;
+}
+
+export function isAuthorizedActorForActiveTurn(params: {
+  actorToken: string;
+  actorId?: string | null;
+  activeActorToken: string | null;
+  activeActorId?: string | null;
+}): boolean {
+  const activeId = String(params.activeActorId ?? "").trim();
+  const activeToken = String(params.activeActorToken ?? "").trim();
+  if (!activeToken && !activeId) return true;
+  const candidateId = String(params.actorId ?? "").trim();
+  if (activeId && candidateId) {
+    return constantTimeEqual(candidateId, activeId);
+  }
+  if (activeToken) {
+    return constantTimeEqual(params.actorToken, activeToken);
+  }
+  return false;
+}
+
 // Canonical Durable Object name per community thread:
 // community:${communityId}:thread:${threadKey}
 // Fails closed if communityId contains ":" or either segment is missing/malformed.
@@ -60,7 +85,9 @@ export function parseCommunityThreadDoName(
 
 export function buildAuthorizedStatusPayload(params: {
   actorToken: string;
+  actorId?: string | null;
   activeActorToken: string | null;
+  activeActorId?: string | null;
   activeSnapshot: {
     runId: string;
     fullContent: string;
@@ -72,8 +99,12 @@ export function buildAuthorizedStatusPayload(params: {
   full_content: string;
   tools: Array<{ call_id: string; tool_name: string; status: string }>;
 } {
-  const authorized =
-    !params.activeActorToken || constantTimeEqual(params.actorToken, params.activeActorToken);
+  const authorized = isAuthorizedActorForActiveTurn({
+    actorToken: params.actorToken,
+    actorId: params.actorId,
+    activeActorToken: params.activeActorToken,
+    activeActorId: params.activeActorId,
+  });
   if (!params.activeSnapshot || !authorized) {
     return {
       active: false,

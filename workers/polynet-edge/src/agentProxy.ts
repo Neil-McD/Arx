@@ -107,11 +107,20 @@ export async function handleAgentProxyRequest(
   }
 
   // Authenticate actor via Bearer JWT or sealed __Secure-arx-auth-session cookie.
+  // Forward edge-verified x-polynet-actor-id ONLY when the actor JWT came from
+  // (or matches) the AES-256-GCM sealed session cookie so refreshes/tabs stay
+  // authorized across JWT rotations without trusting unverified JWT claims.
   let actorJwt = extractBearerJwt(request);
-  if (!actorJwt) {
-    const sealed = await readSealedAuthSession(request, env);
-    if (sealed.status === "ok" && sealed.session.at.trim()) {
-      actorJwt = sealed.session.at.trim();
+  let verifiedActorId: string | null = null;
+  const sealed = await readSealedAuthSession(request, env);
+  if (sealed.status === "ok" && sealed.session.at.trim()) {
+    const sealedToken = sealed.session.at.trim();
+    const sealedUserId = String(sealed.session.u?.id ?? "").trim();
+    if (!actorJwt) {
+      actorJwt = sealedToken;
+      if (sealedUserId) verifiedActorId = sealedUserId;
+    } else if (actorJwt === sealedToken && sealedUserId) {
+      verifiedActorId = sealedUserId;
     }
   }
   if (!actorJwt) {
@@ -219,6 +228,9 @@ export async function handleAgentProxyRequest(
   forwardedHeaders.set("authorization", `Bearer ${actorJwt}`);
   forwardedHeaders.set("x-polynet-community-id", parsedScope.communityId);
   forwardedHeaders.set("x-polynet-thread-key", parsedScope.threadKey);
+  if (verifiedActorId) {
+    forwardedHeaders.set("x-polynet-actor-id", verifiedActorId);
+  }
 
   const upstreamUrl = new URL(pathname, "https://polynet-agent.internal");
   const upstreamRequest = new Request(upstreamUrl.toString(), {
