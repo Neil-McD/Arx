@@ -351,7 +351,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   keeps it that way.
 - **Reached by:** `/runtime/runtime_turn`, `/runtime/runtime_cancel`, streaming;
   `/runtime/agent_do/{admit,tool,settle}` (double-authenticated Cloudflare Durable
-  Object Pi harness bridge, `httpAgentDoBridge`, spec in
+  Object Pi harness bridge, `httpAgentDoBridge`, paired with the isolated
+  `workers/polynet-agent/` Durable Object worker `CommunityAgentDO` running
+  `agents/harness/pi` + `@earendil-works/pi-durable`, spec in
   [cloudflare-pi-harness-v1.md](specs/cloudflare-pi-harness-v1.md));
   `/runtime/app/agent` from sites; mention serve requests.
 - **Tables:** `threads`, `cloudMessages`, `cloudThreadAttachments`,

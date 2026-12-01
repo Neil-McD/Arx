@@ -31,14 +31,16 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             apps/web/package-lock.json
+            workers/polynet-agent/package-lock.json
 
       - name: Install dependencies
-        run: npm ci && npm --prefix apps/web ci
+        run: npm ci && npm --prefix apps/web ci && npm --prefix workers/polynet-agent ci
 
-      - name: Convex & web typecheck
+      - name: Convex, web & Cloudflare agent worker typecheck
         run: |
           npx tsc --noEmit -p convex/tsconfig.json --pretty false
           npm run check:web-typecheck
+          npm --prefix workers/polynet-agent run typecheck
 
       - name: Production web build & bundle budget
         env:
@@ -62,12 +64,13 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             apps/web/package-lock.json
+            workers/polynet-agent/package-lock.json
 
       - name: Install dependencies
-        run: npm ci && npm --prefix apps/web ci
+        run: npm ci && npm --prefix apps/web ci && npm --prefix workers/polynet-agent ci
 
       - name: Run unit and behavior tests
-        run: npm run test:unit
+        run: npm run test:unit && npm --prefix workers/polynet-agent test
 
       - name: Run security, auth, billing, and runtime invariants
         run: npm run check:invariants
@@ -77,6 +80,7 @@ jobs:
           npm run check:dependency-security-interlock
           node scripts/dependency_audit_check.mjs
           node scripts/dependency_audit_check.mjs --prefix apps/web
+          node scripts/dependency_audit_check.mjs --prefix workers/polynet-agent
 
   browser-checks:
     name: Browser checks
