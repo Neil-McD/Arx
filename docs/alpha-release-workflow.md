@@ -3,16 +3,15 @@
 ## Canonical Truths
 
 - Canonical Git release branch: `origin/main`
-- Canonical production web target: Vercel project `polynet` (`www.polynet.ai`)
+- Canonical production web edge: Cloudflare Worker `polynet-web` (`www.polynet.ai`)
+- Canonical production agent runtime: Cloudflare Worker `polynet-agent` (`CommunityAgentDO`)
 - Canonical production Convex target: `prod:wry-hawk-715`
-- Legacy Vercel project `arx` is not a live target
+- Vercel is retired and is no longer a live deploy target
 
 ## Default Release Model (Main = Production)
 
 Merging a pull request to `main` automatically deploys production through
 `.github/workflows/deploy-production.yml` (`scripts/deploy_production_ci.mjs`).
-Vercel Git auto-deploy from `main` stays disabled in `vercel.json` so Vercel
-never races ahead of the Convex backend deploy.
 
 1. Open a pull request from a short branch. GitHub runs the parallel
    `Release Gate` and `Secret Scan` (~2 minutes).
@@ -23,20 +22,21 @@ never races ahead of the Convex backend deploy.
 
 | Stage | Proves |
 |---|---|
-| Preflight | Required Vercel production env vars exist; no forbidden staging-only Convex env (`POLYNET_ALLOW_SEED`); records the prior production deployment ID for instant rollback. |
+| Preflight | Required Cloudflare production secrets exist on `polynet-web` and `polynet-agent`; no forbidden staging-only Convex env (`POLYNET_ALLOW_SEED`); edge/agent workers typecheck and web bundle passes budget. |
 | Convex | `npx convex deploy --yes --typecheck enable` to `prod:wry-hawk-715` via `CONVEX_DEPLOY_KEY`. |
-| Web | `vercel deploy --prod --archive=tgz` to project `polynet` with the exact commit SHA as build identity. |
+| Agent Worker | `wrangler deploy --config workers/polynet-agent/wrangler.jsonc --env production` deploys `CommunityAgentDO` before `polynet-web`. |
+| Web Worker | `wrangler deploy --env production` deploys `polynet-web` (`apps/web/dist` + `workers/polynet-edge/src/index.ts`) with exact commit SHA build identity. |
 | Live check | `www.polynet.ai/version.json` reports the exact commit SHA and the live bundle embeds `wry-hawk-715.convex.cloud`. |
 
-Required GitHub Actions repository secrets (set once):
+Required GitHub Actions secrets (set once):
 - `CONVEX_DEPLOY_KEY` (production deploy key for `prod:wry-hawk-715`)
-- `VERCEL_TOKEN` (Vercel API token for team `team_TJvbi4UGtg62xteusiC1Cvxy`)
+- `CLOUDFLARE_API_TOKEN` & `CLOUDFLARE_ACCOUNT_ID` (Cloudflare Workers deploy credentials in `cloudflare-production` environment)
 
-Emergency rollback: one-click rollback in the Vercel dashboard or
-`npm run release:rollback -- <deployment-id>` (web only; Convex schema changes
-do not roll back automatically). Manual markdown receipt commits in
-`docs/receipts/` are retired—GitHub Actions, Vercel, and Convex retain the
-authoritative deploy log.
+Emergency rollback: Cloudflare Workers Version Rollback in the Cloudflare
+dashboard (web/agent only; Convex schema changes do not roll back
+automatically). Manual markdown receipt commits in `docs/receipts/` are
+retired—GitHub Actions, Cloudflare, and Convex retain the authoritative deploy
+log.
 
 For official Polynet MCP provider changes, treat Convex as required, not
 optional. If a change touches files like:

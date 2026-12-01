@@ -15,7 +15,6 @@ function validEnv(overrides: Record<string, string> = {}) {
   return {
     GITHUB_REF: "refs/heads/main",
     CONVEX_DEPLOY_KEY: "prod:wry-hawk-715|secret",
-    VERCEL_TOKEN: "vercel_secret",
     CLOUDFLARE_API_TOKEN: "cf_token_secret",
     CLOUDFLARE_ACCOUNT_ID: PRODUCTION_AUTHORITY.cloudflareAccountId,
     VITE_CONVEX_URL: PRODUCTION_AUTHORITY.convexUrl,
@@ -25,22 +24,12 @@ function validEnv(overrides: Record<string, string> = {}) {
 }
 
 function defaultCapture(
-  onDeploy?: () => void,
   overrides: {
     cfSecrets?: Array<{ name: string; type: string }>;
     cfAgentSecrets?: Array<{ name: string; type: string }>;
   } = {},
 ) {
   return (_cmd: string, args: string[]) => {
-    if (args.includes("env") && args.includes("ls")) {
-      return JSON.stringify({
-        envs: [
-          { key: "VITE_CONVEX_URL", target: ["production"] },
-          { key: "VITE_PUBLIC_APP_URL", target: ["production"] },
-          { key: "ARX_AUTH_BRIDGE_SECRET", target: ["production"] },
-        ],
-      });
-    }
     if (args.includes("secret") && args.includes("list")) {
       if (args.includes("workers/polynet-agent/wrangler.jsonc")) {
         return JSON.stringify(
@@ -60,18 +49,11 @@ function defaultCapture(
     if (args[0] === "convex" && args[1] === "env") {
       return "OPENAI_API_KEY=redacted\n";
     }
-    if (args.includes("inspect")) {
-      return JSON.stringify({ id: "dpl_prev123" });
-    }
-    if (args.includes("deploy")) {
-      onDeploy?.();
-      return "https://polynet-abc123.vercel.app\n";
-    }
     return "";
   };
 }
 
-describe("cloud production deploy pipeline", () => {
+describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () => {
   it("refuses to deploy any ref other than refs/heads/main", () => {
     expect(() => assertMainRef({})).toThrow(/production_deploy_non_main_ref/);
     expect(() => assertMainRef({ GITHUB_REF: "refs/heads/claude/feature" })).toThrow(
@@ -82,10 +64,10 @@ describe("cloud production deploy pipeline", () => {
 
   it("fails closed when required deploy secrets are missing or target wrong Convex/Cloudflare authority", () => {
     expect(() => requireDeploySecrets({})).toThrow(
-      /CONVEX_DEPLOY_KEY, VERCEL_TOKEN, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID/,
+      /CONVEX_DEPLOY_KEY, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID/,
     );
     expect(() => requireDeploySecrets({ CONVEX_DEPLOY_KEY: "prod:wry-hawk-715|key" })).toThrow(
-      /VERCEL_TOKEN, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID/,
+      /CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID/,
     );
     expect(() =>
       requireDeploySecrets(validEnv({ CONVEX_DEPLOY_KEY: "prod:quick-porcupine-949|staging-key" })),
@@ -102,7 +84,6 @@ describe("cloud production deploy pipeline", () => {
 
     expect(requireDeploySecrets(validEnv())).toEqual({
       convexDeployKey: "prod:wry-hawk-715|secret",
-      vercelToken: "vercel_secret",
       cloudflareApiToken: "cf_token_secret",
       cloudflareAccountId: PRODUCTION_AUTHORITY.cloudflareAccountId,
     });
@@ -171,7 +152,7 @@ describe("cloud production deploy pipeline", () => {
         run: () => {
           deployed = true;
         },
-        capture: defaultCapture(undefined, {
+        capture: defaultCapture({
           cfSecrets: [{ name: "ARX_AUTH_BRIDGE_SECRET", type: "secret_text" }],
         }),
         fetchText: async () => JSON.stringify({ buildId: PREV_SHA }),
@@ -201,11 +182,10 @@ describe("cloud production deploy pipeline", () => {
     expect(mutated).toBe(false);
   });
 
-  it("runs preflight + build, deploys Convex first, Cloudflare Worker second, Vercel fallback third, and verifies both origins", async () => {
+  it("runs preflight + build, deploys Convex first, polynet-agent second, polynet-web third, and verifies live", async () => {
     const order: string[] = [];
     const convexHost = new URL(PRODUCTION_AUTHORITY.convexUrl).host;
     let cfDeployed = false;
-    let vercelDeployed = false;
     let wranglerDeployArgs: string[] = [];
 
     const result = await runCloudProductionDeploy({
@@ -253,15 +233,9 @@ describe("cloud production deploy pipeline", () => {
         }
         order.push(`run:${cmd} ${args.slice(0, 2).join(" ")}`);
       },
-      capture: defaultCapture(() => {
-        vercelDeployed = true;
-        order.push("capture:vercel-deploy");
-      }),
+      capture: defaultCapture(),
       fetchText: async (url: string) => {
-        if (url === "https://www.polynet.ai/version.json") {
-          return JSON.stringify({ buildId: vercelDeployed ? SHA : PREV_SHA });
-        }
-        if (url === "https://cf.polynet.ai/version.json") {
+        if (url === "https://www.polynet.ai/version.json" || url === "https://cf.polynet.ai/version.json") {
           return JSON.stringify({ buildId: cfDeployed ? SHA : PREV_SHA });
         }
         if (url.endsWith("/")) return `<script src="/assets/index-abc.js"></script>`;
@@ -274,8 +248,7 @@ describe("cloud production deploy pipeline", () => {
       status: "released",
       headSha: SHA,
       cloudflareWorker: "polynet-web",
-      deploymentUrl: "https://polynet-abc123.vercel.app",
-      rollbackDeploymentId: "dpl_prev123",
+      cloudflareAgentWorker: "polynet-agent",
     });
     expect(wranglerDeployArgs).toContain("--env");
     expect(wranglerDeployArgs).toContain("production");
@@ -294,8 +267,6 @@ describe("cloud production deploy pipeline", () => {
       "cloudflare_agent_deployed",
       "run:cloudflare-deploy",
       "cloudflare_deployed",
-      "capture:vercel-deploy",
-      "web_deployed",
       "live_verified",
     ]);
   });
@@ -311,10 +282,12 @@ describe("cloud production deploy pipeline", () => {
       log: () => {},
       git: () => SHA,
       gitOk: () => true,
-      run: () => {},
-      capture: defaultCapture(() => {
-        deployed = true;
-      }),
+      run: (_cmd: string, args: string[]) => {
+        if (args.includes("wrangler@4") && args.includes("deploy") && !args.includes("workers/polynet-agent/wrangler.jsonc")) {
+          deployed = true;
+        }
+      },
+      capture: defaultCapture(),
       fetchText: async (url: string) => {
         if (url.endsWith("/version.json")) return JSON.stringify({ buildId: deployed ? SHA : PREV_SHA });
         if (url.endsWith("/")) {

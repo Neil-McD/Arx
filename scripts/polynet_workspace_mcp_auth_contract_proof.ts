@@ -32,8 +32,8 @@ const receipts = read("convex/polynetCanonicalReceipts.ts");
 const authority = read("shared/polynetAuthority.ts");
 const sharedMcp = read("shared/polynetMcp.ts");
 const packageJson = read("package.json");
-const vercelConfig = read("vercel.json");
-const mcpProxy = read("api/mcp/_proxy.js");
+const edgeEntry = read("workers/polynet-edge/src/index.ts");
+const mcpProxy = read("workers/polynet-edge/src/mcpProxy.ts");
 const proxyTransportTest = read("scripts/mcp_proxy_transport.test.ts");
 const externalSmoke = read("scripts/polynet_workspace_mcp_external_smoke.ts");
 const releasePreflight = read(
@@ -49,7 +49,7 @@ const forwardedRequestHeaders = blockBetween(
 const corsPreflightRequestHeaders = blockBetween(
   mcpProxy,
   "const CORS_PREFLIGHT_REQUEST_HEADERS",
-  "function shouldSkipResponseHeader",
+  "const SKIPPED_RESPONSE_HEADERS",
   "MCP proxy CORS preflight request-header allowlist",
 );
 for (const header of [
@@ -97,7 +97,7 @@ for (const header of [
 }
 includes(
   mcpProxy,
-  'String(req.method ?? "").toUpperCase() === "OPTIONS"',
+  'method.toUpperCase() === "OPTIONS"',
   "method-scoped MCP proxy CORS forwarding",
 );
 includes(
@@ -422,11 +422,15 @@ includes(
 );
 excludes(httpMcp, "/oauth2/register", "inferred registration endpoint");
 
-includes(vercelConfig, '"src": "/runtime/mcp"', "public MCP route");
-includes(vercelConfig, '"dest": "/api/mcp/runtime"', "public MCP proxy target");
+includes(edgeEntry, 'pathname === "/runtime/mcp"', "public MCP route");
 includes(
-  vercelConfig,
-  '"/\\\\.well-known/oauth-protected-resource"',
+  edgeEntry,
+  'proxyConvexRuntimeRequest(request, "/runtime/mcp", env)',
+  "public MCP proxy target",
+);
+includes(
+  edgeEntry,
+  'pathname === "/.well-known/oauth-protected-resource"',
   "protected-resource route",
 );
 includes(mcpProxy, "VITE_CONVEX_SITE_URL", "Convex site target");

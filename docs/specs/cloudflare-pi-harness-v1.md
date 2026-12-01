@@ -166,5 +166,8 @@ transaction** (`internal.threads.settleAgentDoTurnAtomicInternal`):
      zero OpenAI calls, `POST /api/agent/resume` waking via `PiHarness.signal()` and settling
      incremental post-resume tokens), `workers/polynet-edge/src/agentProxy.ts` `/api/agent/resume`
      forwarding, and Studio `GuideAsks` `onAnswered` trigger + `parked` SSE/WS event handling.
-5. **Phase C & D (Post-Soak Retirements):** Retire Vercel (`polynet.ai -> www.polynet.ai`
-   Cloudflare redirect) and legacy Convex `/runtime/runtime_turn` SSE loop after soak.
+5. **Phase C (Retire Vercel — shipped):** Deleted `api/`, `vercel.json`, `apps/web/vercel.json`,
+   `.vercelignore`, and legacy Vercel deploy scripts; added `polynet.ai -> https://www.polynet.ai`
+   308 apex redirect to `workers/polynet-edge/src/index.ts`; CI deploys exclusively to
+   Convex + Cloudflare Workers (`polynet-agent` + `polynet-web`).
+6. **Phase D (Post-Soak Retirement):** Retire legacy Convex `/runtime/runtime_turn` SSE loop.

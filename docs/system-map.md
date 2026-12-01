@@ -39,8 +39,8 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Does:** one Polynet identity everywhere; sessions; profiles.
 - **Code:** `auth`, `authIdentity`, `authActor`, `httpAuth` (stateless WorkOS PKCE, refresh, and session-revoke proxy — zero DB calls), `workosEmailVerification`,
   `profiles`, `profileCore`, `profileRelationshipCore`, `userProfileProjection`,
-  `account`, `accountSetupCore`, `starterProfile` (a new account's name, photo and handle; Join's terms acceptance), `secretCrypto` (encryption for stored secrets), `legalAcceptances`; Vercel `api/auth/*`
-  (stateless AES-256-GCM sealed HttpOnly cookies, return-path checks). Legacy `authSessions` / `httpAuthBridge` code was deleted after stateless rollout.
+  `account`, `accountSetupCore`, `starterProfile` (a new account's name, photo and handle; Join's terms acceptance), `secretCrypto` (encryption for stored secrets), `legalAcceptances`; Cloudflare edge `workers/polynet-edge/src/authRoutes.ts` & `cookies.ts`
+  (stateless AES-256-GCM sealed HttpOnly cookies, return-path checks). Legacy `authSessions` / `httpAuthBridge` code and Vercel `api/auth/*` were deleted after rollout.
 - **Reached by:** Studio sign-in (WorkOS AuthKit, Google), `/runtime/auth_*`, `/user_management/`.
 - **Tables:** `users`, `userProfileDetails`, `legalAcceptances` (`authSessions` retired with zero writers; kept for one release before drop).
 - **Contracts:** [auth-runtime-setup-workos-authkit.md](auth-runtime-setup-workos-authkit.md),
@@ -57,9 +57,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Does:** create, configure, archive and restore communities; the
   community's landing page at `/c/<slug>` in the app (Nov 13), where people
   join (open, approval, paid; paid joins are cash first: a signed-out buyer's
-  checkout goes through the app's `api/community-checkout.js`, which limits
+  checkout goes through the edge worker's `/api/community-checkout` (`workers/polynet-edge/src/communityCheckout.ts`), which limits
   each visitor; shared links get the community's preview from
-  `api/community-page.js`); roles; blocks; Discover.
+  `workers/polynet-edge/src/communityPage.ts`); roles; blocks; Discover.
 - **Code:** `communityLanding` (the landing page: its read, join, cancel,
   checkout, finish and visit count, over `communityAppJoin`'s projection),
   `httpCommunityLanding` (a signed-out buyer's checkout, from the app's server
@@ -512,7 +512,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   member, builder and community lenses, what each reads and may do; selections),
   `communityOperations`
   (a change to the community itself and its receipt in one transaction),
-  `polynetCanonicalReceipts`; Vercel `api/mcp/*` (OAuth metadata, proxy).
+  `polynetCanonicalReceipts`; Cloudflare edge `workers/polynet-edge/src/mcpProxy.ts` (OAuth metadata, proxy).
 - **Reached by:** `/runtime/mcp`, `/.well-known/oauth-*`.
 - **Tables:** `polynetCanonicalOperationReceipts`, `accessBudgetCounters`
   (`accessBudgets`: what a person's own AI reads and writes, a minute and a

@@ -1,12 +1,5 @@
 // @vitest-environment node
 import { afterEach, describe, expect, test, vi } from "vitest";
-import {
-  readVerifiedAuthFlow as nodeReadVerifiedAuthFlow,
-  sealAuthSession as nodeSealAuthSession,
-  setAuthFlowCookie as nodeSetAuthFlowCookie,
-  unsealAuthSession as nodeUnsealAuthSession,
-} from "../api/auth/_cookies.js";
-import { visitorHash as nodeVisitorHash } from "../api/community-checkout.js";
 import edgeWorker, { handleEdgeRequest } from "../workers/polynet-edge/src/index";
 import {
   appendAuthFlowCookie,
@@ -113,9 +106,19 @@ afterEach(() => {
   Object.assign(process.env, originalEnv);
 });
 
-describe("Cloudflare Worker ↔ Vercel Node wire compatibility", () => {
-  test("v2 AES-256-GCM sealed session cookies round-trip bidirectionally between Node and Worker", async () => {
-    process.env.ARX_AUTH_BRIDGE_SECRET = TEST_BRIDGE_SECRET;
+describe("Cloudflare Worker crypto, cookies, and apex redirect", () => {
+  test("apex polynet.ai permanently redirects (308) to https://www.polynet.ai preserving path and query", async () => {
+    const env = makeEnv();
+    const res = await handleEdgeRequest(
+      new Request("https://polynet.ai/c/builders?ref=yt"),
+      env,
+    );
+    expect(res.status).toBe(308);
+    expect(res.headers.get("location")).toBe("https://www.polynet.ai/c/builders?ref=yt");
+    expect(res.headers.get("strict-transport-security")).toBe("max-age=63072000");
+  });
+
+  test("v2 AES-256-GCM sealed session cookies round-trip, reject tampering, and touch idle timestamps", async () => {
     const env = makeEnv();
     const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);
@@ -129,33 +132,22 @@ describe("Cloudflare Worker ↔ Vercel Node wire compatibility", () => {
       lu: nowMs,
     };
 
-    // 1. Sealed on Vercel (Node) -> unsealed on Cloudflare Worker (Web Crypto)
-    const sealedByNode = nodeSealAuthSession(session);
-    expect(sealedByNode.startsWith("v2.")).toBe(true);
-    const unsealedByWorker = await unsealAuthSession(sealedByNode, env, nowMs);
-    expect(unsealedByWorker).toEqual({ status: "ok", session });
+    const sealed = await sealAuthSession(session, env);
+    expect(sealed.startsWith("v2.")).toBe(true);
+    expect(await unsealAuthSession(sealed, env, nowMs)).toEqual({ status: "ok", session });
 
-    // 2. Sealed on Cloudflare Worker (Web Crypto) -> unsealed on Vercel (Node)
-    const sealedByWorker = await sealAuthSession(session, env);
-    expect(sealedByWorker.startsWith("v2.")).toBe(true);
-    const unsealedByNode = nodeUnsealAuthSession(sealedByWorker, nowMs);
-    expect(unsealedByNode).toEqual({ status: "ok", session });
-
-    // 3. Tampered ciphertext fails closed in both runtimes
-    const parts = sealedByNode.split(".");
-    // Flip the first base64url character: all six of its bits are data. (The last
-    // character can carry only padding bits, so changing it may not change the bytes.)
+    // Tampered ciphertext fails closed
+    const parts = sealed.split(".");
     const ciphertext = parts[3]!;
     const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${ciphertext.startsWith("A") ? "B" : "A"}${ciphertext.slice(1)}`;
     expect(await unsealAuthSession(tampered, env, nowMs)).toEqual({ status: "legacy_or_invalid" });
-    expect(nodeUnsealAuthSession(tampered, nowMs)).toEqual({ status: "legacy_or_invalid" });
 
-    // 4. Missing secret returns misconfigured without clearing cookie
-    expect(await unsealAuthSession(sealedByNode, makeEnv({ ARX_AUTH_BRIDGE_SECRET: "" }), nowMs)).toEqual({
+    // Missing secret returns misconfigured without clearing cookie
+    expect(await unsealAuthSession(sealed, makeEnv({ ARX_AUTH_BRIDGE_SECRET: "" }), nowMs)).toEqual({
       status: "misconfigured",
     });
 
-    // 5. Idle 15m touch on /api/auth/session re-seals cookie with updated lu
+    // Idle 15m touch on /api/auth/session re-seals cookie with updated lu
     const staleIdleSession: SealedAuthSession = {
       ...session,
       lu: nowMs - 20 * 60 * 1000,
@@ -173,52 +165,21 @@ describe("Cloudflare Worker ↔ Vercel Node wire compatibility", () => {
     );
     expect(touchedCookie).toBeDefined();
     const touchedToken = touchedCookie!.split(";")[0]!.slice("__Secure-arx-auth-session=".length);
-    const touchedUnsealed = nodeUnsealAuthSession(touchedToken, Date.now());
+    const touchedUnsealed = await unsealAuthSession(touchedToken, env, Date.now());
     expect(touchedUnsealed.status).toBe("ok");
     if (touchedUnsealed.status === "ok") {
       expect(touchedUnsealed.session.lu).toBeGreaterThan(staleIdleSession.lu);
     }
   });
 
-  test("HMAC-SHA256 OAuth flow cookies round-trip bidirectionally between Node and Worker", async () => {
-    process.env.ARX_AUTH_BRIDGE_SECRET = TEST_BRIDGE_SECRET;
+  test("HMAC-SHA256 OAuth flow cookies round-trip and verify on Cloudflare Worker", async () => {
     const env = makeEnv();
     const nowMs = Date.now();
-
-    // 1. Signed by Node -> verified by Worker
-    const nodeHeaders = new Map<string, string | string[]>();
-    const fakeNodeRes = {
-      getHeader: (name: string) => nodeHeaders.get(name),
-      setHeader: (name: string, value: string | string[]) => nodeHeaders.set(name, value),
-    };
-    const fakeNodeReq = {
-      headers: { host: "www.polynet.ai", "x-forwarded-proto": "https" },
-    };
-    nodeSetAuthFlowCookie(fakeNodeRes, fakeNodeReq, {
-      state: "state_node_123",
-      codeVerifier: "verifier_node_456",
-      redirectTo: "https://www.polynet.ai/api/auth/google/callback",
-      returnTo: "/c/builders",
-      createdAtMs: nowMs,
-    });
-    const nodeCookiePair = String(nodeHeaders.get("Set-Cookie")).split(";")[0]!;
-    const workerReq = new Request("https://www.polynet.ai/api/auth/google/callback", {
-      headers: { cookie: nodeCookiePair },
-    });
-    const verifiedByWorker = await readVerifiedAuthFlow(workerReq, env, nowMs);
-    expect(verifiedByWorker).toEqual({
-      state: "state_node_123",
-      codeVerifier: "verifier_node_456",
-      redirectTo: "https://www.polynet.ai/api/auth/google/callback",
-      returnTo: "/c/builders",
-      createdAtMs: nowMs,
-    });
-
-    // 2. Signed by Worker -> verified by Node
     const workerHeaders = new Headers();
+    const baseReq = new Request("https://www.polynet.ai/api/auth/google/callback");
     await appendAuthFlowCookie(
       workerHeaders,
-      workerReq,
+      baseReq,
       {
         state: "state_worker_789",
         codeVerifier: "verifier_worker_012",
@@ -229,14 +190,14 @@ describe("Cloudflare Worker ↔ Vercel Node wire compatibility", () => {
       env,
     );
     const workerCookiePair = workerHeaders.get("set-cookie")!.split(";")[0]!;
-    const verifiedByNode = nodeReadVerifiedAuthFlow({
-      headers: {
-        host: "www.polynet.ai",
-        "x-forwarded-proto": "https",
-        cookie: workerCookiePair,
-      },
-    });
-    expect(verifiedByNode).toEqual({
+    const verified = await readVerifiedAuthFlow(
+      new Request("https://www.polynet.ai/api/auth/google/callback", {
+        headers: { cookie: workerCookiePair },
+      }),
+      env,
+      nowMs,
+    );
+    expect(verified).toEqual({
       state: "state_worker_789",
       codeVerifier: "verifier_worker_012",
       redirectTo: "https://www.polynet.ai/api/auth/google/callback",
@@ -245,11 +206,14 @@ describe("Cloudflare Worker ↔ Vercel Node wire compatibility", () => {
     });
   });
 
-  test("guest checkout visitorHash matches Node api/community-checkout.js byte-for-byte", async () => {
+  test("guest checkout visitorHash produces deterministic keyed SHA-256 HMAC", async () => {
     const ip = "203.0.113.42";
-    const expected = nodeVisitorHash(ip, TEST_BRIDGE_SECRET);
-    const actual = await workerVisitorHash(ip, TEST_BRIDGE_SECRET);
-    expect(actual).toBe(expected);
+    const hashA = await workerVisitorHash(ip, TEST_BRIDGE_SECRET);
+    const hashA2 = await workerVisitorHash(ip, TEST_BRIDGE_SECRET);
+    const hashB = await workerVisitorHash(ip, "other-secret");
+    expect(hashA).toMatch(/^[a-f0-9]{64}$/);
+    expect(hashA).toBe(hashA2);
+    expect(hashA).not.toBe(hashB);
   });
 });
 
@@ -580,7 +544,7 @@ describe("Cloudflare Worker community landing, checkout, MCP proxy, source fetch
     );
     expect(res.status).toBe(200);
     expect(capturedBridgeSecret).toBe(TEST_BRIDGE_SECRET);
-    expect(capturedBody?.visitorHash).toBe(nodeVisitorHash("198.51.100.7", TEST_BRIDGE_SECRET));
+    expect(capturedBody?.visitorHash).toBe(await workerVisitorHash("198.51.100.7", TEST_BRIDGE_SECRET));
     expect(capturedBody?.distributionAttribution).toEqual({
       utmSource: "youtube",
       referralCode: "ref1",
@@ -816,7 +780,7 @@ describe("Cloudflare Worker community landing, checkout, MCP proxy, source fetch
     );
   });
 
-  test("vercel.json routing & anti-framing security headers parity", async () => {
+  test("edge routing & anti-framing security headers", async () => {
     const env = makeEnv();
 
     // OAuth authorize & Stripe Connect callback get strict frame-ancestors 'none' / DENY / no-referrer

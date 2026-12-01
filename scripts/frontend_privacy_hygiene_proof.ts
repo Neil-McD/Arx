@@ -1,48 +1,57 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { handleEdgeRequest } from "../workers/polynet-edge/src/index";
+import type { EdgeEnv } from "../workers/polynet-edge/src/env";
 
 function readText(path: string | URL): string {
   return readFileSync(path, "utf8");
 }
 
-const vercelConfig = JSON.parse(readText(new URL("../vercel.json", import.meta.url))) as {
-  headers?: unknown;
-  routes?: Array<{
-    src?: unknown;
-    headers?: Record<string, unknown>;
-    continue?: unknown;
-  }>;
+const mockEnv: EdgeEnv = {
+  ASSETS: {
+    fetch: async () =>
+      new Response("<!doctype html><html><body>ok</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+  },
 };
 
+const spaResponse = await handleEdgeRequest(new Request("https://www.polynet.ai/discover"), mockEnv);
 assert.equal(
-  vercelConfig.headers,
-  undefined,
-  "expected Vercel anti-framing headers to use routes because this config already uses routes",
-);
-
-const antiFramingRoute = (vercelConfig.routes ?? []).find((route) => {
-  const headers = route.headers ?? {};
-  return (
-    headers["Content-Security-Policy"] === "frame-ancestors 'self'" &&
-    headers["X-Frame-Options"] === "SAMEORIGIN"
-  );
-});
-assert.ok(antiFramingRoute, "expected a routes-compatible anti-framing header rule");
-assert.equal(
-  antiFramingRoute?.continue,
-  true,
-  "expected anti-framing header route to continue into normal SPA routing",
-);
-
-assert.equal(
-  antiFramingRoute?.headers?.["Content-Security-Policy"],
+  spaResponse.headers.get("Content-Security-Policy"),
   "frame-ancestors 'self'",
-  "expected Vercel CSP to restrict framing to same-origin",
+  "expected Cloudflare edge CSP to restrict framing to same-origin",
 );
 assert.equal(
-  antiFramingRoute?.headers?.["X-Frame-Options"],
+  spaResponse.headers.get("X-Frame-Options"),
   "SAMEORIGIN",
-  "expected Vercel X-Frame-Options fallback to restrict framing to same-origin",
+  "expected Cloudflare edge X-Frame-Options fallback to restrict framing to same-origin",
+);
+assert.equal(
+  spaResponse.headers.get("Strict-Transport-Security"),
+  "max-age=63072000",
+  "expected Cloudflare edge HSTS header on every response",
+);
+
+const oauthResponse = await handleEdgeRequest(
+  new Request("https://www.polynet.ai/oauth/authorize"),
+  mockEnv,
+);
+assert.equal(
+  oauthResponse.headers.get("Content-Security-Policy"),
+  "frame-ancestors 'none'",
+  "expected strict no-frame CSP on /oauth/authorize",
+);
+assert.equal(
+  oauthResponse.headers.get("X-Frame-Options"),
+  "DENY",
+  "expected X-Frame-Options DENY on /oauth/authorize",
+);
+assert.equal(
+  oauthResponse.headers.get("Referrer-Policy"),
+  "no-referrer",
+  "expected Referrer-Policy no-referrer on /oauth/authorize",
 );
 
 const appSource = readText(new URL("../apps/web/src/App.tsx", import.meta.url));

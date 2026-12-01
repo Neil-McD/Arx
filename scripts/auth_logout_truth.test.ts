@@ -2,8 +2,9 @@
 import React from "../apps/web/node_modules/react/index.js";
 import { renderToStaticMarkup } from "../apps/web/node_modules/react-dom/server.node.js";
 import { afterEach, expect, test, vi } from "vitest";
-import logoutHandler from "../api/auth/logout.js";
-import { sealAuthSession } from "../api/auth/_cookies.js";
+import { handleAuthLogout } from "../workers/polynet-edge/src/authRoutes";
+import { sealAuthSession } from "../workers/polynet-edge/src/cookies";
+import type { EdgeEnv } from "../workers/polynet-edge/src/env";
 import { logoutAuthSessionRemote } from "../shared/authCore";
 import { useWebAppAuthController } from "../apps/web/src/controllers/useWebAppAuthController";
 import { SignOutItem, SIGN_OUT_FAILED } from "../apps/web/src/components/WebAccountMenu";
@@ -16,17 +17,15 @@ const ensure = vi.hoisted(() => vi.fn());
 vi.mock("../apps/web/src/auth", async importOriginal => ({ ...await importOriginal<object>(), ensureAuthSessionForAuthenticatedSendResult: ensure }));
 const message = "Sign out couldn't be confirmed. Try again.";
 const fixture = { access_token: "synthetic-access", expires_at: Math.floor(Date.now()/1000)+300, user: { id: "fixture-user" } };
+const edgeEnv: EdgeEnv = {
+  VITE_CONVEX_SITE_URL: "https://synthetic.invalid",
+  ARX_AUTH_BRIDGE_SECRET: "synthetic-secret",
+};
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); ensure.mockReset(); });
 function setup() {
   vi.stubEnv("VITE_CONVEX_SITE_URL", "https://synthetic.invalid");
   vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", "synthetic-secret");
   vi.stubGlobal("window", { location: { origin: "https://staging.test", href: "https://staging.test/settings/account" }, setTimeout, clearTimeout });
-}
-function reply() {
-  const headers = new Map<string, unknown>();
-  let body: any;
-  const res = { statusCode: 0, setHeader: (name: string, value: unknown) => headers.set(name,value), getHeader: (name: string) => headers.get(name), end: (value: string) => { body = JSON.parse(value); } };
-  return { res, headers, body: () => body };
 }
 function encodeJwt(payload: Record<string, unknown>) {
   const b64 = (obj: unknown) =>
@@ -37,46 +36,69 @@ function encodeJwt(payload: Record<string, unknown>) {
       .replace(/=+$/g, "");
   return `${b64({ alg: "RS256", typ: "JWT" })}.${b64(payload)}.sig`;
 }
-function makeLogoutRequest() {
+async function makeLogoutRequest(overrides: { method?: string; url?: string; origin?: string | null; cookie?: string | null } = {}) {
   const nowMs = Date.now();
-  const sealed = sealAuthSession({
-    v: 2,
-    at: encodeJwt({ sub: "fixture-user", sid: "session_synthetic_123", exp: Math.floor(nowMs / 1000) + 300 }),
-    rt: "synthetic-refresh-token",
-    exp: Math.floor(nowMs / 1000) + 300,
-    u: { id: "fixture-user" },
-    ca: nowMs,
-    lu: nowMs,
+  const sealed = await sealAuthSession(
+    {
+      v: 2,
+      at: encodeJwt({ sub: "fixture-user", sid: "session_synthetic_123", exp: Math.floor(nowMs / 1000) + 300 }),
+      rt: "synthetic-refresh-token",
+      exp: Math.floor(nowMs / 1000) + 300,
+      u: { id: "fixture-user" },
+      ca: nowMs,
+      lu: nowMs,
+    },
+    edgeEnv,
+  );
+  const headers = new Headers();
+  if (overrides.origin !== null) {
+    headers.set("origin", overrides.origin ?? "https://localhost");
+  }
+  const url = overrides.url ?? "https://localhost/api/auth/logout";
+  const cookieName = url.startsWith("https://") ? "__Secure-arx-auth-session" : "arx-auth-session";
+  const cookie = overrides.cookie === undefined ? `${cookieName}=${sealed}` : overrides.cookie;
+  if (cookie) headers.set("cookie", cookie);
+  return new Request(url, {
+    method: overrides.method ?? "POST",
+    headers,
   });
-  return { method: "POST", headers: { host: "localhost", origin: "https://localhost", cookie: `arx-auth-session=${sealed}` } };
 }
 function json(value: unknown, status=200) { return new Response(JSON.stringify(value), { status }); }
 
 test.each(["503", "401", "bad-json", "false-success", "network"])("API retains retry cookie and reports unconfirmed %s", async failure => {
-  setup(); const r=reply();
+  setup();
   vi.stubGlobal("fetch", vi.fn(async () => { if(failure==="network") throw Error("synthetic failure"); return failure==="bad-json" ? new Response("invalid", { status:200 }) : json({ ok: failure!=="false-success" }, failure==="503"?503:failure==="401"?401:200); }));
-  await logoutHandler(makeLogoutRequest(),r.res);
-  expect(r.res.statusCode).toBe(503); expect(r.body()).toMatchObject({ok:false,error:"logout_unconfirmed"});
-  expect(r.headers.has("Set-Cookie")).toBe(false);
+  const res = await handleAuthLogout(await makeLogoutRequest(), edgeEnv);
+  expect(res.status).toBe(503); expect(await res.json()).toMatchObject({ok:false,error:"logout_unconfirmed"});
+  expect(res.headers.has("set-cookie")).toBe(false);
 });
 
 test("API clears the cookie only when the bridge reports a permanently invalid session", async () => {
-  setup(); const r=reply();
+  setup();
   vi.stubGlobal("fetch", vi.fn(async () => json({ ok:false, code:"auth_session_invalid", error:"auth_session_invalid" }, 401)));
-  await logoutHandler(makeLogoutRequest(),r.res);
-  expect(r.res.statusCode).toBe(200); expect(r.body()).toEqual({ok:true});
-  expect(String(r.headers.get("Set-Cookie"))).toContain("Max-Age=0");
-  const unauthorized=reply();
+  const res = await handleAuthLogout(await makeLogoutRequest(), edgeEnv);
+  expect(res.status).toBe(200); expect(await res.json()).toEqual({ok:true});
+  expect(String(res.headers.get("set-cookie"))).toContain("Max-Age=0");
   vi.stubGlobal("fetch", vi.fn(async () => json({ ok:false, code:"auth_bridge_unauthorized" }, 401)));
-  await logoutHandler(makeLogoutRequest(),unauthorized.res);
-  expect(unauthorized.res.statusCode).toBe(503); expect(unauthorized.headers.has("Set-Cookie")).toBe(false);
+  const unauthorized = await handleAuthLogout(await makeLogoutRequest(), edgeEnv);
+  expect(unauthorized.status).toBe(503); expect(unauthorized.headers.has("set-cookie")).toBe(false);
 });
 
 test("API timeout fails explicitly and remains retryable", async () => {
-  setup(); vi.useFakeTimers(); const r=reply();
-  vi.stubGlobal("fetch", (_url: string, init: RequestInit) => new Promise((_resolve,reject) => init.signal!.addEventListener("abort",()=>reject(Error("aborted")))));
-  const result=logoutHandler(makeLogoutRequest(),r.res); await vi.advanceTimersByTimeAsync(5_000); await result;
-  expect(r.res.statusCode).toBe(503); expect(r.headers.has("Set-Cookie")).toBe(false);
+  setup();
+  const req = await makeLogoutRequest();
+  vi.useFakeTimers();
+  let fetchCalled!: () => void;
+  const started = new Promise<void>((resolve) => { fetchCalled = resolve; });
+  vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+    fetchCalled();
+    return new Promise((_resolve, reject) => init.signal!.addEventListener("abort", () => reject(Error("aborted"))));
+  });
+  const pending = handleAuthLogout(req, edgeEnv);
+  await started;
+  await vi.advanceTimersByTimeAsync(5_000);
+  const res = await pending;
+  expect(res.status).toBe(503); expect(res.headers.has("set-cookie")).toBe(false);
 });
 
 function stalledBody(signal: AbortSignal) {
@@ -87,42 +109,51 @@ function stalledBody(signal: AbortSignal) {
 }
 
 test("API retains the cookie when bridge headers arrive but its body stalls", async () => {
-  setup(); vi.useFakeTimers(); const r=reply();
-  vi.stubGlobal("fetch",async(_url:string,init:RequestInit)=>stalledBody(init.signal!));
-  const pending=logoutHandler(makeLogoutRequest(),r.res);
-  await vi.advanceTimersByTimeAsync(5_000); await pending;
-  expect(r.res.statusCode).toBe(503); expect(r.body().error).toBe("logout_unconfirmed");
-  expect(r.headers.has("Set-Cookie")).toBe(false);
+  setup();
+  const req = await makeLogoutRequest();
+  vi.useFakeTimers();
+  let fetchCalled!: () => void;
+  const started = new Promise<void>((resolve) => { fetchCalled = resolve; });
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    fetchCalled();
+    return stalledBody(init.signal!);
+  });
+  const pending = handleAuthLogout(req, edgeEnv);
+  await started;
+  await vi.advanceTimersByTimeAsync(5_000);
+  const res = await pending;
+  expect(res.status).toBe(503); expect((await res.json() as any).error).toBe("logout_unconfirmed");
+  expect(res.headers.has("set-cookie")).toBe(false);
 });
 
 test("lost completion response is resolved by idempotent retry without false initial success", async () => {
   setup(); let revoked=false;
   vi.stubGlobal("fetch", vi.fn(async () => { if(!revoked){revoked=true; throw Error("response lost after revocation");}return json({ok:true}); }));
-  const req = makeLogoutRequest();
-  const first=reply(); await logoutHandler(req,first.res);
-  expect(first.body().ok).toBe(false); expect(first.headers.has("Set-Cookie")).toBe(false);
-  const retry=reply(); await logoutHandler(req,retry.res);
-  expect(retry.body().ok).toBe(true); expect(String(retry.headers.get("Set-Cookie"))).toContain("Max-Age=0");
+  const first = await handleAuthLogout(await makeLogoutRequest(), edgeEnv);
+  expect((await first.json() as any).ok).toBe(false); expect(first.headers.has("set-cookie")).toBe(false);
+  const retry = await handleAuthLogout(await makeLogoutRequest(), edgeEnv);
+  expect((await retry.json() as any).ok).toBe(true); expect(String(retry.headers.get("set-cookie"))).toContain("Max-Age=0");
 });
 
 test("missing cookie is idempotent and origin/method guards do not contact the bridge", async () => {
   setup(); const fetch=vi.fn(); vi.stubGlobal("fetch",fetch);
-  const req = makeLogoutRequest();
-  const missing=reply(); await logoutHandler({...req,headers:{...req.headers,cookie:""}},missing.res);
-  expect(missing.res.statusCode).toBe(200); expect(missing.body().ok).toBe(true);
-  for(const [bad,status] of [[{...req,method:"GET"},405],[{...req,headers:{...req.headers,origin:"https://other.test"}},403],[{...req,headers:{...req.headers,host:""}},403]] as const) {
-    const r=reply(); await logoutHandler(bad,r.res); expect(r.res.statusCode).toBe(status); expect(r.headers.has("Set-Cookie")).toBe(false);
+  const missing = await handleAuthLogout(await makeLogoutRequest({ cookie: "" }), edgeEnv);
+  expect(missing.status).toBe(200); expect((await missing.json() as any).ok).toBe(true);
+  for (const [req, status] of [
+    [await makeLogoutRequest({ method: "GET" }), 405],
+    [await makeLogoutRequest({ origin: "https://other.test" }), 403],
+  ] as const) {
+    const r = await handleAuthLogout(req, edgeEnv);
+    expect(r.status).toBe(status); expect(r.headers.has("set-cookie")).toBe(false);
   }
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test.each([undefined, "http://localhost"])("shared origin guard accepts the existing %s origin posture", async origin => {
+test.each([null, "http://localhost"])("shared origin guard accepts the existing %s origin posture", async origin => {
   setup(); const fetch=vi.fn(async()=>json({ok:true})); vi.stubGlobal("fetch",fetch);
-  const req = makeLogoutRequest();
-  const r=reply();
-  await logoutHandler({...req,headers:{...req.headers,origin,"x-forwarded-proto":"http"}},r.res);
-  expect(r.res.statusCode).toBe(200); expect(r.body().ok).toBe(true);
-  expect(fetch).toHaveBeenCalledTimes(1); expect(String(r.headers.get("Set-Cookie"))).toContain("Max-Age=0");
+  const res = await handleAuthLogout(await makeLogoutRequest({ url: "http://localhost/api/auth/logout", origin }), edgeEnv);
+  expect(res.status).toBe(200); expect((await res.json() as any).ok).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(1); expect(String(res.headers.get("set-cookie"))).toContain("Max-Age=0");
 });
 
 test.each(["503", "malformed", "false-success", "network"])("client rejects %s rather than completing logout", async failure => {
