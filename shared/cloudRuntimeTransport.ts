@@ -83,6 +83,18 @@ function isOptInFlagActive(params: {
   communitySlug: string | null;
   env: CloudflareAgentHarnessOptInEnv;
 }): boolean {
+  const rawAllowlist = String(params.env.envAllowlist ?? "").trim();
+  const lowerAllowlist = rawAllowlist.toLowerCase();
+  // Authoritative global kill switch overrides any prior browser opt-in (?cf_agent=1 / localStorage).
+  if (
+    lowerAllowlist === "0" ||
+    lowerAllowlist === "false" ||
+    lowerAllowlist === "off" ||
+    lowerAllowlist === "none"
+  ) {
+    return false;
+  }
+
   const search = String(params.env.search ?? "").trim();
   if (search) {
     try {
@@ -99,11 +111,8 @@ function isOptInFlagActive(params: {
   if (stored === "0" || stored === "false") return false;
   if (stored === "1" || stored === "true") return true;
 
-  const rawAllowlist = String(params.env.envAllowlist ?? "").trim();
-  if (rawAllowlist) {
-    const lower = rawAllowlist.toLowerCase();
-    if (lower === "0" || lower === "false" || lower === "off" || lower === "none") return false;
-    const entries = lower
+  if (lowerAllowlist) {
+    const entries = lowerAllowlist
       .split(",")
       .map((entry) => entry.trim())
       .filter(Boolean);

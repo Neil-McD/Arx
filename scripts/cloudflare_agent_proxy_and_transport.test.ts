@@ -300,11 +300,13 @@ describe("Studio flag-gated Cloudflare Pi harness transport (Slice 3)", () => {
         search: "?cf_agent=1",
       }),
     ).toBe(true);
-    // Env allowlist and global kill switch ("off")
+    // Env allowlist and authoritative global kill switch ("off" overrides browser opt-ins)
     expect(
       shouldUseCloudflareAgentHarness(canonicalPayload, {
         hostname: "www.polynet.ai",
         envAllowlist: "off",
+        localStorageValue: "1",
+        search: "?cf_agent=1",
       }),
     ).toBe(false);
     expect(
