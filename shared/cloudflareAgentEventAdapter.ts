@@ -90,7 +90,10 @@ export function applyCloudflareWsEventToStreamingState<M, H, C>(params: {
   nextState: ThreadStreamingState<M, H, C> | null;
   shouldReloadMessages: boolean;
   cfTurnActive: boolean | null;
+  clearError?: boolean;
   errorMessage?: string | null;
+  errorCode?: string | null;
+  errorStatus?: number | null;
 } {
   const { current, event } = params;
   const nowIso = params.nowIso ?? new Date().toISOString();
@@ -141,6 +144,7 @@ export function applyCloudflareWsEventToStreamingState<M, H, C>(params: {
         },
         shouldReloadMessages: false,
         cfTurnActive: true,
+        clearError: true,
       };
     }
 
@@ -165,6 +169,7 @@ export function applyCloudflareWsEventToStreamingState<M, H, C>(params: {
       },
       shouldReloadMessages: false,
       cfTurnActive: true,
+      clearError: true,
     };
   }
 
@@ -216,12 +221,26 @@ export function applyCloudflareWsEventToStreamingState<M, H, C>(params: {
     };
   }
 
+  if (event.event === "error" && event.data.code === "auth_session_reconnect_required") {
+    return {
+      nextState: current,
+      shouldReloadMessages: false,
+      cfTurnActive: null,
+    };
+  }
+
   if (event.event === "done" || event.event === "error") {
     return {
       nextState: null,
       shouldReloadMessages: true,
       cfTurnActive: false,
-      ...(event.event === "error" ? { errorMessage: event.data.message || null } : null),
+      ...(event.event === "error"
+        ? {
+            errorMessage: event.data.message || null,
+            errorCode: event.data.code || null,
+            errorStatus: typeof event.data.status === "number" ? event.data.status : null,
+          }
+        : null),
     };
   }
 

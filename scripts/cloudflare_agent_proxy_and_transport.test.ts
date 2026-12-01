@@ -682,4 +682,59 @@ describe("Slice 3B: Mid-turn Steer + Hibernating WebSocket live sync", () => {
     expect(isCloudflareAgentTurnActive(CANONICAL_THREAD_KEY)).toBe(true);
     markCloudflareAgentTurnActive(CANONICAL_THREAD_KEY, false);
   });
+
+  test("auth_session_reconnect_required after DO hibernation never surfaces as a user-facing error banner", () => {
+    const startResult = applyCloudflareWsEventToStreamingState({
+      current: null,
+      event: {
+        event: "start",
+        data: { run_id: "run_hib", engine_id: "cloudflare_pi_do", model_id: "gpt-6-luna" },
+      },
+    });
+    const startState = startResult.nextState;
+    expect(startResult.clearError).toBe(true);
+
+    const activeStatus = applyCloudflareWsEventToStreamingState({
+      current: null,
+      event: {
+        event: "status",
+        data: { active: true, run_id: "run_hib", full_content: "Working...", tools: [] },
+      },
+    });
+    expect(activeStatus.clearError).toBe(true);
+
+    const reconnectSignal = applyCloudflareWsEventToStreamingState({
+      current: startState,
+      event: {
+        event: "error",
+        data: {
+          run_id: null,
+          code: "auth_session_reconnect_required",
+          message: "Reconnect WebSocket to refresh session credentials.",
+          status: 401,
+        },
+      },
+    });
+    expect(reconnectSignal.errorMessage).toBeUndefined();
+    expect(reconnectSignal.shouldReloadMessages).toBe(false);
+    expect(reconnectSignal.nextState).toBe(startState);
+
+    // Genuine runtime errors still surface with code and status for modal classification.
+    const realError = applyCloudflareWsEventToStreamingState({
+      current: startState,
+      event: {
+        event: "error",
+        data: {
+          run_id: "run_hib",
+          code: "community_ai_usage_exhausted",
+          message: "Usage exhausted.",
+          status: 403,
+        },
+      },
+    });
+    expect(realError.errorMessage).toBe("Usage exhausted.");
+    expect(realError.errorCode).toBe("community_ai_usage_exhausted");
+    expect(realError.errorStatus).toBe(403);
+    expect(realError.nextState).toBeNull();
+  });
 });

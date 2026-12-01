@@ -263,7 +263,27 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     try {
       for (const conn of this.getConnections()) {
         const auth = this.connectionAuth.get(conn.id);
-        if (!auth) continue;
+        if (!auth) {
+          // A socket that survived DO hibernation has no in-memory auth; prompt it to
+          // refresh and reconnect so it receives live events (e.g. after approval-card resume).
+          try {
+            conn.send(
+              JSON.stringify({
+                event: "error",
+                data: {
+                  run_id: null,
+                  code: "auth_session_reconnect_required",
+                  message: "Reconnect WebSocket to refresh session credentials.",
+                  status: 401,
+                },
+              } satisfies AgentStreamEvent),
+            );
+            conn.close(4401, "auth_session_reconnect_required");
+          } catch {
+            // Ignore individual disconnected socket send/close errors.
+          }
+          continue;
+        }
         if (!this.isAuthorizedForActiveTurn(auth.token, auth.actorId)) continue;
         try {
           conn.send(encoded);
@@ -595,6 +615,11 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
           },
         } satisfies AgentStreamEvent),
       );
+      try {
+        connection.close(4401, "auth_session_reconnect_required");
+      } catch {
+        // Ignore already-closed connections.
+      }
       return;
     }
 

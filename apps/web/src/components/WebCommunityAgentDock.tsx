@@ -728,6 +728,38 @@ function WebCommunityAgentDock(props, ref) {
       }
     };
 
+    const scheduleReconnect = (refreshSession: boolean) => {
+      if (disposed || !isCurrentScope(scope)) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (reconnectAttempts >= 5) return;
+      const delayMs = refreshSession
+        ? Math.min(8_000, 250 * 2 ** reconnectAttempts)
+        : Math.min(8_000, 1_000 * 2 ** reconnectAttempts);
+      reconnectAttempts += 1;
+      clearReconnectTimer();
+      reconnectTimer = window.setTimeout(() => {
+        if (disposed || !isCurrentScope(scope)) return;
+        if (refreshSession) {
+          void props
+            .ensureSession(props.session, "member_agent_dock_ws_reconnect")
+            .then((usable) => {
+              if (disposed || !isCurrentScope(scope)) return;
+              if (!usable) {
+                scheduleReconnect(true);
+                return;
+              }
+              connect(true);
+            })
+            .catch(() => {
+              if (disposed || !isCurrentScope(scope)) return;
+              scheduleReconnect(true);
+            });
+          return;
+        }
+        connect(true);
+      }, delayMs);
+    };
+
     const connect = (isResync: boolean) => {
       if (disposed || !isCurrentScope(scope)) return;
       clearReconnectTimer();
@@ -737,6 +769,12 @@ function WebCommunityAgentDock(props, ref) {
         threadKey: activeKey,
         onEvent: (event) => {
           if (disposed || !isCurrentScope(scope)) return;
+          if (event.event === "error" && event.data.code === "auth_session_reconnect_required") {
+            wsHandle?.close();
+            wsHandle = null;
+            scheduleReconnect(true);
+            return;
+          }
           reconnectAttempts = 0;
           const resyncFlag = event.event === "status" ? pendingResync : false;
           if (event.event === "status") pendingResync = false;
@@ -746,38 +784,41 @@ function WebCommunityAgentDock(props, ref) {
           wsHandle = null;
           if (disposed || !isCurrentScope(scope)) return;
           if (code === 1008 || code === 1000) return;
-          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-          if (reconnectAttempts >= 5) return;
-          const delayMs = Math.min(8_000, 1_000 * 2 ** reconnectAttempts);
-          reconnectAttempts += 1;
-          reconnectTimer = window.setTimeout(() => connect(true), delayMs);
+          // 4401: DO closed post-hibernation socket; 1006: abnormal close (including HTTP 401 on expired cookie).
+          scheduleReconnect(code === 4401 || code === 1006);
         },
       });
     };
 
     connect(false);
 
-    const handleVisibilityChange = () => {
+    const handleVisibilityOrOnline = () => {
       if (disposed || !isCurrentScope(scope)) return;
-      if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (wsHandle) {
         pendingResync = true;
         wsHandle.sendPing();
       } else {
         reconnectAttempts = 0;
-        connect(true);
+        scheduleReconnect(true);
       }
     };
 
     if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", handleVisibilityChange);
+      document.addEventListener("visibilitychange", handleVisibilityOrOnline);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleVisibilityOrOnline);
     }
 
     return () => {
       disposed = true;
       clearReconnectTimer();
       if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", handleVisibilityChange);
+        document.removeEventListener("visibilitychange", handleVisibilityOrOnline);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleVisibilityOrOnline);
       }
       wsHandle?.close();
       wsHandle = null;
@@ -786,6 +827,7 @@ function WebCommunityAgentDock(props, ref) {
     applyCloudflareAgentWsEvent,
     isConversationSurfaceActive,
     isCurrentScope,
+    props.ensureSession,
     props.isVisible,
     props.session,
     threadKey,
