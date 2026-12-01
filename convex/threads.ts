@@ -2603,15 +2603,29 @@ export const parkAgentDoTurnAtomicInternal = internalMutation({
       return { ok: false as const, status: 403, code: "founder_inference_receipt_claim_invalid" };
     }
 
-    // Idempotent retry when already parked on the exact same question.
+    // Idempotent retry when this exact (runId, questionId) park was already recorded,
+    // including delayed duplicate /park deliveries arriving after /resume or /settle.
+    const parkEventKey = `${runId}:do_turn_parked:${String(args.questionId)}`;
+    const existingParkEvent = await ctx.db
+      .query("runtimeRunEvents")
+      .withIndex("by_owner_run_eventKey", (q: any) =>
+        q.eq("ownerId", args.ownerId).eq("runId", runId).eq("eventKey", parkEventKey),
+      )
+      .first();
     if (
-      run.status === "waiting_approval" &&
-      String(run.parkedQuestionId ?? "") === String(args.questionId)
+      existingParkEvent ||
+      (run.status === "waiting_approval" &&
+        String(run.parkedQuestionId ?? "") === String(args.questionId))
     ) {
       return {
         ok: true as const,
         alreadyParked: true,
-        status: "waiting_approval" as const,
+        status:
+          run.status === "waiting_approval"
+            ? ("waiting_approval" as const)
+            : run.status === "cancelled"
+              ? ("cancelled" as const)
+              : ("already_resumed" as const),
         receiptStatus: receipt.status,
         questionStatus: question.status,
       };
@@ -2658,21 +2672,24 @@ export const parkAgentDoTurnAtomicInternal = internalMutation({
       return { ok: false as const, status: 409, code: "guide_question_not_waiting" };
     }
 
-    let receiptStatus: string = receipt.status;
-    if (receipt.status === "authorized") {
-      const settled = await settleAuthorizedFounderInferenceReceipt({
-        ctx,
-        receiptKey: args.receiptKey,
-        claimToken: args.claimToken,
-        promptTokens: Math.max(0, Math.floor(args.promptTokens)),
-        completionTokens: Math.max(0, Math.floor(args.completionTokens)),
-        providerRequests: args.providerRequests,
-        usageComplete: args.usageComplete,
-        outcomeCode: "member_agent_dock_parked_approval",
-        nowMs,
-      });
-      receiptStatus = settled.status;
+    // A brand-new park must settle the currently authorized funding slice; an already-settled
+    // older receipt cannot park a subsequent resumed continuation.
+    if (receipt.status !== "authorized") {
+      return { ok: false as const, status: 409, code: "funding_receipt_not_authorized" };
     }
+
+    const settled = await settleAuthorizedFounderInferenceReceipt({
+      ctx,
+      receiptKey: args.receiptKey,
+      claimToken: args.claimToken,
+      promptTokens: Math.max(0, Math.floor(args.promptTokens)),
+      completionTokens: Math.max(0, Math.floor(args.completionTokens)),
+      providerRequests: args.providerRequests,
+      usageComplete: args.usageComplete,
+      outcomeCode: "member_agent_dock_parked_approval",
+      nowMs,
+    });
+    const receiptStatus: string = settled.status;
 
     const parkEvent = await appendCloudRuntimeRunEventHandler(
       ctx,
@@ -2681,7 +2698,7 @@ export const parkAgentDoTurnAtomicInternal = internalMutation({
         threadId: thread._id,
         runId,
         eventType: "do_turn_parked",
-        eventKey: `${runId}:do_turn_parked:${String(args.questionId)}`,
+        eventKey: parkEventKey,
         payload: {
           run_id: runId,
           question_id: String(args.questionId),
@@ -2829,8 +2846,6 @@ export const resumeAgentDoTurnAtomicInternal = internalMutation({
     communityId: v.id("communities"),
     runId: v.string(),
     questionId: v.id("communityGuideQuestions"),
-    receiptKey: v.string(),
-    claimToken: v.string(),
     nowMs: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -2861,28 +2876,22 @@ export const resumeAgentDoTurnAtomicInternal = internalMutation({
       return { ok: false as const, status: 404, code: "runtime_run_not_found" };
     }
 
-    const expectedReceiptKey = `member_agent_dock:${runId}:resume:${String(args.questionId)}`;
-    if (args.receiptKey !== expectedReceiptKey) {
-      return { ok: false as const, status: 403, code: "funding_receipt_mismatch" };
-    }
-
-    const receipt = await getUniqueFounderInferenceReceiptByKey(ctx, args.receiptKey);
-    if (
-      !receipt ||
-      receipt.status !== "authorized" ||
-      receipt.claimToken !== args.claimToken ||
-      receipt.sourceRunId !== runId ||
-      String(receipt.communityId) !== String(args.communityId) ||
-      String(receipt.actorUserId) !== String(args.ownerId)
-    ) {
-      return { ok: false as const, status: 403, code: "founder_inference_receipt_claim_invalid" };
-    }
-
     if (
       run.status !== "waiting_approval" ||
       String(run.parkedQuestionId ?? "") !== String(args.questionId)
     ) {
       return { ok: false as const, status: 409, code: "runtime_run_not_parked" };
+    }
+
+    const resumeEventKey = `${runId}:do_turn_resumed:${String(args.questionId)}`;
+    const existingResumeEvent = await ctx.db
+      .query("runtimeRunEvents")
+      .withIndex("by_owner_run_eventKey", (q: any) =>
+        q.eq("ownerId", args.ownerId).eq("runId", runId).eq("eventKey", resumeEventKey),
+      )
+      .first();
+    if (existingResumeEvent) {
+      return { ok: false as const, status: 409, code: "runtime_run_already_resumed" };
     }
 
     const question = (await ctx.db.get(args.questionId)) as {
@@ -2915,6 +2924,7 @@ export const resumeAgentDoTurnAtomicInternal = internalMutation({
       return { ok: false as const, status: 409, code: "thread_run_in_progress" };
     }
 
+    const expectedReceiptKey = `member_agent_dock:${runId}:resume:${String(args.questionId)}`;
     const resumeEvent = await appendCloudRuntimeRunEventHandler(
       ctx,
       {
@@ -2922,12 +2932,12 @@ export const resumeAgentDoTurnAtomicInternal = internalMutation({
         threadId: thread._id,
         runId,
         eventType: "do_turn_resumed",
-        eventKey: `${runId}:do_turn_resumed:${String(args.questionId)}`,
+        eventKey: resumeEventKey,
         payload: {
           run_id: runId,
           question_id: String(args.questionId),
           question_status: question.status,
-          receipt_key: args.receiptKey,
+          receipt_key: expectedReceiptKey,
         },
         nowMs,
       },

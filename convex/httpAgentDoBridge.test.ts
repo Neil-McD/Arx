@@ -387,7 +387,12 @@ function createFakeConvexCtx(overrides: {
       }
       if (fnName === "founderInference:claimCommunityInferenceReceiptInternal") {
         const receiptKey = String(args.receiptKey ?? "");
-        if (receipts.has(receiptKey)) {
+        const existing = receipts.get(receiptKey);
+        if (existing) {
+          if (existing.providerStartedAt !== undefined) {
+            existing.status = "indeterminate";
+            return { ok: false, errorCode: "inference_receipt_indeterminate" };
+          }
           return { ok: false, errorCode: "inference_receipt_in_progress" };
         }
         receipts.set(receiptKey, {
@@ -1246,21 +1251,34 @@ describe("Convex Cloudflare DO Pi harness bridge (/runtime/agent_do/*)", () => {
     expect(((await unfundedResume.json()) as { code: string }).code).toBe("community_ai_unavailable");
     ctx.setFundingActive(true);
 
-    // 6. Valid /resume claims fresh :resume:<questionId> funding session and returns authoritative decision
-    const resumeRes = await handleAgentDoResumeRequest({
-      ctx,
-      req: makeReq("/runtime/agent_do/resume", {
-        run_id: "run_cf_park_http_1",
-        thread_id: "thread_1",
-        thread_key: admitted.thread_key,
-        community_id: "comm_1",
-        question_id: realQuestionId,
+    // 6. Concurrent /resume requests: both read waiting_approval, only ONE wins the atomic
+    // transition & claims the fresh :resume:<questionId> receipt, and the losing duplicate
+    // fails closed with 409 BEFORE touching claimCommunityInferenceReceiptInternal.
+    const resumeBodyPayload = {
+      run_id: "run_cf_park_http_1",
+      thread_id: "thread_1",
+      thread_key: admitted.thread_key,
+      community_id: "comm_1",
+      question_id: realQuestionId,
+    };
+    const [resumeResA, resumeResB] = await Promise.all([
+      handleAgentDoResumeRequest({
+        ctx,
+        req: makeReq("/runtime/agent_do/resume", resumeBodyPayload),
+        jsonResponse,
+        requireAuthenticatedActor: okActor,
       }),
-      jsonResponse,
-      requireAuthenticatedActor: okActor,
-    });
-    expect(resumeRes.status).toBe(200);
-    const resumed = (await resumeRes.json()) as Record<string, any>;
+      handleAgentDoResumeRequest({
+        ctx,
+        req: makeReq("/runtime/agent_do/resume", resumeBodyPayload),
+        jsonResponse,
+        requireAuthenticatedActor: okActor,
+      }),
+    ]);
+    const resumeStatuses = [resumeResA.status, resumeResB.status].sort((a, b) => a - b);
+    expect(resumeStatuses).toEqual([200, 409]);
+    const winningResumeRes = resumeResA.status === 200 ? resumeResA : resumeResB;
+    const resumed = (await winningResumeRes.json()) as Record<string, any>;
     expect(resumed).toMatchObject({
       ok: true,
       run_id: "run_cf_park_http_1",
@@ -1279,6 +1297,8 @@ describe("Convex Cloudflare DO Pi harness bridge (/runtime/agent_do/*)", () => {
       },
     });
     expect(resumed.decision.answer_line_for_guide).toContain("Posted in #general as you.");
+    // Winning post-resume receipt MUST still be authorized (not clobbered to indeterminate)
+    expect(ctx.receipts.get(`member_agent_dock:run_cf_park_http_1:resume:${realQuestionId}`)?.status).toBe("authorized");
 
     // 7. /settle accepts the fresh :resume:<questionId> funding_session and finishes the turn
     const finalSettleRes = await handleAgentDoSettleRequest({
@@ -1689,7 +1709,31 @@ describe("Atomic Convex DO settlement & lease-expiry invariants (convex-test)", 
       },
     });
 
-    // 4. Claim fresh post-resume funding receipt and resume run -> running
+    // 4. Acquire exclusive resume fence (waiting_approval -> running) BEFORE claiming fresh receipt
+    const resumed = await t.mutation(internal.threads.resumeAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+      nowMs: BASE_NOW + 600_500,
+    });
+    expect(resumed).toMatchObject({ ok: true, runId: "run_park_resume_1", status: "running" });
+
+    // A racing duplicate resume MUST fail closed with 409 BEFORE touching any funding receipt
+    const duplicateResume = await t.mutation(internal.threads.resumeAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+      nowMs: BASE_NOW + 600_510,
+    });
+    expect(duplicateResume).toMatchObject({ ok: false, status: 409, code: "runtime_run_not_parked" });
+
+    // Only the single winner claims the fresh post-resume funding receipt and marks provider started
     const resumeReceiptKey = `member_agent_dock:run_park_resume_1:resume:${String(questionId)}`;
     const resumeClaim = await t.mutation(internal.founderInference.claimCommunityInferenceReceiptInternal, {
       receiptKey: resumeReceiptKey,
@@ -1700,22 +1744,9 @@ describe("Atomic Convex DO settlement & lease-expiry invariants (convex-test)", 
       expectedFundingMode: "platform_operator_grant",
       surface: "member_agent_dock",
       claimToken: "claim_post_resume_1",
-      nowMs: BASE_NOW + 600_500,
+      nowMs: BASE_NOW + 600_550,
     });
     expect(resumeClaim.ok).toBe(true);
-
-    const resumed = await t.mutation(internal.threads.resumeAgentDoTurnAtomicInternal, {
-      ownerId,
-      threadId,
-      threadKey,
-      communityId,
-      runId: "run_park_resume_1",
-      questionId,
-      receiptKey: resumeReceiptKey,
-      claimToken: "claim_post_resume_1",
-      nowMs: BASE_NOW + 600_600,
-    });
-    expect(resumed).toMatchObject({ ok: true, runId: "run_park_resume_1", status: "running" });
 
     const resumeStarted = await t.mutation(
       internal.founderInference.markCommunityInferenceProviderStartedInternal,
@@ -1726,6 +1757,71 @@ describe("Atomic Convex DO settlement & lease-expiry invariants (convex-test)", 
       },
     );
     expect(resumeStarted.ok).toBe(true);
+
+    // Delayed duplicate /park for q1 arriving AFTER resume MUST stay idempotent and NOT re-park the active run!
+    const delayedDupPark = await t.mutation(internal.threads.parkAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId,
+      receiptKey,
+      claimToken: "claim_pre_park_1",
+      promptTokens: 300,
+      completionTokens: 45,
+      providerRequests: preParkRequests,
+      usageComplete: true,
+      nowMs: BASE_NOW + 600_700,
+    });
+    expect(delayedDupPark).toMatchObject({
+      ok: true,
+      alreadyParked: true,
+      status: "already_resumed",
+    });
+
+    // And an already-settled older receipt MUST NOT be allowed to park a brand-new question q2 on the resumed run
+    const secondQuestionId = await t.run(async (ctx) => {
+      return await ctx.db.insert("communityGuideQuestions", {
+        communityId,
+        userId: ownerId,
+        kind: "post",
+        toolName: "polynet_write",
+        inputJson: "{}",
+        question: "Post a second message?",
+        status: "waiting",
+        runId: "run_park_resume_1",
+        createdAt: BASE_NOW + 600_710,
+      });
+    });
+    const staleReceiptPark = await t.mutation(internal.threads.parkAgentDoTurnAtomicInternal, {
+      ownerId,
+      threadId,
+      threadKey,
+      communityId,
+      runId: "run_park_resume_1",
+      questionId: secondQuestionId,
+      receiptKey,
+      claimToken: "claim_pre_park_1",
+      promptTokens: 300,
+      completionTokens: 45,
+      usageComplete: true,
+      nowMs: BASE_NOW + 600_720,
+    });
+    expect(staleReceiptPark).toMatchObject({
+      ok: false,
+      status: 409,
+      code: "funding_receipt_not_authorized",
+    });
+
+    // Run MUST still be "running" and winning post-resume receipt MUST still be "authorized"
+    const liveRunAfterRaces = await t.run(async (ctx) =>
+      await ctx.db
+        .query("runtimeRuns")
+        .withIndex("by_owner_runId", (q) => q.eq("ownerId", ownerId).eq("runId", "run_park_resume_1"))
+        .first(),
+    );
+    expect(liveRunAfterRaces?.status).toBe("running");
 
     // 5. Final settle reconciles the post-resume receipt atomically and persists the final reply
     const settled = await t.mutation(internal.threads.settleAgentDoTurnAtomicInternal, {

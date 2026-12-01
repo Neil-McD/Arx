@@ -115,10 +115,11 @@ Re-authorizes and resumes a parked DO turn once the person has answered the appr
   reads the authoritative server-stored `communityGuideQuestions` outcome (`done`,
   `declined`, or `failed` — fails closed `409` while still `waiting`).
 - Re-derives live membership, active community state, live `TalkLens`, and founder funding
-  admission; claims a fresh post-resume receipt
-  (`member_agent_dock:${runId}:resume:${questionId}`), atomically transitions the run back
-  to `"running"` (`internal.threads.resumeAgentDoTurnAtomicInternal`), and marks provider
-  handoff before returning the runnable resume packet.
+  admission; atomically acquires the exclusive resume fence (`waiting_approval -> running`
+  in `internal.threads.resumeAgentDoTurnAtomicInternal`) BEFORE claiming the fresh
+  post-resume receipt (`member_agent_dock:${runId}:resume:${questionId}`) so racing
+  duplicates fail closed with `409` and never clobber the winner's active receipt; and
+  marks provider handoff before returning the runnable resume packet.
 
 ### `POST /runtime/agent_do/settle`
 Finalizes a DO run and reconciles its founder funding claim in **one atomic Convex

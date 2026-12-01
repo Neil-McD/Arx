@@ -1249,7 +1249,7 @@ export async function handleAgentDoParkRequest(args: {
     | {
         ok: true;
         alreadyParked: boolean;
-        status: "waiting_approval" | "cancelled";
+        status: "waiting_approval" | "cancelled" | "already_resumed";
         receiptStatus: string;
         questionStatus?: string;
       };
@@ -1431,18 +1431,12 @@ export async function handleAgentDoResumeRequest(args: {
   let providerExecutionHandedOff = false;
 
   try {
-    claimedFunding = await claimCommunityInferenceFundingSession({
-      ctx,
-      receiptKey,
-      sourceRunId: runId,
-      communityId,
-      actorUserId: actor.dbUserId,
-      surface: "member_agent_dock",
-      admission,
-    });
-
-    // Atomically transition run from waiting_approval -> running BEFORE marking provider started.
-    // If a concurrent resume or cancel beat us, we cleanly fail/release the fresh funding claim.
+    // 4. Atomically acquire the exclusive resume fence (waiting_approval -> running)
+    // BEFORE claiming the shared post-resume funding receipt. Because Convex mutations
+    // are strictly serializable, at most one concurrent /resume request can win this
+    // transition; any racing duplicate gets 409 here and NEVER calls
+    // claimCommunityInferenceFundingSession (which would otherwise mark a live
+    // provider-started receipt as indeterminate).
     const resumed = (await ctx.runMutation(internalRefs.threads.resumeAgentDoTurnAtomicInternal, {
       ownerId: actor.dbUserId,
       threadId,
@@ -1450,8 +1444,6 @@ export async function handleAgentDoResumeRequest(args: {
       communityId,
       runId,
       questionId,
-      receiptKey: claimedFunding.receiptKey,
-      claimToken: claimedFunding.claimToken,
       nowMs: Date.now(),
     })) as
       | { ok: false; status: number; code: string }
@@ -1469,15 +1461,6 @@ export async function handleAgentDoResumeRequest(args: {
         };
 
     if (!resumed.ok) {
-      await failCommunityInferenceFundingSession({
-        ctx,
-        session: claimedFunding,
-        promptTokens: 0,
-        completionTokens: 0,
-        usageComplete: true,
-        failureCode: resumed.code,
-        disposition: "failed",
-      }).catch(() => undefined);
       return jsonResponse(req, resumed.status, {
         ok: false,
         code: resumed.code,
@@ -1486,6 +1469,18 @@ export async function handleAgentDoResumeRequest(args: {
       });
     }
     runTransitionedToRunning = true;
+
+    // 5. Only the single winning resume request claims the fresh post-resume receipt
+    // and marks provider handoff.
+    claimedFunding = await claimCommunityInferenceFundingSession({
+      ctx,
+      receiptKey,
+      sourceRunId: runId,
+      communityId,
+      actorUserId: actor.dbUserId,
+      surface: "member_agent_dock",
+      admission,
+    });
 
     await markCommunityInferenceFundingSessionProviderStarted({
       ctx,
