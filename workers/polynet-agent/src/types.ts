@@ -126,6 +126,12 @@ export interface RuntimeKernelToolExecutionResult {
   observationContent?: NativeToolInputContentPart[] | null;
 }
 
+export interface ApprovalParkDescriptor {
+  question_id: string;
+  question: string;
+  wait_ms: number;
+}
+
 export interface ExecuteToolResponse {
   ok: true;
   cached: boolean;
@@ -133,6 +139,64 @@ export interface ExecuteToolResponse {
   tool_name: string;
   normalized_args: Record<string, unknown>;
   tool_result: RuntimeKernelToolExecutionResult;
+  park?: ApprovalParkDescriptor;
+}
+
+export interface ParkTurnRequest {
+  run_id: string;
+  thread_id: string;
+  thread_key: string;
+  community_id: string;
+  question_id: string;
+  funding_session: FundingSessionPayload;
+  usage: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    usage_complete: boolean;
+    provider_requests?: ProviderRequestUsagePayload[];
+  };
+}
+
+export interface ParkTurnResponse {
+  ok: true;
+  already_parked: boolean;
+  run_id: string;
+  question_id: string;
+  status: "waiting_approval" | "cancelled" | "already_resumed";
+  receipt_status: string;
+  question_status?: string;
+}
+
+export interface ResumeTurnRequest {
+  run_id: string;
+  thread_id: string;
+  thread_key: string;
+  community_id: string;
+  question_id: string;
+}
+
+export interface ResumeTurnDecisionPayload {
+  question_id: string;
+  question: string;
+  status: "done" | "declined" | "failed";
+  result_line: string | null;
+  result_path: string | null;
+  answer_line_for_guide: string;
+}
+
+export interface ResumeTurnResponse {
+  ok: true;
+  run_id: string;
+  thread_id: string;
+  thread_key: string;
+  community_id: string;
+  lens: string;
+  admitted_model_id: string;
+  max_output_tokens: number;
+  allowed_tool_names: string[];
+  budget: TurnBudgetPayload;
+  funding_session: FundingSessionPayload;
+  decision: ResumeTurnDecisionPayload;
 }
 
 export interface ProviderRequestUsagePayload {
@@ -220,6 +284,15 @@ export type AgentStreamEvent =
         status: "ok" | "error";
         cached?: boolean;
         error_code?: string | null;
+      };
+    }
+  | {
+      event: "parked";
+      data: {
+        run_id: string;
+        question_id: string;
+        question: string;
+        wait_ms: number;
       };
     }
   | {

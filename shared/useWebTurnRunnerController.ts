@@ -265,6 +265,14 @@ export function useWebTurnRunnerController<
           preserveStreamingState: false,
         };
       }
+      if (status === "waiting_approval") {
+        return {
+          recovered: true,
+          cancelled: false,
+          error: null,
+          preserveStreamingState: false,
+        };
+      }
       if (status === "cancelled") {
         const current = argsRef.current;
         await current.loadThreadMessages(params.threadId, params.session);
@@ -675,6 +683,7 @@ export function useWebTurnRunnerController<
           let eventName = "message";
           let dataBuffer = "";
           let seenDone = false;
+          let seenParked = false;
           let persistedAssistantMessageId: string | null = null;
           let finalContent = "";
 
@@ -752,6 +761,11 @@ export function useWebTurnRunnerController<
             if (typeof parsed?.assistant_message_id === "string" && parsed.assistant_message_id.trim()) {
               persistedAssistantMessageId = parsed.assistant_message_id.trim();
             }
+            seenDone = true;
+          } else if (eventName === "parked") {
+            if (typeof parsed?.run_id === "string") runIdFromServer = parsed.run_id;
+            markCloudflareAgentTurnActive(threadId, false);
+            seenParked = true;
             seenDone = true;
           } else if (eventName === "runtime_event") {
             const runtimeEventId = typeof parsed?.id === "string" ? parsed.id.trim() : "";
@@ -925,6 +939,9 @@ export function useWebTurnRunnerController<
           }
           flushEvent();
 
+          if (seenParked) {
+            return { cancelled: false, error: null };
+          }
           if (streamInferenceIssueHandled) {
             await current.loadThreadMessages(threadId, session);
             await current.loadThreads(session);

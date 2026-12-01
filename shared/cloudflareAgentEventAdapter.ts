@@ -208,6 +208,14 @@ export function applyCloudflareWsEventToStreamingState<M, H, C>(params: {
     };
   }
 
+  if (event.event === "parked") {
+    return {
+      nextState: null,
+      shouldReloadMessages: false,
+      cfTurnActive: false,
+    };
+  }
+
   if (event.event === "done" || event.event === "error") {
     return {
       nextState: null,

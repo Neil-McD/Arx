@@ -10,6 +10,7 @@ import {
   isCloudflareAgentTurnActive,
   markCloudflareAgentTurnActive,
   openCloudflareAgentWebSocket,
+  resumeCloudRuntimeTurn,
   shouldUseCloudflareAgentHarness,
   steerCloudRuntimeTurn,
   type CloudflareAgentStreamEvent,
@@ -669,5 +670,86 @@ describe("Slice 3B: Mid-turn Steer + Hibernating WebSocket live sync", () => {
     expect(idleResync.nextState).toBeNull();
     expect(idleResync.shouldReloadMessages).toBe(true);
     expect(idleResync.cfTurnActive).toBe(false);
+
+    // 5. Parked event clears streaming state cleanly without reloading or raising an error
+    const parked = applyCloudflareWsEventToStreamingState({
+      current: step3.nextState,
+      event: {
+        event: "parked",
+        data: { run_id: "run_live_1", question_id: "q_approve_1", question: "Post this?" },
+      },
+    });
+    expect(parked.nextState).toBeNull();
+    expect(parked.shouldReloadMessages).toBe(false);
+    expect(parked.cfTurnActive).toBe(false);
+  });
+
+  test("Slice 4A-2: edge proxy forwards POST /api/agent/resume with same-origin + double auth and resumeCloudRuntimeTurn calls it cleanly", async () => {
+    let forwardedUrl = "";
+    let forwardedHeaders: Headers | null = null;
+    let forwardedBody = "";
+    const env = makeEnv(async (req) => {
+      forwardedUrl = req.url;
+      forwardedHeaders = req.headers;
+      forwardedBody = await req.text();
+      return new Response(JSON.stringify({ ok: true, resumed: true, run_id: "run_p1", question_id: "q_1" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    // Cross-origin POST /api/agent/resume fails closed with 403
+    const crossOrigin = await handleEdgeRequest(
+      new Request("https://www.polynet.ai/api/agent/resume", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example",
+          authorization: "Bearer actor_jwt_1",
+        },
+        body: JSON.stringify({ thread_id: CANONICAL_THREAD_KEY, question_id: "q_1" }),
+      }),
+      env,
+    );
+    expect(crossOrigin.status).toBe(403);
+
+    // Same-origin POST /api/agent/resume forwards bridge secret, actor JWT, and derived scope
+    const sameOrigin = await handleEdgeRequest(
+      new Request("https://www.polynet.ai/api/agent/resume", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://www.polynet.ai",
+          authorization: "Bearer actor_jwt_1",
+        },
+        body: JSON.stringify({ thread_id: CANONICAL_THREAD_KEY, question_id: "q_1" }),
+      }),
+      env,
+    );
+    expect(sameOrigin.status).toBe(200);
+    expect(forwardedUrl).toBe("https://polynet-agent.internal/api/agent/resume");
+    expect(forwardedHeaders?.get("x-arx-auth-bridge-secret")).toBe(TEST_BRIDGE_SECRET);
+    expect(forwardedHeaders?.get("x-polynet-community-id")).toBe("comm_abc");
+    expect(forwardedHeaders?.get("x-polynet-thread-key")).toBe(CANONICAL_THREAD_KEY);
+    expect(JSON.parse(forwardedBody)).toEqual({ thread_id: CANONICAL_THREAD_KEY, question_id: "q_1" });
+
+    // Client helper resumeCloudRuntimeTurn sends POST /api/agent/resume and marks CF turn active when resumed
+    markCloudflareAgentTurnActive(CANONICAL_THREAD_KEY, false);
+    const resumed = await resumeCloudRuntimeTurn({
+      fetchAuth: async (input, init) => {
+        expect(input).toBe("/api/agent/resume");
+        expect(JSON.parse(String(init.body))).toEqual({
+          thread_id: CANONICAL_THREAD_KEY,
+          question_id: "q_1",
+        });
+        return new Response(JSON.stringify({ ok: true, resumed: true }), { status: 200 });
+      },
+      session: {},
+      threadId: CANONICAL_THREAD_KEY,
+      questionId: "q_1",
+    });
+    expect(resumed).toEqual({ resumed: true, httpStatus: 200 });
+    expect(isCloudflareAgentTurnActive(CANONICAL_THREAD_KEY)).toBe(true);
+    markCloudflareAgentTurnActive(CANONICAL_THREAD_KEY, false);
   });
 });

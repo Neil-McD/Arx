@@ -155,5 +155,16 @@ transaction** (`internal.threads.settleAgentDoTurnAtomicInternal`):
 3. **Slice 3:** `polynet-web` Service Binding (`/api/agent/*`) + flag-gated opt-in in
    `shared/useWebTurnRunnerController.ts`, verified on staging (`scripts/guide_eval.mjs`)
    and Neil's test community with instant fallback to `/runtime/runtime_turn`.
-4. **Slice 4:** Long-running proactive Chief of Staff turns with mid-turn approval-card
-   pause/resume, then retire legacy Convex SSE turn loop after soak.
+4. **Slice 4A (Mid-Turn Approval-Card Pause & Resume):**
+   - **Slice 4A-1 (Convex):** `/runtime/agent_do/tool` park descriptor, `"waiting_approval"`
+     run state, atomic `/runtime/agent_do/park` (pre-park lease settlement + cancel fencing),
+     and atomic `/runtime/agent_do/resume` (exclusive run transition before fresh
+     `:resume:${questionId}` funding claim + live lens/funding re-derivation).
+   - **Slice 4A-2 (Cloudflare DO + Edge + Studio):** `ApprovalDecisionSignal` (`defineSignal`)
+     + `ToolPark` sleep in `workers/polynet-agent/src/{approvalSignal,parkedTurnStore,piAdapter,turnRunner,communityAgentDo}.ts`
+     (DO SQLite `polynet_parked_turns` with zero JWTs/secrets, cold-start expiry fallback with
+     zero OpenAI calls, `POST /api/agent/resume` waking via `PiHarness.signal()` and settling
+     incremental post-resume tokens), `workers/polynet-edge/src/agentProxy.ts` `/api/agent/resume`
+     forwarding, and Studio `GuideAsks` `onAnswered` trigger + `parked` SSE/WS event handling.
+5. **Phase C & D (Post-Soak Retirements):** Retire Vercel (`polynet.ai -> www.polynet.ai`
+   Cloudflare redirect) and legacy Convex `/runtime/runtime_turn` SSE loop after soak.

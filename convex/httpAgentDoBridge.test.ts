@@ -2,7 +2,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { getFunctionName } from "convex/server";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import {
   handleAgentDoAdmitRequest,
@@ -1651,6 +1651,19 @@ describe("Atomic Convex DO settlement & lease-expiry invariants (convex-test)", 
       status: "waiting_approval",
       receiptStatus: "settled",
     });
+
+    // listGuideQuestions exposes the originating threadKey so Studio resumes the parked DO even after starting a new chat
+    const listedQuestions = await asOwner.query(api.communityGuideQuestions.listGuideQuestions, {
+      communityId,
+    });
+    expect(listedQuestions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: String(questionId),
+          threadKey,
+        }),
+      ]),
+    );
 
     // Retry of park is idempotent
     const parkedRepeat = await t.mutation(internal.threads.parkAgentDoTurnAtomicInternal, {

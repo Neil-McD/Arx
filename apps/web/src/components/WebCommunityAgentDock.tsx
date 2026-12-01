@@ -66,6 +66,7 @@ import {
   isCloudflareAgentHarnessEnabledForThread,
   isCloudflareAgentTurnActive,
   openCloudflareAgentWebSocket,
+  resumeCloudRuntimeTurn,
   type CloudflareAgentWsHandle,
 } from "../../../../shared/cloudRuntimeTransport";
 import { DEFAULT_ACTIVE_MODEL_ID } from "../../../../shared/modelCatalog";
@@ -1534,7 +1535,39 @@ function WebCommunityAgentDock(props, ref) {
           </Scroll>
           {/* No agent here: Home has no guide box (docs/specs/community-agent-gateway-v0.md). */}
           {agentOn ? <Dock ref={kitDockRef}>
-            {communityId ? <GuideAsks session={props.session} communityId={communityId} questions={guideQuestions} /> : null}
+            {communityId ? (
+              <GuideAsks
+                session={props.session}
+                communityId={communityId}
+                questions={guideQuestions}
+                onAnswered={({ question }) => {
+                  const targetThreadKey = question.threadKey || threadKey;
+                  if (
+                    question.askedBy ||
+                    !targetThreadKey ||
+                    !props.session ||
+                    !isCloudflareAgentHarnessEnabledForThread({
+                      threadKey: targetThreadKey,
+                      communitySlug: communitySlugForCfHarness,
+                    })
+                  ) {
+                    return;
+                  }
+                  void props
+                    .ensureSession(props.session, "member_agent_dock_resume")
+                    .then((usable) => {
+                      if (!usable) return;
+                      return resumeCloudRuntimeTurn({
+                        fetchAuth: props.fetchAuth,
+                        session: usable,
+                        threadId: targetThreadKey,
+                        questionId: question.id,
+                      });
+                    })
+                    .catch(() => undefined);
+                }}
+              />
+            ) : null}
             {kitTalking || guideQuestions.length > 0 ? null : (
               <Chips chips={kitHomeIsHost ? HOST_HOME_SUGGESTIONS : MEMBER_HOME_SUGGESTIONS} onChip={sendSuggestion} />
             )}

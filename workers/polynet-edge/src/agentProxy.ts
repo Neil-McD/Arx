@@ -12,7 +12,12 @@ import { readEnv, type EdgeEnv } from "./env";
 const CANONICAL_CONVERSATION_THREAD_KEY_RE =
   /^community-conversation:([^:\s/]+):episode:([1-9][0-9]*)$/;
 
-const ALLOWED_POST_PATHS = new Set(["/api/agent/turn", "/api/agent/stop", "/api/agent/steer"]);
+const ALLOWED_POST_PATHS = new Set([
+  "/api/agent/turn",
+  "/api/agent/stop",
+  "/api/agent/steer",
+  "/api/agent/resume",
+]);
 const ALLOWED_GET_PATHS = new Set(["/api/agent/status", "/api/agent/ws"]);
 
 function jsonResponse(status: number, payload: unknown): Response {
