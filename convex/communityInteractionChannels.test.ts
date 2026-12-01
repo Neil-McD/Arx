@@ -524,6 +524,9 @@ test("root denormalizes lastReplyActorUserId and up to 3 recentReplyActorUserIds
   expect(root1?.reply_count).toBe(4);
   expect(root1?.last_reply_actor_user_id).toBe(OWNER_SUBJECT);
   expect(root1?.recent_reply_actor_user_ids).toEqual([OWNER_SUBJECT, "user:carol", "user:bob"]);
+  expect(listed1.profiles?.[OWNER_SUBJECT]?.display_name).toBe(OWNER_SUBJECT);
+  expect(listed1.profiles?.["user:carol"]?.display_name).toBe("carol");
+  expect(listed1.profiles?.["user:bob"]?.display_name).toBe("bob");
 
   // Tombstone Owner's reply -> falls back to Carol as last replier and restores Alice into top 3
   await asOwner.mutation(api.communityInteractions.deleteCommunityInteractionMessage, {

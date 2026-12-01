@@ -1,6 +1,7 @@
 import { api } from "../convex/_generated/api";
 import { bootstrapConvexAuthenticatedClient } from "./convexAuthenticatedClient";
 import type { CloudCommunityChatLiveClient } from "./cloudCommunityChatGateway";
+import type { UserProfile } from "./communityTypes";
 
 type CloudCommunityInteractionsGatewayParams<SessionT> = {
   session: SessionT;
@@ -169,9 +170,17 @@ function coerceNullableNumber(payload: unknown, key: string): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function coerceProfilesMap(payload: unknown): Record<string, UserProfile> | undefined {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const raw = (payload as Record<string, unknown>).profiles;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  return raw as Record<string, UserProfile>;
+}
+
 export type CommunityInteractionRootPage = {
   roots: CommunityInteractionRootBundle[];
   nextBeforeCreatedAt: number | null;
+  profiles?: Record<string, UserProfile>;
 };
 
 export async function listCloudCommunityInteractionRootsPage<SessionT>(
@@ -192,9 +201,11 @@ export async function listCloudCommunityInteractionRootsPage<SessionT>(
     limit: params.limit ?? 40,
     kind: params.kind ?? null,
   });
+  const profiles = coerceProfilesMap(payload);
   return {
     roots: coerceObjectRows<CommunityInteractionRootBundle>(payload, "roots"),
     nextBeforeCreatedAt: coerceNullableNumber(payload, "next_before_created_at"),
+    ...(profiles ? { profiles } : null),
   };
 }
 
@@ -203,6 +214,7 @@ export async function listCloudCommunityInteractionReplies<SessionT>(
     rootId: string;
     beforeSeq?: number | null;
     limit?: number;
+    onProfiles?: (profiles: Record<string, UserProfile>) => void;
   },
 ): Promise<CommunityInteractionReplyBundle[]> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
@@ -212,6 +224,8 @@ export async function listCloudCommunityInteractionReplies<SessionT>(
     beforeSeq: params.beforeSeq ?? null,
     limit: params.limit ?? 80,
   });
+  const profiles = coerceProfilesMap(payload);
+  if (profiles) params.onProfiles?.(profiles);
   return coerceObjectRows<CommunityInteractionReplyBundle>(payload, "replies");
 }
 
@@ -306,6 +320,7 @@ export function subscribeCloudCommunityInteractionRoots(params: {
   limit?: number;
   kind?: string | null;
   onUpdate: (roots: CommunityInteractionRootBundle[]) => void;
+  onProfiles?: (profiles: Record<string, UserProfile>) => void;
   onError?: (error: unknown) => void;
 }): () => void {
   const watch = params.liveClient.client.watchQuery(
@@ -321,8 +336,13 @@ export function subscribeCloudCommunityInteractionRoots(params: {
   );
   const publish = () => {
     try {
-      const result = watch.localQueryResult() as { roots?: CommunityInteractionRootBundle[] } | undefined;
+      const result = watch.localQueryResult() as {
+        roots?: CommunityInteractionRootBundle[];
+        profiles?: Record<string, UserProfile>;
+      } | undefined;
       if (typeof result === "undefined") return;
+      const profiles = coerceProfilesMap(result);
+      if (profiles) params.onProfiles?.(profiles);
       params.onUpdate(Array.isArray(result?.roots) ? result.roots : []);
     } catch (error) {
       params.onError?.(error);
@@ -337,6 +357,7 @@ export function subscribeCloudCommunityChannelPinnedRoot(params: {
   communityId: string;
   channelId?: string | null;
   onUpdate: (root: CommunityInteractionRootBundle | null) => void;
+  onProfiles?: (profiles: Record<string, UserProfile>) => void;
   onError?: (error: unknown) => void;
 }): () => void {
   const watch = params.liveClient.client.watchQuery(
@@ -351,8 +372,11 @@ export function subscribeCloudCommunityChannelPinnedRoot(params: {
     try {
       const result = watch.localQueryResult() as {
         pinned_root?: CommunityInteractionRootBundle | null;
+        profiles?: Record<string, UserProfile>;
       } | undefined;
       if (typeof result === "undefined") return;
+      const profiles = coerceProfilesMap(result);
+      if (profiles) params.onProfiles?.(profiles);
       params.onUpdate(result?.pinned_root ?? null);
     } catch (error) {
       params.onError?.(error);
@@ -368,6 +392,7 @@ export function subscribeCloudCommunityChannelInteractionRoot(params: {
   channelId?: string | null;
   rootId: string;
   onUpdate: (root: CommunityInteractionRootBundle | null) => void;
+  onProfiles?: (profiles: Record<string, UserProfile>) => void;
   onError?: (error: unknown) => void;
 }): () => void {
   const watch = params.liveClient.client.watchQuery(
@@ -383,8 +408,11 @@ export function subscribeCloudCommunityChannelInteractionRoot(params: {
     try {
       const result = watch.localQueryResult() as {
         root?: CommunityInteractionRootBundle | null;
+        profiles?: Record<string, UserProfile>;
       } | undefined;
       if (typeof result === "undefined") return;
+      const profiles = coerceProfilesMap(result);
+      if (profiles) params.onProfiles?.(profiles);
       params.onUpdate(result?.root ?? null);
     } catch (error) {
       params.onError?.(error);
@@ -399,6 +427,7 @@ export function subscribeCloudCommunityInteractionReplies(params: {
   rootId: string;
   limit?: number;
   onUpdate: (replies: CommunityInteractionReplyBundle[]) => void;
+  onProfiles?: (profiles: Record<string, UserProfile>) => void;
   onError?: (error: unknown) => void;
 }): () => void {
   const watch = params.liveClient.client.watchQuery(
@@ -412,8 +441,13 @@ export function subscribeCloudCommunityInteractionReplies(params: {
   );
   const publish = () => {
     try {
-      const result = watch.localQueryResult() as { replies?: CommunityInteractionReplyBundle[] } | undefined;
+      const result = watch.localQueryResult() as {
+        replies?: CommunityInteractionReplyBundle[];
+        profiles?: Record<string, UserProfile>;
+      } | undefined;
       if (typeof result === "undefined") return;
+      const profiles = coerceProfilesMap(result);
+      if (profiles) params.onProfiles?.(profiles);
       params.onUpdate(Array.isArray(result?.replies) ? result.replies : []);
     } catch (error) {
       params.onError?.(error);

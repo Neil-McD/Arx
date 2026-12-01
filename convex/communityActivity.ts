@@ -7,6 +7,7 @@ import {
   resolveUserIdForAuthenticatedRequest,
   toIsoString,
 } from "./communityCore";
+import { resolveEmbeddedUserProfilesByPublicIds } from "./userProfileProjection";
 
 type CommunityActivityEventType =
   | "member_joined"
@@ -171,6 +172,17 @@ export const listCommunityActivityEvents = query({
           .take(safeLimit)) as CommunityActivityEventRow[];
     const userIdCache = new Map<string, string | null>();
     const mapped = await Promise.all(rows.map((row) => mapCommunityActivityEventRow(ctx, row, userIdCache)));
-    return mapped.reverse();
+    const profiles = await resolveEmbeddedUserProfilesByPublicIds(
+      ctx,
+      mapped.map((event) => event.actor_user_id),
+    );
+    return mapped
+      .reverse()
+      .map((event) => ({
+        ...event,
+        ...(event.actor_user_id && profiles[event.actor_user_id]
+          ? { actor_profile: profiles[event.actor_user_id] }
+          : null),
+      }));
   },
 });

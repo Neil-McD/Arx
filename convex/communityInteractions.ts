@@ -7,7 +7,10 @@ import { internalMutation, internalQuery, mutation, query } from "./_generated/s
 import { fingerprintCommunityComposerPayload } from "./communityComposerReplay";
 import { v } from "convex/values";
 import { requireCommunityChannelCapability, resolveCommunityChannelActor } from "./communityChannelAccess";
-import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
+import {
+  resolveEmbeddedUserProfilesByPublicIds,
+  resolveUserProfileDisplayProjection,
+} from "./userProfileProjection";
 import {
   normalizeIdValue,
   requireCommunityChatAccess,
@@ -908,6 +911,42 @@ export const createCommunityAgentCanonicalInteractionInternal = internalMutation
   },
 });
 
+function collectRootBundlePublicUserIds(bundles: ReadonlyArray<any>): string[] {
+  const ids: string[] = [];
+  for (const bundle of bundles) {
+    if (!bundle?.root) continue;
+    if (bundle.root.actor_user_id) ids.push(bundle.root.actor_user_id);
+    if (bundle.root.on_behalf_of_user_id) ids.push(bundle.root.on_behalf_of_user_id);
+    if (bundle.root.last_reply_actor_user_id) ids.push(bundle.root.last_reply_actor_user_id);
+    if (Array.isArray(bundle.root.recent_reply_actor_user_ids)) {
+      for (const id of bundle.root.recent_reply_actor_user_ids) {
+        if (id) ids.push(id);
+      }
+    }
+    if (Array.isArray(bundle.mentions)) {
+      for (const mention of bundle.mentions) {
+        if (mention?.mentioned_user_id) ids.push(mention.mentioned_user_id);
+      }
+    }
+  }
+  return ids;
+}
+
+function collectReplyBundlePublicUserIds(bundles: ReadonlyArray<any>): string[] {
+  const ids: string[] = [];
+  for (const bundle of bundles) {
+    if (!bundle?.reply) continue;
+    if (bundle.reply.actor_user_id) ids.push(bundle.reply.actor_user_id);
+    if (bundle.reply.on_behalf_of_user_id) ids.push(bundle.reply.on_behalf_of_user_id);
+    if (Array.isArray(bundle.mentions)) {
+      for (const mention of bundle.mentions) {
+        if (mention?.mentioned_user_id) ids.push(mention.mentioned_user_id);
+      }
+    }
+  }
+  return ids;
+}
+
 export const listCommunityInteractionRoots = query({
   args: {
     userId: v.optional(v.id("users")),
@@ -951,8 +990,10 @@ export const listCommunityInteractionRoots = query({
     const bundles = await Promise.all(
       visibleRows.map((row) => mapRootBundle(ctx, row, false, userIdCache, viewerMap.get(normalizeIdValue(row._id)) ?? [])),
     );
+    const profiles = await resolveEmbeddedUserProfilesByPublicIds(ctx, collectRootBundlePublicUserIds(bundles));
     return {
       roots: bundles,
+      profiles,
       next_before_created_at:
         visibleRows.length === limit && visibleRows.length > 0
           ? visibleRows[visibleRows.length - 1]!.createdAt
@@ -988,14 +1029,17 @@ export const getCommunityChannelPinnedRoot = query({
       throw new Error("community_channel_pin_invalid");
     }
     const viewerMap = await loadViewerReactionMapForTargets(ctx, userId, "root", [root._id]);
+    const pinnedRoot = await mapRootBundle(
+      ctx,
+      root,
+      false,
+      new Map<string, string | null>(),
+      viewerMap.get(normalizeIdValue(root._id)) ?? [],
+    );
+    const profiles = await resolveEmbeddedUserProfilesByPublicIds(ctx, collectRootBundlePublicUserIds([pinnedRoot]));
     return {
-      pinned_root: await mapRootBundle(
-        ctx,
-        root,
-        false,
-        new Map<string, string | null>(),
-        viewerMap.get(normalizeIdValue(root._id)) ?? [],
-      ),
+      pinned_root: pinnedRoot,
+      profiles,
     };
   },
 });
@@ -1027,14 +1071,17 @@ export const getCommunityChannelInteractionRoot = query({
       return { root: null };
     }
     const viewerMap = await loadViewerReactionMapForTargets(ctx, userId, "root", [root._id]);
+    const mappedRoot = await mapRootBundle(
+      ctx,
+      root,
+      false,
+      new Map<string, string | null>(),
+      viewerMap.get(normalizeIdValue(root._id)) ?? [],
+    );
+    const profiles = await resolveEmbeddedUserProfilesByPublicIds(ctx, collectRootBundlePublicUserIds([mappedRoot]));
     return {
-      root: await mapRootBundle(
-        ctx,
-        root,
-        false,
-        new Map<string, string | null>(),
-        viewerMap.get(normalizeIdValue(root._id)) ?? [],
-      ),
+      root: mappedRoot,
+      profiles,
     };
   },
 });
@@ -1094,9 +1141,11 @@ export const listCommunityInteractionReplies = query({
     const bundles = await Promise.all(
       filtered.map((row) => mapReplyBundle(ctx, row, false, userIdCache, viewerMap.get(normalizeIdValue(row._id)) ?? [])),
     );
+    const profiles = await resolveEmbeddedUserProfilesByPublicIds(ctx, collectReplyBundlePublicUserIds(bundles));
     return {
       root_id: normalizeIdValue(root._id),
       replies: bundles,
+      profiles,
       next_before_seq:
         filtered.length === limit && filtered.length > 0
           ? Math.max(0, Math.floor(filtered[0]!.seq ?? 0))

@@ -17,7 +17,7 @@ import {
   type CloudCommunityChatLiveClient,
 } from "../../../../shared/cloudCommunityChatGateway";
 import { applyLiveRootWindow, mergeOlderRootPage, oldestRootCreatedAtMs } from "./communityRootWindows";
-import type { CommunityActivityEvent } from "../../../../shared/communityTypes";
+import type { CommunityActivityEvent, UserProfile } from "../../../../shared/communityTypes";
 import {
   subscribeCloudCommunityAgentServeIssue,
   type CloudCommunityAgentServeIssue,
@@ -86,6 +86,7 @@ type UseWebCommunityInteractionProjectionParams = {
   canonicalSessionUserId: string | null;
   ensureSession: EnsureAuthSession;
   isCommunityChatActive: boolean;
+  onEmbeddedProfiles?: (profiles: Record<string, UserProfile>) => void;
   resumeEpoch?: number;
   session: AuthSession | null;
 };
@@ -295,9 +296,16 @@ export function useWebCommunityInteractionProjection<
     canonicalSessionUserId,
     ensureSession,
     isCommunityChatActive,
+    onEmbeddedProfiles,
     resumeEpoch = 0,
     session,
   } = params;
+  const onEmbeddedProfilesRef = useRef(onEmbeddedProfiles);
+  onEmbeddedProfilesRef.current = onEmbeddedProfiles;
+  const emitEmbeddedProfiles = useCallback((profiles: Record<string, UserProfile> | undefined) => {
+    if (!profiles || Object.keys(profiles).length === 0) return;
+    onEmbeddedProfilesRef.current?.(profiles);
+  }, []);
   const [roots, setRoots] = useState<CommunityInteractionRootBundle[]>([]);
   const [activityEvents, setActivityEvents] = useState<CommunityActivityEvent[]>([]);
   const [nextBeforeCreatedAt, setNextBeforeCreatedAt] = useState<number | null>(null);
@@ -414,6 +422,7 @@ export function useWebCommunityInteractionProjection<
         session: usableSession,
         rootId,
         limit: COMMUNITY_INTERACTION_REPLY_LIMIT,
+        onProfiles: emitEmbeddedProfiles,
       });
       if (repliesRequestIdRef.current[rootId] !== requestId) return;
       setRepliesByRootId((current) => ({ ...current, [rootId]: replies }));
@@ -461,6 +470,7 @@ export function useWebCommunityInteractionProjection<
       ) {
         return;
       }
+      emitEmbeddedProfiles(page.profiles);
       setRootChangeReason("initial");
       setRoots(page.roots);
       setNextBeforeCreatedAt(page.nextBeforeCreatedAt);
@@ -516,6 +526,7 @@ export function useWebCommunityInteractionProjection<
         activeCommunityIdRef.current !== communityId ||
         activeChannelIdRef.current !== channelId
       ) return;
+      emitEmbeddedProfiles(page.profiles);
       setRootChangeReason("older");
       setRoots((current) =>
         mergeOlderRootPage(
@@ -598,6 +609,7 @@ export function useWebCommunityInteractionProjection<
             communityId: activeCommunityId,
             channelId: activeChannelId,
             limit: COMMUNITY_INTERACTION_ROOT_LIMIT,
+            onProfiles: emitEmbeddedProfiles,
             onUpdate: (incomingRoots) => {
               if (
                 isStale() ||
@@ -644,6 +656,7 @@ export function useWebCommunityInteractionProjection<
             liveClient: nextLiveClient,
             communityId: activeCommunityId,
             channelId: activeChannelId,
+            onProfiles: emitEmbeddedProfiles,
             onUpdate: (nextPinnedRoot) => {
               if (
                 isStale() ||
@@ -733,13 +746,20 @@ export function useWebCommunityInteractionProjection<
             const nextRows = rows.filter((row) => (
               row.community_id === communityId && row.type === "member_joined"
             ));
+            const embeddedProfiles: Record<string, UserProfile> = {};
+            for (const row of nextRows) {
+              if (row.actor_user_id && row.actor_profile) {
+                embeddedProfiles[row.actor_user_id] = row.actor_profile;
+              }
+            }
+            emitEmbeddedProfiles(embeddedProfiles);
             if (activityWindowsEqual(activityEventsRef.current, nextRows)) return;
             const hadLoadedTimeline =
               activityEventsRef.current.length > 0 ||
               rootsRef.current.some((bundle) => (
                 rootMatchesChannel(bundle, communityId, channelId)
               ));
-            setRootChangeReason(hadLoadedTimeline ? "newer" : "initial");
+            if (!hadLoadedTimeline) setRootChangeReason("initial");
             setActivityEvents(nextRows);
           },
           onError: () => {
@@ -859,6 +879,7 @@ export function useWebCommunityInteractionProjection<
           communityId,
           channelId,
           rootId,
+          onProfiles: emitEmbeddedProfiles,
           onUpdate: (root) => {
             if (
               cancelled ||
@@ -888,6 +909,7 @@ export function useWebCommunityInteractionProjection<
           liveClient,
           rootId,
           limit: COMMUNITY_INTERACTION_REPLY_LIMIT,
+          onProfiles: emitEmbeddedProfiles,
           onUpdate: (replies) => {
             if (cancelled) return;
             setRepliesByRootId((current) => ({ ...current, [rootId]: replies }));

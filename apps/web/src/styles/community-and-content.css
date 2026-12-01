@@ -1789,7 +1789,74 @@
 }
 
 .community-interaction-member-arrival-faces {
-  --member-avatar-stack-face-size: 24px;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.community-interaction-member-arrival-faces > * + * {
+  margin-left: -6px;
+}
+
+.community-interaction-arrival-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  font-size: 9px;
+  box-shadow: 0 0 0 2px var(--bg-main, var(--bg));
+}
+
+.community-interaction-arrival-overflow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-width: 22px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle, rgba(255, 255, 255, 0.08));
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  box-shadow: 0 0 0 2px var(--bg-main, var(--bg));
+}
+
+.community-interaction-arrival-name {
+  display: inline;
+  color: var(--text-primary);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.community-interaction-arrival-name:hover {
+  text-decoration: underline;
+}
+
+.community-interaction-arrival-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.community-interaction-arrival-time {
+  flex-shrink: 0;
+  opacity: 0;
+  font-size: 11px;
+  color: var(--text-faint);
+  transition: opacity 120ms ease;
+}
+
+.community-interaction-member-arrivals:hover .community-interaction-arrival-time {
+  opacity: 1;
+}
+
+.community-interaction-thread-avatars {
+  display: inline-flex;
+  align-items: center;
+}
+
+.community-interaction-thread-avatars > * + * {
+  margin-left: -5px;
 }
 
 .community-interaction-member-arrivals > span {

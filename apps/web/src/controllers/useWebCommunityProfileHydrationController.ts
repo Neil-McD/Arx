@@ -12,14 +12,19 @@ import type { AuthSession } from "../auth";
 type ActorRoot = {
   root: {
     actor_user_id?: string | null;
+    on_behalf_of_user_id?: string | null;
     last_reply_actor_user_id?: string | null;
+    recent_reply_actor_user_ids?: readonly string[];
   };
+  mentions?: readonly { mentioned_user_id?: string | null }[];
 };
 
 type ActorReply = {
   reply: {
     actor_user_id?: string | null;
+    on_behalf_of_user_id?: string | null;
   };
+  mentions?: readonly { mentioned_user_id?: string | null }[];
 };
 
 type ActivityActor = {
@@ -52,24 +57,31 @@ export function useWebCommunityProfileHydrationController(
 ) {
   const sessionRef = useRef(params.session);
   sessionRef.current = params.session;
+  const profilesByUserIdRef = useRef(params.profilesByUserId);
+  profilesByUserIdRef.current = params.profilesByUserId;
   const visibleProfileIds = useMemo(() => {
     if (params.activePage !== "community") return [] as string[];
     const ids = new Set<string>();
-    for (const member of params.communityDirectoryMembers) {
-      const userId = String(member.user_id ?? "").trim();
+    const addId = (raw: string | null | undefined) => {
+      const userId = String(raw ?? "").trim();
       if (userId) ids.add(userId);
+    };
+    for (const member of params.communityDirectoryMembers) {
+      addId(member.user_id);
     }
     for (const bundle of params.communityInteractionRoots) {
-      const actorId = String(bundle.root.actor_user_id ?? "").trim();
-      const lastReplyActorId = String(
-        bundle.root.last_reply_actor_user_id ?? "",
-      ).trim();
-      if (actorId) ids.add(actorId);
-      if (lastReplyActorId) ids.add(lastReplyActorId);
+      addId(bundle.root.actor_user_id);
+      addId(bundle.root.on_behalf_of_user_id);
+      addId(bundle.root.last_reply_actor_user_id);
+      if (bundle.root.recent_reply_actor_user_ids) {
+        for (const id of bundle.root.recent_reply_actor_user_ids) addId(id);
+      }
+      if (bundle.mentions) {
+        for (const mention of bundle.mentions) addId(mention.mentioned_user_id);
+      }
     }
     for (const event of params.communityActivityEvents) {
-      const actorId = String(event.actor_user_id ?? "").trim();
-      if (actorId) ids.add(actorId);
+      addId(event.actor_user_id);
     }
     for (
       const replies of Object.values(
@@ -77,8 +89,11 @@ export function useWebCommunityProfileHydrationController(
       )
     ) {
       for (const bundle of replies) {
-        const actorId = String(bundle.reply.actor_user_id ?? "").trim();
-        if (actorId) ids.add(actorId);
+        addId(bundle.reply.actor_user_id);
+        addId(bundle.reply.on_behalf_of_user_id);
+        if (bundle.mentions) {
+          for (const mention of bundle.mentions) addId(mention.mentioned_user_id);
+        }
       }
     }
     if (params.canonicalSessionUserId) ids.delete(params.canonicalSessionUserId);
@@ -168,7 +183,9 @@ export function useWebCommunityProfileHydrationController(
     if (!params.canonicalSessionUserId || !sessionRef.current || stableVisibleProfileIds.length === 0) return;
     const currentSession = sessionRef.current;
     if (!currentSession) return;
-    void params.loadUserProfiles(stableVisibleProfileIds, currentSession);
+    const missingIds = stableVisibleProfileIds.filter((userId) => !profilesByUserIdRef.current[userId]);
+    if (missingIds.length === 0) return;
+    void params.loadUserProfiles(missingIds, currentSession);
   }, [
     params.loadUserProfiles,
     params.canonicalSessionUserId,

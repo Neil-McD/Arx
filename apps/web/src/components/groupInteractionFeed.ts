@@ -57,11 +57,30 @@ type FeedItem =
   | { type: "root"; key: string; createdAt: string; bundle: CommunityInteractionRootBundle }
   | { type: "member_arrival"; key: string; createdAt: string; event: CommunityActivityEvent };
 
+export function resolveFirstUnreadRootId(
+  roots: readonly CommunityInteractionRootBundle[],
+  chatLastSeenAt: number | null | undefined,
+  currentUserId: string | null | undefined,
+): string | null {
+  const unreadBoundary = typeof chatLastSeenAt === "number" ? chatLastSeenAt : null;
+  if (!unreadBoundary) return null;
+  return (
+    roots.find(
+      (bundle) =>
+        !bundle.pending &&
+        bundle.root.actor_user_id !== currentUserId &&
+        Date.parse(bundle.root.created_at) > unreadBoundary,
+    )?.root.id ?? null
+  );
+}
+
 export function groupInteractionFeed(
   roots: CommunityInteractionRootBundle[],
   activityEvents: CommunityActivityEvent[] = [],
   nowMs: number = Date.now(),
+  options?: { firstUnreadRootId?: string | null },
 ): InteractionFeedSegment[] {
+  const firstUnreadRootId = options?.firstUnreadRootId ?? null;
   const ordered: FeedItem[] = [
     ...roots.map((bundle): FeedItem => ({
       type: "root",
@@ -118,11 +137,11 @@ export function groupInteractionFeed(
     }
     if (item.type === "member_arrival") {
       flushRoots();
-      if (openArrivals && ms - openArrivals.lastMs <= MEMBER_ARRIVAL_GROUP_GAP_MS) {
+      // Collapse all consecutive same-day arrivals with zero messages between them into 1 row.
+      if (openArrivals) {
         openArrivals.events.push(item.event);
         openArrivals.lastMs = ms;
       } else {
-        flushArrivals();
         openArrivals = {
           key: `member_arrivals:${item.event.id}`,
           events: [item.event],
@@ -137,6 +156,10 @@ export function groupInteractionFeed(
       flushRoots();
       segments.push({ type: "system", key: `system:${bundle.root.id}`, bundle });
       continue;
+    }
+    // Split author runs at the exact first unread message so the "New" divider sits right above it.
+    if (firstUnreadRootId && bundle.root.id === firstUnreadRootId) {
+      flushRoots();
     }
     const identity = groupIdentity(bundle.root);
     if (open && open.identity === identity && ms - open.lastMs <= GROUP_GAP_MS) {

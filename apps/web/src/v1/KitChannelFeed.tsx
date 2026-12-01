@@ -24,7 +24,7 @@ import {
   stripSharedAttachmentSummary,
   type CommunityInteractionFeedListProps,
 } from "../components/communityInteractionFeed";
-import { groupInteractionFeed } from "../components/groupInteractionFeed";
+import { groupInteractionFeed, resolveFirstUnreadRootId } from "../components/groupInteractionFeed";
 import { EmojiPickerButton } from "../components/communityInteractionRowParts";
 import { interactionMentionsViewer } from "../controllers/communityMentionAttention";
 import { ChannelFeedSkeleton } from "../components/WebLoadingSkeleton";
@@ -60,16 +60,9 @@ function KitReactions(props: {
 
 export function KitChannelFeed(props: CommunityInteractionFeedListProps) {
   const { editing, editText } = props;
-  const segments = groupInteractionFeed(props.roots, props.activityEvents);
   const unreadBoundary = typeof props.chatLastSeenAt === "number" ? props.chatLastSeenAt : null;
-  const firstUnreadRootId = unreadBoundary
-    ? props.roots.find(
-        (bundle) =>
-          !bundle.pending &&
-          bundle.root.actor_user_id !== props.currentUserId &&
-          Date.parse(bundle.root.created_at) > unreadBoundary,
-      )?.root.id ?? null
-    : null;
+  const firstUnreadRootId = resolveFirstUnreadRootId(props.roots, props.chatLastSeenAt, props.currentUserId);
+  const segments = groupInteractionFeed(props.roots, props.activityEvents, Date.now(), { firstUnreadRootId });
   const firstUnreadSegmentKey = firstUnreadRootId
     ? segments.find((segment) => "bundles" in segment && segment.bundles.some((b) => b.root.id === firstUnreadRootId))?.key ?? null
     : null;
@@ -141,6 +134,10 @@ export function KitChannelFeed(props: CommunityInteractionFeedListProps) {
                 displayName={props.displayName}
                 getAvatarColor={props.getAvatarColor}
                 getInitials={props.getInitials}
+                currentUserId={props.currentUserId}
+                onOpenProfile={props.onOpenProfile}
+                onMessageUser={props.onMessageUser}
+                formatChatTime={props.formatChatTime}
               />
             </Fragment>
           );
@@ -261,18 +258,30 @@ export function KitChannelFeed(props: CommunityInteractionFeedListProps) {
                           </button>
                         ) : root.reply_count > 0 ? (
                           <button type="button" className={cx("th")} onClick={() => props.onSelectRoot(root.id)} aria-label={`${root.reply_count === 1 ? "1 reply" : `${root.reply_count} replies`}${threadHasUnread ? ", new" : ""}`}>
-                            {root.last_reply_actor_user_id ? (
-                              <span className={cx("stack")}>
-                                <ActorAvatar
-                                  className="community-interaction-thread-avatar"
-                                  label={props.displayName(root.last_reply_actor_user_id)}
-                                  seed={root.last_reply_actor_user_id}
-                                  profile={props.profilesByUserId[root.last_reply_actor_user_id] ?? null}
-                                  getAvatarColor={props.getAvatarColor}
-                                  getInitials={props.getInitials}
-                                />
-                              </span>
-                            ) : null}
+                            {(() => {
+                              const replierIds = (
+                                root.recent_reply_actor_user_ids?.length
+                                  ? root.recent_reply_actor_user_ids
+                                  : root.last_reply_actor_user_id
+                                    ? [root.last_reply_actor_user_id]
+                                    : []
+                              ).slice(0, 3);
+                              return replierIds.length > 0 ? (
+                                <span className={cx("stack")}>
+                                  {replierIds.map((replierId) => (
+                                    <ActorAvatar
+                                      key={replierId}
+                                      className="community-interaction-thread-avatar"
+                                      label={props.displayName(replierId)}
+                                      seed={replierId}
+                                      profile={props.profilesByUserId[replierId] ?? null}
+                                      getAvatarColor={props.getAvatarColor}
+                                      getInitials={props.getInitials}
+                                    />
+                                  ))}
+                                </span>
+                              ) : null;
+                            })()}
                             {threadHasUnread ? <span className="community-interaction-unread-dot" aria-hidden="true" /> : null}
                             <b>{root.reply_count === 1 ? "1 reply" : `${root.reply_count} replies`}</b>
                             {root.last_reply_at ? <> · last {formatRelativeTime(root.last_reply_at)}</> : null}

@@ -4,10 +4,12 @@ import type { CommunityInteractionRootBundle } from "../shared/cloudCommunityInt
 import type { CommunityActivityEvent } from "../shared/communityTypes";
 import {
   groupInteractionFeed,
-  MEMBER_ARRIVAL_GROUP_GAP_MS,
+  resolveFirstUnreadRootId,
 } from "../apps/web/src/components/groupInteractionFeed";
 
 const BASE_MS = Date.parse("2026-08-14T12:00:00.000Z");
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 function arrival(id: string, userId: string, offsetMs: number): CommunityActivityEvent {
   return {
@@ -22,12 +24,12 @@ function arrival(id: string, userId: string, offsetMs: number): CommunityActivit
   };
 }
 
-function root(id: string, offsetMs: number): CommunityInteractionRootBundle {
+function root(id: string, offsetMs: number, actorUserId = `actor-${id}`): CommunityInteractionRootBundle {
   return {
     root: {
       id,
       actor_type: "human",
-      actor_user_id: `actor-${id}`,
+      actor_user_id: actorUserId,
       actor_agent_key: null,
       kind: "discussion",
       created_at: new Date(BASE_MS + offsetMs).toISOString(),
@@ -35,21 +37,22 @@ function root(id: string, offsetMs: number): CommunityInteractionRootBundle {
   } as unknown as CommunityInteractionRootBundle;
 }
 
-describe("groupInteractionFeed member arrivals", () => {
-  test("groups only adjacent arrivals inside the bounded window", () => {
+describe("groupInteractionFeed member arrivals & unread splitting", () => {
+  test("collapses all consecutive same-day arrivals with zero messages between them, and splits across days", () => {
     const segments = groupInteractionFeed(
       [],
       [
         arrival("a", "user-a", 0),
-        arrival("b", "user-b", MEMBER_ARRIVAL_GROUP_GAP_MS),
-        arrival("c", "user-c", MEMBER_ARRIVAL_GROUP_GAP_MS * 2 + 1),
+        arrival("b", "user-b", 2 * HOUR_MS),
+        arrival("c", "user-c", 4 * HOUR_MS),
+        arrival("d", "user-d", DAY_MS + HOUR_MS),
       ],
       BASE_MS,
     );
     const arrivals = segments.filter((segment) => segment.type === "member_arrivals");
     expect(arrivals).toHaveLength(2);
-    expect(arrivals[0]).toMatchObject({ events: [{ id: "a" }, { id: "b" }] });
-    expect(arrivals[1]).toMatchObject({ events: [{ id: "c" }] });
+    expect(arrivals[0]).toMatchObject({ events: [{ id: "a" }, { id: "b" }, { id: "c" }] });
+    expect(arrivals[1]).toMatchObject({ events: [{ id: "d" }] });
   });
 
   test("a canonical interaction breaks an arrival group and preserves chronology", () => {
@@ -67,6 +70,21 @@ describe("groupInteractionFeed member arrivals", () => {
       "group",
       "member_arrivals",
     ]);
+  });
+
+  test("splits a same-author run cleanly at firstUnreadRootId so the New divider sits above the exact unread message", () => {
+    const roots = [
+      root("r1", 0, "alice"),
+      root("r2", 30_000, "alice"),
+      root("r3", 60_000, "alice"),
+    ];
+    const firstUnreadRootId = resolveFirstUnreadRootId(roots, BASE_MS + 15_000, "viewer");
+    expect(firstUnreadRootId).toBe("r2");
+    const segments = groupInteractionFeed(roots, [], BASE_MS + 120_000, { firstUnreadRootId });
+    const groups = segments.filter((segment) => segment.type === "group");
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({ bundles: [{ root: { id: "r1" } }] });
+    expect(groups[1]).toMatchObject({ bundles: [{ root: { id: "r2" } }, { root: { id: "r3" } }] });
   });
 
   test("ignores non-arrival activity rows", () => {

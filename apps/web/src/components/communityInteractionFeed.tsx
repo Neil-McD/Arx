@@ -22,7 +22,7 @@ import { PdfDocumentCard } from "./PdfDocumentCard";
 import { isPdfDocument, safeDocumentUrl } from "../../../../shared/messagePdf";
 import { ChannelFeedSkeleton } from "./WebLoadingSkeleton";
 import { Icon } from "../v1/kit";
-import { groupInteractionFeed } from "./groupInteractionFeed";
+import { groupInteractionFeed, resolveFirstUnreadRootId } from "./groupInteractionFeed";
 import { MemberAvatarStack, type MemberAvatarStackFace } from "./MemberAvatarStack";
 import type { WebCommunityInteractionProjectionProps } from "./WebCommunityInteractionProjection";
 import type {
@@ -1072,36 +1072,85 @@ export function MemberArrivalsRow(props: {
   displayName: (userId: string) => string;
   getAvatarColor: (seed: string) => string;
   getInitials: (value: string) => string;
+  currentUserId?: string | null;
+  onOpenProfile?: (userId: string) => void;
+  onMessageUser?: (userId: string) => void;
+  formatChatTime?: (iso: string) => string;
 }) {
   const actorIds = Array.from(new Set(
     props.events.map((event) => String(event.actor_user_id ?? "").trim()).filter(Boolean),
   ));
-  const faces: MemberAvatarStackFace[] = actorIds.map((userId) => {
-    const profile = props.profilesByUserId[userId] ?? null;
+  const latestCreatedAt = props.events[props.events.length - 1]?.created_at ?? null;
+  const visibleFaceIds = actorIds.slice(0, 4);
+  const overflowCount = Math.max(0, actorIds.length - visibleFaceIds.length);
+  const renderNameTrigger = (userId: string) => {
     const name = props.displayName(userId);
-    return {
-      user_id: userId,
-      display_name: name,
-      avatar_url: profile?.avatar_url ?? null,
-      avatar_focus_x: profile?.avatar_focus_x ?? null,
-      avatar_focus_y: profile?.avatar_focus_y ?? null,
-      avatar_zoom: profile?.avatar_zoom ?? null,
-      avatar_color: props.getAvatarColor(userId),
-      initials: props.getInitials(name),
-    };
-  });
-  const names = actorIds.map(props.displayName);
-  const label = names.length === 0
-    ? "A new member joined the community"
-    : names.length === 1
-      ? `${names[0]} joined the community`
-      : names.length === 2
-        ? `${names[0]} and ${names[1]} joined the community`
-        : `${names[0]}, ${names[1]}, and ${names.length - 2} ${names.length === 3 ? "other" : "others"} joined the community`;
+    return (
+      <ProfileHoverCard
+        userId={userId}
+        label={name}
+        seed={userId}
+        profile={props.profilesByUserId[userId] ?? null}
+        getAvatarColor={props.getAvatarColor}
+        getInitials={props.getInitials}
+        currentUserId={props.currentUserId}
+        onOpenProfile={props.onOpenProfile}
+        onMessageUser={props.onMessageUser}
+        triggerClassName="community-interaction-arrival-name"
+      >
+        <strong>{name}</strong>
+      </ProfileHoverCard>
+    );
+  };
   return (
-    <div className="community-interaction-member-arrivals">
-      <MemberAvatarStack faces={faces} totalCount={faces.length} limit={4} decorative className="community-interaction-member-arrival-faces" imageLoading="lazy" />
-      <span>{label}</span>
+    <div
+      className="community-interaction-member-arrivals"
+      title={latestCreatedAt && props.formatChatTime ? props.formatChatTime(latestCreatedAt) : undefined}
+    >
+      {visibleFaceIds.length > 0 ? (
+        <span className="community-interaction-member-arrival-faces">
+          {visibleFaceIds.map((userId) => {
+            const name = props.displayName(userId);
+            return (
+              <ProfileHoverCard
+                key={userId}
+                userId={userId}
+                label={name}
+                seed={userId}
+                profile={props.profilesByUserId[userId] ?? null}
+                getAvatarColor={props.getAvatarColor}
+                getInitials={props.getInitials}
+                currentUserId={props.currentUserId}
+                onOpenProfile={props.onOpenProfile}
+                onMessageUser={props.onMessageUser}
+                className="community-interaction-arrival-avatar"
+              />
+            );
+          })}
+          {overflowCount > 0 ? (
+            <span className="community-interaction-arrival-overflow">+{overflowCount}</span>
+          ) : null}
+        </span>
+      ) : null}
+      <span className="community-interaction-arrival-label">
+        {actorIds.length === 0 ? (
+          "A new member joined the community"
+        ) : actorIds.length === 1 ? (
+          <>{renderNameTrigger(actorIds[0]!)} joined the community</>
+        ) : actorIds.length === 2 ? (
+          <>{renderNameTrigger(actorIds[0]!)} and {renderNameTrigger(actorIds[1]!)} joined the community</>
+        ) : (
+          <>
+            {renderNameTrigger(actorIds[0]!)}, {renderNameTrigger(actorIds[1]!)}, and{" "}
+            {actorIds.length - 2} {actorIds.length === 3 ? "other" : "others"} joined the community
+          </>
+        )}
+      </span>
+      {latestCreatedAt && props.formatChatTime ? (
+        <time className="community-interaction-arrival-time" dateTime={latestCreatedAt}>
+          {props.formatChatTime(latestCreatedAt)}
+        </time>
+      ) : null}
     </div>
   );
 }
@@ -1120,16 +1169,9 @@ export function CommunityInteractionFeedList(props: CommunityInteractionFeedList
   const setEditText = props.onEditTextChange;
   const saveEdit = props.onSaveEdit;
   const cancelEdit = props.onCancelEdit;
-  const segments = groupInteractionFeed(props.roots, props.activityEvents);
   const unreadBoundary = typeof props.chatLastSeenAt === "number" ? props.chatLastSeenAt : null;
-  const firstUnreadRootId = unreadBoundary
-    ? props.roots.find(
-        (bundle) =>
-          !bundle.pending &&
-          bundle.root.actor_user_id !== props.currentUserId &&
-          Date.parse(bundle.root.created_at) > unreadBoundary,
-      )?.root.id ?? null
-    : null;
+  const firstUnreadRootId = resolveFirstUnreadRootId(props.roots, props.chatLastSeenAt, props.currentUserId);
+  const segments = groupInteractionFeed(props.roots, props.activityEvents, Date.now(), { firstUnreadRootId });
   const firstUnreadSegmentKey = firstUnreadRootId
     ? segments.find((segment) => "bundles" in segment && segment.bundles.some((b) => b.root.id === firstUnreadRootId))?.key ?? null
     : null;
@@ -1199,6 +1241,10 @@ export function CommunityInteractionFeedList(props: CommunityInteractionFeedList
                         displayName={props.displayName}
                         getAvatarColor={props.getAvatarColor}
                         getInitials={props.getInitials}
+                        currentUserId={props.currentUserId}
+                        onOpenProfile={props.onOpenProfile}
+                        onMessageUser={props.onMessageUser}
+                        formatChatTime={props.formatChatTime}
                       />
                     </Fragment>
                   );
@@ -1411,16 +1457,30 @@ export function CommunityInteractionFeedList(props: CommunityInteractionFeedList
                                   </div>
                                 ) : root.reply_count > 0 ? (
                                   <div className="community-interaction-thread-row">
-                                    {root.last_reply_actor_user_id ? (
-                                      <ActorAvatar
-                                        className="community-interaction-thread-avatar"
-                                        label={props.displayName(root.last_reply_actor_user_id)}
-                                        seed={root.last_reply_actor_user_id}
-                                        profile={props.profilesByUserId[root.last_reply_actor_user_id] ?? null}
-                                        getAvatarColor={props.getAvatarColor}
-                                        getInitials={props.getInitials}
-                                      />
-                                    ) : null}
+                                    {(() => {
+                                      const replierIds = (
+                                        root.recent_reply_actor_user_ids?.length
+                                          ? root.recent_reply_actor_user_ids
+                                          : root.last_reply_actor_user_id
+                                            ? [root.last_reply_actor_user_id]
+                                            : []
+                                      ).slice(0, 3);
+                                      return replierIds.length > 0 ? (
+                                        <span className="community-interaction-thread-avatars">
+                                          {replierIds.map((replierId) => (
+                                            <ActorAvatar
+                                              key={replierId}
+                                              className="community-interaction-thread-avatar"
+                                              label={props.displayName(replierId)}
+                                              seed={replierId}
+                                              profile={props.profilesByUserId[replierId] ?? null}
+                                              getAvatarColor={props.getAvatarColor}
+                                              getInitials={props.getInitials}
+                                            />
+                                          ))}
+                                        </span>
+                                      ) : null;
+                                    })()}
                                     <button
                                       type="button"
                                       className={`community-interaction-reply-pill${threadHasUnread ? " is-unread" : ""}`}

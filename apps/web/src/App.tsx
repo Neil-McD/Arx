@@ -6,6 +6,7 @@ import { useGuideSearchShortcut } from "./controllers/useGuideSearchShortcut";
 import { useCloseInboxOnSettings } from "./controllers/useCloseInboxOnSettings";
 import { communityAgentOnFromAccess } from "./controllers/communityAgentOn";
 import {
+  useCallback,
   useMemo,
   useRef,
 } from "react";
@@ -20,6 +21,7 @@ import { useWebCommunityUiController } from "./controllers/useWebCommunityUiCont
 import {
   useWebCommunityInteractionProjection,
 } from "./controllers/useWebCommunityInteractionProjection";
+import { mergeUserProfileEntries } from "../../../shared/userProfileMerge";
 import { useWebCommunityChannelsController } from "./controllers/useWebCommunityChannelsController";
 import {
   useWebCommunityChatController,
@@ -473,6 +475,15 @@ export default function App() {
   });
   const { activeChannelCommunityId } = activeChannelScope;
 
+  const handleEmbeddedCommunityProfiles = useCallback(
+    (incoming: Record<string, UserProfile>) => {
+      const rows = Object.values(incoming);
+      if (rows.length === 0) return;
+      setProfilesByUserId((previous) => mergeUserProfileEntries(previous, rows));
+    },
+    [setProfilesByUserId],
+  );
+
   const communityInteractionProjection = useWebCommunityInteractionProjection<MessageAttachment>({
     activeCommunityId: activeChannelCommunityId,
     activeChannelId,
@@ -483,6 +494,7 @@ export default function App() {
       activePage === "community" &&
       activeView === "home" &&
       communityTab === "chat",
+    onEmbeddedProfiles: handleEmbeddedCommunityProfiles,
     resumeEpoch: appActivity.resumeEpoch,
     session,
   });

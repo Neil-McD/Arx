@@ -244,6 +244,8 @@ export type DirectMessageAttachment = {
   type: "image" | "file";
   mime: string | null;
   size: number;
+  width?: number | null;
+  height?: number | null;
   url?: string | null;
   storage_id?: string | null;
   // The server's reservation for an uploaded file; a send names it.
@@ -284,6 +286,7 @@ export type CommunityActivityEvent = {
   community_id: string;
   type: CommunityActivityEventType;
   actor_user_id: string | null;
+  actor_profile?: UserProfile | null;
   target_type: CommunityActivityTargetType | null;
   target_id: string | null;
   target_title: string | null;

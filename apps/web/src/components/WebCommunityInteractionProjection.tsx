@@ -439,6 +439,20 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
     [props.activityEvents],
   );
 
+  // Silent member_joined arrivals follow the bottom only when already pinned there;
+  // they never pop the "New messages" pill while the reader is scrolled up.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !activityWindowSignature) return;
+    if (isNearBottomRef.current) {
+      prepareProgrammaticMobileScroll(
+        MOBILE_READING_MODE_POLICY.instantProgrammaticScrollLockMs,
+        true,
+      );
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [activityWindowSignature, prepareProgrammaticMobileScroll]);
+
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -488,7 +502,6 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
       }
     }
   }, [
-    activityWindowSignature,
     prepareProgrammaticMobileScroll,
     props.rootChangeReason,
     rootWindowSignature,
