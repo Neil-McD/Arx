@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   forwardRef,
@@ -24,19 +25,19 @@ import {
   Check,
   Copy,
   LoaderCircle,
-  MessageSquarePlus,
-  Sparkles,
   Square,
   X,
-  House,
   ArrowLeft,
 } from "lucide-react";
 import { useRouteDetail, writeRouteDetail } from "../../../../shared/routeDetails";
 import { Chips, Dock, Icon, KitApp, Mine, Scroll, Talk, Theirs, Top, View, cx } from "../v1/kit";
 import { getAuthUrl, type AuthSession } from "../auth";
-import { CommunityComposerControls } from "./CommunityComposerControls";
 import { GuideAsks, useGuideQuestions } from "../v1/KitGuideAsks";
 import { renderMarkdown } from "../../../../shared/markdownUi";
+import {
+  chatLocalDayKey,
+  formatChatDayLabel,
+} from "../../../../shared/contentFormatting";
 import {
   extractTextFromContentJson,
   parseMessageAttachments,
@@ -49,7 +50,7 @@ import {
   type CommunityAgentImageAttachment,
 } from "../../../../shared/communityAgentAttachments";
 import { mergeVoiceTranscript } from "../../../../shared/voiceCapture";
-import { VoiceInputButton } from "../../../../shared/VoiceInputButton";
+import type { VoiceInputButton } from "../../../../shared/VoiceInputButton";
 
 // The host's three suggestions on Home (the mock's, made general).
 const HOST_HOME_SUGGESTIONS = ["How was this week?", "Who is at risk of leaving?", "Who should I welcome?"];
@@ -95,31 +96,11 @@ type CommunityAgentMessage = Omit<CloudMessageTransportRow, "role"> & {
   role: "user" | "assistant" | "system";
 };
 
-const GUIDE_DAY_MS = 24 * 60 * 60 * 1000;
-
-function guideLocalDayKey(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-}
-
-function formatGuideDayLabel(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const dayMs = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (dayMs === todayMs) return "Today";
-  if (dayMs === todayMs - GUIDE_DAY_MS) return "Yesterday";
-  return date.toLocaleDateString(
-    [],
-    date.getFullYear() === now.getFullYear()
-      ? { month: "short", day: "numeric" }
-      : { month: "short", day: "numeric", year: "numeric" },
-  );
-}
+const GUIDE_HISTORY_PAGE_SIZE = 200;
+const GUIDE_OLDER_HISTORY_PAGE_SIZE = 100;
+const NOOP_RUNTIME_EVENTS_SETTER: Dispatch<
+  SetStateAction<Record<string, ThreadStreamingRuntimeEvent[]>>
+> = () => {};
 
 function CopyGuideReplyButton(props: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -169,6 +150,7 @@ export type WebCommunityAgentDockHandle = {
   ask: (question: string, communityId: string) => "sent" | "not_ready" | "other_community";
   // When the guide stays busy, the question waits in Home's box instead.
   draft: (question: string, communityId: string) => boolean;
+  startNewChat?: () => Promise<void> | undefined;
 };
 
 type CommunityAgentImageDraft = Omit<CommunityAgentImageAttachment, "storage_id"> & {
@@ -298,8 +280,12 @@ function WebCommunityAgentDock(props, ref) {
     : Boolean(props.mobileShellActive && props.mobileRoot);
   const [threadKey, setThreadKey] = useState<string | null>(null);
   const [episodeId, setEpisodeId] = useState<string | null>(null);
-  const [, setThreadContext] = useState<ActiveThreadContext | null>(null);
   const [messages, setMessages] = useState<CommunityAgentMessage[]>([]);
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
+  const loadingOlderThreadKeyRef = useRef<string | null>(null);
+  const messagesRef = useRef<CommunityAgentMessage[]>([]);
+  messagesRef.current = messages;
   const [input, setInput] = useState(() => unsentGuideText.get(unsentTextKey) ?? "");
   useEffect(() => {
     if (input) unsentGuideText.set(unsentTextKey, input);
@@ -319,11 +305,9 @@ function WebCommunityAgentDock(props, ref) {
   const [streamingByThread, setStreamingByThread] = useState<
     Record<string, ThreadStreamingState<never, never, never>>
   >({});
-  const [, setRuntimeEventsByRunId] = useState<Record<string, ThreadStreamingRuntimeEvent[]>>({});
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const kitDockRef = useRef<HTMLDivElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  // Home on the kit uses the mock's one-line field instead of the textarea.
+  // Home on the kit uses the mock's one-line field.
   const kitInputRef = useRef<HTMLTextAreaElement | null>(null);
   // Home's box grows with what you type (Shift+Enter adds a line), up to a
   // limit, and shrinks back when the message goes (Nov 13).
@@ -368,7 +352,7 @@ function WebCommunityAgentDock(props, ref) {
     let frames = 0;
     let frame = 0;
     const look = () => {
-      const box = kitInputRef.current ?? textareaRef.current;
+      const box = kitInputRef.current;
       frames += 1;
       if (!box || box.disabled || box.offsetParent === null) {
         if (frames < 150) frame = window.requestAnimationFrame(look);
@@ -441,14 +425,11 @@ function WebCommunityAgentDock(props, ref) {
     },
     focusInput: () => {
       if (kitInputRef.current) {
+        fitComposerHeight(kitInputRef.current);
         kitInputRef.current.focus();
-        return;
       }
-      const inputElement = textareaRef.current;
-      if (!inputElement) return;
-      fitComposerHeight(inputElement);
-      inputElement.focus();
     },
+    startNewChat: () => startNewChatRef.current?.(),
     ask: (question: string, askedInCommunityId: string) => {
       if (!communityId || communityId !== askedInCommunityId) return "other_community";
       if (!askReadyRef.current || !composerFormRef.current) return "not_ready";
@@ -482,15 +463,77 @@ function WebCommunityAgentDock(props, ref) {
       const rows = await listConvexCloudNewestThreadMessagesByThreadKey({
         session,
         threadKey: targetThreadKey,
-        limit: 200,
+        limit: GUIDE_HISTORY_PAGE_SIZE,
       });
       if (!isCurrentScope(scope) || activeThreadKeyRef.current !== targetThreadKey) return null;
       const normalized = normalizeMessages(rows ?? []);
-      setMessages(normalized);
+      setMessages((previous) => {
+        if (previous.length === 0 || normalized.length === 0) return normalized;
+        const earliestNewestSeq = normalized[0]!.seq;
+        const preservedOlder = previous.filter(
+          (row) => row.thread_id === targetThreadKey && row.seq < earliestNewestSeq,
+        );
+        return preservedOlder.length > 0 ? [...preservedOlder, ...normalized] : normalized;
+      });
+      const earliestSeq = normalized[0]?.seq ?? 0;
+      setHasOlderMessages(normalized.length >= GUIDE_HISTORY_PAGE_SIZE && earliestSeq > 1);
       return normalized;
     },
     [isCurrentScope],
   );
+
+  const loadOlderMessages = useCallback(async () => {
+    const targetThreadKey = activeThreadKeyRef.current;
+    if (!targetThreadKey || !props.session) return;
+    if (loadingOlderThreadKeyRef.current === targetThreadKey) return;
+    const currentMessages = messagesRef.current;
+    const earliestSeq = currentMessages[0]?.seq ?? 0;
+    if (!Number.isFinite(earliestSeq) || earliestSeq <= 1) {
+      setHasOlderMessages(false);
+      return;
+    }
+    const scope = agentScopeRef.current;
+    loadingOlderThreadKeyRef.current = targetThreadKey;
+    setIsLoadingOlderMessages(true);
+    try {
+      const usableSession = await props.ensureSession(
+        props.session,
+        "member_agent_dock_load_older",
+      );
+      if (!usableSession || !isCurrentScope(scope) || activeThreadKeyRef.current !== targetThreadKey) {
+        return;
+      }
+      const olderRows = await listConvexCloudNewestThreadMessagesByThreadKey({
+        session: usableSession,
+        threadKey: targetThreadKey,
+        beforeSeq: earliestSeq,
+        limit: GUIDE_OLDER_HISTORY_PAGE_SIZE,
+      });
+      if (!isCurrentScope(scope) || activeThreadKeyRef.current !== targetThreadKey) return;
+      const normalizedOlder = normalizeMessages(olderRows ?? []);
+      if (normalizedOlder.length > 0) {
+        setMessages((previous) => {
+          const byId = new Map<string, CommunityAgentMessage>();
+          for (const row of normalizedOlder) byId.set(row.id, row);
+          for (const row of previous) byId.set(row.id, row);
+          return Array.from(byId.values()).sort((a, b) => a.seq - b.seq);
+        });
+      }
+      if (
+        normalizedOlder.length < GUIDE_OLDER_HISTORY_PAGE_SIZE ||
+        (normalizedOlder[0]?.seq ?? 0) <= 1
+      ) {
+        setHasOlderMessages(false);
+      }
+    } catch {
+      // Keep current transcript usable; next upward scroll retries.
+    } finally {
+      if (loadingOlderThreadKeyRef.current === targetThreadKey) {
+        loadingOlderThreadKeyRef.current = null;
+        setIsLoadingOlderMessages(false);
+      }
+    }
+  }, [isCurrentScope, props.ensureSession, props.session]);
 
   const setThreadError = useCallback(
     (
@@ -531,12 +574,6 @@ function WebCommunityAgentDock(props, ref) {
     Dispatch<SetStateAction<Record<string, ThreadStreamingState<never, never, never>>>>
   >((value) => {
     if (allowRunUiWrite()) setStreamingByThread(value);
-  }, [allowRunUiWrite]);
-
-  const setScopedRuntimeEventsByRunId = useCallback<
-    Dispatch<SetStateAction<Record<string, ThreadStreamingRuntimeEvent[]>>>
-  >((value) => {
-    if (allowRunUiWrite()) setRuntimeEventsByRunId(value);
   }, [allowRunUiWrite]);
 
   const {
@@ -586,7 +623,7 @@ function WebCommunityAgentDock(props, ref) {
     },
     setThreadSendingStateById: setScopedSendingByThread,
     setThreadStreamingStateById: setScopedStreamingByThread,
-    setRuntimeEventsByRunId: setScopedRuntimeEventsByRunId,
+    setRuntimeEventsByRunId: NOOP_RUNTIME_EVENTS_SETTER,
   });
 
   // A new person or community starts clean. The first run is the page opening:
@@ -605,10 +642,12 @@ function WebCommunityAgentDock(props, ref) {
     }
     activeThreadKeyRef.current = null;
     activeThreadContextRef.current = null;
+    loadingOlderThreadKeyRef.current = null;
     setThreadKey(null);
     setEpisodeId(null);
-    setThreadContext(null);
     setMessages([]);
+    setHasOlderMessages(false);
+    setIsLoadingOlderMessages(false);
     setSendingByThread({});
     setStreamingByThread({});
     setIsPreparing(false);
@@ -699,7 +738,6 @@ function WebCommunityAgentDock(props, ref) {
           communityId: thread.community_id,
           contextVersion: thread.context_version,
         };
-        setThreadContext(activeThreadContextRef.current);
         await loadMessages(thread.thread_key, usableSession);
       } catch (error) {
         if (cancelled || !isCurrentScope(scope)) return;
@@ -889,7 +927,6 @@ function WebCommunityAgentDock(props, ref) {
       contextVersion: Math.max(0, Math.floor(contextVersion)),
     };
     activeThreadContextRef.current = next;
-    setThreadContext(next);
   }, []);
 
   const synchronizeDesiredLens = useCallback(
@@ -928,7 +965,6 @@ function WebCommunityAgentDock(props, ref) {
   // Home's right-hand column lives beside the conversation, full height; Home
   // fills it through this element (WebCommunityHomeSection's asideContainer).
   const [homeRailElement, setHomeRailElement] = useState<HTMLElement | null>(null);
-  const followConversationRef = useRef(false);
   const [homeRefreshKey, setHomeRefreshKey] = useState(0);
   // Home on the kit (design v1, the host): the conversation opens when you
   // talk, as the mock's "Talk it over" does. It is always the same one thread.
@@ -937,10 +973,7 @@ function WebCommunityAgentDock(props, ref) {
   // the address, so Home is at rest again each time you come back to it.
   const kitTalking = useRouteDetail("homeView") === "talk";
   useEffect(() => {
-    if (!isOpenSurface) {
-      followConversationRef.current = false;
-      return;
-    }
+    if (!isOpenSurface) return;
     setHomeRefreshKey((key) => key + 1);
   }, [isOpenSurface]);
   const followConversation = Boolean(
@@ -951,22 +984,57 @@ function WebCommunityAgentDock(props, ref) {
     dockError ||
     memberLimitNotice,
   );
-  followConversationRef.current = followConversation;
   const guideScrollEnabled = Boolean(isOpenSurface && (!homeActive || followConversation));
+  const firstVisibleMessageId = visibleMessages[0]?.id ?? "";
   const lastVisibleMessage = visibleMessages[visibleMessages.length - 1] ?? null;
+  const requestedOlderGuideRef = useRef(false);
+  const guideScrollCaptureRef = useRef<(() => void) | null>(null);
+  const handleGuideNearTop = useCallback(() => {
+    if (!hasOlderMessages || isLoadingOlderMessages || requestedOlderGuideRef.current) return;
+    requestedOlderGuideRef.current = true;
+    guideScrollCaptureRef.current?.();
+    void loadOlderMessages();
+  }, [hasOlderMessages, isLoadingOlderMessages, loadOlderMessages]);
   const guideScroll = useStickyBottomScroll({
     scrollRef,
-    composerRef: homeActive ? kitDockRef : composerFormRef,
+    composerRef: kitDockRef,
     scopeKey: `${episodeId ?? threadKey ?? communityId ?? "none"}:${guideScrollEnabled ? "talk" : "home"}`,
     tailKey: `${visibleMessages.length}:${lastVisibleMessage?.id ?? ""}:${turnIsActive ? "1" : "0"}:${streamedText.length}:${runtimeEvents.length}`,
     enabled: guideScrollEnabled,
     topWhenDisabled: homeActive,
+    isPrepending: isLoadingOlderMessages,
     ownTail: Boolean(
       (lastVisibleMessage?.role === "user" || turnIsActive) &&
       !streamedText &&
       runtimeEvents.length === 0,
     ),
+    onNearTop: handleGuideNearTop,
   });
+  guideScrollCaptureRef.current = guideScroll.captureScrollAnchor;
+
+  useEffect(() => {
+    if (!isLoadingOlderMessages) requestedOlderGuideRef.current = false;
+  }, [isLoadingOlderMessages]);
+
+  const previousFirstGuideMessageRef = useRef<{ threadKey: string | null; firstId: string }>({
+    threadKey,
+    firstId: firstVisibleMessageId,
+  });
+  useLayoutEffect(() => {
+    const prev = previousFirstGuideMessageRef.current;
+    previousFirstGuideMessageRef.current = { threadKey, firstId: firstVisibleMessageId };
+    if (
+      threadKey &&
+      prev.threadKey === threadKey &&
+      prev.firstId &&
+      firstVisibleMessageId &&
+      prev.firstId !== firstVisibleMessageId
+    ) {
+      guideScroll.restoreScrollAnchor();
+    }
+  }, [firstVisibleMessageId, guideScroll, threadKey]);
+
+  const startNewChatRef = useRef<(() => Promise<void>) | null>(null);
 
   const startNewChat = async () => {
     if (
@@ -1029,6 +1097,7 @@ function WebCommunityAgentDock(props, ref) {
       if (isCurrentScope(scope)) setIsStartingNewChat(false);
     }
   };
+  startNewChatRef.current = startNewChat;
 
   const ingestAttachmentFiles = useCallback((files: readonly File[]) => {
     if (files.length === 0) return;
@@ -1383,48 +1452,38 @@ function WebCommunityAgentDock(props, ref) {
 
   // Everything said with the guide, live turn included. On Home on the kit it
   // is drawn as the mock's conversation (yours on the right, the guide's on the left).
-  const conversation = (kit: boolean) => {
+  const conversation = () => {
     let previousDayKey = "";
     return (
       <>
+          {isLoadingOlderMessages ? (
+            <div className="community-interaction-older-status" role="status">
+              Loading older messages…
+            </div>
+          ) : null}
           {visibleMessages.map((message) => {
             const text = extractTextFromContentJson(message.content_json);
             const messageAttachments = parseMessageAttachments(message.content_json);
-            if (kit) {
-              const dayKey = guideLocalDayKey(message.created_at);
-              const showDay = Boolean(dayKey && dayKey !== previousDayKey);
-              if (dayKey) previousDayKey = dayKey;
-              const dayLabel = showDay ? formatGuideDayLabel(message.created_at) : "";
-              return (
-                <Fragment key={message.id}>
-                  {dayLabel ? <div className={cx("day")}>{dayLabel}</div> : null}
-                  {message.role === "assistant" ? (
-                    <Theirs>
-                      {text ? <GuideVoice>{renderMarkdown(text)}</GuideVoice> : null}
-                      <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
-                      {text ? <CopyGuideReplyButton text={text} /> : null}
-                    </Theirs>
-                  ) : (
-                    <Mine>
-                      {text}
-                      <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
-                    </Mine>
-                  )}
-                </Fragment>
-              );
-            }
+            const dayKey = chatLocalDayKey(message.created_at);
+            const showDay = Boolean(dayKey && dayKey !== previousDayKey);
+            if (dayKey) previousDayKey = dayKey;
+            const dayLabel = showDay ? formatChatDayLabel(message.created_at) : "";
             return (
-              <article
-                key={message.id}
-                className={`community-agent-dock-message is-${message.role}${text ? "" : " is-media-only"}`}
-              >
-                {text
-                  ? message.role === "assistant"
-                    ? <GuideVoice>{renderMarkdown(text)}</GuideVoice>
-                    : <p>{text}</p>
-                  : null}
-                <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
-              </article>
+              <Fragment key={message.id}>
+                {dayLabel ? <div className={cx("day")}>{dayLabel}</div> : null}
+                {message.role === "assistant" ? (
+                  <Theirs>
+                    {text ? <GuideVoice>{renderMarkdown(text)}</GuideVoice> : null}
+                    <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
+                    {text ? <CopyGuideReplyButton text={text} /> : null}
+                  </Theirs>
+                ) : (
+                  <Mine>
+                    {text}
+                    <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
+                  </Mine>
+                )}
+              </Fragment>
             );
           })}
 
@@ -1463,16 +1522,11 @@ function WebCommunityAgentDock(props, ref) {
                   <span>{steeredNotice}</span>
                 </div>
               ) : null}
-              {shouldRenderStreamedText && kit ? (
+              {shouldRenderStreamedText ? (
                 <Theirs>
                   <GuideVoice>{renderMarkdown(streamedText)}</GuideVoice>
                   {turnIsActive ? <span className="community-agent-dock-caret" aria-hidden="true" /> : null}
                 </Theirs>
-              ) : shouldRenderStreamedText ? (
-                <article className="community-agent-dock-message is-assistant is-streaming">
-                  <GuideVoice>{renderMarkdown(streamedText)}</GuideVoice>
-                  {turnIsActive ? <span className="community-agent-dock-caret" aria-hidden="true" /> : null}
-                </article>
               ) : null}
             </div>
           ) : null}
@@ -1512,12 +1566,10 @@ function WebCommunityAgentDock(props, ref) {
   const kitHomeIsHost = props.home?.audience === "host";
   // Opening the conversation is a step Back returns from.
   const openTalk = (options?: { fromBrief?: boolean }) => {
-    followConversationRef.current = true;
     setTalkFromBrief(Boolean(options?.fromBrief));
     writeRouteDetail("homeView", "talk");
   };
   const closeTalk = () => {
-    followConversationRef.current = false;
     setTalkFromBrief(false);
     setLocalError(null);
     setInferenceIssue(null);
@@ -1584,7 +1636,7 @@ function WebCommunityAgentDock(props, ref) {
               kit={{
                 talking: kitTalking || conversationNeedsYou,
                 hasConversation: visibleMessages.length > 0,
-                talk: <Talk>{conversation(true)}</Talk>,
+                talk: <Talk>{conversation()}</Talk>,
                 onTalkItOver: (options) => {
                   openTalk(options);
                   kitInputRef.current?.focus();
@@ -1751,7 +1803,20 @@ function WebCommunityAgentDock(props, ref) {
       </KitApp>
       <div className="community-home-rail" ref={setHomeRailElement} />
     </section>
-  ) : null;
+  ) : (
+    <section
+      className="community-agent-dock-panel has-home-rail is-kit-home"
+      aria-label={presentation.title}
+    >
+      <KitApp view="home" host={false} part="main" talking={false}>
+        <View index={0}>
+          <Top titleView={0} title="Home" />
+          <Scroll ref={scrollRef}>{null}</Scroll>
+        </View>
+      </KitApp>
+      <div className="community-home-rail" ref={setHomeRailElement} />
+    </section>
+  );
 
   return (
     <>
@@ -1760,228 +1825,7 @@ function WebCommunityAgentDock(props, ref) {
       className={`community-agent-dock${props.pageMode ? " community-agent-page" : ""}${isOpenSurface ? " is-open" : ""}${props.mobileRoot ? " mobile-root" : ""}${props.isSuppressed ? " is-suppressed" : ""}`}
       aria-live="polite"
     >
-      {kitBody ?? <section className={`community-agent-dock-panel${homeActive ? " has-home-rail" : ""}`} aria-label={presentation.title}>
-        <header className={props.pageMode ? "community-channel-header community-agent-page-header" : "community-agent-dock-header"}>
-          {props.pageMode ? <div className="community-channel-header-identity">{guideWording && props.home ? <House size={18} aria-hidden="true" /> : <Sparkles size={18} aria-hidden="true" />}<h1>{presentation.title}</h1></div> : <div className="community-agent-dock-identity">
-            {!props.pageMode && <span className="community-agent-dock-avatar" aria-hidden="true">
-              <Sparkles />
-            </span>}
-            <span>
-              <strong>{presentation.title}</strong>
-              <small>
-                {isUploadingAttachments
-                  ? "Uploading images"
-                  : turnIsActive
-                    ? "Working"
-                    : props.pageMode ? "Private conversation" : `${presentation.surfaceLabel} · Private conversation`}
-              </small>
-            </span>
-          </div>}
-          {/* Design system v1: one thread with the guide, so no "start fresh". */}
-          {guideWording ? (
-            agentOn && props.onOpenSoulAndMemory ? (
-              <div className={props.pageMode ? "community-channel-header-actions" : "community-agent-dock-header-actions"}>
-                <button
-                  type="button"
-                  className="kit-home-back"
-                  onClick={props.onOpenSoulAndMemory}
-                  title="View or edit your guide's Soul and Memory"
-                >
-                  Soul &amp; Memory
-                </button>
-              </div>
-            ) : null
-          ) : <div className={props.pageMode ? "community-channel-header-actions" : "community-agent-dock-header-actions"}>
-            <button
-              type="button"
-              className={props.pageMode ? "community-channel-header-menu-trigger" : undefined}
-              onClick={() => void startNewChat()}
-              disabled={
-                composerIsBusy ||
-                isPreparing ||
-                isStartingNewChat ||
-                !episodeId
-              }
-              aria-label="Start fresh conversation"
-              title="Start fresh conversation"
-            >
-              <MessageSquarePlus size={props.pageMode ? 18 : undefined} aria-hidden="true" />
-            </button>
-          </div>}
-        </header>
-
-        <div className="community-agent-dock-transcript" ref={scrollRef}>
-          {!(props.pageMode && props.home) &&
-          visibleMessages.length === 0 &&
-          !composerIsBusy &&
-          !isPreparing &&
-          !isStartingNewChat ? (
-            <div className="community-agent-dock-empty">
-              <Sparkles aria-hidden="true" />
-              <p>
-                {presentation.emptyLabel}
-              </p>
-            </div>
-          ) : null}
-
-          {conversation(false)}
-        </div>
-
-        {homeActive ? <div className="community-home-rail" ref={setHomeRailElement} /> : null}
-        {guideScrollEnabled && guideScroll.showJumpToLatest ? (
-          <button
-            type="button"
-            className="community-interaction-jump-latest community-agent-jump-latest"
-            onClick={() => guideScroll.jumpToLatest("smooth")}
-          >
-            <span aria-hidden="true">↓</span> Latest
-          </button>
-        ) : null}
-        <div className="community-agent-dock-composer-shell">
-          {attachments.length > 0 ? (
-            <div className="community-agent-dock-composer-attachments">
-              {attachments.map((attachment) => (
-                <div className="community-agent-dock-composer-image" key={attachment.id}>
-                  <img src={attachment.previewUrl} alt={attachment.name} />
-                  {isUploadingAttachments && !attachment.storage_id ? (
-                    <span aria-label={`Uploading ${attachment.name}`}>
-                      <LoaderCircle aria-hidden="true" />
-                    </span>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => removeAttachment(attachment.id)}
-                    disabled={composerIsBusy}
-                    aria-label={`Remove ${attachment.name}`}
-                    title="Remove"
-                  >
-                    <X aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-          <form
-            ref={composerFormRef}
-            className={`community-agent-dock-composer community-agent-composer chat-input-bar${isAttachmentDragOver ? " drag-over" : ""}`}
-            onSubmit={submit}
-            onDragEnter={(event) => {
-              if (!Array.from(event.dataTransfer.types ?? []).includes("Files")) return;
-              event.preventDefault();
-              setIsAttachmentDragOver(true);
-            }}
-            onDragOver={(event) => {
-              if (!Array.from(event.dataTransfer.types ?? []).includes("Files")) return;
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "copy";
-              setIsAttachmentDragOver(true);
-            }}
-            onDragLeave={(event) => {
-              if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-              setIsAttachmentDragOver(false);
-            }}
-            onDrop={handleAttachmentDrop}
-          >
-            <input
-              ref={fileInputRef}
-              className="community-agent-dock-file-input"
-              type="file"
-              multiple
-              accept={COMMUNITY_AGENT_IMAGE_ACCEPT}
-              onChange={(event) => {
-                const files = Array.from(event.currentTarget.files ?? []);
-                ingestAttachmentFiles(files);
-                event.currentTarget.value = "";
-              }}
-            />
-            <div className="community-composer-editor-row">
-            <div className="mention-composer-field">
-            <textarea
-              className="chat-input"
-              ref={textareaRef}
-              value={input}
-              onChange={(event) => {
-                draftTextRef.current = event.target.value;
-                setInput(event.target.value);
-                fitComposerHeight(event.currentTarget);
-              }}
-              onPaste={handleAttachmentPaste}
-              onKeyDown={(event) => {
-                if (isImeComposing(event)) return;
-                if (enterSendsMessage(event)) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }}
-              placeholder={canSteerActiveTurn ? "Steer your guide mid-reply…" : presentation.composerLabel}
-              aria-label={canSteerActiveTurn ? "Steer your guide mid-reply…" : presentation.composerLabel}
-              rows={1}
-              disabled={isPreparing || isStartingNewChat}
-            />
-            </div>
-            </div>
-            <CommunityComposerControls
-              contextKey={`agent:${threadKey ?? "new"}`}
-              groupLabel="Message tools"
-              attachLabel="Attach images"
-              toolsDisabled={composerIsBusy || isPreparing || isStartingNewChat}
-              attachDisabled={composerIsBusy || isPreparing || isStartingNewChat}
-              onAttach={() => fileInputRef.current?.click()}
-              voiceControl={<VoiceInputButton
-              {...props.voiceButtonProps}
-              disabled={
-                props.voiceButtonProps.disabled ||
-                composerIsBusy ||
-                isPreparing ||
-                isStartingNewChat
-              }
-            />}
-              sendControl={runtimeEvents.length > 0 && threadKey ? (
-              <>
-                {canSteerActiveTurn && input.trim() ? (
-                  <button
-                    className="chat-send ask-send-btn ask-send-btn-v2"
-                    type="submit"
-                    aria-label="Steer guide"
-                    title="Steer guide"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M12 17V8M8.5 11.5 12 8l3.5 3.5" />
-                    </svg>
-                  </button>
-                ) : null}
-                <button
-                  className="chat-send ask-send-btn ask-send-btn-v2"
-                  type="button"
-                  onClick={() => stopStreamingTurn(threadKey)}
-                  aria-label="Stop"
-                  title="Stop"
-                >
-                  <Square aria-hidden="true" />
-                </button>
-              </>
-            ) : (
-              <button
-                className="chat-send ask-send-btn ask-send-btn-v2"
-                type="submit"
-                disabled={
-                  (!input.trim() && attachments.length === 0) ||
-                  isUploadingAttachments ||
-                  isPreparing ||
-                  isStartingNewChat
-                }
-                aria-label="Send message"
-                title="Send"
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M12 17V8M8.5 11.5 12 8l3.5 3.5" />
-                </svg>
-              </button>
-            )}
-            />
-          </form>
-        </div>
-      </section>}
+      {kitBody}
     </aside>
     <WebCommunityChatLightboxModal
       isOpen={guideLightboxImages.length > 0}

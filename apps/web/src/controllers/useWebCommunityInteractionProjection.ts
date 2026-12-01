@@ -27,6 +27,7 @@ import {
   deleteCloudCommunityInteractionMessage,
   editCloudCommunityInteractionMessage,
   listCloudCommunityInteractionReplies,
+  listCloudCommunityInteractionRepliesPage,
   listCloudCommunityInteractionRootsPage,
   subscribeCloudCommunityInteractionReplies,
   subscribeCloudCommunityInteractionRoots,
@@ -330,6 +331,13 @@ export function useWebCommunityInteractionProjection<
   const [repliesByRootId, setRepliesByRootId] = useState<
     Record<string, CommunityInteractionReplyBundle[]>
   >({});
+  const [olderRepliesByRootId, setOlderRepliesByRootId] = useState<
+    Record<string, CommunityInteractionReplyBundle[]>
+  >({});
+  const [olderRepliesExhaustedByRootId, setOlderRepliesExhaustedByRootId] = useState<
+    Record<string, boolean>
+  >({});
+  const [loadingOlderRepliesRootId, setLoadingOlderRepliesRootId] = useState<string | null>(null);
   const [repliesErrorByRootId, setRepliesErrorByRootId] =
     useState<Record<string, string | null>>({});
   const [loadingRepliesRootId, setLoadingRepliesRootId] = useState<string | null>(null);
@@ -340,6 +348,8 @@ export function useWebCommunityInteractionProjection<
   const rootsRef = useRef<CommunityInteractionRootBundle[]>([]);
   const activityEventsRef = useRef<CommunityActivityEvent[]>([]);
   const repliesByRootIdRef = useRef<Record<string, CommunityInteractionReplyBundle[]>>({});
+  const olderRepliesByRootIdRef = useRef<Record<string, CommunityInteractionReplyBundle[]>>({});
+  const loadingOlderRepliesRootIdRef = useRef<string | null>(null);
   const nextBeforeCreatedAtRef = useRef<number | null>(null);
   const isLoadingOlderRootsRef = useRef(false);
   const pendingRef = useRef<PendingCanonicalInteraction<AttachmentT>[]>([]);
@@ -358,6 +368,8 @@ export function useWebCommunityInteractionProjection<
   rootsRef.current = roots;
   activityEventsRef.current = activityEvents;
   repliesByRootIdRef.current = repliesByRootId;
+  olderRepliesByRootIdRef.current = olderRepliesByRootId;
+  loadingOlderRepliesRootIdRef.current = loadingOlderRepliesRootId;
   nextBeforeCreatedAtRef.current = nextBeforeCreatedAt;
   isLoadingOlderRootsRef.current = isLoadingOlderRoots;
   pendingRef.current = pending;
@@ -388,6 +400,9 @@ export function useWebCommunityInteractionProjection<
     repliesRequestIdRef.current = {};
     setRoots([]);
     setActivityEvents([]);
+    setOlderRepliesByRootId({});
+    setOlderRepliesExhaustedByRootId({});
+    setLoadingOlderRepliesRootId(null);
     setNextBeforeCreatedAt(null);
     setIsLoadingOlderRoots(false);
     setRootChangeReason("reset");
@@ -546,6 +561,55 @@ export function useWebCommunityInteractionProjection<
       }
     }
   }, [activeChannelId, activeCommunityId, ensureSession]);
+
+  const loadOlderReplies = useCallback(async (
+    rawRootId: string | null,
+    activeSession: AuthSession | null = sessionRef.current,
+  ) => {
+    const rootId = String(rawRootId ?? "").trim();
+    if (!rootId || loadingOlderRepliesRootIdRef.current === rootId) return;
+    if (olderRepliesExhaustedByRootId[rootId]) return;
+    const loadedOlder = olderRepliesByRootIdRef.current[rootId] ?? [];
+    const liveReplies = repliesByRootIdRef.current[rootId] ?? [];
+    const earliestSeq = loadedOlder[0]?.reply.seq ?? liveReplies[0]?.reply.seq ?? 0;
+    if (!Number.isFinite(earliestSeq) || earliestSeq <= 1) {
+      setOlderRepliesExhaustedByRootId((prev) => ({ ...prev, [rootId]: true }));
+      return;
+    }
+    const boundaryAtStart = boundaryRef.current;
+    loadingOlderRepliesRootIdRef.current = rootId;
+    setLoadingOlderRepliesRootId(rootId);
+    try {
+      const usableSession = await ensureSession(activeSession ?? undefined);
+      if (!usableSession || boundaryRef.current !== boundaryAtStart) return;
+      const page = await listCloudCommunityInteractionRepliesPage<AuthSession>({
+        session: usableSession,
+        rootId,
+        beforeSeq: earliestSeq,
+        limit: COMMUNITY_INTERACTION_REPLY_LIMIT,
+        onProfiles: emitEmbeddedProfiles,
+      });
+      if (boundaryRef.current !== boundaryAtStart) return;
+      setOlderRepliesByRootId((prev) => {
+        const existing = prev[rootId] ?? [];
+        const byId = new Map<string, CommunityInteractionReplyBundle>();
+        for (const bundle of page.replies) byId.set(bundle.reply.id, bundle);
+        for (const bundle of existing) byId.set(bundle.reply.id, bundle);
+        const merged = Array.from(byId.values()).sort((a, b) => a.reply.seq - b.reply.seq);
+        return { ...prev, [rootId]: merged };
+      });
+      if (page.nextBeforeSeq === null || page.replies.length === 0) {
+        setOlderRepliesExhaustedByRootId((prev) => ({ ...prev, [rootId]: true }));
+      }
+    } catch {
+      // Keep the loaded window usable; next upward scroll can retry.
+    } finally {
+      if (loadingOlderRepliesRootIdRef.current === rootId) {
+        loadingOlderRepliesRootIdRef.current = null;
+        setLoadingOlderRepliesRootId((current) => (current === rootId ? null : current));
+      }
+    }
+  }, [ensureSession, olderRepliesExhaustedByRootId]);
 
   useEffect(() => {
     if (resumeEpoch === lastResumeEpochRef.current) return;
@@ -1186,7 +1250,27 @@ export function useWebCommunityInteractionProjection<
     isPresentationScopedToBoundary && activeChannelIsGeneral
       ? activityEvents
       : [];
-  const presentedRepliesByRootId = isPresentationScopedToBoundary ? repliesByRootId : {};
+  const mergedRepliesByRootId = useMemo(() => {
+    const keys = new Set([
+      ...Object.keys(repliesByRootId),
+      ...Object.keys(olderRepliesByRootId),
+    ]);
+    if (Object.keys(olderRepliesByRootId).length === 0) return repliesByRootId;
+    const merged: Record<string, CommunityInteractionReplyBundle[]> = {};
+    for (const rootId of keys) {
+      const live = repliesByRootId[rootId] ?? [];
+      const older = olderRepliesByRootId[rootId] ?? [];
+      if (older.length === 0) {
+        merged[rootId] = live;
+        continue;
+      }
+      const earliestLiveSeq = live[0]?.reply.seq ?? Number.POSITIVE_INFINITY;
+      const nonOverlappingOlder = older.filter((bundle) => bundle.reply.seq < earliestLiveSeq);
+      merged[rootId] = nonOverlappingOlder.length > 0 ? [...nonOverlappingOlder, ...live] : live;
+    }
+    return merged;
+  }, [olderRepliesByRootId, repliesByRootId]);
+  const presentedRepliesByRootId = isPresentationScopedToBoundary ? mergedRepliesByRootId : {};
   const presentedSelectedRootId = isPresentationScopedToBoundary ? selectedRootId : null;
   // The address changed (a refresh, back, a link, another channel): the panel
   // follows once this channel's posts are showing.
@@ -1231,6 +1315,20 @@ export function useWebCommunityInteractionProjection<
     [pending, presentedRepliesByRootId, presentedSelectedRootId],
   );
 
+  const canLoadOlderSelectedReplies = useMemo(() => {
+    if (!isPresentationScopedToBoundary || !presentedSelectedRootId) return false;
+    if (olderRepliesExhaustedByRootId[presentedSelectedRootId]) return false;
+    const replies = presentedRepliesByRootId[presentedSelectedRootId] ?? [];
+    if (replies.length === 0) return false;
+    const earliestSeq = replies[0]?.reply.seq ?? 0;
+    return earliestSeq > 1 && replies.length >= COMMUNITY_INTERACTION_REPLY_LIMIT;
+  }, [
+    isPresentationScopedToBoundary,
+    olderRepliesExhaustedByRootId,
+    presentedRepliesByRootId,
+    presentedSelectedRootId,
+  ]);
+
   return {
     roots: presentedRoots,
     activityEvents: presentedActivityEvents,
@@ -1247,6 +1345,11 @@ export function useWebCommunityInteractionProjection<
       !requestedBoundary || !isPresentationScopedToBoundary || isLoadingRoots,
     isLoadingSelectedReplies:
       presentedSelectedRootId !== null && loadingRepliesRootId === presentedSelectedRootId,
+    canLoadOlderReplies: canLoadOlderSelectedReplies,
+    isLoadingOlderReplies:
+      isPresentationScopedToBoundary &&
+      presentedSelectedRootId !== null &&
+      loadingOlderRepliesRootId === presentedSelectedRootId,
     error: isPresentationScopedToBoundary ? error : null,
     selectedRepliesError:
       presentedSelectedRootId ? repliesErrorByRootId[presentedSelectedRootId] ?? null : null,
@@ -1257,6 +1360,7 @@ export function useWebCommunityInteractionProjection<
     loadRoots,
     loadReplies,
     loadOlderRoots,
+    loadOlderReplies,
     selectRoot,
     closeDrawer,
     toggleReaction,

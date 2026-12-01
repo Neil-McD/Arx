@@ -6,10 +6,14 @@ import type {
   DirectMessage,
   DirectMessageAttachment,
   DirectMessageConversation,
-  DirectMessageParticipant,
   DirectMessageTypingPresenceBundle,
 } from "../../../../shared/communityTypes";
-import { formatRelativeTimeFromIso } from "../../../../shared/contentFormatting";
+import {
+  chatLocalDayKey,
+  formatChatDayLabel,
+  formatRelativeTimeFromIso,
+} from "../../../../shared/contentFormatting";
+import { resolveDirectMessagePeer } from "../controllers/directMessages/directMessageHostHelpers";
 import { renderChatInlineMarkdown } from "../../../../shared/chatInlineMarkdownUi";
 import { AttachmentChipButton } from "../../../../shared/AttachmentChipButton";
 import { PdfDocumentCard } from "./PdfDocumentCard";
@@ -102,27 +106,6 @@ type WebDirectMessagePanelProps = {
 
 const DM_AUTO_SCROLL_THRESHOLD_PX = 96;
 const DM_CLUSTER_GAP_MS = 5 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function startOfLocalDayMs(date: Date): number {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
-function formatDirectMessageDayLabel(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const dayMs = startOfLocalDayMs(date);
-  const todayMs = startOfLocalDayMs(now);
-  if (dayMs === todayMs) return "Today";
-  if (dayMs === todayMs - DAY_MS) return "Yesterday";
-  return date.toLocaleDateString(
-    [],
-    date.getFullYear() === now.getFullYear()
-      ? { month: "short", day: "numeric" }
-      : { month: "short", day: "numeric", year: "numeric" },
-  );
-}
 
 function directMessageSenderKey(message: WebDirectMessagePanelMessage): string {
   return `${message.sender_type}:${String(message.sender_user_id ?? "")}`;
@@ -777,21 +760,6 @@ function DirectMessageAttachmentViews(props: {
   );
 }
 
-function resolveDirectMessagePeer(
-  conversation: DirectMessageConversation,
-  sessionUserId: string | null,
-): DirectMessageParticipant | null {
-  const activeParticipants = conversation.participants.filter((participant) => participant.status === "active");
-  return (
-    activeParticipants.find(
-      (participant) => participant.participant_type === "user" && participant.user_id !== sessionUserId,
-    ) ??
-    activeParticipants.find((participant) => participant.participant_type === "user") ??
-    activeParticipants[0] ??
-    null
-  );
-}
-
 function formatDirectTypingLabel(
   typingPresence: DirectMessageTypingPresenceBundle,
   fallbackName: string,
@@ -812,9 +780,7 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
-  const shouldFollowMessagesRef = useRef(true);
   const previousConversationIdRef = useRef<string | null>(null);
-  const previousLastMessageIdRef = useRef<string | null>(null);
   const [isAttachmentDragOver, setIsAttachmentDragOver] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [lightboxImages, setLightboxImages] = useState<CommunityChatMediaImage[]>([]);
@@ -846,7 +812,7 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
         !previous ||
         Number.isNaN(createdMs) ||
         Number.isNaN(previousMs) ||
-        startOfLocalDayMs(new Date(createdMs)) !== startOfLocalDayMs(new Date(previousMs));
+        chatLocalDayKey(createdMs) !== chatLocalDayKey(previousMs);
       const isClusterStart =
         isNewDay ||
         !previous ||
@@ -967,7 +933,6 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
     isPrepending: Boolean(props.isLoadingOlderMessages),
     nearBottomThresholdPx: DM_AUTO_SCROLL_THRESHOLD_PX,
     onPinnedChange: (pinned) => {
-      shouldFollowMessagesRef.current = pinned;
       props.onFollowingLiveChange?.(pinned);
     },
     onReachBottom: () => {
@@ -1104,8 +1069,6 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
   useEffect(() => {
     if (previousConversationIdRef.current !== props.conversation.id) {
       previousConversationIdRef.current = props.conversation.id;
-      previousLastMessageIdRef.current = lastMessageId;
-      shouldFollowMessagesRef.current = true;
       props.onFollowingLiveChange?.(true);
     }
     if (!props.isLoading && dmScroll.isPinnedRef.current && lastMessageSeq > 0) {
@@ -1309,7 +1272,7 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
                 const echoLocalId = String(message.local_id ?? "").trim();
                 return (
                   <Fragment key={message.id}>
-                    {isNewDay ? <div className={cx("day")} style={{ margin: "0 0 4px" }}>{formatDirectMessageDayLabel(message.created_at)}</div> : null}
+                    {isNewDay ? <div className={cx("day")} style={{ margin: "0 0 4px" }}>{formatChatDayLabel(message.created_at)}</div> : null}
                     <div className={`community-dm-panel-message${isOwn ? " is-own" : ""}${isMediaOnly ? " is-media-only" : ""}`}>
                       {/* A picture stands on its own, outside any bubble (as in a channel); words and other files keep the bubble. */}
                       {pictures.length ? (

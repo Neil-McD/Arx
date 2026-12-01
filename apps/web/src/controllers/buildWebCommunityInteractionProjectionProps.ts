@@ -174,6 +174,11 @@ export function buildWebCommunityInteractionProjectionProps(params: {
       if (!channelScope.activeChannelCommunityId) return;
       void interaction.loadOlderRoots(channelScope.activeChannelCommunityId, params.session);
     },
+    canLoadOlderReplies: interaction.canLoadOlderReplies,
+    isLoadingOlderReplies: interaction.isLoadingOlderReplies,
+    onLoadOlderReplies: (rootId: string) => {
+      void interaction.loadOlderReplies(rootId, params.session);
+    },
     onCaughtUp: params.handleChatCaughtUp,
     onRetryRoots: () => {
       if (channels.channelResolutionStatus === "not_found") {

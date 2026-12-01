@@ -20,6 +20,34 @@ export function formatRelativeTimeFromIso(iso: string): string {
   return `${years}y ago`;
 }
 
+const CHAT_DAY_MS = 24 * 60 * 60 * 1000;
+
+export function chatLocalDayKey(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+export function formatChatDayLabel(
+  value: string | number | null | undefined,
+  nowMs: number = Date.now(),
+): string {
+  if (value === null || value === undefined || value === "") return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const key = chatLocalDayKey(date.getTime());
+  if (key === chatLocalDayKey(nowMs)) return "Today";
+  if (key === chatLocalDayKey(nowMs - CHAT_DAY_MS)) return "Yesterday";
+  const sameYear = date.getFullYear() === new Date(nowMs).getFullYear();
+  return date.toLocaleDateString(
+    undefined,
+    sameYear
+      ? { month: "short", day: "numeric" }
+      : { month: "short", day: "numeric", year: "numeric" },
+  );
+}
+
 export function formatChatTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";

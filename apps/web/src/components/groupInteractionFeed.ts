@@ -1,5 +1,6 @@
 import type { CommunityInteractionRootBundle } from "../../../../shared/cloudCommunityInteractionsGateway";
 import type { CommunityActivityEvent } from "../../../../shared/communityTypes";
+import { chatLocalDayKey, formatChatDayLabel } from "../../../../shared/contentFormatting";
 
 export type InteractionFeedSegment =
   | { type: "day"; key: string; label: string }
@@ -8,8 +9,6 @@ export type InteractionFeedSegment =
   | { type: "group"; key: string; bundles: CommunityInteractionRootBundle[] };
 
 const GROUP_GAP_MS = 5 * 60 * 1000;
-export const MEMBER_ARRIVAL_GROUP_GAP_MS = 15 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 function toMs(value: string): number {
   const ms = new Date(value).getTime();
@@ -17,22 +16,11 @@ function toMs(value: string): number {
 }
 
 function dayKey(ms: number): string {
-  const date = new Date(ms);
-  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+  return chatLocalDayKey(ms);
 }
 
 function dayLabel(ms: number, nowMs: number): string {
-  const key = dayKey(ms);
-  if (key === dayKey(nowMs)) return "Today";
-  if (key === dayKey(nowMs - DAY_MS)) return "Yesterday";
-  const date = new Date(ms);
-  const sameYear = date.getFullYear() === new Date(nowMs).getFullYear();
-  return date.toLocaleDateString(
-    undefined,
-    sameYear
-      ? { month: "short", day: "numeric" }
-      : { month: "short", day: "numeric", year: "numeric" },
-  );
+  return formatChatDayLabel(ms, nowMs);
 }
 
 function groupIdentity(root: CommunityInteractionRootBundle["root"]): string {

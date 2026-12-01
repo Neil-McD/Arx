@@ -766,6 +766,8 @@ export default function App() {
       communityDirectoryMembers,
       communityActivityEvents,
       communityInteractionRoots,
+      communityInteractionPinnedRoot: communityInteractionProjection.pinnedRoot,
+      communityInteractionSelectedRoot: communityInteractionProjection.selectedRoot,
       communityInteractionRepliesByRootId,
       loadUserProfiles,
     });

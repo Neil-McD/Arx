@@ -117,6 +117,9 @@ export type WebCommunityInteractionProjectionProps = {
   canLoadOlderRoots?: boolean;
   isLoadingOlderRoots?: boolean;
   onLoadOlderRoots?: () => void;
+  canLoadOlderReplies?: boolean;
+  isLoadingOlderReplies?: boolean;
+  onLoadOlderReplies?: (rootId: string) => void;
   onCaughtUp?: () => void;
   onMobileReadingModeChange?: (active: boolean) => void;
   onOpenCommunityChatLightbox?: (images: CommunityChatMediaImage[], index: number) => void;
@@ -445,19 +448,68 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
     };
   }, [props.drawerComposer, selectedRoot?.root.id]);
 
+  const firstDrawerReplyId = props.replies[0]?.reply.id ?? "";
   const lastDrawerReply = props.replies[props.replies.length - 1] ?? null;
+  const requestedOlderRepliesRef = useRef(false);
+  const drawerScrollCaptureRef = useRef<(() => void) | null>(null);
+  const handleDrawerNearTop = useCallback(() => {
+    const rootId = selectedRoot?.root.id ?? null;
+    if (
+      !rootId ||
+      !props.canLoadOlderReplies ||
+      props.isLoadingOlderReplies ||
+      requestedOlderRepliesRef.current ||
+      !props.onLoadOlderReplies
+    ) {
+      return;
+    }
+    requestedOlderRepliesRef.current = true;
+    drawerScrollCaptureRef.current?.();
+    props.onLoadOlderReplies(rootId);
+  }, [
+    props.canLoadOlderReplies,
+    props.isLoadingOlderReplies,
+    props.onLoadOlderReplies,
+    selectedRoot?.root.id,
+  ]);
   const drawerScroll = useStickyBottomScroll({
     scrollRef: drawerScrollRef,
     composerRef: drawerComposerRef,
     scopeKey: selectedRoot?.root.id ?? null,
     tailKey: `${props.replies.length}:${lastDrawerReply?.reply.id ?? ""}:${lastDrawerReply?.reply.edited_at ?? ""}`,
     enabled: Boolean(selectedRoot),
+    isPrepending: Boolean(props.isLoadingOlderReplies),
     ownTail: Boolean(
       props.currentUserId &&
       lastDrawerReply?.reply.actor_user_id &&
       lastDrawerReply.reply.actor_user_id === props.currentUserId,
     ),
+    onNearTop: handleDrawerNearTop,
   });
+  drawerScrollCaptureRef.current = drawerScroll.captureScrollAnchor;
+
+  useEffect(() => {
+    if (!props.isLoadingOlderReplies) requestedOlderRepliesRef.current = false;
+  }, [props.isLoadingOlderReplies]);
+
+  const previousFirstReplyRef = useRef<{ rootId: string | null; firstId: string }>({
+    rootId: selectedRoot?.root.id ?? null,
+    firstId: firstDrawerReplyId,
+  });
+  useLayoutEffect(() => {
+    const rootId = selectedRoot?.root.id ?? null;
+    const prev = previousFirstReplyRef.current;
+    previousFirstReplyRef.current = { rootId, firstId: firstDrawerReplyId };
+    if (
+      rootId &&
+      prev.rootId === rootId &&
+      prev.firstId &&
+      firstDrawerReplyId &&
+      prev.firstId !== firstDrawerReplyId
+    ) {
+      drawerScroll.restoreScrollAnchor();
+    }
+  }, [drawerScroll, firstDrawerReplyId, selectedRoot?.root.id]);
 
   const activityWindowSignature = useMemo(
     () => props.activityEvents.map((event) => event.id).join("|"),
@@ -780,6 +832,11 @@ export function WebCommunityInteractionProjection(props: WebCommunityInteraction
               <div className="community-interaction-drawer-empty">No replies yet.</div>
             ) : (
               <div className="community-interaction-reply-list">
+                {props.isLoadingOlderReplies ? (
+                  <div className="community-interaction-older-status" role="status">
+                    Loading older replies…
+                  </div>
+                ) : null}
                 {/* The post above, its replies below: a centred count on a hairline
                     that fades out both ways, like the line under every page title. */}
                 <div className="community-interaction-thread-divider" role="separator">

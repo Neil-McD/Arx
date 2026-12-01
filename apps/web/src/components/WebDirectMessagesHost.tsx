@@ -1378,11 +1378,6 @@ export function WebDirectMessagesHost<SessionT>(props: WebDirectMessagesHostProp
     setNetworkPeople,
   });
 
-  const mergedPanelMessages = useMemo(
-    () => (directMessagePanel ? mergeDirectPanelMessages(directMessagePanel.messages, directMessagePanel.localEchoes) : []),
-    [directMessagePanel],
-  );
-
   if (!isOpen) return null;
 
   return (

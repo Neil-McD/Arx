@@ -4,7 +4,7 @@
 // tools on hover. Every behaviour is the app's own (communityInteractionFeed):
 // profiles, mentions, attachments, edit, delete, pin, retry, threads, typing.
 import { askInApp } from "../../../../shared/inAppConfirm";
-import { Fragment, useEffect, useRef } from "react";
+import { Fragment, useEffect, useMemo, useRef } from "react";
 import { MessageSquare } from "lucide-react";
 import {
   ActorAvatar,
@@ -68,11 +68,21 @@ export function KitChannelFeed(props: CommunityInteractionFeedListProps) {
   }, [props.roots, props.isLoadingRoots]);
   const { editing, editText } = props;
   const unreadBoundary = typeof props.chatLastSeenAt === "number" ? props.chatLastSeenAt : null;
-  const firstUnreadRootId = resolveFirstUnreadRootId(props.roots, props.chatLastSeenAt, props.currentUserId);
-  const segments = groupInteractionFeed(props.roots, props.activityEvents, Date.now(), { firstUnreadRootId });
-  const firstUnreadSegmentKey = firstUnreadRootId
-    ? segments.find((segment) => "bundles" in segment && segment.bundles.some((b) => b.root.id === firstUnreadRootId))?.key ?? null
-    : null;
+  const firstUnreadRootId = useMemo(
+    () => resolveFirstUnreadRootId(props.roots, props.chatLastSeenAt, props.currentUserId),
+    [props.chatLastSeenAt, props.currentUserId, props.roots],
+  );
+  const segments = useMemo(
+    () => groupInteractionFeed(props.roots, props.activityEvents, Date.now(), { firstUnreadRootId }),
+    [firstUnreadRootId, props.activityEvents, props.roots],
+  );
+  const firstUnreadSegmentKey = useMemo(
+    () =>
+      firstUnreadRootId
+        ? segments.find((segment) => "bundles" in segment && segment.bundles.some((b) => b.root.id === firstUnreadRootId))?.key ?? null
+        : null,
+    [firstUnreadRootId, segments],
+  );
   const unreadDivider = <div className="community-interaction-unread-divider"><span>New</span></div>;
 
   // Loading, empty and error states keep the app's own wording and look.

@@ -41,6 +41,8 @@ type UseWebCommunityProfileHydrationControllerParams = {
   communityDirectoryMembers: readonly { user_id?: string | null }[];
   communityActivityEvents: readonly ActivityActor[];
   communityInteractionRoots: readonly ActorRoot[];
+  communityInteractionPinnedRoot?: ActorRoot | null;
+  communityInteractionSelectedRoot?: ActorRoot | null;
   communityInteractionRepliesByRootId: Record<
     string,
     readonly ActorReply[]
@@ -69,7 +71,8 @@ export function useWebCommunityProfileHydrationController(
     for (const member of params.communityDirectoryMembers) {
       addId(member.user_id);
     }
-    for (const bundle of params.communityInteractionRoots) {
+    const addRoot = (bundle: ActorRoot | null | undefined) => {
+      if (!bundle) return;
       addId(bundle.root.actor_user_id);
       addId(bundle.root.on_behalf_of_user_id);
       addId(bundle.root.last_reply_actor_user_id);
@@ -79,7 +82,12 @@ export function useWebCommunityProfileHydrationController(
       if (bundle.mentions) {
         for (const mention of bundle.mentions) addId(mention.mentioned_user_id);
       }
+    };
+    for (const bundle of params.communityInteractionRoots) {
+      addRoot(bundle);
     }
+    addRoot(params.communityInteractionPinnedRoot);
+    addRoot(params.communityInteractionSelectedRoot);
     for (const event of params.communityActivityEvents) {
       addId(event.actor_user_id);
     }
@@ -103,8 +111,10 @@ export function useWebCommunityProfileHydrationController(
     params.canonicalSessionUserId,
     params.communityDirectoryMembers,
     params.communityActivityEvents,
+    params.communityInteractionPinnedRoot,
     params.communityInteractionRepliesByRootId,
     params.communityInteractionRoots,
+    params.communityInteractionSelectedRoot,
   ]);
   const visibleProfileIdsKey = visibleProfileIds.join("\u0000");
   const stableVisibleProfileIds = useMemo(
@@ -120,30 +130,46 @@ export function useWebCommunityProfileHydrationController(
     const cloudHasAvatar = Boolean(
       cloudProfile.avatar_storage_id || cloudProfile.avatar_url,
     );
+    const mergedSelf = mergeUserProfileEntry<UserProfile>(existing, {
+      user_id: userId,
+      display_name:
+        cloudProfile.display_name ?? existing?.display_name ?? null,
+      handle: cloudProfile.handle ?? null,
+      normalized_handle: cloudProfile.normalized_handle ?? null,
+      bio: cloudProfile.bio ?? existing?.bio ?? null,
+      social_links:
+        cloudProfile.social_links ?? existing?.social_links ?? null,
+      avatar_url: cloudProfile.avatar_url,
+      avatar_storage_id:
+        cloudProfile.avatar_storage_id,
+      avatar_focus_x: cloudHasAvatar
+        ? cloudProfile.avatar_focus_x ?? 0.5
+        : existing?.avatar_focus_x ?? 0.5,
+      avatar_focus_y: cloudHasAvatar
+        ? cloudProfile.avatar_focus_y ?? 0.5
+        : existing?.avatar_focus_y ?? 0.5,
+      avatar_zoom: cloudHasAvatar
+        ? cloudProfile.avatar_zoom ?? 1
+        : existing?.avatar_zoom ?? 1,
+    });
+    if (
+      existing &&
+      existing.display_name === mergedSelf.display_name &&
+      existing.handle === mergedSelf.handle &&
+      existing.normalized_handle === mergedSelf.normalized_handle &&
+      existing.bio === mergedSelf.bio &&
+      existing.avatar_url === mergedSelf.avatar_url &&
+      existing.avatar_storage_id === mergedSelf.avatar_storage_id &&
+      existing.avatar_focus_x === mergedSelf.avatar_focus_x &&
+      existing.avatar_focus_y === mergedSelf.avatar_focus_y &&
+      existing.avatar_zoom === mergedSelf.avatar_zoom &&
+      existing.social_links === mergedSelf.social_links
+    ) {
+      return params.profilesByUserId;
+    }
     return {
       ...params.profilesByUserId,
-      [userId]: mergeUserProfileEntry<UserProfile>(existing, {
-        user_id: userId,
-        display_name:
-          cloudProfile.display_name ?? existing?.display_name ?? null,
-        handle: cloudProfile.handle ?? null,
-        normalized_handle: cloudProfile.normalized_handle ?? null,
-        bio: cloudProfile.bio ?? existing?.bio ?? null,
-        social_links:
-          cloudProfile.social_links ?? existing?.social_links ?? null,
-        avatar_url: cloudProfile.avatar_url,
-        avatar_storage_id:
-          cloudProfile.avatar_storage_id,
-        avatar_focus_x: cloudHasAvatar
-          ? cloudProfile.avatar_focus_x ?? 0.5
-          : existing?.avatar_focus_x ?? 0.5,
-        avatar_focus_y: cloudHasAvatar
-          ? cloudProfile.avatar_focus_y ?? 0.5
-          : existing?.avatar_focus_y ?? 0.5,
-        avatar_zoom: cloudHasAvatar
-          ? cloudProfile.avatar_zoom ?? 1
-          : existing?.avatar_zoom ?? 1,
-      }),
+      [userId]: mergedSelf,
     } satisfies Record<string, UserProfile>;
   }, [
     params.canonicalSessionUserId,

@@ -3,6 +3,7 @@ import type {
   DirectMessageAttachment,
   DirectMessageConversation,
   DirectMessageNetworkPerson,
+  DirectMessageParticipant,
 } from "../../../../../shared/communityTypes";
 import type { IncomingDirectMessageEvent } from "../../components/WebDirectMessagesHost";
 
@@ -177,18 +178,32 @@ export function buildVirtualConversationForPerson(
   };
 }
 
+export function resolveDirectMessagePeer(
+  conversation: DirectMessageConversation,
+  sessionUserId: string | null,
+): DirectMessageParticipant | null {
+  const activeParticipants = conversation.participants.filter(
+    (participant) => participant.status === "active",
+  );
+  return (
+    activeParticipants.find(
+      (participant) =>
+        participant.participant_type === "user" && participant.user_id !== sessionUserId,
+    ) ??
+    activeParticipants.find((participant) => participant.participant_type === "user") ??
+    activeParticipants[0] ??
+    null
+  );
+}
+
 export function findConversationPeerUserId(
   conversation: DirectMessageConversation,
   sessionUserId: string | null,
 ): string {
-  const peer = conversation.participants.find(
-    (participant) =>
-      participant.status === "active" &&
-      participant.participant_type === "user" &&
-      participant.user_id &&
-      participant.user_id !== sessionUserId,
-  );
-  return String(peer?.user_id ?? "").trim();
+  const peer = resolveDirectMessagePeer(conversation, sessionUserId);
+  return peer?.participant_type === "user" && peer.user_id && peer.user_id !== sessionUserId
+    ? String(peer.user_id).trim()
+    : "";
 }
 
 export function buildLocalEchoContentJson(

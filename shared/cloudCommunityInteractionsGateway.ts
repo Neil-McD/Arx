@@ -209,14 +209,18 @@ export async function listCloudCommunityInteractionRootsPage<SessionT>(
   };
 }
 
-export async function listCloudCommunityInteractionReplies<SessionT>(
+export async function listCloudCommunityInteractionRepliesPage<SessionT>(
   params: CloudCommunityInteractionsGatewayParams<SessionT> & {
     rootId: string;
     beforeSeq?: number | null;
     limit?: number;
     onProfiles?: (profiles: Record<string, UserProfile>) => void;
   },
-): Promise<CommunityInteractionReplyBundle[]> {
+): Promise<{
+  replies: CommunityInteractionReplyBundle[];
+  nextBeforeSeq: number | null;
+  profiles?: Record<string, UserProfile>;
+}> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
   const payload = await client.query("communityInteractions:listCommunityInteractionReplies" as any, {
     authSubject,
@@ -226,7 +230,23 @@ export async function listCloudCommunityInteractionReplies<SessionT>(
   });
   const profiles = coerceProfilesMap(payload);
   if (profiles) params.onProfiles?.(profiles);
-  return coerceObjectRows<CommunityInteractionReplyBundle>(payload, "replies");
+  return {
+    replies: coerceObjectRows<CommunityInteractionReplyBundle>(payload, "replies"),
+    nextBeforeSeq: coerceNullableNumber(payload, "next_before_seq"),
+    ...(profiles ? { profiles } : null),
+  };
+}
+
+export async function listCloudCommunityInteractionReplies<SessionT>(
+  params: CloudCommunityInteractionsGatewayParams<SessionT> & {
+    rootId: string;
+    beforeSeq?: number | null;
+    limit?: number;
+    onProfiles?: (profiles: Record<string, UserProfile>) => void;
+  },
+): Promise<CommunityInteractionReplyBundle[]> {
+  const page = await listCloudCommunityInteractionRepliesPage(params);
+  return page.replies;
 }
 
 export async function createCloudCommunityInteractionComposerMessageRows<SessionT, TRow = unknown>(

@@ -778,6 +778,7 @@ const listNewestCloudThreadMessagesArgs = {
     ownerId: v.optional(v.id("users")),
     authSubject: v.optional(v.string()),
     threadId: v.id("threads"),
+    beforeSeq: v.optional(v.union(v.number(), v.null())),
     limit: v.optional(v.number()),
 };
 
@@ -788,9 +789,17 @@ async function listNewestCloudThreadMessagesHandler(ctx: QueryCtx, args: ObjectT
       threadId: args.threadId,
     });
     const safeLimit = Math.max(1, Math.min(1000, Math.floor(args.limit ?? 200)));
+    const beforeSeq =
+      typeof args.beforeSeq === "number" && Number.isFinite(args.beforeSeq)
+        ? Math.max(0, Math.floor(args.beforeSeq))
+        : null;
     const newestFirst = (await ctx.db
       .query("cloudMessages")
-      .withIndex("by_thread_seq", (q) => q.eq("threadId", args.threadId))
+      .withIndex("by_thread_seq", (q) =>
+        beforeSeq === null
+          ? q.eq("threadId", args.threadId)
+          : q.eq("threadId", args.threadId).lt("seq", beforeSeq),
+      )
       .order("desc")
       .take(safeLimit)) as CloudMessageLike[];
     const chronological = newestFirst.slice().reverse();

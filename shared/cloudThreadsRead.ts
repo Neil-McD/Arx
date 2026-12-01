@@ -137,6 +137,7 @@ function mapConvexRuntimeRunRow(row: ConvexRuntimeRunRow): CloudRuntimeRunTransp
 export async function listConvexCloudNewestThreadMessagesByThreadKey(params: {
   session: AuthSessionLike;
   threadKey: string;
+  beforeSeq?: number | null;
   limit?: number;
 }): Promise<CloudMessageTransportRow[] | null> {
   const bootstrapped = await bootstrapConvexOwnerId(params.session);
@@ -153,9 +154,14 @@ export async function listConvexCloudNewestThreadMessagesByThreadKey(params: {
   if (!internalThreadId) return [];
 
   const limit = Math.max(1, Math.min(1000, Math.floor(params.limit ?? 200)));
+  const beforeSeq =
+    typeof params.beforeSeq === "number" && Number.isFinite(params.beforeSeq)
+      ? Math.max(0, Math.floor(params.beforeSeq))
+      : null;
   const rows = (await client.query("threads:listNewestCloudThreadMessages" as any, {
     authSubject,
     threadId: internalThreadId,
+    ...(beforeSeq !== null ? { beforeSeq } : null),
     limit,
   })) as ConvexMessageRow[];
   return rows

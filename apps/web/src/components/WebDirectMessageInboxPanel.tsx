@@ -3,8 +3,8 @@ import { formatRelativeTimeFromIso } from "../../../../shared/contentFormatting"
 import type {
   DirectMessageConversation,
   DirectMessageNetworkPerson,
-  DirectMessageParticipant,
 } from "../../../../shared/communityTypes";
+import { resolveDirectMessagePeer } from "../controllers/directMessages/directMessageHostHelpers";
 import { UserAvatar } from "../../../../shared/UserAvatar";
 import { useEffect, useState } from "react";
 import { Icon, KitApp, Top, View, cx } from "../v1/kit";
@@ -89,21 +89,6 @@ function communityInitials(name: string): string {
 }
 
 const ACTIVE_NOW_WINDOW_MS = 5 * 60 * 1000;
-
-function resolveDirectMessagePeer(
-  conversation: DirectMessageConversation,
-  sessionUserId: string | null,
-): DirectMessageParticipant | null {
-  const activeParticipants = conversation.participants.filter((participant) => participant.status === "active");
-  return (
-    activeParticipants.find(
-      (participant) => participant.participant_type === "user" && participant.user_id !== sessionUserId,
-    ) ??
-    activeParticipants.find((participant) => participant.participant_type === "user") ??
-    activeParticipants[0] ??
-    null
-  );
-}
 
 function isActiveNow(lastActiveAt: string | null): boolean {
   const normalized = String(lastActiveAt ?? "").trim();
