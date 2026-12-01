@@ -171,7 +171,7 @@ function buildLocalChecks(): Check[] {
   for (const path of [
     "workers/polynet-edge/src/index.ts",
     "workers/polynet-edge/src/mcpProxy.ts",
-    "workers/polynet-edge/wrangler.jsonc",
+    "wrangler.jsonc",
   ]) {
     try {
       readFile(path);

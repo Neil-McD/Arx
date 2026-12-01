@@ -107,7 +107,7 @@ afterEach(() => {
 });
 
 describe("Cloudflare Worker crypto, cookies, and apex redirect", () => {
-  test("apex polynet.ai permanently redirects (308) to https://www.polynet.ai preserving path and query", async () => {
+  test("apex polynet.ai permanently redirects (308) to https://www.polynet.ai preserving path and query without open redirect", async () => {
     const env = makeEnv();
     const res = await handleEdgeRequest(
       new Request("https://polynet.ai/c/builders?ref=yt"),
@@ -116,6 +116,16 @@ describe("Cloudflare Worker crypto, cookies, and apex redirect", () => {
     expect(res.status).toBe(308);
     expect(res.headers.get("location")).toBe("https://www.polynet.ai/c/builders?ref=yt");
     expect(res.headers.get("strict-transport-security")).toBe("max-age=63072000");
+
+    // Protocol-relative path must remain locked to https://www.polynet.ai (never open-redirect).
+    const doubleSlashRes = await handleEdgeRequest(
+      new Request("https://polynet.ai//evil.example/steal?x=1"),
+      env,
+    );
+    expect(doubleSlashRes.status).toBe(308);
+    const location = doubleSlashRes.headers.get("location") ?? "";
+    expect(new URL(location).origin).toBe("https://www.polynet.ai");
+    expect(location).toBe("https://www.polynet.ai//evil.example/steal?x=1");
   });
 
   test("v2 AES-256-GCM sealed session cookies round-trip, reject tampering, and touch idle timestamps", async () => {

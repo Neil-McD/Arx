@@ -75,7 +75,9 @@ export async function handleEdgeRequest(request: Request, env: EdgeEnv): Promise
 
   // 0. Canonical apex redirect: polynet.ai -> https://www.polynet.ai (preserves path & query).
   if (url.hostname.toLowerCase() === "polynet.ai") {
-    const dest = new URL(`${url.pathname}${url.search}`, "https://www.polynet.ai");
+    const dest = new URL("https://www.polynet.ai");
+    dest.pathname = url.pathname;
+    dest.search = url.search;
     return new Response(null, {
       status: 308,
       headers: {
