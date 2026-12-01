@@ -1,8 +1,8 @@
 name: Deploy Production
 
 # Automatic cloud production deploy on every merge to main.
-# Order: preflight env/secret check -> build -> Convex backend -> Cloudflare Worker
-# -> Vercel parallel fallback -> live health check.
+# Order: preflight env/secret check -> build -> Convex backend -> Cloudflare Agent DO Worker
+# -> Cloudflare Web Worker -> live health check.
 # Never cancels an in-flight production deploy; queues the next commit instead.
 on:
   workflow_dispatch:
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Provides Cloudflare production secrets & analytics/Convex vars (restricted to main)
-    # alongside repository-level CONVEX_DEPLOY_KEY and VERCEL_TOKEN secrets.
+    # alongside repository-level CONVEX_DEPLOY_KEY secret.
     environment: cloudflare-production
     steps:
       - name: Checkout
@@ -45,10 +45,9 @@ jobs:
       - name: Install dependencies
         run: npm ci && npm --prefix apps/web ci && npm --prefix workers/polynet-agent ci
 
-      - name: Deploy backend, Cloudflare Worker, Vercel fallback, and verify live
+      - name: Deploy Convex backend, Cloudflare Workers, and verify live
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           VITE_CONVEX_URL: ${{ vars.VITE_CONVEX_URL }}

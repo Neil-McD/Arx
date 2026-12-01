@@ -11,6 +11,8 @@ import {
   renderPublicPage,
 } from "../apps/web/publicPages";
 import { PRIVACY_AI_DATA_POLICY_DOCUMENT, TERMS_OF_SERVICE_DOCUMENT } from "../shared/legalDocuments";
+import { handleEdgeRequest } from "../workers/polynet-edge/src/index";
+import type { EdgeEnv } from "../workers/polynet-edge/src/env";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const read = (path: string) => readFileSync(resolve(repoRoot, path), "utf8");
@@ -59,21 +61,34 @@ describe("public pages", () => {
     expect(publicPageForPath("/")).toBeNull();
   });
 
-  it("both Vercel configs route each address to its file before the app", () => {
-    for (const config of ["vercel.json", "apps/web/vercel.json"]) {
-      const routes = JSON.parse(read(config)).routes as Array<Record<string, string>>;
-      const index = routes.findIndex((route) => route.dest === "/$1.html");
-      expect(index, config).toBeGreaterThanOrEqual(0);
-      expect(index).toBeLessThan(routes.findIndex((route) => route.handle === "filesystem"));
-      const pattern = new RegExp(`^${routes[index]!.src}$`);
-      for (const entry of PUBLIC_PAGES) {
-        for (const address of [entry.path, `${entry.path}/`, `/m${entry.path}`]) {
-          const match = address.match(pattern);
-          expect(match?.[1], address).toBe(entry.fileName.replace(/\.html$/, ""));
-        }
+  it("the Cloudflare edge worker routes each address to its static HTML file before the SPA fallback", async () => {
+    const requestedAssets: string[] = [];
+    const env: EdgeEnv = {
+      ASSETS: {
+        fetch: async (input: RequestInfo | URL) => {
+          const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+          requestedAssets.push(url.pathname);
+          if (url.pathname === "/index.html") {
+            return new Response("<html><body>spa</body></html>", { status: 200 });
+          }
+          if (PUBLIC_PAGES.some((entry) => `/${entry.fileName}` === url.pathname)) {
+            return new Response(`<html><body>${url.pathname}</body></html>`, { status: 200 });
+          }
+          return new Response("Not found", { status: 404 });
+        },
+      },
+    };
+    for (const entry of PUBLIC_PAGES) {
+      for (const address of [entry.path, `${entry.path}/`, `/m${entry.path}`]) {
+        const res = await handleEdgeRequest(new Request(`https://www.polynet.ai${address}`), env);
+        expect(res.status, address).toBe(200);
+        expect(await res.text(), address).toContain(`/${entry.fileName}`);
       }
-      expect(pattern.test("/aim")).toBe(false);
     }
+    const aimRes = await handleEdgeRequest(new Request("https://www.polynet.ai/aim"), env);
+    expect(aimRes.status).toBe(200);
+    expect(await aimRes.text()).toContain("spa");
+    expect(requestedAssets).not.toContain("/aim.html");
   });
 
   it("security.txt names the support address and private GitHub reporting", () => {
@@ -85,14 +100,26 @@ describe("public pages", () => {
 });
 
 describe("OpenAI domain proof", () => {
-  it("serves exactly the token, as plain text, from both hosts' configs", () => {
+  it("serves exactly the token, as plain text, from the Cloudflare edge worker", async () => {
     const token = read("apps/web/public/.well-known/openai-apps-challenge");
     expect(token).toMatch(/^[A-Za-z0-9_-]{20,}$/);
-    for (const config of ["vercel.json", "apps/web/vercel.json"]) {
-      const routes = JSON.parse(read(config)).routes as Array<Record<string, any>>;
-      const route = routes.find((entry) => String(entry.src).includes("openai-apps-challenge"));
-      expect(route?.headers?.["Content-Type"], config).toBe("text/plain; charset=utf-8");
-      expect(route?.continue).toBe(true);
-    }
+    const env: EdgeEnv = {
+      ASSETS: {
+        fetch: async (input: RequestInfo | URL) => {
+          const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+          if (url.pathname === "/.well-known/openai-apps-challenge") {
+            return new Response(token, { status: 200 });
+          }
+          return new Response("Not found", { status: 404 });
+        },
+      },
+    };
+    const res = await handleEdgeRequest(
+      new Request("https://www.polynet.ai/.well-known/openai-apps-challenge"),
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await res.text()).toBe(token);
   });
 });

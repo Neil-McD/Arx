@@ -1,10 +1,10 @@
 // Automated cloud production deploy on merge to main:
-//   1. Preflight: verify pinned Vercel env, Cloudflare Worker secrets, no forbidden
-//      Convex prod env, capture Vercel rollback target, and build/typecheck the
-//      Cloudflare Worker + production web bundle against wry-hawk-715
+//   1. Preflight: verify Cloudflare Worker secrets (polynet-web + polynet-agent),
+//      no forbidden Convex prod env, and build/typecheck Cloudflare Workers +
+//      production web bundle against wry-hawk-715
 //   2. Deploy backend first (Convex prod:wry-hawk-715 via CONVEX_DEPLOY_KEY)
-//   3. Deploy Cloudflare Worker (polynet-web, production)
-//   4. Deploy Vercel web app in parallel as instant fallback (polynet)
+//   3. Deploy Cloudflare Agent DO Worker (polynet-agent, production)
+//   4. Deploy Cloudflare Web Worker (polynet-web, production)
 //   5. Live health check: confirm www.polynet.ai (and optional CLOUDFLARE_VERIFY_ORIGIN)
 //      serves this exact SHA + production Convex URL
 //
@@ -16,14 +16,10 @@ import { fileURLToPath } from "node:url";
 import {
   PRODUCTION_AUTHORITY,
   REQUIRED_CLOUDFLARE_AGENT_PRODUCTION_SECRETS,
-  VERCEL_CLI,
   WRANGLER_CLI,
   ReleaseError,
   assertExactOriginMain,
-  assertForbiddenProductionEnvAbsent,
   assertRequiredCloudflareSecrets,
-  assertRequiredProductionEnv,
-  lastDeploymentUrl,
   parseLiveBuildId,
 } from "./lib/releaseProduction.mjs";
 import { FORBIDDEN_IN_PRODUCTION, settingNames } from "./lib/convexEnvParity.mjs";
@@ -37,12 +33,10 @@ const MAX_BUNDLE_CHUNKS_SCANNED = 40;
 
 export function requireDeploySecrets(env) {
   const convexDeployKey = String(env.CONVEX_DEPLOY_KEY ?? "").trim();
-  const vercelToken = String(env.VERCEL_TOKEN ?? "").trim();
   const cloudflareApiToken = String(env.CLOUDFLARE_API_TOKEN ?? "").trim();
   const cloudflareAccountId = String(env.CLOUDFLARE_ACCOUNT_ID ?? "").trim();
   const missing = [];
   if (!convexDeployKey) missing.push("CONVEX_DEPLOY_KEY");
-  if (!vercelToken) missing.push("VERCEL_TOKEN");
   if (!cloudflareApiToken) missing.push("CLOUDFLARE_API_TOKEN");
   if (!cloudflareAccountId) missing.push("CLOUDFLARE_ACCOUNT_ID");
   if (missing.length) {
@@ -75,7 +69,7 @@ export function requireDeploySecrets(env) {
       `expected ${PRODUCTION_AUTHORITY.convexSiteUrl}, got ${configuredConvexSiteUrl}`,
     );
   }
-  return { convexDeployKey, vercelToken, cloudflareApiToken, cloudflareAccountId };
+  return { convexDeployKey, cloudflareApiToken, cloudflareAccountId };
 }
 
 export function assertMainRef(env) {
@@ -162,7 +156,7 @@ async function verifyOriginEmbedsProductionBackend(deps, origin, expectedConvexH
 
 export async function runCloudProductionDeploy(deps) {
   assertMainRef(deps.env);
-  const { convexDeployKey, vercelToken, cloudflareApiToken, cloudflareAccountId } =
+  const { convexDeployKey, cloudflareApiToken, cloudflareAccountId } =
     requireDeploySecrets(deps.env);
 
   const cloudflareVerifyOrigin = normalizeOptionalOrigin(deps.env.CLOUDFLARE_VERIFY_ORIGIN);
@@ -205,52 +199,21 @@ export async function runCloudProductionDeploy(deps) {
     return {
       status: "already_live",
       headSha,
-      deploymentUrl: null,
       cloudflareWorker: PRODUCTION_AUTHORITY.cloudflareWorkerName,
-      rollbackDeploymentId: null,
+      cloudflareAgentWorker: PRODUCTION_AUTHORITY.cloudflareAgentWorkerName,
     };
   }
 
   const baseEnv = {
     ...deps.env,
     CONVEX_DEPLOY_KEY: convexDeployKey,
-    VERCEL_TOKEN: vercelToken,
-    VERCEL_ORG_ID: PRODUCTION_AUTHORITY.vercelOrgId,
-    VERCEL_PROJECT_ID: PRODUCTION_AUTHORITY.vercelProjectId,
     CLOUDFLARE_API_TOKEN: cloudflareApiToken,
     CLOUDFLARE_ACCOUNT_ID: cloudflareAccountId,
   };
-  const vercelArgs = (...args) => [
-    ...VERCEL_CLI,
-    ...args,
-    "--token",
-    vercelToken,
-    "--scope",
-    PRODUCTION_AUTHORITY.vercelOrgId,
-  ];
   const wranglerArgs = (...args) => [...WRANGLER_CLI, ...args];
 
-  // 1. Preflight: verify Vercel prod env, Cloudflare Worker secrets, Convex forbidden env,
-  // capture Vercel rollback target, and build/typecheck Cloudflare Worker + web bundle.
-  const envPayload = JSON.parse(
-    deps.capture(
-      "npx",
-      vercelArgs(
-        "env",
-        "ls",
-        "production",
-        "--project",
-        PRODUCTION_AUTHORITY.vercelProjectId,
-        "--format",
-        "json",
-        "--non-interactive",
-      ),
-      baseEnv,
-    ),
-  );
-  assertRequiredProductionEnv(envPayload);
-  assertForbiddenProductionEnvAbsent(envPayload);
-
+  // 1. Preflight: verify Cloudflare Worker secrets, Convex forbidden env,
+  // and build/typecheck Cloudflare Workers + web bundle.
   const cloudflareSecretsPayload = JSON.parse(
     deps.capture(
       "npx",
@@ -284,16 +247,6 @@ export async function runCloudProductionDeploy(deps) {
   const convexEnvOut = deps.capture("npx", ["convex", "env", "list"], baseEnv);
   assertNoForbiddenConvexProdEnv(convexEnvOut);
 
-  let rollbackDeploymentId = null;
-  try {
-    const previous = JSON.parse(
-      deps.capture("npx", vercelArgs("inspect", PRODUCTION_AUTHORITY.productionOrigin, "--format", "json"), baseEnv),
-    );
-    rollbackDeploymentId = String(previous?.id ?? "").trim() || null;
-  } catch {
-    rollbackDeploymentId = null;
-  }
-
   const cloudflareBuildEnv = {
     ...baseEnv,
     VITE_POLYNET_BUILD_ID: headSha,
@@ -323,7 +276,7 @@ export async function runCloudProductionDeploy(deps) {
   deps.run("npm", ["--prefix", "workers/polynet-agent", "run", "typecheck"], cloudflareBuildEnv);
   deps.run("npm", ["run", "build"], cloudflareBuildEnv);
   deps.run("npm", ["run", "check:web-bundle-budget"], cloudflareBuildEnv);
-  deps.log({ stage: "preflight", headSha, rollbackDeploymentId });
+  deps.log({ stage: "preflight", headSha });
 
   // 2. Deploy backend first (Convex).
   deps.run("npx", ["convex", "deploy", "--yes", "--typecheck", "enable"], baseEnv);
@@ -372,39 +325,10 @@ export async function runCloudProductionDeploy(deps) {
     headSha,
   });
 
-  // 4. Deploy Vercel web app in parallel as instant fallback during cutover soak.
-  const deployOut = deps.capture(
-    "npx",
-    vercelArgs(
-      "deploy",
-      "--prod",
-      "--non-interactive",
-      "--archive=tgz",
-      "--build-env",
-      `VITE_POLYNET_BUILD_ID=${headSha}`,
-      "--build-env",
-      `SENTRY_RELEASE=${headSha}`,
-      "--build-env",
-      `GIT_COMMIT_SHA=${headSha}`,
-    ),
-    baseEnv,
-  );
-  const deploymentUrl = lastDeploymentUrl(deployOut);
-  if (!deploymentUrl) throw new ReleaseError("production_release_deployment_url_missing");
-  deps.log({ stage: "web_deployed", deploymentUrl });
-
   // 5. Live verification: poll /version.json and confirm production Convex URL is embedded.
-  let live = await pollOriginBuildId(deps, PRODUCTION_AUTHORITY.productionOrigin, headSha);
+  const live = await pollOriginBuildId(deps, PRODUCTION_AUTHORITY.productionOrigin, headSha);
   if (!live) {
-    deps.run("npx", vercelArgs("promote", deploymentUrl, "--yes"), baseEnv);
-    deps.log({ stage: "web_promoted", deploymentUrl });
-    live = await pollOriginBuildId(deps, PRODUCTION_AUTHORITY.productionOrigin, headSha);
-  }
-  if (!live) {
-    throw new ReleaseError(
-      "production_release_not_live",
-      rollbackDeploymentId ? `rollback target: ${rollbackDeploymentId}` : headSha,
-    );
+    throw new ReleaseError("production_release_not_live", headSha);
   }
 
   const expectedConvexHost = new URL(PRODUCTION_AUTHORITY.convexUrl).host;
@@ -422,15 +346,13 @@ export async function runCloudProductionDeploy(deps) {
     stage: "live_verified",
     headSha,
     cloudflareWorker: PRODUCTION_AUTHORITY.cloudflareWorkerName,
-    deploymentUrl,
-    rollbackDeploymentId,
+    cloudflareAgentWorker: PRODUCTION_AUTHORITY.cloudflareAgentWorkerName,
   });
   return {
     status: "released",
     headSha,
     cloudflareWorker: PRODUCTION_AUTHORITY.cloudflareWorkerName,
-    deploymentUrl,
-    rollbackDeploymentId,
+    cloudflareAgentWorker: PRODUCTION_AUTHORITY.cloudflareAgentWorkerName,
   };
 }
 
@@ -470,13 +392,10 @@ if (isDirectRun) {
         `### Production Deploy Live`,
         `- **Commit:** \`${result.headSha}\``,
         `- **Site:** ${PRODUCTION_AUTHORITY.productionOrigin}`,
-        `- **Cloudflare Worker:** \`${result.cloudflareWorker}\``,
-        `- **Vercel fallback deployment:** ${result.deploymentUrl}`,
+        `- **Cloudflare Agent Worker:** \`${result.cloudflareAgentWorker}\``,
+        `- **Cloudflare Web Worker:** \`${result.cloudflareWorker}\``,
         `- **Backend:** \`${PRODUCTION_AUTHORITY.convexDeployment}\``,
-        result.rollbackDeploymentId ? `- **Instant Vercel rollback target:** \`${result.rollbackDeploymentId}\`` : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
+      ].join("\n");
       if (process.env.GITHUB_STEP_SUMMARY) {
         appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
       }

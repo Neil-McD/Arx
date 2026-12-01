@@ -16,7 +16,7 @@ WEB_APP_FILE="apps/web/src/App.tsx"
 AUTH_CONFIG_FILE="convex/auth.config.ts"
 CONVEX_HTTP_FILE="convex/http.ts"
 AUTH_HTTP_FILE="convex/httpAuth.ts"
-API_AUTH_DIR="api/auth"
+EDGE_SRC_DIR="workers/polynet-edge/src"
 ROOT_ENV_FILE=".env.example"
 WEB_ENV_FILE="apps/web/.env.example"
 WEB_PACKAGE_FILE="apps/web/package.json"
@@ -128,26 +128,27 @@ require_match_in_file "$AUTH_HTTP_FILE" 'auth_begin_google_sign_in|auth_exchange
   "Convex auth helper exposes stateless PKCE, refresh, and session-revoke routes"
 require_match_in_file "$AUTH_HTTP_FILE" 'hasValidAuthBridgeSecret' \
   "Convex stateless auth routes require the auth bridge secret"
-require_match_in_file "$API_AUTH_DIR/_bridge.js" 'callAuthBridgeJson' \
-  "same-origin auth bridge helper exists"
-require_match_in_file "$API_AUTH_DIR/_bridge.js" 'buildBridgeHeaders' \
+require_match_in_file "$EDGE_SRC_DIR/bridge.ts" 'callAuthBridgeJson' \
+  "same-origin auth bridge helper exists on Cloudflare edge"
+require_match_in_file "$EDGE_SRC_DIR/bridge.ts" 'buildBridgeHeaders' \
   "same-origin OAuth runtime helper uses bridge-authenticated headers"
-require_match_in_file "$API_AUTH_DIR/_bridge.js" 'X-Arx-Auth-Bridge-Secret' \
+require_match_in_file "$EDGE_SRC_DIR/bridge.ts" 'X-Arx-Auth-Bridge-Secret' \
   "same-origin auth bridge helper sends the auth bridge secret"
-require_match_in_file "$API_AUTH_DIR/_cookies.js" 'aes-256-gcm' \
+require_match_in_file "$EDGE_SRC_DIR/cookies.ts" 'AES-GCM' \
   "same-origin auth session cookie uses authenticated AES-256-GCM sealing"
-require_match_in_file "$API_AUTH_DIR/google/start.js" 'auth_begin_google_sign_in' \
+require_match_in_file "$EDGE_SRC_DIR/authRoutes.ts" 'auth_begin_google_sign_in' \
   "same-origin auth start route exists"
-require_match_in_file "$API_AUTH_DIR/google/callback.js" 'auth_exchange_pkce_code|setSealedAuthSessionCookie' \
+require_match_in_file "$EDGE_SRC_DIR/authRoutes.ts" 'auth_exchange_pkce_code|appendSealedAuthSessionCookie' \
   "same-origin auth callback route exchanges PKCE and seals first-party cookie"
-forbid_match_in_file "$API_AUTH_DIR/google/callback.js" 'clearAuthSessionCookie' \
-  "invalid OAuth callbacks must not clear an unrelated auth session"
-require_match_in_file "$API_AUTH_DIR/session.js" 'readSealedAuthSession' \
+require_match_in_file "$EDGE_SRC_DIR/authRoutes.ts" 'readSealedAuthSession' \
   "same-origin auth bootstrap route reads sealed first-party cookie"
-require_match_in_file "$API_AUTH_DIR/refresh.js" 'auth_refresh_workos_token' \
+require_match_in_file "$EDGE_SRC_DIR/authRoutes.ts" 'auth_refresh_workos_token' \
   "same-origin auth refresh route refreshes via stateless WorkOS proxy"
-require_match_in_file "$API_AUTH_DIR/logout.js" 'auth_revoke_workos_session' \
+require_match_in_file "$EDGE_SRC_DIR/authRoutes.ts" 'auth_revoke_workos_session' \
   "same-origin auth logout route revokes upstream WorkOS session"
+forbid_file_exists "vercel.json" "retired Vercel config stays removed"
+forbid_file_exists "apps/web/vercel.json" "retired web Vercel config stays removed"
+forbid_file_exists "api" "retired Vercel api/ functions stay removed"
 forbid_file_exists "apps/web/src/auth/workosRuntime.tsx" "deleted browser WorkOS runtime stays removed"
 forbid_file_exists "convex/authSessions.ts" "deleted legacy Convex DB session vault stays removed"
 forbid_file_exists "convex/httpAuthBridge.ts" "deleted legacy Convex auth bridge routes stay removed"

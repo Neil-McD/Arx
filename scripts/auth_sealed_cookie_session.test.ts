@@ -1,15 +1,18 @@
 // @vitest-environment node
 import { afterEach, describe, expect, test, vi } from "vitest";
-import sessionHandler from "../api/auth/session.js";
-import refreshHandler from "../api/auth/refresh.js";
-import callbackHandler from "../api/auth/google/callback.js";
 import {
+  handleAuthRefresh,
+  handleAuthSession,
+  handleGoogleAuthCallback,
+} from "../workers/polynet-edge/src/authRoutes";
+import {
+  appendAuthFlowCookie,
   extractJwtSessionId,
   extractSealedSessionFromProviderPayload,
   sealAuthSession,
-  setAuthFlowCookie,
   unsealAuthSession,
-} from "../api/auth/_cookies.js";
+} from "../workers/polynet-edge/src/cookies";
+import type { EdgeEnv } from "../workers/polynet-edge/src/env";
 import { registerRuntimeAuthRoutes } from "../convex/httpAuth";
 
 function encodeJwt(payload: Record<string, unknown>): string {
@@ -22,30 +25,17 @@ function encodeJwt(payload: Record<string, unknown>): string {
   return `${b64({ alg: "RS256", typ: "JWT" })}.${b64(payload)}.signature`;
 }
 
-function makeRes() {
-  const headers = new Map<string, unknown>();
-  let rawBody = "";
-  const res = {
-    statusCode: 0,
-    setHeader: (name: string, value: unknown) => {
-      headers.set(name, value);
-    },
-    getHeader: (name: string) => headers.get(name),
-    end: (value?: string) => {
-      rawBody = value ?? "";
-    },
-  };
-  return {
-    res,
-    headers,
-    json: () => (rawBody ? JSON.parse(rawBody) : null),
-  };
+function getSetCookies(res: Response): string[] {
+  const headers = res.headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
+  const single = res.headers.get("set-cookie");
+  return single ? [single] : [];
 }
 
-function setupEnv() {
-  vi.stubEnv("VITE_CONVEX_SITE_URL", "https://synthetic.convex.site");
-  vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", "super-strong-synthetic-bridge-secret-32-chars");
-}
+const baseEnv: EdgeEnv = {
+  VITE_CONVEX_SITE_URL: "https://synthetic.convex.site",
+  ARX_AUTH_BRIDGE_SECRET: "super-strong-synthetic-bridge-secret-32-chars",
+};
 
 afterEach(() => {
   vi.useRealTimers();
@@ -55,8 +45,7 @@ afterEach(() => {
 });
 
 describe("stateless AES-256-GCM sealed auth session cookie", () => {
-  test("seals, unseals, rejects tampering/wrong secret/legacy opaque cookies, and stays under 4KB", () => {
-    setupEnv();
+  test("seals, unseals, rejects tampering/wrong secret/legacy opaque cookies, and stays under 4KB", async () => {
     const nowMs = 1_800_000_000_000;
     const expSec = Math.floor(nowMs / 1000) + 300;
     const accessToken = encodeJwt({
@@ -76,14 +65,13 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
     expect(session).not.toBeNull();
     expect(extractJwtSessionId(session!.at)).toBe("session_01SEAL");
 
-    const sealed = sealAuthSession(session!);
+    const sealed = await sealAuthSession(session!, baseEnv);
     expect(sealed.startsWith("v2.")).toBe(true);
     expect(Buffer.byteLength(sealed, "utf8")).toBeLessThan(3_500);
-    // Sealed cookie must not expose raw refresh token or access token in plaintext.
     expect(sealed).not.toContain("rt_secret_value_123");
     expect(sealed).not.toContain("founder@polynet.ai");
 
-    const ok = unsealAuthSession(sealed, nowMs + 1_000);
+    const ok = await unsealAuthSession(sealed, baseEnv, nowMs + 1_000);
     expect(ok.status).toBe("ok");
     if (ok.status === "ok") {
       expect(ok.session.u).toEqual({
@@ -94,29 +82,38 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
     }
 
     // Tampering fails closed.
-    const tampered = `${sealed.slice(0, -4)}AAAA`;
-    expect(unsealAuthSession(tampered, nowMs + 1_000)).toEqual({ status: "legacy_or_invalid" });
+    const parts = sealed.split(".");
+    const ct = parts[3]!;
+    const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${ct.startsWith("A") ? "B" : "A"}${ct.slice(1)}`;
+    expect(await unsealAuthSession(tampered, baseEnv, nowMs + 1_000)).toEqual({
+      status: "legacy_or_invalid",
+    });
 
     // Legacy opaque session id fails closed cleanly so user re-signs in once.
-    expect(unsealAuthSession("arx_sess_legacy_opaque_id", nowMs)).toEqual({
+    expect(await unsealAuthSession("arx_sess_legacy_opaque_id", baseEnv, nowMs)).toEqual({
       status: "legacy_or_invalid",
     });
 
     // Wrong secret fails closed.
-    vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", "a-completely-different-secret-value-999");
-    expect(unsealAuthSession(sealed, nowMs + 1_000)).toEqual({ status: "legacy_or_invalid" });
+    expect(
+      await unsealAuthSession(
+        sealed,
+        { ...baseEnv, ARX_AUTH_BRIDGE_SECRET: "a-completely-different-secret-value-999" },
+        nowMs + 1_000,
+      ),
+    ).toEqual({ status: "legacy_or_invalid" });
 
     // Missing secret returns misconfigured (never legacy_or_invalid) so cookies aren't wiped!
-    vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", "");
-    expect(unsealAuthSession(sealed, nowMs + 1_000)).toEqual({ status: "misconfigured" });
+    expect(
+      await unsealAuthSession(sealed, { ...baseEnv, ARX_AUTH_BRIDGE_SECRET: "" }, nowMs + 1_000),
+    ).toEqual({ status: "misconfigured" });
   });
 
-  test("enforces 30-day idle expiry and 90-day absolute expiry while retaining session for logout revocation", () => {
-    setupEnv();
+  test("enforces 30-day idle expiry and 90-day absolute expiry while retaining session for logout revocation", async () => {
     const dayMs = 24 * 60 * 60 * 1000;
     const createdAt = 1_800_000_000_000;
     const base = {
-      v: 2,
+      v: 2 as const,
       at: encodeJwt({ sub: "user_exp", sid: "session_exp", exp: Math.floor(createdAt / 1000) + 300 }),
       rt: "rt_exp",
       exp: Math.floor(createdAt / 1000) + 300,
@@ -125,17 +122,17 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
       lu: createdAt,
     };
 
-    const sealed = sealAuthSession(base);
-    expect(unsealAuthSession(sealed, createdAt + 29 * dayMs).status).toBe("ok");
-    expect(unsealAuthSession(sealed, createdAt + 31 * dayMs)).toMatchObject({
+    const sealed = await sealAuthSession(base, baseEnv);
+    expect((await unsealAuthSession(sealed, baseEnv, createdAt + 29 * dayMs)).status).toBe("ok");
+    expect(await unsealAuthSession(sealed, baseEnv, createdAt + 31 * dayMs)).toMatchObject({
       status: "expired",
       reason: "idle_expired",
       session: { u: { id: "user_exp" } },
     });
 
     // Even if last-used is recent, 90-day absolute lifetime fails closed.
-    const oldSession = sealAuthSession({ ...base, lu: createdAt + 89 * dayMs });
-    expect(unsealAuthSession(oldSession, createdAt + 91 * dayMs)).toMatchObject({
+    const oldSession = await sealAuthSession({ ...base, lu: createdAt + 89 * dayMs }, baseEnv);
+    expect(await unsealAuthSession(oldSession, baseEnv, createdAt + 91 * dayMs)).toMatchObject({
       status: "expired",
       reason: "absolute_expired",
       session: { u: { id: "user_exp" } },
@@ -143,45 +140,50 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
   });
 
   test("GET /api/auth/session serves fresh sealed cookies with zero network calls and refreshes near expiry", async () => {
-    setupEnv();
     const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);
-    const freshCookie = sealAuthSession({
-      v: 2,
-      at: encodeJwt({ sub: "user_fresh", exp: nowSec + 240 }),
-      rt: "rt_1",
-      exp: nowSec + 240,
-      u: { id: "user_fresh", email: "fresh@polynet.ai" },
-      ca: nowMs,
-      lu: nowMs,
-    });
+    const freshCookie = await sealAuthSession(
+      {
+        v: 2,
+        at: encodeJwt({ sub: "user_fresh", exp: nowSec + 240 }),
+        rt: "rt_1",
+        exp: nowSec + 240,
+        u: { id: "user_fresh", email: "fresh@polynet.ai" },
+        ca: nowMs,
+        lu: nowMs,
+      },
+      baseEnv,
+    );
 
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
-    const freshReply = makeRes();
-    await sessionHandler(
-      {
+    const freshReply = await handleAuthSession(
+      new Request("http://localhost/api/auth/session", {
         method: "GET",
-        headers: { host: "localhost", "x-forwarded-proto": "http", origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
-      },
-      freshReply.res,
+        headers: { origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
+      }),
+      baseEnv,
     );
-    expect(freshReply.res.statusCode).toBe(200);
+    expect(freshReply.status).toBe(200);
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(freshReply.json()?.session?.access_token).toBeTruthy();
-    expect(freshReply.json()?.session?.refresh_token).toBeUndefined();
-    expect(freshReply.json()?.trace?.bootstrap_path).toBe("sealed_cookie_fresh");
+    const freshJson = (await freshReply.json()) as any;
+    expect(freshJson?.session?.access_token).toBeTruthy();
+    expect(freshJson?.session?.refresh_token).toBeUndefined();
+    expect(freshJson?.trace?.bootstrap_path).toBe("sealed_cookie_fresh");
 
     // Near-expiry token (<60s left) calls stateless WorkOS refresh and re-seals cookie.
-    const nearExpiryCookie = sealAuthSession({
-      v: 2,
-      at: encodeJwt({ sub: "user_fresh", exp: nowSec + 20 }),
-      rt: "rt_old",
-      exp: nowSec + 20,
-      u: { id: "user_fresh" },
-      ca: nowMs,
-      lu: nowMs,
-    });
+    const nearExpiryCookie = await sealAuthSession(
+      {
+        v: 2,
+        at: encodeJwt({ sub: "user_fresh", exp: nowSec + 20 }),
+        rt: "rt_old",
+        exp: nowSec + 20,
+        u: { id: "user_fresh" },
+        ca: nowMs,
+        lu: nowMs,
+      },
+      baseEnv,
+    );
     const nextToken = encodeJwt({ sub: "user_fresh", exp: nowSec + 300 });
     fetchSpy.mockResolvedValueOnce(
       new Response(
@@ -193,62 +195,63 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
     );
-    const refreshedReply = makeRes();
-    await sessionHandler(
-      {
+    const refreshedReply = await handleAuthSession(
+      new Request("http://localhost/api/auth/session", {
         method: "GET",
-        headers: { host: "localhost", "x-forwarded-proto": "http", origin: "http://localhost", cookie: `arx-auth-session=${nearExpiryCookie}` },
-      },
-      refreshedReply.res,
+        headers: { origin: "http://localhost", cookie: `arx-auth-session=${nearExpiryCookie}` },
+      }),
+      baseEnv,
     );
-    expect(refreshedReply.res.statusCode).toBe(200);
+    expect(refreshedReply.status).toBe(200);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("/runtime/auth_refresh_workos_token");
-    expect(refreshedReply.json()?.session?.access_token).toBe(nextToken);
-    expect(String(refreshedReply.headers.get("Set-Cookie"))).toContain("arx-auth-session=v2.");
+    expect(((await refreshedReply.json()) as any)?.session?.access_token).toBe(nextToken);
+    expect(String(refreshedReply.headers.get("set-cookie"))).toContain("arx-auth-session=v2.");
   });
 
   test("POST /api/auth/refresh skips upstream call when fresh and non-forced, forces on force_refresh, and preserves cookie on 503", async () => {
-    setupEnv();
     const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);
-    const freshCookie = sealAuthSession({
-      v: 2,
-      at: encodeJwt({ sub: "user_ref", exp: nowSec + 250 }),
-      rt: "rt_a",
-      exp: nowSec + 250,
-      u: { id: "user_ref" },
-      ca: nowMs,
-      lu: nowMs,
-    });
+    const freshCookie = await sealAuthSession(
+      {
+        v: 2,
+        at: encodeJwt({ sub: "user_ref", exp: nowSec + 250 }),
+        rt: "rt_a",
+        exp: nowSec + 250,
+        u: { id: "user_ref" },
+        ca: nowMs,
+        lu: nowMs,
+      },
+      baseEnv,
+    );
 
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
-    const routineReply = makeRes();
-    await refreshHandler(
-      {
+    const routineReply = await handleAuthRefresh(
+      new Request("http://localhost/api/auth/refresh", {
         method: "POST",
-        headers: { host: "localhost", "x-forwarded-proto": "http", origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
+        headers: { origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
         body: JSON.stringify({}),
-      },
-      routineReply.res,
+      }),
+      baseEnv,
     );
-    expect(routineReply.res.statusCode).toBe(200);
+    expect(routineReply.status).toBe(200);
     expect(fetchSpy).not.toHaveBeenCalled();
 
     // Transient 503 on forced refresh keeps the cookie intact.
-    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ error: "upstream_503" }), { status: 503 }));
-    const transientReply = makeRes();
-    await refreshHandler(
-      {
-        method: "POST",
-        headers: { host: "localhost", "x-forwarded-proto": "http", origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
-        body: JSON.stringify({ force_refresh: true }),
-      },
-      transientReply.res,
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "upstream_503" }), { status: 503 }),
     );
-    expect(transientReply.res.statusCode).toBe(503);
-    expect(transientReply.headers.has("Set-Cookie")).toBe(false);
+    const transientReply = await handleAuthRefresh(
+      new Request("http://localhost/api/auth/refresh", {
+        method: "POST",
+        headers: { origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
+        body: JSON.stringify({ force_refresh: true }),
+      }),
+      baseEnv,
+    );
+    expect(transientReply.status).toBe(503);
+    expect(transientReply.headers.has("set-cookie")).toBe(false);
 
     // Bridge-secret 401 (auth_bridge_unauthorized) MUST preserve the cookie and return 503!
     fetchSpy.mockResolvedValueOnce(
@@ -256,17 +259,16 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
         status: 401,
       }),
     );
-    const bridgeUnauthReply = makeRes();
-    await refreshHandler(
-      {
+    const bridgeUnauthReply = await handleAuthRefresh(
+      new Request("http://localhost/api/auth/refresh", {
         method: "POST",
-        headers: { host: "localhost", "x-forwarded-proto": "http", origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
+        headers: { origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
         body: JSON.stringify({ force_refresh: true }),
-      },
-      bridgeUnauthReply.res,
+      }),
+      baseEnv,
     );
-    expect(bridgeUnauthReply.res.statusCode).toBe(503);
-    expect(bridgeUnauthReply.headers.has("Set-Cookie")).toBe(false);
+    expect(bridgeUnauthReply.status).toBe(503);
+    expect(bridgeUnauthReply.headers.has("set-cookie")).toBe(false);
 
     // Terminal 401 auth_session_invalid clears cookie.
     fetchSpy.mockResolvedValueOnce(
@@ -274,31 +276,34 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
         status: 401,
       }),
     );
-    const terminalReply = makeRes();
-    await refreshHandler(
-      {
+    const terminalReply = await handleAuthRefresh(
+      new Request("http://localhost/api/auth/refresh", {
         method: "POST",
-        headers: { host: "localhost", "x-forwarded-proto": "http", origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
+        headers: { origin: "http://localhost", cookie: `arx-auth-session=${freshCookie}` },
         body: JSON.stringify({ force_refresh: true }),
-      },
-      terminalReply.res,
+      }),
+      baseEnv,
     );
-    expect(terminalReply.res.statusCode).toBe(401);
-    expect(String(terminalReply.headers.get("Set-Cookie"))).toContain("Max-Age=0");
+    expect(terminalReply.status).toBe(401);
+    expect(String(terminalReply.headers.get("set-cookie"))).toContain("Max-Age=0");
   });
 
   test("GET /api/auth/google/callback seals cookie directly without any Convex DB session-create call", async () => {
-    setupEnv();
     const nowSec = Math.floor(Date.now() / 1000);
-    const flowRes = makeRes();
-    const reqBase = { headers: { host: "localhost", "x-forwarded-proto": "http" } };
-    setAuthFlowCookie(flowRes.res, reqBase, {
-      state: "state_xyz",
-      codeVerifier: "verifier_xyz",
-      redirectTo: "http://localhost/api/auth/google/callback",
-      returnTo: "/discover",
-    });
-    const flowCookieHeader = String(flowRes.headers.get("Set-Cookie")).split(";")[0];
+    const flowHeaders = new Headers();
+    const reqBase = new Request("http://localhost/api/auth/google/start");
+    await appendAuthFlowCookie(
+      flowHeaders,
+      reqBase,
+      {
+        state: "state_xyz",
+        codeVerifier: "verifier_xyz",
+        redirectTo: "http://localhost/api/auth/google/callback",
+        returnTo: "/discover",
+      },
+      baseEnv,
+    );
+    const flowCookieHeader = String(flowHeaders.get("set-cookie")).split(";")[0]!;
 
     const accessToken = encodeJwt({ sub: "user_cb", sid: "session_cb", exp: nowSec + 300 });
     const fetchSpy = vi.fn(async () =>
@@ -313,21 +318,18 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
     );
     vi.stubGlobal("fetch", fetchSpy);
 
-    const cbRes = makeRes();
-    await callbackHandler(
-      {
+    const cbRes = await handleGoogleAuthCallback(
+      new Request("http://localhost/api/auth/google/callback?code=code_123&state=state_xyz", {
         method: "GET",
-        headers: { host: "localhost", "x-forwarded-proto": "http", cookie: flowCookieHeader },
-        query: { code: "code_123", state: "state_xyz" },
-      },
-      cbRes.res,
+        headers: { cookie: flowCookieHeader },
+      }),
+      baseEnv,
     );
-    expect(cbRes.res.statusCode).toBe(302);
-    expect(cbRes.headers.get("Location")).toBe("http://localhost/discover");
-    // Only ONE upstream call (PKCE exchange) — zero auth_bridge_session_create calls!
+    expect(cbRes.status).toBe(302);
+    expect(cbRes.headers.get("location")).toBe("http://localhost/discover");
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("/runtime/auth_exchange_pkce_code");
-    const setCookies = cbRes.headers.get("Set-Cookie") as string[];
+    const setCookies = getSetCookies(cbRes);
     expect(setCookies.some((c) => c.startsWith("arx-auth-session=v2."))).toBe(true);
   });
 
@@ -382,7 +384,7 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
       }),
     );
     expect(invalidGrant.status).toBe(401);
-    expect((await invalidGrant.json()).code).toBe("auth_session_invalid");
+    expect(((await invalidGrant.json()) as any).code).toBe("auth_session_invalid");
 
     // Revoke returns 200 on WorkOS 200/404 and 503 on WorkOS 500.
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
@@ -395,7 +397,7 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
       }),
     );
     expect(revokedOk.status).toBe(200);
-    expect((await revokedOk.json()).ok).toBe(true);
+    expect(((await revokedOk.json()) as any).ok).toBe(true);
 
     vi.stubGlobal("fetch", vi.fn(async () => new Response("server error", { status: 500 })));
     const revokedFail = await revokeRoute(
@@ -407,7 +409,7 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
       }),
     );
     expect(revokedFail.status).toBe(503);
-    expect((await revokedFail.json()).code).toBe("logout_unconfirmed");
+    expect(((await revokedFail.json()) as any).code).toBe("logout_unconfirmed");
 
     // Missing WorkOS API key MUST fail closed (503 logout_unconfirmed), never falsely confirm logout!
     vi.stubEnv("ARX_WORKOS_API_KEY", "");
@@ -421,7 +423,7 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
       }),
     );
     expect(missingKey.status).toBe(503);
-    expect((await missingKey.json()).error).toBe("logout_unconfirmed");
+    expect(((await missingKey.json()) as any).error).toBe("logout_unconfirmed");
 
     // Non-session 401/400 errors (invalid_client, WAF HTML) stay transient 503 instead of 401!
     vi.stubGlobal(

@@ -145,39 +145,39 @@ function check(name: string, condition: boolean, message: string, extra: Partial
 
 function buildLocalChecks(): Check[] {
   const checks: Check[] = [];
-  const vercelConfig = JSON.parse(readFile("vercel.json")) as {
-    routes?: Array<{ src?: string; dest?: string; handle?: string }>;
-  };
-  const routes = Array.isArray(vercelConfig.routes) ? vercelConfig.routes : [];
-  const filesystemIndex = routes.findIndex((route) => route.handle === "filesystem");
-  const routeIndex = (src: string, dest: string): number =>
-    routes.findIndex((route) => route.src === src && route.dest === dest);
+  const edgeEntry = readFile("workers/polynet-edge/src/index.ts");
+  const spaFallbackIndex = edgeEntry.indexOf('fetchAsset(request, env, "/index.html")');
 
   for (const route of [
-    { src: "/runtime/mcp", dest: "/api/mcp/runtime" },
-    { src: "/\\.well-known/oauth-protected-resource", dest: "/api/mcp/oauth-protected-resource" },
-    { src: "/\\.well-known/oauth-authorization-server", dest: "/api/mcp/oauth-authorization-server" },
+    { path: "/runtime/mcp", token: 'pathname === "/runtime/mcp"' },
+    {
+      path: "/.well-known/oauth-protected-resource",
+      token: 'pathname === "/.well-known/oauth-protected-resource"',
+    },
+    {
+      path: "/.well-known/oauth-authorization-server",
+      token: 'pathname === "/.well-known/oauth-authorization-server"',
+    },
   ]) {
-    const index = routeIndex(route.src, route.dest);
+    const index = edgeEntry.indexOf(route.token);
     checks.push(check(
-      `vercel_route_${route.src}`,
-      index >= 0 && filesystemIndex >= 0 && index < filesystemIndex,
-      "Vercel MCP route exists before filesystem fallback.",
-      { expected: route, actual: { index, filesystemIndex } },
+      `edge_route_${route.path}`,
+      index >= 0 && spaFallbackIndex >= 0 && index < spaFallbackIndex,
+      "Cloudflare edge MCP route exists before SPA fallback.",
+      { expected: route.path, actual: { index, spaFallbackIndex } },
     ));
   }
 
   for (const path of [
-    "api/mcp/_proxy.js",
-    "api/mcp/runtime.js",
-    "api/mcp/oauth-protected-resource.js",
-    "api/mcp/oauth-authorization-server.js",
+    "workers/polynet-edge/src/index.ts",
+    "workers/polynet-edge/src/mcpProxy.ts",
+    "wrangler.jsonc",
   ]) {
     try {
       readFile(path);
-      checks.push(check(`file_${path}`, true, "Required MCP proxy file exists."));
+      checks.push(check(`file_${path}`, true, "Required Cloudflare edge MCP proxy file exists."));
     } catch {
-      checks.push(check(`file_${path}`, false, "Required MCP proxy file is missing."));
+      checks.push(check(`file_${path}`, false, "Required Cloudflare edge MCP proxy file is missing."));
     }
   }
 

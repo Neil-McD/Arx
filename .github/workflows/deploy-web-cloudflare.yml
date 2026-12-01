@@ -1,7 +1,7 @@
 name: Deploy Web (Cloudflare Workers)
 
-# Manual staging/production deploy for Cloudflare Workers (Static Assets + Edge API).
-# Parallel rollout alongside Vercel during cutover; production requires refs/heads/main.
+# Manual staging/production deploy for Cloudflare Workers (polynet-agent + polynet-web).
+# Production requires refs/heads/main.
 on:
   workflow_dispatch:
     inputs:

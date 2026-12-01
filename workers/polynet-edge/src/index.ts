@@ -73,6 +73,21 @@ export async function handleEdgeRequest(request: Request, env: EdgeEnv): Promise
   const url = new URL(request.url);
   const { pathname } = url;
 
+  // 0. Canonical apex redirect: polynet.ai -> https://www.polynet.ai (preserves path & query).
+  if (url.hostname.toLowerCase() === "polynet.ai") {
+    const dest = new URL("https://www.polynet.ai");
+    dest.pathname = url.pathname;
+    dest.search = url.search;
+    return new Response(null, {
+      status: 308,
+      headers: {
+        Location: dest.toString(),
+        "Strict-Transport-Security": STRICT_TRANSPORT_SECURITY,
+        "Cache-Control": "public, max-age=3600",
+      },
+    });
+  }
+
   // 1. Auth API routes
   if (pathname === "/api/auth/google/start") {
     return withSecurityHeaders(await handleGoogleAuthStart(request, env), pathname);

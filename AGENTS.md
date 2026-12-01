@@ -186,20 +186,19 @@ every change must respect:
 - Work from a clean checkout or worktree at `origin/main`. The root checkout
   `/Users/neilmcdevitt/code/arx` is a stale July branch; do not use or reset it.
 - Canonical Git release branch: `origin/main`.
-- Canonical production app: Vercel project `polynet`; canonical production
-  backend: Convex `prod:wry-hawk-715`. Legacy Vercel project `arx` is not a
-  production target.
+- Canonical production web edge: Cloudflare Worker `polynet-web` (`www.polynet.ai`);
+  canonical production agent runtime: Cloudflare Worker `polynet-agent`
+  (`CommunityAgentDO`); canonical production backend: Convex `prod:wry-hawk-715`.
+  Vercel is retired and is no longer a production target.
 - **Main = Production (automatic cloud deploy):** Every merge to `main`
   automatically triggers `.github/workflows/deploy-production.yml`, which
-  checks production environment settings, deploys Convex first, deploys Vercel
-  second, and proves the live build at `www.polynet.ai/version.json`.
-- Keep Vercel Git auto-deploy from `main` disabled in `vercel.json` so Vercel
-  never races ahead of the Convex backend deploy; the cloud workflow owns the
-  atomic Convex-then-Vercel sequence.
-- Emergency rollback: one-click rollback in Vercel or
-  `npm run release:rollback -- <deployment-id>` (web only; Convex schema
-  changes do not roll back automatically).
-- Do not commit manual markdown release receipts or run raw `vercel deploy` /
+  checks production Cloudflare & Convex settings, deploys Convex first,
+  deploys `polynet-agent` second, deploys `polynet-web` third, and proves the
+  live build at `www.polynet.ai/version.json`.
+- Emergency rollback: Cloudflare Workers Version Rollback in the Cloudflare
+  dashboard (`wrangler rollback --env production` for web/agent only; Convex
+  schema changes do not roll back automatically).
+- Do not commit manual markdown release receipts or run raw `wrangler deploy` /
   `npm run convex:deploy` directly against production from a laptop.
 - Runbook: [docs/alpha-release-workflow.md](docs/alpha-release-workflow.md).
 
