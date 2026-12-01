@@ -363,6 +363,22 @@ function createFakeConvexCtx(overrides: {
         runEvents.push(entry);
         return entry;
       }
+      if (fnName === "threads:recordRuntimeProviderContextAttestationInternal") {
+        const runId = String(args.runId ?? "");
+        const eventKey = `${runId}:runtime_provider_context_attested:initial:1`;
+        const existing = runEvents.find((e) => e.eventKey === eventKey);
+        if (existing) return { ok: true, duplicate: true };
+        runEvents.push({
+          _id: `ev_${seqCounter}`,
+          runId,
+          seq: seqCounter++,
+          eventType: "runtime_provider_context_attested",
+          eventKey,
+          payload: (args.attestation as Record<string, unknown>) ?? {},
+          createdAt: Date.now(),
+        });
+        return { ok: true, duplicate: false };
+      }
       if (fnName === "threads:finishCloudRuntimeRun") {
         const existing = runs.get(String(args.runId ?? ""));
         if (existing) existing.status = String(args.status ?? "ok");

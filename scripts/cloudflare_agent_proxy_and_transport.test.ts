@@ -7,11 +7,11 @@ import {
   buildCloudflareAgentWsUrl,
   cancelCloudRuntimeTurn,
   invokeCloudRuntimeTurn,
+  isCloudflareAgentHarnessEnabledForThread,
   isCloudflareAgentTurnActive,
   markCloudflareAgentTurnActive,
   openCloudflareAgentWebSocket,
   resumeCloudRuntimeTurn,
-  shouldUseCloudflareAgentHarness,
   steerCloudRuntimeTurn,
   type CloudflareAgentStreamEvent,
   type CloudflareAgentWsLike,
@@ -268,7 +268,7 @@ describe("Cloudflare Edge /api/agent/* Service Binding proxy (Slice 3)", () => {
   });
 });
 
-describe("Studio flag-gated Cloudflare Pi harness transport (Slice 3)", () => {
+describe("Studio canonical Cloudflare Pi harness transport (Phase D)", () => {
   const canonicalPayload = {
     thread_id: CANONICAL_THREAD_KEY,
     invocation_surface: "member_agent_dock",
@@ -276,77 +276,13 @@ describe("Studio flag-gated Cloudflare Pi harness transport (Slice 3)", () => {
     idempotency_key: "run_1",
   };
 
-  test("defaults ON on Cloudflare origins, OFF on local/Vercel previews, and honors kill switches & allowlists", async () => {
-    // Production and Cloudflare staging origins default ON
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, { hostname: "www.polynet.ai" }),
-    ).toBe(true);
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, {
-        hostname: "polynet-web-staging.polynet-ai.workers.dev",
-      }),
-    ).toBe(true);
-    // Local Vite dev and Vercel preview hosts default OFF unless explicitly opted in
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, { hostname: "localhost" }),
-    ).toBe(false);
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, {
-        hostname: "polynet-staging-abc.vercel.app",
-      }),
-    ).toBe(false);
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, {
-        hostname: "localhost",
-        search: "?cf_agent=1",
-      }),
-    ).toBe(true);
-    // Env allowlist and authoritative global kill switch ("off" overrides browser opt-ins)
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, {
-        hostname: "www.polynet.ai",
-        envAllowlist: "off",
-        localStorageValue: "1",
-        search: "?cf_agent=1",
-      }),
-    ).toBe(false);
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, {
-        hostname: "www.polynet.ai",
-        envAllowlist: "other-community",
-      }),
-    ).toBe(false);
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, {
-        hostname: "www.polynet.ai",
-        envAllowlist: "builders",
-      }),
-    ).toBe(true);
-    // Explicit ?cf_agent=0 and localStorage="0" override default-ON and allowlist
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, {
-        hostname: "www.polynet.ai",
-        envAllowlist: "*",
-        localStorageValue: "1",
-        search: "?cf_agent=0",
-      }),
-    ).toBe(false);
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, {
-        hostname: "www.polynet.ai",
-        localStorageValue: "0",
-      }),
-    ).toBe(false);
-    // Legacy or non-member_agent_dock turns NEVER route to Cloudflare DO
-    expect(
-      shouldUseCloudflareAgentHarness(
-        { ...canonicalPayload, thread_id: "member-agent:comm_abc" },
-        { hostname: "www.polynet.ai", localStorageValue: "1" },
-      ),
-    ).toBe(false);
+  test("enables Cloudflare Pi harness only for canonical community conversation thread keys", () => {
+    expect(isCloudflareAgentHarnessEnabledForThread({ threadKey: CANONICAL_THREAD_KEY })).toBe(true);
+    expect(isCloudflareAgentHarnessEnabledForThread({ threadKey: "member-agent:comm_abc" })).toBe(false);
+    expect(isCloudflareAgentHarnessEnabledForThread({ threadKey: "" })).toBe(false);
   });
 
-  test("routes opted-in turns to /api/agent/turn, falls back on 503/404, and sends dual cancel on stop", async () => {
+  test("routes every turn directly to /api/agent/turn without legacy Convex fallback and sends dual cancel on stop", async () => {
     const urls: string[] = [];
     let failCfOnce = true;
     const transport = {
@@ -363,18 +299,14 @@ describe("Studio flag-gated Cloudflare Pi harness transport (Slice 3)", () => {
       },
     };
 
-    // 1. Pre-stream 503 falls back cleanly to Convex /runtime/runtime_turn
-    const fallbackRes = await invokeCloudRuntimeTurn({
+    // 1. 503 is returned directly (legacy Convex /runtime/runtime_turn fallback is retired)
+    const errRes = await invokeCloudRuntimeTurn({
       transport,
       session: {},
       payload: canonicalPayload,
-      cfAgentOptInEnv: { localStorageValue: "1" },
     });
-    expect(fallbackRes.status).toBe(200);
-    expect(urls).toEqual([
-      "/api/agent/turn",
-      "https://wry-hawk-715.convex.site/runtime/runtime_turn",
-    ]);
+    expect(errRes.status).toBe(503);
+    expect(urls).toEqual(["/api/agent/turn"]);
 
     // 2. When /api/agent/turn succeeds, cancelCloudRuntimeTurn calls BOTH /api/agent/stop AND /runtime/runtime_cancel
     urls.length = 0;
@@ -382,7 +314,6 @@ describe("Studio flag-gated Cloudflare Pi harness transport (Slice 3)", () => {
       transport,
       session: {},
       payload: canonicalPayload,
-      cfAgentOptInEnv: { localStorageValue: "1" },
     });
     expect(cfRes.status).toBe(200);
     expect(urls).toEqual(["/api/agent/turn"]);
@@ -425,7 +356,6 @@ describe("Studio flag-gated Cloudflare Pi harness transport (Slice 3)", () => {
       transport,
       session: {},
       payload: canonicalPayload,
-      cfAgentOptInEnv: { localStorageValue: "1" },
     });
 
     // Press Stop while /api/agent/turn is still awaiting admission.

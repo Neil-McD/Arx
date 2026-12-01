@@ -356,21 +356,16 @@ const v4MissingMoment = await buildRuntimeContextIntegrityCheck({
 assert.equal(v4MissingMoment.ok, false);
 assert.ok(v4MissingMoment.failures.includes("missing_prompt_section:right_now"));
 
-const handlerSource = readFileSync("convex/runtimeTurnHandlers.ts", "utf8");
+const handlerSource = readFileSync("convex/httpAgentDoBridge.ts", "utf8");
 assert.match(
   handlerSource,
   /appendRuntimeContextIntegrityCheckBestEffort/,
-  "runtime handler should import the backend integrity adapter",
+  "agent DO bridge should import the backend integrity adapter",
 );
 assert.match(
   handlerSource,
-  /appendContextIntegrityCheckBestEffortForRun/,
-  "runtime handler should define a per-run integrity check helper",
-);
-assert.match(
-  handlerSource,
-  /streamAppendRunEvent[\s\S]*executeChatToolsAgentLoop[\s\S]*await appendContextIntegrityCheckBestEffortForRun\(\)/,
-  "streaming agentic path should append integrity internally after the loop returns",
+  /recordRuntimeProviderContextAttestationInternal[\s\S]*await appendRuntimeContextIntegrityCheckBestEffort\(/,
+  "agent DO bridge should append context integrity check after persisting provider attestation",
 );
 
 const adapterSource = readFileSync("convex/runtimeContextIntegrity.ts", "utf8");

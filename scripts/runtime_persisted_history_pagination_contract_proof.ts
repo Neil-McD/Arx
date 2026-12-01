@@ -9,7 +9,7 @@ function read(path: string): string {
 
 const threads = read("convex/threads.ts");
 const resolution = read("convex/runtimeTurnResolution.ts");
-const handlers = read("convex/runtimeTurnHandlers.ts");
+const doBridge = read("convex/httpAgentDoBridge.ts");
 const runtimeLoop = read("convex/runtimeAgentLoop.ts");
 const contextBuilder = read("shared/communityAgentConversationContext.ts");
 
@@ -28,10 +28,10 @@ assert.match(
   /usesPersistedConversation = invocationSurface === "member_agent_dock"[\s\S]*persistedConversationHistory = \{[\s\S]*expectedUserMessageKey/,
   "community agent turns seed from persisted history",
 );
-assert.equal(
-  (handlers.match(/persistedConversationHistory,/g) ?? []).length,
-  2,
-  "the resolved history seed must reach the (streamed) runtime call",
+assert.match(
+  doBridge,
+  /preparePrivateTalkProviderContext\(\{[\s\S]*persistedConversationHistory,/,
+  "the resolved history seed must reach preparePrivateTalkProviderContext in the DO admit bridge",
 );
 assert.match(
   runtimeLoop,

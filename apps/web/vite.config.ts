@@ -19,9 +19,7 @@ function deriveAppBuildId(env: Record<string, string>, mode: string): string {
   const explicit = String(env.VITE_POLYNET_BUILD_ID ?? "").trim();
   if (explicit) return explicit;
   const commit = String(
-    env.VERCEL_GIT_COMMIT_SHA ??
-      process.env.VERCEL_GIT_COMMIT_SHA ??
-      env.CF_PAGES_COMMIT_SHA ??
+    env.CF_PAGES_COMMIT_SHA ??
       process.env.CF_PAGES_COMMIT_SHA ??
       env.GITHUB_SHA ??
       process.env.GITHUB_SHA ??
@@ -110,13 +108,17 @@ export default defineConfig(({ mode }) => {
     }
   }
   const runtimeProxyTarget = deriveRuntimeProxyTarget(env);
+  const agentApiProxyTarget = String(
+    env.VITE_AGENT_API_PROXY_TARGET ?? process.env.VITE_AGENT_API_PROXY_TARGET ?? "",
+  )
+    .trim()
+    .replace(/\/+$/, "");
   const sentryOrg = String(env.SENTRY_ORG ?? process.env.SENTRY_ORG ?? "").trim();
   const sentryProject = String(env.SENTRY_PROJECT ?? process.env.SENTRY_PROJECT ?? "").trim();
   const sentryAuthToken = String(env.SENTRY_AUTH_TOKEN ?? process.env.SENTRY_AUTH_TOKEN ?? "").trim();
   const sentryRelease = String(
     env.VITE_SENTRY_RELEASE ??
       process.env.SENTRY_RELEASE ??
-      process.env.VERCEL_GIT_COMMIT_SHA ??
       process.env.CF_PAGES_COMMIT_SHA ??
       process.env.GITHUB_SHA ??
       process.env.GIT_COMMIT_SHA ??
@@ -124,7 +126,6 @@ export default defineConfig(({ mode }) => {
   ).trim();
   const sentryEnvironment = String(
     env.VITE_SENTRY_ENVIRONMENT ??
-      process.env.VERCEL_ENV ??
       process.env.CLOUDFLARE_ENV ??
       mode,
   ).trim();
@@ -198,14 +199,27 @@ export default defineConfig(({ mode }) => {
         // Allow importing shared repo modules from the repo root.
         allow: [repoRoot]
       },
-      ...(runtimeProxyTarget
+      ...(runtimeProxyTarget || agentApiProxyTarget
         ? {
             proxy: {
-              "/runtime": {
-                target: runtimeProxyTarget,
-                changeOrigin: true,
-                secure: true,
-              },
+              ...(runtimeProxyTarget
+                ? {
+                    "/runtime": {
+                      target: runtimeProxyTarget,
+                      changeOrigin: true,
+                      secure: true,
+                    },
+                  }
+                : null),
+              ...(agentApiProxyTarget
+                ? {
+                    "/api/agent": {
+                      target: agentApiProxyTarget,
+                      changeOrigin: true,
+                      ws: true,
+                    },
+                  }
+                : null),
             },
           }
         : null),

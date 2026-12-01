@@ -1353,16 +1353,6 @@ async function upsertCloudThreadMessageByMessageKeyHandler(ctx: MutationCtx, arg
     return created;
 }
 
-export const upsertCloudThreadMessageByMessageKey = internalMutation({
-  args: upsertCloudThreadMessageByMessageKeyArgs,
-  handler: async (ctx, args) =>
-    await upsertCloudThreadMessageByMessageKeyHandler(ctx, args, await resolveOwnerIdForAuthenticatedRequest({
-      ctx,
-      ownerId: args.ownerId,
-      authSubject: args.authSubject ?? null,
-    })),
-});
-
 export const deleteCloudThreadMessage = mutation({
   args: {
     ownerId: v.optional(v.id("users")),

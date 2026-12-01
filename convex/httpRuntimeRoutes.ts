@@ -1,13 +1,14 @@
-import {
-  handleRuntimeTurnRequest,
-  JsonResponseFn,
-  RequireAuthenticatedActor,
-  SseResponseFn,
-} from "./runtimeTurnHandlers";
+import type { RequireAuthenticatedActor } from "./runtimeTurnResolution";
 import { internal } from "./_generated/api";
 import type { PublicHttpAction } from "convex/server";
 
 type HttpRouteMethod = "GET" | "POST" | "DELETE" | "OPTIONS" | "PUT" | "PATCH";
+
+type JsonResponseFn = (
+  req: Request,
+  status: number,
+  payload: unknown,
+) => Response;
 
 type HttpRouterLike = {
   route: (config: {
@@ -24,7 +25,6 @@ type RegisterRuntimeTurnRoutesArgs = {
   httpAction: HttpActionLike;
   jsonResponse: JsonResponseFn;
   optionsResponse: (req: Request) => Response;
-  sseResponse: SseResponseFn;
   requireAuthenticatedActor: RequireAuthenticatedActor;
 };
 
@@ -34,29 +34,8 @@ export function registerRuntimeTurnRoutes(args: RegisterRuntimeTurnRoutesArgs): 
     httpAction,
     jsonResponse,
     optionsResponse,
-    sseResponse,
     requireAuthenticatedActor,
   } = args;
-
-  http.route({
-    path: "/runtime/runtime_turn",
-    method: "OPTIONS",
-    handler: httpAction(async (_ctx, req) => optionsResponse(req)),
-  });
-
-  http.route({
-    path: "/runtime/runtime_turn",
-    method: "POST",
-    handler: httpAction(async (ctx, req) =>
-      handleRuntimeTurnRequest({
-        ctx,
-        req,
-        jsonResponse,
-        sseResponse,
-        requireAuthenticatedActor,
-      }),
-    ),
-  });
 
   http.route({
     path: "/runtime/runtime_cancel",
