@@ -402,7 +402,11 @@ export function useWebTurnRunnerController<
   const stopAllStreamingTurns = useCallback((): void => {
     const current = argsRef.current;
     const session = current.session;
-    for (const threadId of Object.keys(threadStreamingAbortRefById.current)) {
+    const threadIds = new Set([
+      ...Object.keys(threadStreamingAbortRefById.current),
+      ...Object.keys(current.threadStreamingStateById),
+    ]);
+    for (const threadId of threadIds) {
       const abort = threadStreamingAbortRefById.current[threadId] ?? null;
       threadStreamingUserCancelledRefById.current[threadId] = true;
       if (session) {
@@ -410,6 +414,13 @@ export function useWebTurnRunnerController<
         const activeRunId = String(streamingState?.runId ?? "").trim() || null;
         if (!activeRunId) {
           abort?.abort();
+          if (!abort) resetThreadStreamingState(threadId);
+          continue;
+        }
+        if (!abort) {
+          void cancelRuntimeRun(session, threadId, activeRunId)
+            .catch(() => null)
+            .finally(() => resetThreadStreamingState(threadId));
           continue;
         }
         void cancelRuntimeRun(session, threadId, activeRunId)
@@ -418,8 +429,9 @@ export function useWebTurnRunnerController<
         continue;
       }
       abort?.abort();
+      if (!abort) resetThreadStreamingState(threadId);
     }
-  }, [cancelRuntimeRun]);
+  }, [cancelRuntimeRun, resetThreadStreamingState]);
 
   const detachStreamingTurnLocally = useCallback(
     (threadId?: string): void => {
@@ -502,8 +514,40 @@ export function useWebTurnRunnerController<
         setThreadStreamingState(trimmedThreadId, () => null);
       }
 
+      if (reduced.clearError) {
+        current.setThreadErrorForThread(trimmedThreadId, null);
+      }
+
       if (reduced.errorMessage) {
-        current.setThreadErrorForThread(trimmedThreadId, reduced.errorMessage);
+        const code = reduced.errorCode ?? null;
+        if (!isRecoverableRuntimeKernelStopReason(code)) {
+          const status =
+            typeof reduced.errorStatus === "number" && Number.isFinite(reduced.errorStatus)
+              ? Math.max(0, Math.floor(reduced.errorStatus))
+              : 500;
+          const category = classifyCloudFunctionErrorCategory({
+            status,
+            code,
+            message: reduced.errorMessage,
+          });
+          if (
+            category === "quota" ||
+            category === "provider_connection_required" ||
+            category === "misconfigured" ||
+            category === "disabled" ||
+            category === "unavailable"
+          ) {
+            current.setInferenceIssueModal({
+              reason: mapInferenceIssueReason(category),
+              threadId: trimmedThreadId,
+              mode: "respond",
+              message: reduced.errorMessage.trim() || null,
+              code,
+            });
+          } else {
+            current.setThreadErrorForThread(trimmedThreadId, reduced.errorMessage);
+          }
+        }
       }
 
       if (reduced.shouldReloadMessages && current.session) {

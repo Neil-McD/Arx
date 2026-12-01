@@ -743,10 +743,17 @@ function WebCommunityAgentDock(props, ref) {
           void props
             .ensureSession(props.session, "member_agent_dock_ws_reconnect")
             .then((usable) => {
-              if (!usable || disposed || !isCurrentScope(scope)) return;
+              if (disposed || !isCurrentScope(scope)) return;
+              if (!usable) {
+                scheduleReconnect(true);
+                return;
+              }
               connect(true);
             })
-            .catch(() => undefined);
+            .catch(() => {
+              if (disposed || !isCurrentScope(scope)) return;
+              scheduleReconnect(true);
+            });
           return;
         }
         connect(true);
@@ -777,34 +784,41 @@ function WebCommunityAgentDock(props, ref) {
           wsHandle = null;
           if (disposed || !isCurrentScope(scope)) return;
           if (code === 1008 || code === 1000) return;
-          scheduleReconnect(code === 4401);
+          // 4401: DO closed post-hibernation socket; 1006: abnormal close (including HTTP 401 on expired cookie).
+          scheduleReconnect(code === 4401 || code === 1006);
         },
       });
     };
 
     connect(false);
 
-    const handleVisibilityChange = () => {
+    const handleVisibilityOrOnline = () => {
       if (disposed || !isCurrentScope(scope)) return;
-      if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (wsHandle) {
         pendingResync = true;
         wsHandle.sendPing();
       } else {
         reconnectAttempts = 0;
-        connect(true);
+        scheduleReconnect(true);
       }
     };
 
     if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", handleVisibilityChange);
+      document.addEventListener("visibilitychange", handleVisibilityOrOnline);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleVisibilityOrOnline);
     }
 
     return () => {
       disposed = true;
       clearReconnectTimer();
       if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", handleVisibilityChange);
+        document.removeEventListener("visibilitychange", handleVisibilityOrOnline);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleVisibilityOrOnline);
       }
       wsHandle?.close();
       wsHandle = null;

@@ -684,13 +684,24 @@ describe("Slice 3B: Mid-turn Steer + Hibernating WebSocket live sync", () => {
   });
 
   test("auth_session_reconnect_required after DO hibernation never surfaces as a user-facing error banner", () => {
-    const startState = applyCloudflareWsEventToStreamingState({
+    const startResult = applyCloudflareWsEventToStreamingState({
       current: null,
       event: {
         event: "start",
         data: { run_id: "run_hib", engine_id: "cloudflare_pi_do", model_id: "gpt-6-luna" },
       },
-    }).nextState;
+    });
+    const startState = startResult.nextState;
+    expect(startResult.clearError).toBe(true);
+
+    const activeStatus = applyCloudflareWsEventToStreamingState({
+      current: null,
+      event: {
+        event: "status",
+        data: { active: true, run_id: "run_hib", full_content: "Working...", tools: [] },
+      },
+    });
+    expect(activeStatus.clearError).toBe(true);
 
     const reconnectSignal = applyCloudflareWsEventToStreamingState({
       current: startState,
@@ -708,19 +719,22 @@ describe("Slice 3B: Mid-turn Steer + Hibernating WebSocket live sync", () => {
     expect(reconnectSignal.shouldReloadMessages).toBe(false);
     expect(reconnectSignal.nextState).toBe(startState);
 
-    // Genuine runtime errors still surface to the user.
+    // Genuine runtime errors still surface with code and status for modal classification.
     const realError = applyCloudflareWsEventToStreamingState({
       current: startState,
       event: {
         event: "error",
         data: {
           run_id: "run_hib",
-          code: "provider_error",
-          message: "Model request failed.",
+          code: "community_ai_usage_exhausted",
+          message: "Usage exhausted.",
+          status: 403,
         },
       },
     });
-    expect(realError.errorMessage).toBe("Model request failed.");
+    expect(realError.errorMessage).toBe("Usage exhausted.");
+    expect(realError.errorCode).toBe("community_ai_usage_exhausted");
+    expect(realError.errorStatus).toBe(403);
     expect(realError.nextState).toBeNull();
   });
 });
