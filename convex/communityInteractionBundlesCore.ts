@@ -480,13 +480,19 @@ export async function mapRootBundle(
   deduped: boolean,
   userIdCache?: Map<string, string | null>,
   viewerEmojis?: string[],
+  channel?: CommunityChannelLike | null,
 ) {
   const replyCount = Math.max(0, Math.floor(root.replyCount ?? 0));
   const needsLegacyReplyLookup = replyCount > 0 && !Array.isArray(root.recentReplyActorUserIds);
   const [blocks, mentions, attachments, legacyRecentReplies] = await Promise.all([
     listContentBlocksForRoot(ctx, root._id),
     listMentionsForRoot(ctx, root._id),
-    listCanonicalInteractionAttachmentsForTarget({ ctx, rootId: root._id }),
+    listCanonicalInteractionAttachmentsForTarget({
+      ctx,
+      rootId: root._id,
+      root,
+      channel,
+    }),
     needsLegacyReplyLookup ? listRecentLiveRepliesForRoot(ctx, root._id, 10) : Promise.resolve(null),
   ]);
   const publicActorUserId = root.actorUserId
@@ -565,11 +571,18 @@ export async function mapReplyBundle(
   deduped: boolean,
   userIdCache?: Map<string, string | null>,
   viewerEmojis?: string[],
+  opts?: { root?: InteractionRootRow | null; channel?: CommunityChannelLike | null },
 ) {
   const [blocks, mentions, attachments] = await Promise.all([
     listContentBlocksForReply(ctx, reply._id),
     listMentionsForReply(ctx, reply._id),
-    listCanonicalInteractionAttachmentsForTarget({ ctx, replyId: reply._id }),
+    listCanonicalInteractionAttachmentsForTarget({
+      ctx,
+      replyId: reply._id,
+      root: opts?.root,
+      reply,
+      channel: opts?.channel,
+    }),
   ]);
   const publicActorUserId = reply.actorUserId
     ? await resolvePublicUserId(ctx, reply.actorUserId, userIdCache)

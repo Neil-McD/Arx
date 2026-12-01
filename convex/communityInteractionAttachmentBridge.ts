@@ -87,11 +87,34 @@ export async function claimInteractionAttachmentsForTarget(args: {
   }
 }
 
-async function mapCanonicalInteractionAttachment(ctx: any, row: CommunityInteractionAttachmentRow) {
-  const reply = row.replyId ? await ctx.db.get(row.replyId) : null;
-  const root = row.rootId || reply?.rootId ? await ctx.db.get(row.rootId ?? reply.rootId) : null;
+type PreloadedAttachmentScope = {
+  root?: { _id: any; communityId: any; channelId?: any } | null;
+  reply?: { _id: any; rootId: any; communityId: any; channelId?: any } | null;
+  channel?: { _id: any; communityId: any; accessMode?: string } | null;
+};
+
+async function mapCanonicalInteractionAttachment(
+  ctx: any,
+  row: CommunityInteractionAttachmentRow,
+  preloaded?: PreloadedAttachmentScope,
+) {
+  const reply = row.replyId
+    ? preloaded?.reply && String(preloaded.reply._id) === String(row.replyId)
+      ? preloaded.reply
+      : await ctx.db.get(row.replyId)
+    : null;
+  const resolvedRootId = row.rootId ?? reply?.rootId;
+  const root = resolvedRootId
+    ? preloaded?.root && String(preloaded.root._id) === String(resolvedRootId)
+      ? preloaded.root
+      : await ctx.db.get(resolvedRootId)
+    : null;
   const channelId = root?.channelId ?? row.channelId;
-  const channel = channelId ? await ctx.db.get(channelId) : null;
+  const channel = channelId
+    ? preloaded?.channel && String(preloaded.channel._id) === String(channelId)
+      ? preloaded.channel
+      : await ctx.db.get(channelId)
+    : null;
   if (!root || (channelId && (!channel || channel.communityId !== root.communityId)) ||
     (root.channelId && row.channelId && root.channelId !== row.channelId)) {
     throw new Error("community_attachment_scope_mismatch");
@@ -135,6 +158,9 @@ export async function listCanonicalInteractionAttachmentsForTarget(args: {
   ctx: any;
   rootId?: any;
   replyId?: any;
+  root?: PreloadedAttachmentScope["root"];
+  reply?: PreloadedAttachmentScope["reply"];
+  channel?: PreloadedAttachmentScope["channel"];
 }): Promise<Array<Record<string, unknown>>> {
   if (Boolean(args.rootId) === Boolean(args.replyId)) {
     throw new Error("interaction_attachment_target_required");
@@ -148,9 +174,15 @@ export async function listCanonicalInteractionAttachmentsForTarget(args: {
         .query("communityInteractionAttachments" as any)
         .withIndex("by_reply", (q: any) => q.eq("replyId", args.replyId))
         .take(COMMUNITY_ATTACHMENT_MAX_COUNT);
+  const preloaded: PreloadedAttachmentScope | undefined =
+    args.root || args.reply || args.channel
+      ? { root: args.root, reply: args.reply, channel: args.channel }
+      : undefined;
   return await Promise.all(
     rows
       .filter((row: any) => row?.status === "uploaded")
-      .map((row: CommunityInteractionAttachmentRow) => mapCanonicalInteractionAttachment(args.ctx, row)),
+      .map((row: CommunityInteractionAttachmentRow) =>
+        mapCanonicalInteractionAttachment(args.ctx, row, preloaded),
+      ),
   );
 }

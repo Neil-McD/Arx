@@ -1,4 +1,5 @@
 import { getUniqueUserProfileDetailByUserId } from "./profileCore";
+import { getCachedUserDocsByPublicId } from "./communityCore";
 import { normalizeSocialProfileLinks, type SocialProfileLinks } from "../shared/socialProfileLinks";
 
 export type EmbeddedUserProfile = {
@@ -103,12 +104,14 @@ export async function resolveUserProfileDisplayProjection(ctx: any, userId: any)
   return await resolveUserProfileDisplayProjectionForUser(ctx, user);
 }
 
-const MAX_EMBEDDED_PROFILES_PER_QUERY = 100;
+const MAX_EMBEDDED_PROFILES_PER_QUERY = 500;
 
 export async function resolveEmbeddedUserProfilesByPublicIds(
   ctx: any,
   publicUserIds: Iterable<string | null | undefined>,
+  userIdCache?: Map<string, string | null>,
 ): Promise<Record<string, EmbeddedUserProfile>> {
+  const userDocCache = getCachedUserDocsByPublicId(userIdCache);
   const uniqueIds: string[] = [];
   const seen = new Set<string>();
   for (const raw of publicUserIds) {
@@ -121,10 +124,14 @@ export async function resolveEmbeddedUserProfilesByPublicIds(
   if (uniqueIds.length === 0) return {};
   const entries = await Promise.all(
     uniqueIds.map(async (publicId): Promise<[string, EmbeddedUserProfile] | null> => {
-      const user = (await ctx.db
-        .query("users")
-        .withIndex("by_authSubject", (q: any) => q.eq("authSubject", publicId))
-        .first()) as UserProfileProjectionUserRow | null;
+      const cachedUser = userDocCache?.get(publicId) as UserProfileProjectionUserRow | null | undefined;
+      const user =
+        cachedUser !== undefined
+          ? cachedUser
+          : ((await ctx.db
+              .query("users")
+              .withIndex("by_authSubject", (q: any) => q.eq("authSubject", publicId))
+              .first()) as UserProfileProjectionUserRow | null);
       if (!user) return null;
       const detail = await getUniqueUserProfileDetailByUserId<UserProfileProjectionDetailRow>(ctx, user._id);
       const display = await resolveUserProfileDisplayProjectionForUser(ctx, user, detail);

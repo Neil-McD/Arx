@@ -171,10 +171,13 @@ export const listCommunityActivityEvents = query({
           .order("desc")
           .take(safeLimit)) as CommunityActivityEventRow[];
     const userIdCache = new Map<string, string | null>();
-    const mapped = await Promise.all(rows.map((row) => mapCommunityActivityEventRow(ctx, row, userIdCache)));
+    const mapped = await Promise.all(
+      rows.map((row) => mapCommunityActivityEventRow(ctx, row, userIdCache)),
+    );
     const profiles = await resolveEmbeddedUserProfilesByPublicIds(
       ctx,
       mapped.map((event) => event.actor_user_id),
+      userIdCache,
     );
     return mapped
       .reverse()

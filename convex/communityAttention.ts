@@ -17,7 +17,6 @@ import {
   advanceCommunityChatReadCursor,
   normalizeCommunityReadPosition,
   readCommunityChannelReadState,
-  readCommunityChatReadState,
 } from "./communityReadCursorCore";
 import { readCachedUserDisplayName } from "./profileCore";
 import { homeTagLines, type HomeTag } from "../shared/communityHomeTags";
@@ -430,11 +429,11 @@ async function getCommunityAttentionRow(
     Promise.all(
       channels.map(async (channel) => ({
         channel,
-        readState: await readCommunityChatReadState(
+        readState: await readCommunityChannelReadState(
           ctx,
           communityId,
           userId,
-          channel._id,
+          channel,
         ),
         activity: await getCommunityChannelActivityMarkers(
           ctx,
@@ -760,7 +759,7 @@ async function channelHasUnreadRailSignal(args: {
   checkChatDot: boolean;
 }): Promise<{ chat: boolean; mentions: boolean }> {
   const [readState, latestMentionsByChannel, activity] = await Promise.all([
-    readCommunityChatReadState(args.ctx, args.communityId, args.userId, args.channel._id),
+    readCommunityChannelReadState(args.ctx, args.communityId, args.userId, args.channel),
     getLatestCommunityMentionsByChannel({
       ctx: args.ctx,
       communityId: args.communityId,

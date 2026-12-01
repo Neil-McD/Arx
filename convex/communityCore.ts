@@ -1022,6 +1022,17 @@ function communityAccessSourceIsDurable(
   );
 }
 
+const CACHED_USER_DOCS_BY_PUBLIC_ID = new WeakMap<
+  Map<string, string | null>,
+  Map<string, UserLike | null>
+>();
+
+export function getCachedUserDocsByPublicId(
+  cache?: Map<string, string | null>,
+): Map<string, UserLike | null> | undefined {
+  return cache ? CACHED_USER_DOCS_BY_PUBLIC_ID.get(cache) : undefined;
+}
+
 export async function resolvePublicUserId(
   ctx: any,
   rawUserId: unknown,
@@ -1033,7 +1044,17 @@ export async function resolvePublicUserId(
   if (cached !== undefined) return cached;
   const user = (await ctx.db.get(rawUserId as any)) as UserLike | null;
   const publicUserId = String(user?.authSubject ?? "").trim() || normalizedUserId;
-  cache?.set(normalizedUserId, publicUserId);
+  if (cache) {
+    cache.set(normalizedUserId, publicUserId);
+    if (publicUserId) {
+      let docs = CACHED_USER_DOCS_BY_PUBLIC_ID.get(cache);
+      if (!docs) {
+        docs = new Map<string, UserLike | null>();
+        CACHED_USER_DOCS_BY_PUBLIC_ID.set(cache, docs);
+      }
+      docs.set(publicUserId, user);
+    }
+  }
   return publicUserId;
 }
 

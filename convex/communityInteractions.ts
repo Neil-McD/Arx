@@ -988,9 +988,15 @@ export const listCommunityInteractionRoots = query({
     const userIdCache = new Map<string, string | null>();
     const viewerMap = await loadViewerReactionMapForTargets(ctx, userId, "root", visibleRows.map((row) => row._id));
     const bundles = await Promise.all(
-      visibleRows.map((row) => mapRootBundle(ctx, row, false, userIdCache, viewerMap.get(normalizeIdValue(row._id)) ?? [])),
+      visibleRows.map((row) =>
+        mapRootBundle(ctx, row, false, userIdCache, viewerMap.get(normalizeIdValue(row._id)) ?? [], channel),
+      ),
     );
-    const profiles = await resolveEmbeddedUserProfilesByPublicIds(ctx, collectRootBundlePublicUserIds(bundles));
+    const profiles = await resolveEmbeddedUserProfilesByPublicIds(
+      ctx,
+      collectRootBundlePublicUserIds(bundles),
+      userIdCache,
+    );
     return {
       roots: bundles,
       profiles,
@@ -1028,15 +1034,21 @@ export const getCommunityChannelPinnedRoot = query({
     if (!root || !isReadableRootInCommunityChannel({ root, communityId: args.communityId, channel })) {
       throw new Error("community_channel_pin_invalid");
     }
+    const userIdCache = new Map<string, string | null>();
     const viewerMap = await loadViewerReactionMapForTargets(ctx, userId, "root", [root._id]);
     const pinnedRoot = await mapRootBundle(
       ctx,
       root,
       false,
-      new Map<string, string | null>(),
+      userIdCache,
       viewerMap.get(normalizeIdValue(root._id)) ?? [],
+      channel,
     );
-    const profiles = await resolveEmbeddedUserProfilesByPublicIds(ctx, collectRootBundlePublicUserIds([pinnedRoot]));
+    const profiles = await resolveEmbeddedUserProfilesByPublicIds(
+      ctx,
+      collectRootBundlePublicUserIds([pinnedRoot]),
+      userIdCache,
+    );
     return {
       pinned_root: pinnedRoot,
       profiles,
@@ -1070,15 +1082,21 @@ export const getCommunityChannelInteractionRoot = query({
     if (!root || !isReadableRootInCommunityChannel({ root, communityId: args.communityId, channel })) {
       return { root: null };
     }
+    const userIdCache = new Map<string, string | null>();
     const viewerMap = await loadViewerReactionMapForTargets(ctx, userId, "root", [root._id]);
     const mappedRoot = await mapRootBundle(
       ctx,
       root,
       false,
-      new Map<string, string | null>(),
+      userIdCache,
       viewerMap.get(normalizeIdValue(root._id)) ?? [],
+      channel,
     );
-    const profiles = await resolveEmbeddedUserProfilesByPublicIds(ctx, collectRootBundlePublicUserIds([mappedRoot]));
+    const profiles = await resolveEmbeddedUserProfilesByPublicIds(
+      ctx,
+      collectRootBundlePublicUserIds([mappedRoot]),
+      userIdCache,
+    );
     return {
       root: mappedRoot,
       profiles,
@@ -1113,41 +1131,68 @@ export const listCommunityInteractionReplies = query({
     });
 
     const limit = normalizeReadLimit(args.limit, MAX_INTERACTION_REPLY_READ_LIMIT, 50);
-    const beforeSeq = normalizeBeforeNumber(args.beforeSeq);
-    const rows = (await ctx.db
-      .query("communityInteractionReplies" as any)
-      .withIndex("by_root_seq", (q: any) => {
-        const base = q.eq("rootId", root._id);
-        return beforeSeq === null ? base : base.lt("seq", beforeSeq);
-      })
-      .order("desc")
-      .take(MAX_INTERACTION_REPLY_READ_LIMIT)) as InteractionReplyRow[];
-    const filtered = rows
-      .filter((row) => {
+    let cursorBeforeSeq = normalizeBeforeNumber(args.beforeSeq);
+    const collected: InteractionReplyRow[] = [];
+    const maxScanBatches = 5;
+    let hasMoreReadable = false;
+    for (let batchIndex = 0; batchIndex < maxScanBatches; batchIndex += 1) {
+      const scanBefore = cursorBeforeSeq;
+      const batch = (await ctx.db
+        .query("communityInteractionReplies" as any)
+        .withIndex("by_root_seq", (q: any) => {
+          const base = q.eq("rootId", root._id);
+          return scanBefore === null ? base : base.lt("seq", scanBefore);
+        })
+        .order("desc")
+        .take(MAX_INTERACTION_REPLY_READ_LIMIT)) as InteractionReplyRow[];
+      if (batch.length === 0) break;
+      for (const row of batch) {
+        let readable = false;
         try {
           assertCommunityReadableReply(row);
           if (!interactionBelongsToChannel(row, rootChannel)) {
             throw new Error("interaction_reply_channel_mismatch");
           }
-          return true;
+          readable = true;
         } catch {
-          return false;
+          readable = false;
         }
-      })
-      .sort((left, right) => left.seq - right.seq)
-      .slice(-limit);
+        if (readable) {
+          if (collected.length < limit) {
+            collected.push(row);
+          } else {
+            hasMoreReadable = true;
+            break;
+          }
+        }
+      }
+      if (hasMoreReadable || batch.length < MAX_INTERACTION_REPLY_READ_LIMIT) break;
+      const oldestScannedSeq = Math.max(0, Math.floor(batch[batch.length - 1]!.seq ?? 0));
+      if (oldestScannedSeq <= 0 || (cursorBeforeSeq !== null && oldestScannedSeq >= cursorBeforeSeq)) break;
+      cursorBeforeSeq = oldestScannedSeq;
+    }
+    const filtered = collected.sort((left, right) => left.seq - right.seq);
     const userIdCache = new Map<string, string | null>();
     const viewerMap = await loadViewerReactionMapForTargets(ctx, userId, "reply", filtered.map((row) => row._id));
     const bundles = await Promise.all(
-      filtered.map((row) => mapReplyBundle(ctx, row, false, userIdCache, viewerMap.get(normalizeIdValue(row._id)) ?? [])),
+      filtered.map((row) =>
+        mapReplyBundle(ctx, row, false, userIdCache, viewerMap.get(normalizeIdValue(row._id)) ?? [], {
+          root,
+          channel: rootChannel,
+        }),
+      ),
     );
-    const profiles = await resolveEmbeddedUserProfilesByPublicIds(ctx, collectReplyBundlePublicUserIds(bundles));
+    const profiles = await resolveEmbeddedUserProfilesByPublicIds(
+      ctx,
+      collectReplyBundlePublicUserIds(bundles),
+      userIdCache,
+    );
     return {
       root_id: normalizeIdValue(root._id),
       replies: bundles,
       profiles,
       next_before_seq:
-        filtered.length === limit && filtered.length > 0
+        hasMoreReadable && filtered.length > 0
           ? Math.max(0, Math.floor(filtered[0]!.seq ?? 0))
           : null,
     };
@@ -1394,6 +1439,35 @@ async function tombstoneCommunityInteractionTargetCore(args: {
     targetId: args.target._id,
     nowMs: args.nowMs,
   });
+  const targetAttachments = (args.targetType === "root"
+    ? await args.ctx.db
+        .query("communityInteractionAttachments" as any)
+        .withIndex("by_root", (q: any) => q.eq("rootId", args.target._id))
+        .collect()
+    : await args.ctx.db
+        .query("communityInteractionAttachments" as any)
+        .withIndex("by_reply", (q: any) => q.eq("replyId", args.target._id))
+        .collect()) as Array<{ _id: any; status?: string; storageId?: any }>;
+  for (const attachment of targetAttachments) {
+    if (attachment.status !== "deleted") {
+      await args.ctx.db.patch(attachment._id, {
+        status: "deleted",
+        updatedAt: args.nowMs,
+      });
+    }
+    if (attachment.storageId) {
+      const siblingRefs = (await args.ctx.db
+        .query("communityInteractionAttachments" as any)
+        .withIndex("by_storage", (q: any) => q.eq("storageId", attachment.storageId))
+        .take(4)) as Array<{ _id: any; status?: string }>;
+      const stillReferenced = siblingRefs.some(
+        (ref) => normalizeIdValue(ref._id) !== normalizeIdValue(attachment._id) && ref.status !== "deleted",
+      );
+      if (!stillReferenced) {
+        await args.ctx.storage.delete(attachment.storageId).catch(() => undefined);
+      }
+    }
+  }
   if (args.targetType === "reply") {
     const replyTarget = args.target as InteractionReplyRow;
     const root = (await args.ctx.db.get(replyTarget.rootId as any)) as InteractionRootRow | null;
@@ -1401,7 +1475,10 @@ async function tombstoneCommunityInteractionTargetCore(args: {
       const recentLive = await listRecentLiveRepliesForRoot(args.ctx, root._id, 10);
       const lastLive = recentLive[0] ?? null;
       const rootPatch: any = {
-        replyCount: Math.max(0, Math.floor(root.replyCount ?? 0) - 1),
+        replyCount:
+          previousStatus === "live"
+            ? Math.max(0, Math.floor(root.replyCount ?? 0) - 1)
+            : Math.max(0, Math.floor(root.replyCount ?? 0)),
         lastReplyAt: lastLive ? lastLive.createdAt : undefined,
         lastReplyActorUserId: lastLive?.actorUserId ?? undefined,
         recentReplyActorUserIds: extractRecentReplyActorUserIdsFromReplies(recentLive),

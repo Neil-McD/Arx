@@ -3,7 +3,6 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { resolveUserProfileDisplayProjectionForUser } from "./userProfileProjection";
 import { stripChatInlineMarkdown } from "../shared/chatInlineMarkdown";
-import { requireCommunityChatAccess } from "./communityCore";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 
 const DM_EMAIL_SNIPPET_MAX_CHARS = 120;
@@ -30,10 +29,12 @@ function readMessageSnippet(contentJson: unknown): string {
 // A conversation begun in a community with a site opens on that community's
 // private pages, for a recipient still in it (Messages there is members only);
 // any other opens Studio's inbox, on this environment's own app.
-export async function directMessageLink(ctx: any, community: Record<string, any> | null, conversationId: string, recipientUserId: unknown): Promise<string> {
-  const stillIn = community
-    ? await requireCommunityChatAccess({ ctx, communityId: community._id, userId: recipientUserId as any }).then(() => true, () => false)
-    : false;
+export async function directMessageLink(
+  _ctx: any,
+  _community: Record<string, any> | null,
+  conversationId: string,
+  _recipientUserId: unknown,
+): Promise<string> {
   let origin = "https://www.polynet.ai";
   try { origin = readCanonicalPublicAppOrigin(); } catch { /* the production app, as before */ }
   return `${origin.replace(/\/+$/, "")}/?dm=${encodeURIComponent(conversationId)}`;

@@ -336,7 +336,7 @@ async function listConversationParticipants(
 ): Promise<DirectMessageParticipantLike[]> {
   return (await ctx.db
     .query("dmParticipants" as any)
-    .withIndex("by_conversation", (q: any) => q.eq("conversationId", conversationId))
+    .withIndex("by_conversation_user", (q: any) => q.eq("conversationId", conversationId))
     .collect()) as DirectMessageParticipantLike[];
 }
 
@@ -492,6 +492,12 @@ export async function requireDirectConversationSendAccess(args: {
   });
 }
 
+function publicUserIdFromRow(user: UserRow | null, fallbackId: unknown): string | null {
+  const normalizedFallback = normalizeIdValue(fallbackId);
+  if (!normalizedFallback) return null;
+  return String(user?.authSubject ?? "").trim() || normalizedFallback;
+}
+
 async function mapDirectParticipant(ctx: any, row: DirectMessageParticipantLike) {
   if (row.participantType === "agent") {
     return {
@@ -521,7 +527,7 @@ async function mapDirectParticipant(ctx: any, row: DirectMessageParticipantLike)
   return {
     id: String(row._id),
     participant_type: "user" as const,
-    user_id: row.userId ? await resolvePublicUserId(ctx, row.userId) : null,
+    user_id: row.userId ? publicUserIdFromRow(user, row.userId) : null,
     // A conversation's people know each other's public handle (their profile shows it).
     handle: String(user?.normalizedHandle ?? user?.handle ?? "").trim().replace(/^@+/, "") || null,
     display_name: profile.display_name ?? user?.displayName ?? null,
@@ -613,13 +619,17 @@ async function mapDirectConversation(
   };
 }
 
-async function mapDirectMessage(ctx: any, row: DirectMessageLike) {
+async function mapDirectMessage(
+  ctx: any,
+  row: DirectMessageLike,
+  userIdCache?: Map<string, string | null>,
+) {
   return {
     id: String(row._id),
     conversation_id: String(row.conversationId),
     seq: Math.max(0, Math.floor(row.seq)),
     sender_type: row.senderType,
-    sender_user_id: row.senderUserId ? await resolvePublicUserId(ctx, row.senderUserId) : null,
+    sender_user_id: row.senderUserId ? await resolvePublicUserId(ctx, row.senderUserId, userIdCache) : null,
     client_message_id: normalizeClientMessageId(row.clientMessageId),
     content_json: await mapDirectMessageContentJsonForRead(ctx, row._id, row.contentJson),
     via_ai: row.viaAi === true,
@@ -630,7 +640,7 @@ async function mapDirectMessage(ctx: any, row: DirectMessageLike) {
 
 async function mapDirectTypingPresence(ctx: any, row: DirectMessageTypingPresenceLike) {
   const user = row.userId ? ((await ctx.db.get(row.userId)) as UserRow | null) : null;
-  const publicUserId = row.userId ? await resolvePublicUserId(ctx, row.userId) : null;
+  const publicUserId = row.userId ? publicUserIdFromRow(user, row.userId) : null;
   const profile = user
     ? await resolveUserProfileDisplayProjectionForUser(ctx, user)
     : {
@@ -679,7 +689,7 @@ async function mapEligibleDirectMessageRecipient(args: {
   const user = (await args.ctx.db.get(args.userId)) as UserRow | null;
   if (!user) return null;
   const profile = await resolveUserProfileDisplayProjectionForUser(args.ctx, user);
-  const publicUserId = await resolvePublicUserId(args.ctx, args.userId);
+  const publicUserId = publicUserIdFromRow(user, args.userId);
   const handle = String(user.normalizedHandle ?? user.handle ?? "").trim().replace(/^@+/, "") || null;
   const searchable = [
     profile.display_name,
@@ -826,6 +836,26 @@ function normalizeClientMessageId(raw: unknown): string | null {
   return normalized || null;
 }
 
+async function findExistingDirectMessageByClientMessageId(args: {
+  ctx: any;
+  conversationId: any;
+  senderUserId: any;
+  clientMessageId?: string | null;
+}): Promise<DirectMessageLike | null> {
+  const clientMessageId = normalizeClientMessageId(args.clientMessageId);
+  if (!clientMessageId) return null;
+  const senderKey = normalizeIdValue(args.senderUserId);
+  const matches = (await args.ctx.db
+    .query("dmMessages" as any)
+    .withIndex("by_conversation_clientMessageId", (q: any) =>
+      q.eq("conversationId", args.conversationId).eq("clientMessageId", clientMessageId),
+    )
+    .take(8)) as DirectMessageLike[];
+  return (
+    matches.find((row) => normalizeIdValue(row.senderUserId) === senderKey) ?? null
+  );
+}
+
 async function appendDirectMessageFromUser(args: {
   ctx: any;
   conversation: DirectMessageConversationLike;
@@ -838,17 +868,17 @@ async function appendDirectMessageFromUser(args: {
   clientMessageId?: string | null;
   // Sent through the sender's own AI: set by the server's own path only.
   viaAi?: boolean;
-}): Promise<DirectMessageLike> {
+}): Promise<{ message: DirectMessageLike; deduped: boolean }> {
   const nowMs = Date.now();
   const clientMessageId = normalizeClientMessageId(args.clientMessageId);
   if (clientMessageId) {
-    const existing = (await args.ctx.db
-      .query("dmMessages" as any)
-      .withIndex("by_conversation_clientMessageId", (q: any) =>
-        q.eq("conversationId", args.conversation._id).eq("clientMessageId", clientMessageId),
-      )
-      .first()) as DirectMessageLike | null;
-    if (existing) return existing;
+    const existing = await findExistingDirectMessageByClientMessageId({
+      ctx: args.ctx,
+      conversationId: args.conversation._id,
+      senderUserId: args.senderUserId,
+      clientMessageId,
+    });
+    if (existing) return { message: existing, deduped: true };
   }
   const seq = Math.max(0, Math.floor(args.conversation.lastSeq ?? 0)) + 1;
   const text = normalizeDirectMessageText(args.text);
@@ -887,7 +917,7 @@ async function appendDirectMessageFromUser(args: {
   });
   const message = (await args.ctx.db.get(messageId)) as DirectMessageLike | null;
   if (!message) throw new Error("dm_message_create_failed");
-  return message;
+  return { message, deduped: false };
 }
 
 async function scheduleDirectMessageEmailNotification(args: {
@@ -1135,21 +1165,22 @@ export async function listMyDirectConversationsForUser(ctx: any, viewerUserId: a
     )
     .order("desc")
     .take(safeLimit)) as DirectMessageParticipantLike[];
-  const conversationRows: Array<{
-    conversation: DirectMessageConversationLike;
-    sortAt: number;
-  }> = [];
-  for (const participant of participants) {
-    const conversation = (await ctx.db.get(participant.conversationId)) as DirectMessageConversationLike | null;
-    if (!conversation) continue;
-    conversationRows.push({
-      conversation,
-      sortAt:
-        typeof participant.lastActivityAt === "number" && Number.isFinite(participant.lastActivityAt)
-          ? participant.lastActivityAt
-          : conversation.updatedAt,
-    });
-  }
+  const loadedConversations = await Promise.all(
+    participants.map(async (participant) => {
+      const conversation = (await ctx.db.get(participant.conversationId)) as DirectMessageConversationLike | null;
+      if (!conversation) return null;
+      return {
+        conversation,
+        sortAt:
+          typeof participant.lastActivityAt === "number" && Number.isFinite(participant.lastActivityAt)
+            ? participant.lastActivityAt
+            : conversation.updatedAt,
+      };
+    }),
+  );
+  const conversationRows = loadedConversations.filter(
+    (row): row is { conversation: DirectMessageConversationLike; sortAt: number } => row !== null,
+  );
   conversationRows.sort((left, right) => right.sortAt - left.sortAt);
   return await Promise.all(
     conversationRows.map((row) =>
@@ -1459,7 +1490,8 @@ async function listDirectMessagesForUser(
     )
     .order("desc")
     .take(safeLimit)) as DirectMessageLike[];
-  return await Promise.all(rows.reverse().map((row) => mapDirectMessage(ctx, row)));
+  const userIdCache = new Map<string, string | null>();
+  return await Promise.all(rows.reverse().map((row) => mapDirectMessage(ctx, row, userIdCache)));
 }
 
 export const listDirectMessages = query({
@@ -1493,6 +1525,15 @@ async function sendDirectMessageForUser(
     conversation,
     viewerUserId,
   });
+  const existingReplay = await findExistingDirectMessageByClientMessageId({
+    ctx,
+    conversationId: conversation._id,
+    senderUserId: viewerUserId,
+    clientMessageId: args.clientMessageId,
+  });
+  if (existingReplay) {
+    return await mapDirectMessage(ctx, existingReplay);
+  }
   await enforceDirectMessageRateLimit({ ctx, userId: viewerUserId, kind: "message" });
 
   const viewerUserKey = normalizeIdValue(viewerUserId);
@@ -1503,7 +1544,7 @@ async function sendDirectMessageForUser(
       normalizeIdValue(row.userId) &&
       normalizeIdValue(row.userId) !== viewerUserKey,
   );
-  const message = await appendDirectMessageFromUser({
+  const { message, deduped } = await appendDirectMessageFromUser({
     ctx,
     conversation,
     senderUserId: viewerUserId,
@@ -1514,7 +1555,7 @@ async function sendDirectMessageForUser(
     clientMessageId: args.clientMessageId ?? null,
     ...(args.viaAi ? { viaAi: true } : {}),
   });
-  if (peerParticipant?.userId) {
+  if (!deduped && peerParticipant?.userId) {
     await scheduleDirectMessageEmailNotification({
       ctx,
       conversationId: conversation._id,
@@ -1568,10 +1609,24 @@ async function sendDirectMessageToTargetForUser(
     requiredCommunityId: null,
   });
 
-  await enforceDirectMessageRateLimit({ ctx, userId: viewerUserId, kind: "message" });
-
   const nowMs = Date.now();
   let conversation = await findDirectConversationByUsers(ctx, viewerUserId, targetUser._id);
+  if (conversation) {
+    const existingReplay = await findExistingDirectMessageByClientMessageId({
+      ctx,
+      conversationId: conversation._id,
+      senderUserId: viewerUserId,
+      clientMessageId: args.clientMessageId,
+    });
+    if (existingReplay) {
+      return {
+        conversation: await mapDirectConversation(ctx, conversation, { viewerUserId }),
+        message: await mapDirectMessage(ctx, existingReplay),
+      };
+    }
+  }
+  await enforceDirectMessageRateLimit({ ctx, userId: viewerUserId, kind: "message" });
+
   const isNewConversation = !conversation;
   if (!conversation) {
     await enforceDirectMessageRateLimit({ ctx, userId: viewerUserId, kind: "conversation" });
@@ -1609,7 +1664,7 @@ async function sendDirectMessageToTargetForUser(
     conversationId: conversation._id,
     userId: viewerUserId,
   });
-  const message = await appendDirectMessageFromUser({
+  const { message, deduped } = await appendDirectMessageFromUser({
     ctx,
     conversation,
     senderUserId: viewerUserId,
@@ -1619,13 +1674,15 @@ async function sendDirectMessageToTargetForUser(
     recipientUserId: targetUser._id,
     clientMessageId: args.clientMessageId ?? null,
   });
-  await scheduleDirectMessageEmailNotification({
-    ctx,
-    conversationId: conversation._id,
-    messageSeq: message.seq,
-    recipientUserId: targetUser._id,
-    senderUserId: viewerUserId,
-  });
+  if (!deduped) {
+    await scheduleDirectMessageEmailNotification({
+      ctx,
+      conversationId: conversation._id,
+      messageSeq: message.seq,
+      recipientUserId: targetUser._id,
+      senderUserId: viewerUserId,
+    });
+  }
   const refreshedConversation = (await ctx.db.get(conversation._id)) as DirectMessageConversationLike | null;
   if (!refreshedConversation) throw new Error("dm_conversation_not_found");
   return {
@@ -1826,9 +1883,13 @@ export const sendAiDirectReplyInternal = internalMutation({
     const viewer = await resolvePublicUserId(ctx, args.userId);
     const conversationId = ctx.db.normalizeId("dmConversations", args.conversationId);
     if (!conversationId) throw new Error("dm_conversation_not_found");
-    // A retry of a message already sent gets that message back, unchecked.
-    const sent = await ctx.db.query("dmMessages")
-      .withIndex("by_conversation_clientMessageId", (q) => q.eq("conversationId", conversationId).eq("clientMessageId", args.clientMessageId)).first();
+    // A retry of a message already sent by this sender gets that message back, unchecked.
+    const sent = await findExistingDirectMessageByClientMessageId({
+      ctx,
+      conversationId,
+      senderUserId: args.userId,
+      clientMessageId: args.clientMessageId,
+    });
     if (!sent) await checkAiDirectReply(ctx, { userId: args.userId, conversationId, text: args.text });
     const message = await sendDirectMessageForUser(ctx, args.userId,
       { conversationId, text: args.text, clientMessageId: args.clientMessageId, viaAi: true });
