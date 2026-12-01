@@ -728,6 +728,31 @@ function WebCommunityAgentDock(props, ref) {
       }
     };
 
+    const scheduleReconnect = (refreshSession: boolean) => {
+      if (disposed || !isCurrentScope(scope)) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (reconnectAttempts >= 5) return;
+      const delayMs = refreshSession
+        ? Math.min(8_000, 250 * 2 ** reconnectAttempts)
+        : Math.min(8_000, 1_000 * 2 ** reconnectAttempts);
+      reconnectAttempts += 1;
+      clearReconnectTimer();
+      reconnectTimer = window.setTimeout(() => {
+        if (disposed || !isCurrentScope(scope)) return;
+        if (refreshSession) {
+          void props
+            .ensureSession(props.session, "member_agent_dock_ws_reconnect")
+            .then((usable) => {
+              if (!usable || disposed || !isCurrentScope(scope)) return;
+              connect(true);
+            })
+            .catch(() => undefined);
+          return;
+        }
+        connect(true);
+      }, delayMs);
+    };
+
     const connect = (isResync: boolean) => {
       if (disposed || !isCurrentScope(scope)) return;
       clearReconnectTimer();
@@ -737,6 +762,12 @@ function WebCommunityAgentDock(props, ref) {
         threadKey: activeKey,
         onEvent: (event) => {
           if (disposed || !isCurrentScope(scope)) return;
+          if (event.event === "error" && event.data.code === "auth_session_reconnect_required") {
+            wsHandle?.close();
+            wsHandle = null;
+            scheduleReconnect(true);
+            return;
+          }
           reconnectAttempts = 0;
           const resyncFlag = event.event === "status" ? pendingResync : false;
           if (event.event === "status") pendingResync = false;
@@ -746,11 +777,7 @@ function WebCommunityAgentDock(props, ref) {
           wsHandle = null;
           if (disposed || !isCurrentScope(scope)) return;
           if (code === 1008 || code === 1000) return;
-          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-          if (reconnectAttempts >= 5) return;
-          const delayMs = Math.min(8_000, 1_000 * 2 ** reconnectAttempts);
-          reconnectAttempts += 1;
-          reconnectTimer = window.setTimeout(() => connect(true), delayMs);
+          scheduleReconnect(code === 4401);
         },
       });
     };
@@ -786,6 +813,7 @@ function WebCommunityAgentDock(props, ref) {
     applyCloudflareAgentWsEvent,
     isConversationSurfaceActive,
     isCurrentScope,
+    props.ensureSession,
     props.isVisible,
     props.session,
     threadKey,

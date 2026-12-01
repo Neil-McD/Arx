@@ -682,4 +682,45 @@ describe("Slice 3B: Mid-turn Steer + Hibernating WebSocket live sync", () => {
     expect(isCloudflareAgentTurnActive(CANONICAL_THREAD_KEY)).toBe(true);
     markCloudflareAgentTurnActive(CANONICAL_THREAD_KEY, false);
   });
+
+  test("auth_session_reconnect_required after DO hibernation never surfaces as a user-facing error banner", () => {
+    const startState = applyCloudflareWsEventToStreamingState({
+      current: null,
+      event: {
+        event: "start",
+        data: { run_id: "run_hib", engine_id: "cloudflare_pi_do", model_id: "gpt-6-luna" },
+      },
+    }).nextState;
+
+    const reconnectSignal = applyCloudflareWsEventToStreamingState({
+      current: startState,
+      event: {
+        event: "error",
+        data: {
+          run_id: null,
+          code: "auth_session_reconnect_required",
+          message: "Reconnect WebSocket to refresh session credentials.",
+          status: 401,
+        },
+      },
+    });
+    expect(reconnectSignal.errorMessage).toBeUndefined();
+    expect(reconnectSignal.shouldReloadMessages).toBe(false);
+    expect(reconnectSignal.nextState).toBe(startState);
+
+    // Genuine runtime errors still surface to the user.
+    const realError = applyCloudflareWsEventToStreamingState({
+      current: startState,
+      event: {
+        event: "error",
+        data: {
+          run_id: "run_hib",
+          code: "provider_error",
+          message: "Model request failed.",
+        },
+      },
+    });
+    expect(realError.errorMessage).toBe("Model request failed.");
+    expect(realError.nextState).toBeNull();
+  });
 });

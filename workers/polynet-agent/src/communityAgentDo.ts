@@ -595,6 +595,11 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
           },
         } satisfies AgentStreamEvent),
       );
+      try {
+        connection.close(4401, "auth_session_reconnect_required");
+      } catch {
+        // Ignore already-closed connections.
+      }
       return;
     }
 

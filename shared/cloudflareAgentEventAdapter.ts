@@ -216,6 +216,14 @@ export function applyCloudflareWsEventToStreamingState<M, H, C>(params: {
     };
   }
 
+  if (event.event === "error" && event.data.code === "auth_session_reconnect_required") {
+    return {
+      nextState: current,
+      shouldReloadMessages: false,
+      cfTurnActive: null,
+    };
+  }
+
   if (event.event === "done" || event.event === "error") {
     return {
       nextState: null,
