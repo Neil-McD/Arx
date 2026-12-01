@@ -1,0 +1,1161 @@
+import { describe, expect, test } from "vitest";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import {
+  Harness,
+  MemoryStorage,
+  createRegistry,
+  type AgentChange,
+  type ConversationInit,
+} from "@earendil-works/pi-durable";
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type Context as AiContext,
+  type Model,
+  type StreamOptions,
+} from "@earendil-works/pi-ai";
+import { createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
+import {
+  buildAuthorizedStatusPayload,
+  buildCommunityThreadDoName,
+  parseCommunityThreadDoName,
+} from "./auth";
+import { ConvexBridgeError, createConvexBridgeClient, type ConvexBridgeClient } from "./bridgeClient";
+import { handleAgentWorkerFetch } from "./router";
+import { executeAdmittedTurn, type ActiveTurnHandle, type PiBackendAdapter } from "./turnRunner";
+import type {
+  AdmitTurnRequest,
+  AdmitTurnResponse,
+  AgentStreamEvent,
+  AgentWorkerEnv,
+  ExecuteToolRequest,
+  ExecuteToolResponse,
+  SettleTurnRequest,
+  SettleTurnResponse,
+} from "./types";
+
+const TEST_SECRET = "test-bridge-secret-64-chars-0123456789abcdef0123456789abcdef0123";
+
+function makeAdmittedTurn(overrides: Partial<Extract<AdmitTurnResponse, { replay: false }>> = {}): Extract<AdmitTurnResponse, { replay: false }> {
+  return {
+    ok: true,
+    replay: false,
+    run_id: "run_do_test_1",
+    thread_id: "thread_1",
+    thread_key: "community-conversation:comm_1:episode:1",
+    community_id: "comm_1",
+    community_slug: "builders",
+    community_conversation: true,
+    lens: "member_private",
+    admitted_model_id: "gpt-5.4",
+    max_output_tokens: 2048,
+    prompt_cache_key: "comm_1:member_private",
+    messages: [
+      { role: "system", content: "You are the Builders community Guide." },
+      { role: "user", content: "Hi earlier!" },
+      { role: "assistant", content: "Welcome to Builders!" },
+      { role: "user", content: "How many members are in Builders?" },
+    ],
+    tools: [
+      {
+        type: "function",
+        name: "polynet_read",
+        description: "Read a community file",
+        parameters: {
+          type: "object",
+          properties: { path: { type: "string" } },
+          required: ["path"],
+          additionalProperties: false,
+        },
+        strict: true,
+      },
+    ],
+    allowed_tool_names: ["polynet_read"],
+    budget: {
+      maxToolSteps: 10,
+      maxRepeatedIdenticalCalls: 2,
+      maxConsecutiveFailures: 5,
+      maxNoProgressSteps: 5,
+    },
+    user_message_id: "msg_user_1",
+    user_message_key: "user:community-conversation:comm_1:episode:1:run_do_test_1",
+    user_message_seq: 3,
+    assistant_message_key: "assistant:community-conversation:comm_1:episode:1:run_do_test_1",
+    funding_session: {
+      receipt_key: "member_agent_dock:run_do_test_1",
+      claim_token: "claim_tok_1",
+      funding_mode: "platform_subscription",
+      model_id: "gpt-5.4",
+      reserved_cost_micros: 5000,
+    },
+    ...overrides,
+  };
+}
+
+type FakeStepHandler = (
+  ctx: AiContext,
+  options: StreamOptions | undefined,
+  stepIndex: number,
+) => Promise<AssistantMessage> | AssistantMessage;
+
+function createFakeModels(steps: FakeStepHandler[], recordedContexts: AiContext[]): Models {
+  let stepIndex = 0;
+  const model: Model<"openai-responses"> = {
+    id: "gpt-5.4",
+    name: "gpt-5.4",
+    api: "openai-responses",
+    provider: "openai",
+    baseUrl: "https://api.openai.test/v1",
+    reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 400_000,
+    maxTokens: 4096,
+  };
+
+  const runStep = (
+    _model: Model<string>,
+    context: AiContext,
+    options?: StreamOptions,
+  ) => {
+    const stream = createAssistantMessageEventStream();
+    const myStep = stepIndex++;
+    recordedContexts.push(context);
+    void (async () => {
+      try {
+        const handler = steps[myStep];
+        if (!handler) {
+          throw new Error(`Unexpected model step ${myStep}`);
+        }
+        const finalMsg = await handler(context, options, myStep);
+        if (options?.signal?.aborted) {
+          const abortedMsg: AssistantMessage = {
+            ...finalMsg,
+            stopReason: "aborted",
+            errorMessage: "aborted",
+          };
+          stream.push({ type: "error", reason: "aborted", error: abortedMsg });
+          stream.end(abortedMsg);
+          return;
+        }
+        stream.push({ type: "start", partial: finalMsg });
+        for (let idx = 0; idx < finalMsg.content.length; idx += 1) {
+          const block = finalMsg.content[idx];
+          if (block.type === "text" && block.text) {
+            stream.push({ type: "text_start", contentIndex: idx, partial: finalMsg });
+            stream.push({ type: "text_delta", contentIndex: idx, delta: block.text, partial: finalMsg });
+            stream.push({ type: "text_end", contentIndex: idx, content: block.text, partial: finalMsg });
+          }
+        }
+        const doneReason = finalMsg.stopReason === "toolUse" ? "toolUse" : "stop";
+        stream.push({ type: "done", reason: doneReason, message: finalMsg });
+        stream.end(finalMsg);
+      } catch (err) {
+        const errMsg: AssistantMessage = {
+          role: "assistant",
+          content: [],
+          api: "openai-responses",
+          provider: "openai",
+          model: "gpt-5.4",
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: options?.signal?.aborted ? "aborted" : "error",
+          errorMessage: err instanceof Error ? err.message : String(err),
+          timestamp: Date.now(),
+        };
+        stream.push({
+          type: "error",
+          reason: options?.signal?.aborted ? "aborted" : "error",
+          error: errMsg,
+        });
+        stream.end(errMsg);
+      }
+    })();
+    return stream;
+  };
+
+  const models = createModels();
+  models.setProvider(
+    createProvider({
+      id: "openai",
+      name: "OpenAI Test",
+      baseUrl: "https://api.openai.test/v1",
+      auth: {
+        apiKey: {
+          name: "Test API key",
+          resolve: async () => ({ auth: { apiKey: "test-key" }, source: "env" }),
+        },
+      },
+      models: [model],
+      api: {
+        stream: runStep as any,
+        streamSimple: runStep as any,
+      },
+    }),
+  );
+  return models;
+}
+
+async function createMemoryPiBackend(): Promise<{
+  backend: PiBackendAdapter;
+  close: () => Promise<void>;
+}> {
+  const registry = createRegistry();
+  let currentModels = createFakeModels([], []);
+  const storage = new MemoryStorage();
+  const harness = await Harness.open(
+    storage,
+    {
+      models: () => currentModels,
+      registry,
+      settings: {
+        toolExecution: "sequential",
+        compaction: { enabled: false },
+      },
+    },
+    BACKGROUND_CONTEXT,
+  );
+
+  const backend: PiBackendAdapter = {
+    registry,
+    setModelsForTurn(models) {
+      currentModels = models;
+    },
+    async createSession(opts: { agent: AgentChange; init?: ConversationInit }) {
+      const conv = await harness.createConversation(
+        {
+          ownership: { kind: "ownerless" },
+          agent: opts.agent,
+          init: opts.init,
+        },
+        BACKGROUND_CONTEXT,
+      );
+      const submissionsByOp = new Map<string, Awaited<ReturnType<typeof conv.submit>>>();
+      return {
+        id: String(conv.id),
+        async submit(input, submitOpts) {
+          const sub = await conv.submit(
+            { type: "input", content: input, requestId: submitOpts.operationId },
+            BACKGROUND_CONTEXT,
+          );
+          submissionsByOp.set(submitOpts.operationId, sub);
+          return { operationId: submitOpts.operationId };
+        },
+        async steer(input, steerOpts) {
+          await conv.submit(
+            {
+              type: "input",
+              content: input,
+              whenBusy: "steer",
+              requestId: steerOpts?.operationId,
+            },
+            BACKGROUND_CONTEXT,
+          );
+        },
+        async abort() {
+          await conv.abort(BACKGROUND_CONTEXT);
+        },
+        async wait(operationId) {
+          const sub = submissionsByOp.get(operationId);
+          if (!sub) {
+            return { status: "unanswered", reason: "submission_not_found" };
+          }
+          const settled = await sub.wait(BACKGROUND_CONTEXT);
+          if (settled.status === "done") {
+            return { status: "done" };
+          }
+          return { status: "unanswered", reason: settled.reason };
+        },
+        async messages() {
+          const page = await conv.entries({ order: "ascending" }, 200, undefined, BACKGROUND_CONTEXT);
+          return [...page.items];
+        },
+        async watch() {
+          return await conv.watch(BACKGROUND_CONTEXT);
+        },
+      };
+    },
+  };
+
+  return {
+    backend,
+    close: async () => {
+      await harness.close(BACKGROUND_CONTEXT);
+    },
+  };
+}
+
+describe("polynet-agent Worker routing and auth fail-closed", () => {
+  test("GET /health succeeds and /api/agent/* enforces double auth + deterministic DO keying", async () => {
+    const routedNames: string[] = [];
+    const fakeEnv: AgentWorkerEnv = {
+      CONVEX_SITE_URL: "https://wry-hawk-715.convex.site",
+      ARX_AUTH_BRIDGE_SECRET: TEST_SECRET,
+      OPENAI_API_KEY: "test-key",
+      CLOUDFLARE_ENV: "staging",
+      COMMUNITY_AGENT: {
+        idFromName(name: string) {
+          routedNames.push(name);
+          return name as unknown as DurableObjectId;
+        },
+        get() {
+          return {
+            fetch: async () => new Response(JSON.stringify({ ok: true, routed: true }), { status: 200 }),
+          } as unknown as DurableObjectStub;
+        },
+      } as unknown as DurableObjectNamespace,
+    };
+
+    const healthRes = await handleAgentWorkerFetch(new Request("https://polynet-agent.internal/health"), fakeEnv);
+    expect(healthRes.status).toBe(200);
+    expect(await healthRes.json()).toMatchObject({ ok: true, service: "polynet-agent" });
+
+    // Missing bridge secret -> 401
+    const noSecret = await handleAgentWorkerFetch(
+      new Request("https://polynet-agent.internal/api/agent/status", {
+        headers: { authorization: "Bearer jwt_1" },
+      }),
+      fakeEnv,
+    );
+    expect(noSecret.status).toBe(401);
+
+    // Missing bearer token -> 401
+    const noBearer = await handleAgentWorkerFetch(
+      new Request("https://polynet-agent.internal/api/agent/status", {
+        headers: { "x-arx-auth-bridge-secret": TEST_SECRET },
+      }),
+      fakeEnv,
+    );
+    expect(noBearer.status).toBe(401);
+
+    // Invalid communityId containing ":" -> 400
+    const badScope = await handleAgentWorkerFetch(
+      new Request("https://polynet-agent.internal/api/agent/status", {
+        headers: {
+          "x-arx-auth-bridge-secret": TEST_SECRET,
+          authorization: "Bearer jwt_1",
+          "x-polynet-community-id": "comm:injected",
+          "x-polynet-thread-key": "community-conversation:comm_1:episode:1",
+        },
+      }),
+      fakeEnv,
+    );
+    expect(badScope.status).toBe(400);
+    expect(buildCommunityThreadDoName({ communityId: "comm:bad", threadKey: "t1" })).toBeNull();
+
+    // Valid double-auth request routes to community:${communityId}:thread:${threadKey}
+    const okRes = await handleAgentWorkerFetch(
+      new Request("https://polynet-agent.internal/api/agent/status", {
+        headers: {
+          "x-arx-auth-bridge-secret": TEST_SECRET,
+          authorization: "Bearer jwt_1",
+          "x-polynet-community-id": "comm_1",
+          "x-polynet-thread-key": "community-conversation:comm_1:episode:1",
+        },
+      }),
+      fakeEnv,
+    );
+    expect(okRes.status).toBe(200);
+    expect(routedNames).toEqual(["community:comm_1:thread:community-conversation:comm_1:episode:1"]);
+    expect(parseCommunityThreadDoName(routedNames[0])).toEqual({
+      communityId: "comm_1",
+      threadKey: "community-conversation:comm_1:episode:1",
+    });
+    expect(parseCommunityThreadDoName("community:bad:extra:thread:foo")).toBeNull();
+
+    // P1: status payload hides active turn content/tools from a different actor (used by onConnect + WS ping)
+    const activeSnapshot = {
+      runId: "run_private_1",
+      fullContent: "Secret member draft",
+      tools: [{ call_id: "c1", tool_name: "polynet_read", status: "running" }],
+    };
+    expect(
+      buildAuthorizedStatusPayload({
+        actorToken: "jwt_other_actor",
+        activeActorToken: "jwt_owner_actor",
+        activeSnapshot,
+      }),
+    ).toEqual({ active: false, run_id: null, full_content: "", tools: [] });
+    expect(
+      buildAuthorizedStatusPayload({
+        actorToken: "jwt_owner_actor",
+        activeActorToken: "jwt_owner_actor",
+        activeSnapshot,
+      }),
+    ).toEqual({
+      active: true,
+      run_id: "run_private_1",
+      full_content: "Secret member draft",
+      tools: [{ call_id: "c1", tool_name: "polynet_read", status: "running" }],
+    });
+  });
+});
+
+describe("ConvexBridgeClient retry semantics", () => {
+  test("retries transient 503 on idempotent /tool and /settle but never retries 409 on /admit", async () => {
+    const calls: string[] = [];
+    let toolAttempts = 0;
+    const client = createConvexBridgeClient({
+      convexSiteUrl: "https://wry-hawk-715.convex.site",
+      bridgeSecret: TEST_SECRET,
+      actorBearerToken: "jwt_test",
+      fetchImpl: async (input) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.endsWith("/runtime/agent_do/admit")) {
+          return new Response(JSON.stringify({ ok: false, code: "thread_run_in_progress" }), { status: 409 });
+        }
+        if (url.endsWith("/runtime/agent_do/tool")) {
+          toolAttempts += 1;
+          if (toolAttempts === 1) {
+            return new Response(JSON.stringify({ ok: false, code: "transient_503" }), { status: 503 });
+          }
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              cached: false,
+              provider_call_id: "call_1",
+              tool_name: "polynet_read",
+              normalized_args: { path: "/communities/builders/community.md" },
+              tool_result: { status: "ok", exitCode: 0, outputText: "12 members", errorCode: null, errorMessage: null },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, already_settled: false, run_id: "r1", status: "ok" }), {
+          status: 200,
+        });
+      },
+    });
+
+    await expect(client.admitTurn({ thread_id: "t1" })).rejects.toMatchObject({
+      status: 409,
+      code: "thread_run_in_progress",
+    });
+    expect(calls.filter((u) => u.endsWith("/admit"))).toHaveLength(1);
+
+    const toolRes = await client.executeTool({
+      run_id: "r1",
+      thread_id: "t1",
+      thread_key: "tk1",
+      community_id: "comm_1",
+      community_conversation: true,
+      provider_call_id: "call_1",
+      tool_name: "polynet_read",
+      iteration: 1,
+      args: { path: "/communities/builders/community.md" },
+    });
+    expect(toolRes.tool_result.outputText).toBe("12 members");
+    expect(toolAttempts).toBe(2);
+  });
+});
+
+describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", () => {
+  test("idempotent completed replay emits cached reply with 0 model calls and 0 settle calls", async () => {
+    const { backend, close } = await createMemoryPiBackend();
+    try {
+      const recordedContexts: AiContext[] = [];
+      let settleCalls = 0;
+      const bridge: ConvexBridgeClient = {
+        async admitTurn() {
+          return {
+            ok: true,
+            replay: true,
+            run_id: "run_replay_1",
+            thread_id: "thread_1",
+            thread_key: "community-conversation:comm_1:episode:1",
+            community_id: "comm_1",
+            content: "Cached replay answer.",
+            assistantMessageId: "msg_a_1",
+            assistantMessageKey: "assistant:k1",
+            assistantMessageSeq: 4,
+          };
+        },
+        async executeTool() {
+          throw new Error("should not execute tool on replay");
+        },
+        async settleTurn() {
+          settleCalls += 1;
+          throw new Error("should not settle on replay");
+        },
+      };
+
+      const events: AgentStreamEvent[] = [];
+      const res = await executeAdmittedTurn({
+        admitRequest: { thread_id: "community-conversation:comm_1:episode:1", idempotency_key: "run_replay_1" },
+        bridge,
+        backend,
+        createModelsForTurn: () => createFakeModels([], recordedContexts),
+        onEvent: (ev) => events.push(ev),
+      });
+
+      expect(res).toMatchObject({ ok: true, replay: true, status: "ok", content: "Cached replay answer." });
+      expect(recordedContexts).toHaveLength(0);
+      expect(settleCalls).toBe(0);
+      expect(events.map((e) => e.event)).toEqual(["start", "delta", "done"]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("executes multi-step tool loop, streams deltas, and settles exact per-request OpenAI usage", async () => {
+    const { backend, close } = await createMemoryPiBackend();
+    try {
+      const recordedContexts: AiContext[] = [];
+      const toolRequests: ExecuteToolRequest[] = [];
+      const settleRequests: SettleTurnRequest[] = [];
+      const events: AgentStreamEvent[] = [];
+
+      const bridge: ConvexBridgeClient = {
+        async admitTurn() {
+          return makeAdmittedTurn();
+        },
+        async executeTool(body): Promise<ExecuteToolResponse> {
+          toolRequests.push(body);
+          return {
+            ok: true,
+            cached: false,
+            provider_call_id: body.provider_call_id,
+            tool_name: body.tool_name,
+            normalized_args: body.args,
+            tool_result: {
+              status: "ok",
+              exitCode: 0,
+              outputText: "# Builders\nActive members: 12",
+              errorCode: null,
+              errorMessage: null,
+            },
+          };
+        },
+        async settleTurn(body): Promise<SettleTurnResponse> {
+          settleRequests.push(body);
+          return {
+            ok: true,
+            already_settled: false,
+            run_id: body.run_id,
+            status: "ok",
+            receipt_status: "settled",
+            assistant_message_id: "msg_asst_9",
+            assistant_message_key: "assistant:community-conversation:comm_1:episode:1:run_do_test_1",
+            assistant_message_seq: 4,
+          };
+        },
+      };
+
+      const models = createFakeModels(
+        [
+          // Step 1: call polynet_read
+          () => ({
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "call_read_community_1",
+                name: "polynet_read",
+                arguments: { path: "/communities/builders/community.md" },
+              },
+            ],
+            api: "openai-responses",
+            provider: "openai",
+            model: "gpt-5.4",
+            responseModel: "gpt-5.4",
+            responseId: "resp_step_1",
+            usage: {
+              input: 150,
+              output: 30,
+              cacheRead: 40,
+              cacheWrite: 0,
+              totalTokens: 180,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          }),
+          // Step 2: final answer
+          () => ({
+            role: "assistant",
+            content: [{ type: "text", text: "Builders currently has 12 active members." }],
+            api: "openai-responses",
+            provider: "openai",
+            model: "gpt-5.4",
+            responseModel: "gpt-5.4",
+            responseId: "resp_step_2",
+            usage: {
+              input: 220,
+              output: 18,
+              cacheRead: 120,
+              cacheWrite: 0,
+              totalTokens: 238,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: "stop",
+            timestamp: Date.now(),
+          }),
+        ],
+        recordedContexts,
+      );
+
+      const result = await executeAdmittedTurn({
+        admitRequest: {
+          thread_id: "community-conversation:comm_1:episode:1",
+          idempotency_key: "run_do_test_1",
+          message: { text: "How many members are in Builders?" },
+        },
+        bridge,
+        backend,
+        createModelsForTurn: () => models,
+        onEvent: (ev) => events.push(ev),
+      });
+
+      expect(result).toMatchObject({
+        ok: true,
+        replay: false,
+        status: "ok",
+        content: "Builders currently has 12 active members.",
+      });
+
+      // Seeded prior history (user + assistant) + system instructions + latest user message were sent to step 1
+      expect(recordedContexts).toHaveLength(2);
+      expect(recordedContexts[0].messages.length).toBeGreaterThanOrEqual(4);
+      expect(JSON.stringify(recordedContexts[0].messages)).toContain("You are the Builders community Guide.");
+
+      // Tool executed via Convex bridge with exact provider_call_id
+      expect(toolRequests).toHaveLength(1);
+      expect(toolRequests[0]).toMatchObject({
+        run_id: "run_do_test_1",
+        provider_call_id: "call_read_community_1",
+        tool_name: "polynet_read",
+        args: { path: "/communities/builders/community.md" },
+      });
+
+      // Settlement sent exact per-request OpenAI token accounting (excluding seeded history!)
+      expect(settleRequests).toHaveLength(1);
+      expect(settleRequests[0]).toMatchObject({
+        run_id: "run_do_test_1",
+        outcome: "completed",
+        assistant_text: "Builders currently has 12 active members.",
+        usage: {
+          prompt_tokens: 370,
+          completion_tokens: 48,
+          usage_complete: true,
+          provider_requests: [
+            {
+              requestId: "resp_step_1",
+              modelId: "gpt-5.4",
+              serviceTier: "default",
+              promptTokens: 150,
+              completionTokens: 30,
+              cachedInputTokens: 40,
+              cacheWriteTokens: 0,
+            },
+            {
+              requestId: "resp_step_2",
+              modelId: "gpt-5.4",
+              serviceTier: "default",
+              promptTokens: 220,
+              completionTokens: 18,
+              cachedInputTokens: 120,
+              cacheWriteTokens: 0,
+            },
+          ],
+        },
+      });
+
+      expect(events.some((e) => e.event === "tool_start")).toBe(true);
+      expect(events.some((e) => e.event === "tool_finish")).toBe(true);
+      expect(events.some((e) => e.event === "delta")).toBe(true);
+      expect(events[events.length - 1]).toMatchObject({
+        event: "done",
+        data: { status: "ok", content: "Builders currently has 12 active members." },
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  test("mid-turn steer injects user steering message before next model step", async () => {
+    const { backend, close } = await createMemoryPiBackend();
+    try {
+      const recordedContexts: AiContext[] = [];
+      let activeHandle: ActiveTurnHandle | null = null;
+      const settleRequests: SettleTurnRequest[] = [];
+
+      const bridge: ConvexBridgeClient = {
+        async admitTurn() {
+          return makeAdmittedTurn({ run_id: "run_steer_1" });
+        },
+        async executeTool(body): Promise<ExecuteToolResponse> {
+          // While tool 1 runs, user steers the active turn mid-flight!
+          await activeHandle?.steer("Keep it to 3 words.");
+          return {
+            ok: true,
+            cached: false,
+            provider_call_id: body.provider_call_id,
+            tool_name: body.tool_name,
+            normalized_args: body.args,
+            tool_result: {
+              status: "ok",
+              exitCode: 0,
+              outputText: "Active members: 12",
+              errorCode: null,
+              errorMessage: null,
+            },
+          };
+        },
+        async settleTurn(body): Promise<SettleTurnResponse> {
+          settleRequests.push(body);
+          return {
+            ok: true,
+            already_settled: false,
+            run_id: body.run_id,
+            status: "ok",
+            assistant_message_id: "msg_steer_1",
+            assistant_message_key: "assistant:k_steer",
+            assistant_message_seq: 5,
+          };
+        },
+      };
+
+      const models = createFakeModels(
+        [
+          () => ({
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "call_steer_1",
+                name: "polynet_read",
+                arguments: { path: "/communities/builders/community.md" },
+              },
+            ],
+            api: "openai-responses",
+            provider: "openai",
+            model: "gpt-5.4",
+            responseId: "resp_steer_1",
+            usage: {
+              input: 100,
+              output: 20,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 120,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          }),
+          () => ({
+            role: "assistant",
+            content: [{ type: "text", text: "Twelve active members." }],
+            api: "openai-responses",
+            provider: "openai",
+            model: "gpt-5.4",
+            responseId: "resp_steer_2",
+            usage: {
+              input: 140,
+              output: 5,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 145,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: "stop",
+            timestamp: Date.now(),
+          }),
+        ],
+        recordedContexts,
+      );
+
+      const res = await executeAdmittedTurn({
+        admitRequest: { thread_id: "community-conversation:comm_1:episode:1", idempotency_key: "run_steer_1" },
+        bridge,
+        backend,
+        createModelsForTurn: () => models,
+        onActiveTurn: (handle) => {
+          activeHandle = handle;
+        },
+      });
+
+      expect(res.ok).toBe(true);
+      expect(recordedContexts).toHaveLength(2);
+      // Verify step 2's prompt context includes the injected steering user message
+      const step2Serialized = JSON.stringify(recordedContexts[1].messages);
+      expect(step2Serialized).toContain("Keep it to 3 words.");
+      expect(settleRequests[0]?.outcome).toBe("completed");
+    } finally {
+      await close();
+    }
+  });
+
+  test("mid-turn stop aborts Pi session and settles cleanly as cancelled", async () => {
+    const { backend, close } = await createMemoryPiBackend();
+    try {
+      const recordedContexts: AiContext[] = [];
+      let activeHandle: ActiveTurnHandle | null = null;
+      const settleRequests: SettleTurnRequest[] = [];
+
+      const bridge: ConvexBridgeClient = {
+        async admitTurn() {
+          return makeAdmittedTurn({ run_id: "run_stop_1" });
+        },
+        async executeTool(body): Promise<ExecuteToolResponse> {
+          // User clicks Stop mid-turn!
+          void activeHandle?.stop();
+          await new Promise((r) => setTimeout(r, 25));
+          return {
+            ok: true,
+            cached: false,
+            provider_call_id: body.provider_call_id,
+            tool_name: body.tool_name,
+            normalized_args: body.args,
+            tool_result: { status: "ok", exitCode: 0, outputText: "ok", errorCode: null, errorMessage: null },
+          };
+        },
+        async settleTurn(body): Promise<SettleTurnResponse> {
+          settleRequests.push(body);
+          return {
+            ok: true,
+            already_settled: false,
+            run_id: body.run_id,
+            status: "cancelled",
+            receipt_status: "indeterminate",
+            assistant_message_id: null,
+            assistant_message_key: null,
+            assistant_message_seq: null,
+          };
+        },
+      };
+
+      const models = createFakeModels(
+        [
+          () => ({
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "call_stop_1",
+                name: "polynet_read",
+                arguments: { path: "/communities/builders/community.md" },
+              },
+            ],
+            api: "openai-responses",
+            provider: "openai",
+            model: "gpt-5.4",
+            responseId: "resp_stop_1",
+            usage: {
+              input: 100,
+              output: 15,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 115,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          }),
+        ],
+        recordedContexts,
+      );
+
+      const res = await executeAdmittedTurn({
+        admitRequest: { thread_id: "community-conversation:comm_1:episode:1", idempotency_key: "run_stop_1" },
+        bridge,
+        backend,
+        createModelsForTurn: () => models,
+        onActiveTurn: (handle) => {
+          activeHandle = handle;
+        },
+      });
+
+      expect(res.status).toBe("cancelled");
+      expect(recordedContexts).toHaveLength(1);
+      expect(settleRequests).toHaveLength(1);
+      expect(settleRequests[0]).toMatchObject({
+        run_id: "run_stop_1",
+        outcome: "cancelled",
+        usage: { usage_complete: false },
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  test("revoked community lens mid-turn (403) terminates immediately and settles failed without another model call", async () => {
+    const { backend, close } = await createMemoryPiBackend();
+    try {
+      const recordedContexts: AiContext[] = [];
+      const settleRequests: SettleTurnRequest[] = [];
+
+      const bridge: ConvexBridgeClient = {
+        async admitTurn() {
+          return makeAdmittedTurn({ run_id: "run_revoked_1" });
+        },
+        async executeTool(): Promise<ExecuteToolResponse> {
+          throw new ConvexBridgeError(403, "community_lens_unavailable", "Membership revoked.");
+        },
+        async settleTurn(body): Promise<SettleTurnResponse> {
+          settleRequests.push(body);
+          return {
+            ok: true,
+            already_settled: false,
+            run_id: body.run_id,
+            status: "error",
+            receipt_status: "indeterminate",
+            assistant_message_id: null,
+            assistant_message_key: null,
+            assistant_message_seq: null,
+          };
+        },
+      };
+
+      const models = createFakeModels(
+        [
+          () => ({
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "call_revoked_1",
+                name: "polynet_read",
+                arguments: { path: "/communities/builders/community.md" },
+              },
+            ],
+            api: "openai-responses",
+            provider: "openai",
+            model: "gpt-5.4",
+            responseId: "resp_revoked_1",
+            usage: {
+              input: 100,
+              output: 12,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 112,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          }),
+        ],
+        recordedContexts,
+      );
+
+      const res = await executeAdmittedTurn({
+        admitRequest: { thread_id: "community-conversation:comm_1:episode:1", idempotency_key: "run_revoked_1" },
+        bridge,
+        backend,
+        createModelsForTurn: () => models,
+      });
+
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe("error");
+      expect(recordedContexts).toHaveLength(1);
+      expect(settleRequests).toHaveLength(1);
+      expect(settleRequests[0]).toMatchObject({
+        run_id: "run_revoked_1",
+        outcome: "failed",
+        error_code: "community_lens_unavailable",
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  test("safety deadline aborts hung turn and settles failed with turn_safety_timeout", async () => {
+    const { backend, close } = await createMemoryPiBackend();
+    try {
+      const recordedContexts: AiContext[] = [];
+      const settleRequests: SettleTurnRequest[] = [];
+
+      const bridge: ConvexBridgeClient = {
+        async admitTurn() {
+          return makeAdmittedTurn({ run_id: "run_timeout_1" });
+        },
+        async executeTool(): Promise<ExecuteToolResponse> {
+          throw new Error("unexpected tool");
+        },
+        async settleTurn(body): Promise<SettleTurnResponse> {
+          settleRequests.push(body);
+          return {
+            ok: true,
+            already_settled: false,
+            run_id: body.run_id,
+            status: "error",
+            receipt_status: "indeterminate",
+            assistant_message_id: null,
+            assistant_message_key: null,
+            assistant_message_seq: null,
+          };
+        },
+      };
+
+      const models = createFakeModels(
+        [
+          async (_ctx, options) => {
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, 10_000);
+              options?.signal?.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+            return {
+              role: "assistant",
+              content: [],
+              api: "openai-responses",
+              provider: "openai",
+              model: "gpt-5.4",
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: "aborted",
+              timestamp: Date.now(),
+            };
+          },
+        ],
+        recordedContexts,
+      );
+
+      const res = await executeAdmittedTurn({
+        admitRequest: { thread_id: "community-conversation:comm_1:episode:1", idempotency_key: "run_timeout_1" },
+        bridge,
+        backend,
+        createModelsForTurn: () => models,
+        safetyTimeoutMs: 1_000,
+      });
+
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe("error");
+      expect(settleRequests).toHaveLength(1);
+      expect(settleRequests[0]).toMatchObject({
+        run_id: "run_timeout_1",
+        outcome: "failed",
+        error_code: "turn_safety_timeout",
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  test("P2: enforces maxRepeatedIdenticalCalls before calling Convex /tool and stops on consecutive failures", async () => {
+    const { backend, close } = await createMemoryPiBackend();
+    try {
+      const recordedContexts: AiContext[] = [];
+      const toolRequests: ExecuteToolRequest[] = [];
+      const settleRequests: SettleTurnRequest[] = [];
+
+      const bridge: ConvexBridgeClient = {
+        async admitTurn() {
+          return makeAdmittedTurn({
+            run_id: "run_budget_1",
+            budget: {
+              maxToolSteps: 10,
+              maxRepeatedIdenticalCalls: 1,
+              maxConsecutiveFailures: 2,
+              maxNoProgressSteps: 2,
+            },
+          });
+        },
+        async executeTool(body): Promise<ExecuteToolResponse> {
+          toolRequests.push(body);
+          return {
+            ok: true,
+            cached: false,
+            provider_call_id: body.provider_call_id,
+            tool_name: body.tool_name,
+            normalized_args: body.args,
+            tool_result: {
+              status: "error",
+              exitCode: null,
+              outputText: "",
+              errorCode: "not_found",
+              errorMessage: "File not found.",
+            },
+          };
+        },
+        async settleTurn(body): Promise<SettleTurnResponse> {
+          settleRequests.push(body);
+          return {
+            ok: true,
+            already_settled: false,
+            run_id: body.run_id,
+            status: "error",
+            receipt_status: "indeterminate",
+            assistant_message_id: null,
+            assistant_message_key: null,
+            assistant_message_seq: null,
+          };
+        },
+      };
+
+      const makeToolCallStep = (callId: string, respId: string): AssistantMessage => ({
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: callId,
+            name: "polynet_read",
+            arguments: { path: "/communities/builders/missing.md" },
+          },
+        ],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.4",
+        responseId: respId,
+        usage: {
+          input: 100,
+          output: 15,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 115,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "toolUse",
+        timestamp: Date.now(),
+      });
+
+      const models = createFakeModels(
+        [
+          () => makeToolCallStep("call_dup_1", "resp_dup_1"),
+          // Model tries the exact same failing call a second time — budget must block BEFORE Convex /tool!
+          () => makeToolCallStep("call_dup_2", "resp_dup_2"),
+          () => makeToolCallStep("call_dup_3", "resp_dup_3"),
+        ],
+        recordedContexts,
+      );
+
+      const res = await executeAdmittedTurn({
+        admitRequest: { thread_id: "community-conversation:comm_1:episode:1", idempotency_key: "run_budget_1" },
+        bridge,
+        backend,
+        createModelsForTurn: () => models,
+      });
+
+      // Only the FIRST call reached Convex /tool; the repeated call was blocked locally and tripped no-progress limit!
+      expect(toolRequests).toHaveLength(1);
+      expect(recordedContexts).toHaveLength(2);
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe("error");
+      expect(settleRequests[0]).toMatchObject({
+        run_id: "run_budget_1",
+        outcome: "failed",
+        error_code: "runtime_tool_no_progress_limit",
+      });
+    } finally {
+      await close();
+    }
+  });
+});

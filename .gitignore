@@ -18,6 +18,7 @@ references/repos/*
 .env.local
 .env.staging.local
 .vercel
+.wrangler/
 
 # Local Claude Code session config (launch.json, settings.local.json)
 .claude/

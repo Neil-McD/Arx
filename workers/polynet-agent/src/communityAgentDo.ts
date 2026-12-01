@@ -1,0 +1,547 @@
+// Durable Object hosting Polynet's Pi harness for one community thread
+// (docs/specs/cloudflare-pi-harness-v1.md).
+//
+// Keyed deterministically by: community:${communityId}:thread:${threadKey}.
+// Convex remains canonical for users, memberships, role lenses, founder funding,
+// tool authorization, stored messages, and memory.
+import { Agent, type Connection, type ConnectionContext, type WSMessage } from "agents";
+import { PiHarness } from "agents/harness/pi";
+import {
+  Harness,
+  createRegistry,
+  type AgentChange,
+  type ConversationInit,
+  type Registry,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
+import type { Models } from "@earendil-works/pi-ai/models";
+import {
+  buildAuthorizedStatusPayload,
+  constantTimeEqual,
+  extractBearerToken,
+  hasValidBridgeSecret,
+  parseCommunityThreadDoName,
+} from "./auth";
+import { createConvexBridgeClient } from "./bridgeClient";
+import { buildOpenAIModels, type AdmittedLiveTurn } from "./piAdapter";
+import {
+  DEFAULT_TURN_SAFETY_TIMEOUT_MS,
+  executeAdmittedTurn,
+  type ActiveTurnHandle,
+  type PiBackendAdapter,
+} from "./turnRunner";
+import type {
+  AdmitTurnRequest,
+  AgentStreamEvent,
+  AgentWorkerEnv,
+  ClientWsCommand,
+} from "./types";
+
+function jsonResponse(status: number, payload: unknown): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+    },
+  });
+}
+
+function formatSseFrame(event: AgentStreamEvent): string {
+  return `event: ${event.event}\ndata: ${JSON.stringify(event.data)}\n\n`;
+}
+
+interface LiveTurnSnapshot {
+  runId: string;
+  fullContent: string;
+  tools: Map<string, { call_id: string; tool_name: string; status: string }>;
+}
+
+export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
+  private readonly registry: Registry<ToolRegistration> = createRegistry();
+  private currentModels: Models | null = null;
+  private readonly pi: PiHarness;
+
+  // Ephemeral in-memory state for the currently executing turn and connected WS bearer tokens.
+  // Bearer tokens are NEVER written to DO SQLite or broadcast in Agent state.
+  private activeTurnHandle: ActiveTurnHandle | null = null;
+  private activeTurnInFlight = false;
+  private activeTurnActorToken: string | null = null;
+  private activeSnapshot: LiveTurnSnapshot | null = null;
+  private readonly connectionTokens = new Map<string, string>();
+
+  constructor(ctx: DurableObjectState, env: AgentWorkerEnv) {
+    super(ctx, env);
+    this.pi = new PiHarness({
+      harness: async ({ storage, context, onWake }) => {
+        const fallbackModels = buildOpenAIModels({
+          apiKey: this.env.OPENAI_API_KEY,
+          baseUrl: this.env.OPENAI_API_BASE_URL,
+          admittedModelId: "gpt-5.4",
+        });
+        return Harness.open(
+          storage,
+          {
+            models: () => this.currentModels ?? fallbackModels,
+            registry: this.registry,
+            onWake,
+            settings: {
+              toolExecution: "sequential",
+              compaction: { enabled: false },
+            },
+          },
+          context,
+        );
+      },
+      defaults: {
+        maxTurns: 50,
+      },
+    });
+    this.lifecycle.use(this.pi);
+  }
+
+  private createBackendAdapter(): PiBackendAdapter {
+    return {
+      registry: this.registry,
+      setModelsForTurn: (models: Models) => {
+        this.currentModels = models;
+      },
+      createSession: async (opts: { agent: AgentChange; init?: ConversationInit }) => {
+        const session = await this.pi.sessions.create({
+          agent: opts.agent,
+          init: opts.init,
+        });
+        return {
+          id: session.id,
+          submit: (input, submitOpts) =>
+            session.submit(input, { operationId: submitOpts.operationId }),
+          steer: async (input, steerOpts) => {
+            await session.steer(input, steerOpts?.operationId ? { operationId: steerOpts.operationId } : undefined);
+          },
+          abort: async () => {
+            await session.abort();
+          },
+          wait: (operationId) => session.wait(operationId),
+          messages: () => session.messages(),
+          watch: () => session.watch(),
+        };
+      },
+    };
+  }
+
+  private buildStatusEventForActor(actorToken: string): AgentStreamEvent {
+    return {
+      event: "status",
+      data: buildAuthorizedStatusPayload({
+        actorToken,
+        activeActorToken: this.activeTurnActorToken,
+        activeSnapshot: this.activeSnapshot
+          ? {
+              runId: this.activeSnapshot.runId,
+              fullContent: this.activeSnapshot.fullContent,
+              tools: Array.from(this.activeSnapshot.tools.values()),
+            }
+          : null,
+      }),
+    };
+  }
+
+  private recordAndBroadcastEvent(
+    event: AgentStreamEvent,
+    extraSink?: (event: AgentStreamEvent) => void,
+  ): void {
+    if (event.event === "start") {
+      this.activeSnapshot = {
+        runId: event.data.run_id,
+        fullContent: "",
+        tools: new Map(),
+      };
+    } else if (event.event === "delta" && this.activeSnapshot) {
+      this.activeSnapshot.fullContent = event.data.full_content;
+    } else if (event.event === "tool_start" && this.activeSnapshot) {
+      this.activeSnapshot.tools.set(event.data.call_id, {
+        call_id: event.data.call_id,
+        tool_name: event.data.tool_name,
+        status: event.data.status,
+      });
+    } else if (event.event === "tool_finish" && this.activeSnapshot) {
+      this.activeSnapshot.tools.set(event.data.call_id, {
+        call_id: event.data.call_id,
+        tool_name: event.data.tool_name,
+        status: event.data.status,
+      });
+    } else if (event.event === "done" || event.event === "error") {
+      this.activeSnapshot = null;
+    }
+
+    extraSink?.(event);
+    const encoded = JSON.stringify(event);
+    try {
+      for (const conn of this.getConnections()) {
+        const token = this.connectionTokens.get(conn.id);
+        if (!token) continue;
+        if (!this.isAuthorizedForActiveTurn(token)) continue;
+        try {
+          conn.send(encoded);
+        } catch {
+          // Ignore individual disconnected socket send errors.
+        }
+      }
+    } catch {
+      // Best-effort broadcast to authorized WebSockets.
+    }
+  }
+
+  private verifyThreadScopeMatchesDo(admitRequest: AdmitTurnRequest): string | null {
+    const scope = parseCommunityThreadDoName(this.name);
+    if (!scope) return null;
+    const requestedThreadKey = String(admitRequest.thread_id ?? "").trim();
+    if (!requestedThreadKey || requestedThreadKey !== scope.threadKey) {
+      return `Request thread_id does not match Durable Object scope (${scope.threadKey}).`;
+    }
+    return null;
+  }
+
+  private isAuthorizedForActiveTurn(actorToken: string): boolean {
+    if (!this.activeTurnActorToken) return true;
+    return constantTimeEqual(actorToken, this.activeTurnActorToken);
+  }
+
+  private async runTurn(params: {
+    admitRequest: AdmitTurnRequest;
+    actorBearerToken: string;
+    requestId?: string;
+    extraSink?: (event: AgentStreamEvent) => void;
+  }): Promise<void> {
+    const scopeMismatch = this.verifyThreadScopeMatchesDo(params.admitRequest);
+    if (scopeMismatch) {
+      params.extraSink?.({
+        event: "error",
+        data: {
+          run_id: params.admitRequest.idempotency_key ?? null,
+          code: "agent_do_thread_mismatch",
+          message: scopeMismatch,
+          status: 400,
+        },
+      });
+      return;
+    }
+
+    if (this.activeTurnInFlight) {
+      const busyEvent: AgentStreamEvent = {
+        event: "error",
+        data: {
+          run_id: params.admitRequest.idempotency_key ?? this.activeSnapshot?.runId ?? null,
+          code: "thread_run_in_progress",
+          message: "This community AI turn is already in progress.",
+          status: 409,
+        },
+      };
+      params.extraSink?.(busyEvent);
+      return;
+    }
+
+    this.activeTurnInFlight = true;
+    this.activeTurnActorToken = params.actorBearerToken;
+    try {
+      const bridge = createConvexBridgeClient({
+        convexSiteUrl: this.env.CONVEX_SITE_URL,
+        bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET,
+        actorBearerToken: params.actorBearerToken,
+        requestId: params.requestId,
+      });
+
+      await executeAdmittedTurn({
+        admitRequest: params.admitRequest,
+        bridge,
+        backend: this.createBackendAdapter(),
+        createModelsForTurn: (admitted: AdmittedLiveTurn) =>
+          buildOpenAIModels({
+            apiKey: this.env.OPENAI_API_KEY,
+            baseUrl: this.env.OPENAI_API_BASE_URL,
+            admittedModelId: admitted.admitted_model_id,
+            maxOutputTokens: admitted.max_output_tokens,
+          }),
+        safetyTimeoutMs: DEFAULT_TURN_SAFETY_TIMEOUT_MS,
+        onEvent: (event) => this.recordAndBroadcastEvent(event, params.extraSink),
+        onActiveTurn: (handle) => {
+          this.activeTurnHandle = handle;
+        },
+      });
+    } finally {
+      this.activeTurnHandle = null;
+      this.activeTurnInFlight = false;
+      this.activeTurnActorToken = null;
+      this.activeSnapshot = null;
+    }
+  }
+
+  override async onConnect(connection: Connection, ctx: ConnectionContext): Promise<void> {
+    if (!hasValidBridgeSecret(ctx.request, this.env.ARX_AUTH_BRIDGE_SECRET)) {
+      connection.close(1008, "auth_bridge_unauthorized");
+      return;
+    }
+    const token = extractBearerToken(ctx.request);
+    if (!token) {
+      connection.close(1008, "auth_bearer_required");
+      return;
+    }
+    this.connectionTokens.set(connection.id, token);
+    connection.send(JSON.stringify(this.buildStatusEventForActor(token)));
+  }
+
+  override async onClose(connection: Connection): Promise<void> {
+    this.connectionTokens.delete(connection.id);
+  }
+
+  override async onMessage(connection: Connection, message: WSMessage): Promise<void> {
+    if (typeof message !== "string") return;
+    let cmd: ClientWsCommand;
+    try {
+      cmd = JSON.parse(message) as ClientWsCommand;
+    } catch {
+      connection.send(
+        JSON.stringify({
+          event: "error",
+          data: { run_id: null, code: "invalid_ws_message", message: "Invalid JSON command." },
+        } satisfies AgentStreamEvent),
+      );
+      return;
+    }
+
+    const actorToken = this.connectionTokens.get(connection.id);
+    if (!actorToken) {
+      connection.send(
+        JSON.stringify({
+          event: "error",
+          data: {
+            run_id: cmd.type === "start" ? (cmd.payload?.idempotency_key ?? null) : null,
+            code: "auth_session_reconnect_required",
+            message: "Reconnect WebSocket to refresh session credentials.",
+            status: 401,
+          },
+        } satisfies AgentStreamEvent),
+      );
+      return;
+    }
+
+    if (cmd.type === "ping") {
+      connection.send(JSON.stringify(this.buildStatusEventForActor(actorToken)));
+      return;
+    }
+
+    if (cmd.type === "stop") {
+      if (this.activeTurnHandle && this.isAuthorizedForActiveTurn(actorToken)) {
+        await this.activeTurnHandle.stop();
+      }
+      return;
+    }
+
+    if (cmd.type === "steer") {
+      if (!this.activeTurnHandle) {
+        connection.send(
+          JSON.stringify({
+            event: "error",
+            data: {
+              run_id: null,
+              code: "no_active_run",
+              message: "No active turn to steer.",
+              status: 409,
+            },
+          } satisfies AgentStreamEvent),
+        );
+        return;
+      }
+      if (!this.isAuthorizedForActiveTurn(actorToken)) {
+        connection.send(
+          JSON.stringify({
+            event: "error",
+            data: {
+              run_id: this.activeTurnHandle.runId,
+              code: "auth_actor_mismatch",
+              message: "Not authorized to steer this active turn.",
+              status: 403,
+            },
+          } satisfies AgentStreamEvent),
+        );
+        return;
+      }
+      await this.activeTurnHandle.steer(cmd.text, cmd.operation_id);
+      return;
+    }
+
+    if (cmd.type === "start") {
+      const scopeMismatch = this.verifyThreadScopeMatchesDo(cmd.payload);
+      if (scopeMismatch) {
+        connection.send(
+          JSON.stringify({
+            event: "error",
+            data: {
+              run_id: cmd.payload?.idempotency_key ?? null,
+              code: "agent_do_thread_mismatch",
+              message: scopeMismatch,
+              status: 400,
+            },
+          } satisfies AgentStreamEvent),
+        );
+        return;
+      }
+      if (this.activeTurnInFlight) {
+        connection.send(
+          JSON.stringify({
+            event: "error",
+            data: {
+              run_id: cmd.payload?.idempotency_key ?? this.activeSnapshot?.runId ?? null,
+              code: "thread_run_in_progress",
+              message: "This community AI turn is already in progress.",
+              status: 409,
+            },
+          } satisfies AgentStreamEvent),
+        );
+        return;
+      }
+      this.ctx.waitUntil(
+        this.runTurn({
+          admitRequest: cmd.payload,
+          actorBearerToken: actorToken,
+        }),
+      );
+    }
+  }
+
+  override async onRequest(request: Request): Promise<Response> {
+    if (!hasValidBridgeSecret(request, this.env.ARX_AUTH_BRIDGE_SECRET)) {
+      return jsonResponse(401, {
+        ok: false,
+        code: "auth_bridge_unauthorized",
+        message: "Auth bridge authorization is required.",
+      });
+    }
+    const actorToken = extractBearerToken(request);
+    if (!actorToken) {
+      return jsonResponse(401, {
+        ok: false,
+        code: "auth_bearer_required",
+        message: "Authenticated actor bearer token is required.",
+      });
+    }
+
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+
+    if (request.method === "GET" && pathname === "/api/agent/status") {
+      if (!this.isAuthorizedForActiveTurn(actorToken)) {
+        return jsonResponse(403, {
+          ok: false,
+          code: "auth_actor_mismatch",
+          message: "Not authorized to inspect this active turn.",
+        });
+      }
+      return jsonResponse(200, { ok: true, ...this.buildStatusEventForActor(actorToken).data });
+    }
+
+    if (request.method === "POST" && pathname === "/api/agent/stop") {
+      if (!this.activeTurnHandle) {
+        return jsonResponse(200, { ok: true, active: false, run_id: null });
+      }
+      if (!this.isAuthorizedForActiveTurn(actorToken)) {
+        return jsonResponse(403, {
+          ok: false,
+          code: "auth_actor_mismatch",
+          message: "Not authorized to stop this active turn.",
+        });
+      }
+      const runId = this.activeTurnHandle.runId;
+      await this.activeTurnHandle.stop();
+      return jsonResponse(200, { ok: true, active: true, stopping: true, run_id: runId });
+    }
+
+    if (request.method === "POST" && pathname === "/api/agent/steer") {
+      if (!this.activeTurnHandle) {
+        return jsonResponse(409, {
+          ok: false,
+          code: "no_active_run",
+          message: "No active turn to steer.",
+        });
+      }
+      if (!this.isAuthorizedForActiveTurn(actorToken)) {
+        return jsonResponse(403, {
+          ok: false,
+          code: "auth_actor_mismatch",
+          message: "Not authorized to steer this active turn.",
+        });
+      }
+      let body: { text?: string; operation_id?: string };
+      try {
+        body = (await request.json()) as { text?: string; operation_id?: string };
+      } catch {
+        return jsonResponse(400, { ok: false, code: "invalid_request", message: "Invalid JSON payload." });
+      }
+      const text = String(body.text ?? "").trim();
+      if (!text) {
+        return jsonResponse(400, { ok: false, code: "invalid_request", message: "text is required." });
+      }
+      await this.activeTurnHandle.steer(text, body.operation_id);
+      return jsonResponse(200, { ok: true, run_id: this.activeTurnHandle.runId });
+    }
+
+    if (request.method === "POST" && pathname === "/api/agent/turn") {
+      if (this.activeTurnInFlight) {
+        return jsonResponse(409, {
+          ok: false,
+          code: "thread_run_in_progress",
+          message: "This community AI turn is already in progress.",
+          run_id: this.activeSnapshot?.runId ?? null,
+        });
+      }
+      let admitRequest: AdmitTurnRequest;
+      try {
+        admitRequest = (await request.json()) as AdmitTurnRequest;
+      } catch {
+        return jsonResponse(400, {
+          ok: false,
+          code: "invalid_request",
+          message: "Invalid JSON payload.",
+        });
+      }
+      const scopeMismatch = this.verifyThreadScopeMatchesDo(admitRequest);
+      if (scopeMismatch) {
+        return jsonResponse(400, {
+          ok: false,
+          code: "agent_do_thread_mismatch",
+          message: scopeMismatch,
+        });
+      }
+
+      const requestId = request.headers.get("x-arx-request-id") ?? undefined;
+      const encoder = new TextEncoder();
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const writer = writable.getWriter();
+
+      const writeEvent = (event: AgentStreamEvent) => {
+        void writer.write(encoder.encode(formatSseFrame(event))).catch(() => undefined);
+      };
+
+      const turnPromise = this.runTurn({
+        admitRequest,
+        actorBearerToken: actorToken,
+        requestId,
+        extraSink: writeEvent,
+      }).finally(() => {
+        void writer.close().catch(() => undefined);
+      });
+      this.ctx.waitUntil(turnPromise);
+
+      return new Response(readable, {
+        status: 200,
+        headers: {
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-cache, no-transform",
+          connection: "keep-alive",
+        },
+      });
+    }
+
+    return jsonResponse(404, { ok: false, code: "not_found", message: "Unknown agent DO route." });
+  }
+}

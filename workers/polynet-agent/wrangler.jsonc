@@ -1,0 +1,61 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "polynet-agent",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  // Preserve dashboard-configured runtime variables/secrets across deploys.
+  "keep_vars": true,
+  "observability": {
+    "enabled": true
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "COMMUNITY_AGENT",
+        "class_name": "CommunityAgentDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["CommunityAgentDO"]
+    }
+  ],
+  "env": {
+    "staging": {
+      "name": "polynet-agent-staging",
+      "workers_dev": false,
+      "keep_vars": true,
+      "vars": {
+        "CLOUDFLARE_ENV": "staging"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "COMMUNITY_AGENT",
+            "class_name": "CommunityAgentDO"
+          }
+        ]
+      }
+    },
+    "production": {
+      "name": "polynet-agent",
+      "workers_dev": false,
+      "keep_vars": true,
+      "vars": {
+        "CLOUDFLARE_ENV": "production"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "COMMUNITY_AGENT",
+            "class_name": "CommunityAgentDO"
+          }
+        ]
+      }
+    }
+  }
+}
