@@ -14,6 +14,7 @@ export const PRODUCTION_AUTHORITY = Object.freeze({
   vercelProjectName: "polynet",
   cloudflareAccountId: "bf1c214e188ae1303c5ba9c51f1c348f",
   cloudflareWorkerName: "polynet-web",
+  cloudflareAgentWorkerName: "polynet-agent",
   productionOrigin: "https://www.polynet.ai",
 });
 
@@ -31,6 +32,11 @@ export const REQUIRED_PRODUCTION_ENV = Object.freeze([
 export const REQUIRED_CLOUDFLARE_PRODUCTION_SECRETS = Object.freeze([
   "ARX_AUTH_BRIDGE_SECRET",
   "ARX_SOURCE_URL_FETCHER_SECRET",
+]);
+
+export const REQUIRED_CLOUDFLARE_AGENT_PRODUCTION_SECRETS = Object.freeze([
+  "ARX_AUTH_BRIDGE_SECRET",
+  "OPENAI_API_KEY",
 ]);
 
 // Staging-only switches: settings that must never reach production. Empty

@@ -1158,4 +1158,65 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
       await close();
     }
   });
+
+  test("preserves Stop requested during admission and settles cancelled with 0 model calls", async () => {
+    const { backend, close } = await createMemoryPiBackend();
+    try {
+      const settleRequests: SettleTurnRequest[] = [];
+      const events: AgentStreamEvent[] = [];
+      let modelFactoryCalled = false;
+
+      const bridge: ConvexBridgeClient = {
+        admitTurn: async () =>
+          makeAdmittedTurn({
+            run_id: "run_early_cancel_1",
+          }),
+        executeTool: async () => {
+          throw new Error("should not execute tools");
+        },
+        settleTurn: async (body): Promise<SettleTurnResponse> => {
+          settleRequests.push(body);
+          return {
+            ok: true,
+            already_settled: false,
+            status: "cancelled",
+            run_id: body.run_id,
+            receipt_status: "indeterminate",
+            assistant_message_id: null,
+            assistant_message_key: null,
+            assistant_message_seq: null,
+          };
+        },
+      };
+
+      const res = await executeAdmittedTurn({
+        admitRequest: {
+          thread_id: "community-conversation:comm_1:episode:1",
+          idempotency_key: "run_early_cancel_1",
+        },
+        bridge,
+        backend,
+        createModelsForTurn: () => {
+          modelFactoryCalled = true;
+          throw new Error("model should never be created on early stop");
+        },
+        shouldAbortBeforeStart: () => true,
+        onEvent: (ev) => events.push(ev),
+      });
+
+      expect(modelFactoryCalled).toBe(false);
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe("cancelled");
+      expect(settleRequests).toHaveLength(1);
+      expect(settleRequests[0]).toMatchObject({
+        run_id: "run_early_cancel_1",
+        outcome: "cancelled",
+        provider_started: false,
+        error_code: "user_cancelled",
+      });
+      expect(events.some((e) => e.event === "done" && e.data.status === "cancelled")).toBe(true);
+    } finally {
+      await close();
+    }
+  });
 });

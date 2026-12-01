@@ -40,9 +40,10 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             apps/web/package-lock.json
+            workers/polynet-agent/package-lock.json
 
       - name: Install dependencies
-        run: npm ci && npm --prefix apps/web ci
+        run: npm ci && npm --prefix apps/web ci && npm --prefix workers/polynet-agent ci
 
       - name: Deploy backend, Cloudflare Worker, Vercel fallback, and verify live
         env:

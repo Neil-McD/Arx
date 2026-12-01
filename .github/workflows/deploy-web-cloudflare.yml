@@ -57,15 +57,18 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             apps/web/package-lock.json
+            workers/polynet-agent/package-lock.json
 
       - name: Install dependencies
-        run: npm ci && npm --prefix apps/web ci
+        run: npm ci && npm --prefix apps/web ci && npm --prefix workers/polynet-agent ci
 
-      - name: Typecheck Cloudflare Worker
-        run: npx tsc --strict --noEmit --target es2022 --module esnext --moduleResolution bundler --skipLibCheck workers/polynet-edge/src/index.ts
+      - name: Typecheck Cloudflare Workers
+        run: |
+          npx tsc --strict --noEmit --target es2022 --module esnext --moduleResolution bundler --skipLibCheck workers/polynet-edge/src/index.ts
+          npm --prefix workers/polynet-agent run typecheck
 
       - name: Run unit tests and web typecheck
-        run: npm run test:unit && npm run check:web-typecheck
+        run: npm run test:unit && npm --prefix workers/polynet-agent test && npm run check:web-typecheck
 
       - name: Build web bundle
         env:
@@ -84,7 +87,7 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: npm run build && npm run check:web-bundle-budget
 
-      - name: Deploy to Cloudflare Workers
+      - name: Deploy Cloudflare Workers (polynet-agent then polynet-web)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -92,6 +95,12 @@ jobs:
           VITE_CONVEX_SITE_URL: ${{ vars.VITE_CONVEX_SITE_URL }}
           VITE_CONVEX_PUBLIC_KEY: ${{ vars.VITE_CONVEX_PUBLIC_KEY }}
         run: |
+          agent_args=(--config workers/polynet-agent/wrangler.jsonc --env "${{ inputs.environment }}" --keep-vars)
+          if [ -n "${VITE_CONVEX_SITE_URL}" ]; then
+            agent_args+=(--var "CONVEX_SITE_URL:${VITE_CONVEX_SITE_URL}")
+          fi
+          npx --yes wrangler@4 deploy "${agent_args[@]}"
+
           args=(--env "${{ inputs.environment }}" --keep-vars)
           if [ -n "${VITE_CONVEX_URL}" ]; then
             args+=(--var "VITE_CONVEX_URL:${VITE_CONVEX_URL}")

@@ -22,7 +22,11 @@ import {
   hasValidBridgeSecret,
   parseCommunityThreadDoName,
 } from "./auth";
-import { createConvexBridgeClient } from "./bridgeClient";
+import {
+  ConvexBridgeError,
+  createConvexBridgeClient,
+  type ConvexBridgeClient,
+} from "./bridgeClient";
 import { buildOpenAIModels, type AdmittedLiveTurn } from "./piAdapter";
 import {
   DEFAULT_TURN_SAFETY_TIMEOUT_MS,
@@ -32,6 +36,7 @@ import {
 } from "./turnRunner";
 import type {
   AdmitTurnRequest,
+  AdmitTurnResponse,
   AgentStreamEvent,
   AgentWorkerEnv,
   ClientWsCommand,
@@ -68,6 +73,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   private activeTurnInFlight = false;
   private activeTurnActorToken: string | null = null;
   private activeSnapshot: LiveTurnSnapshot | null = null;
+  private activeTurnStopRequested = false;
   private readonly connectionTokens = new Map<string, string>();
 
   constructor(ctx: DurableObjectState, env: AgentWorkerEnv) {
@@ -207,6 +213,41 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     return constantTimeEqual(actorToken, this.activeTurnActorToken);
   }
 
+  private async executeLockedTurn(params: {
+    admitRequest: AdmitTurnRequest;
+    preAdmitted?: AdmitTurnResponse;
+    bridge: ConvexBridgeClient;
+    extraSink?: (event: AgentStreamEvent) => void;
+  }): Promise<void> {
+    try {
+      await executeAdmittedTurn({
+        admitRequest: params.admitRequest,
+        preAdmitted: params.preAdmitted,
+        bridge: params.bridge,
+        backend: this.createBackendAdapter(),
+        createModelsForTurn: (admitted: AdmittedLiveTurn) =>
+          buildOpenAIModels({
+            apiKey: this.env.OPENAI_API_KEY,
+            baseUrl: this.env.OPENAI_API_BASE_URL,
+            admittedModelId: admitted.admitted_model_id,
+            maxOutputTokens: admitted.max_output_tokens,
+          }),
+        safetyTimeoutMs: DEFAULT_TURN_SAFETY_TIMEOUT_MS,
+        onEvent: (event) => this.recordAndBroadcastEvent(event, params.extraSink),
+        onActiveTurn: (handle) => {
+          this.activeTurnHandle = handle;
+        },
+        shouldAbortBeforeStart: () => this.activeTurnStopRequested,
+      });
+    } finally {
+      this.activeTurnHandle = null;
+      this.activeTurnInFlight = false;
+      this.activeTurnActorToken = null;
+      this.activeTurnStopRequested = false;
+      this.activeSnapshot = null;
+    }
+  }
+
   private async runTurn(params: {
     admitRequest: AdmitTurnRequest;
     actorBearerToken: string;
@@ -243,37 +284,18 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
 
     this.activeTurnInFlight = true;
     this.activeTurnActorToken = params.actorBearerToken;
-    try {
-      const bridge = createConvexBridgeClient({
-        convexSiteUrl: this.env.CONVEX_SITE_URL,
-        bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET,
-        actorBearerToken: params.actorBearerToken,
-        requestId: params.requestId,
-      });
-
-      await executeAdmittedTurn({
-        admitRequest: params.admitRequest,
-        bridge,
-        backend: this.createBackendAdapter(),
-        createModelsForTurn: (admitted: AdmittedLiveTurn) =>
-          buildOpenAIModels({
-            apiKey: this.env.OPENAI_API_KEY,
-            baseUrl: this.env.OPENAI_API_BASE_URL,
-            admittedModelId: admitted.admitted_model_id,
-            maxOutputTokens: admitted.max_output_tokens,
-          }),
-        safetyTimeoutMs: DEFAULT_TURN_SAFETY_TIMEOUT_MS,
-        onEvent: (event) => this.recordAndBroadcastEvent(event, params.extraSink),
-        onActiveTurn: (handle) => {
-          this.activeTurnHandle = handle;
-        },
-      });
-    } finally {
-      this.activeTurnHandle = null;
-      this.activeTurnInFlight = false;
-      this.activeTurnActorToken = null;
-      this.activeSnapshot = null;
-    }
+    this.activeTurnStopRequested = false;
+    const bridge = createConvexBridgeClient({
+      convexSiteUrl: this.env.CONVEX_SITE_URL,
+      bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET,
+      actorBearerToken: params.actorBearerToken,
+      requestId: params.requestId,
+    });
+    await this.executeLockedTurn({
+      admitRequest: params.admitRequest,
+      bridge,
+      extraSink: params.extraSink,
+    });
   }
 
   override async onConnect(connection: Connection, ctx: ConnectionContext): Promise<void> {
@@ -331,8 +353,11 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
 
     if (cmd.type === "stop") {
-      if (this.activeTurnHandle && this.isAuthorizedForActiveTurn(actorToken)) {
-        await this.activeTurnHandle.stop();
+      if ((this.activeTurnInFlight || this.activeTurnHandle) && this.isAuthorizedForActiveTurn(actorToken)) {
+        this.activeTurnStopRequested = true;
+        if (this.activeTurnHandle) {
+          await this.activeTurnHandle.stop();
+        }
       }
       return;
     }
@@ -441,7 +466,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
 
     if (request.method === "POST" && pathname === "/api/agent/stop") {
-      if (!this.activeTurnHandle) {
+      if (!this.activeTurnInFlight && !this.activeTurnHandle) {
         return jsonResponse(200, { ok: true, active: false, run_id: null });
       }
       if (!this.isAuthorizedForActiveTurn(actorToken)) {
@@ -451,8 +476,11 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
           message: "Not authorized to stop this active turn.",
         });
       }
-      const runId = this.activeTurnHandle.runId;
-      await this.activeTurnHandle.stop();
+      this.activeTurnStopRequested = true;
+      const runId = this.activeTurnHandle?.runId ?? this.activeSnapshot?.runId ?? null;
+      if (this.activeTurnHandle) {
+        await this.activeTurnHandle.stop();
+      }
       return jsonResponse(200, { ok: true, active: true, stopping: true, run_id: runId });
     }
 
@@ -512,8 +540,46 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
           message: scopeMismatch,
         });
       }
+      if (this.activeTurnInFlight) {
+        return jsonResponse(409, {
+          ok: false,
+          code: "thread_run_in_progress",
+          message: "This community AI turn is already in progress.",
+          run_id: this.activeSnapshot?.runId ?? null,
+        });
+      }
 
       const requestId = request.headers.get("x-arx-request-id") ?? undefined;
+      this.activeTurnInFlight = true;
+      this.activeTurnActorToken = actorToken;
+      this.activeTurnStopRequested = false;
+      const bridge = createConvexBridgeClient({
+        convexSiteUrl: this.env.CONVEX_SITE_URL,
+        bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET,
+        actorBearerToken: actorToken,
+        requestId,
+      });
+
+      let preAdmitted: AdmitTurnResponse;
+      try {
+        preAdmitted = await bridge.admitTurn(admitRequest);
+      } catch (error) {
+        this.activeTurnInFlight = false;
+        this.activeTurnActorToken = null;
+        this.activeTurnStopRequested = false;
+        const status =
+          error instanceof ConvexBridgeError && error.status >= 400 && error.status <= 599
+            ? error.status
+            : 502;
+        const code = error instanceof ConvexBridgeError ? error.code : "admit_failed";
+        const message = error instanceof Error ? error.message : "Failed to admit turn.";
+        return jsonResponse(status, {
+          ok: false,
+          code,
+          message,
+        });
+      }
+
       const encoder = new TextEncoder();
       const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
       const writer = writable.getWriter();
@@ -522,10 +588,10 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         void writer.write(encoder.encode(formatSseFrame(event))).catch(() => undefined);
       };
 
-      const turnPromise = this.runTurn({
+      const turnPromise = this.executeLockedTurn({
         admitRequest,
-        actorBearerToken: actorToken,
-        requestId,
+        preAdmitted,
+        bridge,
         extraSink: writeEvent,
       }).finally(() => {
         void writer.close().catch(() => undefined);

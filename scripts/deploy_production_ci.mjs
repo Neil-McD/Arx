@@ -15,6 +15,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   PRODUCTION_AUTHORITY,
+  REQUIRED_CLOUDFLARE_AGENT_PRODUCTION_SECRETS,
   VERCEL_CLI,
   WRANGLER_CLI,
   ReleaseError,
@@ -259,6 +260,27 @@ export async function runCloudProductionDeploy(deps) {
   );
   assertRequiredCloudflareSecrets(cloudflareSecretsPayload);
 
+  const cloudflareAgentSecretsPayload = JSON.parse(
+    deps.capture(
+      "npx",
+      wranglerArgs(
+        "secret",
+        "list",
+        "--config",
+        "workers/polynet-agent/wrangler.jsonc",
+        "--env",
+        "production",
+        "--format",
+        "json",
+      ),
+      baseEnv,
+    ),
+  );
+  assertRequiredCloudflareSecrets(
+    cloudflareAgentSecretsPayload,
+    REQUIRED_CLOUDFLARE_AGENT_PRODUCTION_SECRETS,
+  );
+
   const convexEnvOut = deps.capture("npx", ["convex", "env", "list"], baseEnv);
   assertNoForbiddenConvexProdEnv(convexEnvOut);
 
@@ -298,6 +320,7 @@ export async function runCloudProductionDeploy(deps) {
     ],
     cloudflareBuildEnv,
   );
+  deps.run("npm", ["--prefix", "workers/polynet-agent", "run", "typecheck"], cloudflareBuildEnv);
   deps.run("npm", ["run", "build"], cloudflareBuildEnv);
   deps.run("npm", ["run", "check:web-bundle-budget"], cloudflareBuildEnv);
   deps.log({ stage: "preflight", headSha, rollbackDeploymentId });
@@ -306,7 +329,28 @@ export async function runCloudProductionDeploy(deps) {
   deps.run("npx", ["convex", "deploy", "--yes", "--typecheck", "enable"], baseEnv);
   deps.log({ stage: "convex_deployed", deployment: PRODUCTION_AUTHORITY.convexDeployment });
 
-  // 3. Deploy Cloudflare Worker (production) with pinned Convex URLs + preserved runtime vars.
+  // 3. Deploy Cloudflare Agent DO Worker BEFORE polynet-web so Service Binding stays valid.
+  deps.run(
+    "npx",
+    wranglerArgs(
+      "deploy",
+      "--config",
+      "workers/polynet-agent/wrangler.jsonc",
+      "--env",
+      "production",
+      "--keep-vars",
+      "--var",
+      `CONVEX_SITE_URL:${PRODUCTION_AUTHORITY.convexSiteUrl}`,
+    ),
+    cloudflareBuildEnv,
+  );
+  deps.log({
+    stage: "cloudflare_agent_deployed",
+    worker: PRODUCTION_AUTHORITY.cloudflareAgentWorkerName,
+    headSha,
+  });
+
+  // 4. Deploy Cloudflare Web Worker (production) with pinned Convex URLs + preserved runtime vars.
   const wranglerDeployArgs = [
     "deploy",
     "--env",

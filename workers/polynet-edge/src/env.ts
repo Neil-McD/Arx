@@ -4,6 +4,7 @@ export interface AssetsFetcher {
 
 export interface EdgeEnv {
   ASSETS?: AssetsFetcher;
+  AGENT_WORKER?: AssetsFetcher;
   CLOUDFLARE_ENV?: string;
   VITE_CONVEX_URL?: string;
   VITE_PUBLIC_CONVEX_URL?: string;

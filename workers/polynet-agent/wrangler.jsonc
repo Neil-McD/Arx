@@ -28,7 +28,6 @@
     "staging": {
       "name": "polynet-agent-staging",
       "workers_dev": false,
-      "keep_vars": true,
       "vars": {
         "CLOUDFLARE_ENV": "staging"
       },
@@ -44,7 +43,6 @@
     "production": {
       "name": "polynet-agent",
       "workers_dev": false,
-      "keep_vars": true,
       "vars": {
         "CLOUDFLARE_ENV": "production"
       },

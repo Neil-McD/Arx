@@ -353,7 +353,10 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `/runtime/agent_do/{admit,tool,settle}` (double-authenticated Cloudflare Durable
   Object Pi harness bridge, `httpAgentDoBridge`, paired with the isolated
   `workers/polynet-agent/` Durable Object worker `CommunityAgentDO` running
-  `agents/harness/pi` + `@earendil-works/pi-durable`, spec in
+  `agents/harness/pi` + `@earendil-works/pi-durable`, reached from Studio via
+  `polynet-web` Service Binding `/api/agent/{turn,stop,steer,status,ws}` under
+  opt-in flag in `shared/cloudRuntimeTransport.ts` with automatic fallback to
+  `/runtime/runtime_turn`, spec in
   [cloudflare-pi-harness-v1.md](specs/cloudflare-pi-harness-v1.md));
   `/runtime/app/agent` from sites; mention serve requests.
 - **Tables:** `threads`, `cloudMessages`, `cloudThreadAttachments`,
