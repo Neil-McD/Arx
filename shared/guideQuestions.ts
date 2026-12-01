@@ -25,6 +25,9 @@ export type GuideQuestionView = {
   canAlways: boolean;
   // The person's own AI app that asked ("Claude"), when it wasn't the guide.
   askedBy?: string;
+  // Originating conversation thread key when asked inside a guide talk run,
+  // so approval resumes target the parked conversation even after starting a new chat.
+  threadKey?: string;
   // The pictures that would go out with the words, from the person's own
   // talk. Only on a post that has them; url is null once the person deleted
   // the message they were on (then a yes is refused).

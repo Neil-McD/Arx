@@ -89,10 +89,18 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   // Bearer tokens are NEVER written to DO SQLite or broadcast in Agent state.
   private activeTurnHandle: ActiveTurnHandle | null = null;
   private activeTurnInFlight = false;
+  private activeTurnRunId: string | null = null;
   private activeTurnActorToken: string | null = null;
   private activeTurnActorId: string | null = null;
   private activeSnapshot: LiveTurnSnapshot | null = null;
   private activeTurnStopRequested = false;
+  private pendingResumeAfterPark: {
+    questionId: string;
+    runId: string;
+    actorBearerToken: string;
+    actorId: string | null;
+    requestId?: string;
+  } | null = null;
   private readonly connectionAuth = new Map<string, { token: string; actorId: string | null }>();
 
   constructor(ctx: DurableObjectState, env: AgentWorkerEnv) {
@@ -226,6 +234,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     extraSink?: (event: AgentStreamEvent) => void,
   ): void {
     if (event.event === "start") {
+      this.activeTurnRunId = event.data.run_id;
       this.activeSnapshot = {
         runId: event.data.run_id,
         fullContent: "",
@@ -286,6 +295,12 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     });
   }
 
+  private takePendingResumeAfterPark() {
+    const queued = this.pendingResumeAfterPark;
+    this.pendingResumeAfterPark = null;
+    return queued;
+  }
+
   private async executeLockedTurn(params: {
     admitRequest: AdmitTurnRequest;
     preAdmitted?: AdmitTurnResponse;
@@ -296,6 +311,8 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     extraSink?: (event: AgentStreamEvent) => void;
   }): Promise<void> {
     let autoResumeQuestionId: string | null = null;
+    let parkedRunId: string | null = null;
+    this.pendingResumeAfterPark = null;
     try {
       const result = await executeAdmittedTurn({
         admitRequest: params.admitRequest,
@@ -323,19 +340,27 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         },
         shouldAbortBeforeStart: () => this.activeTurnStopRequested,
       });
+      if (result.status === "parked") {
+        parkedRunId = result.runId;
+      }
       if (result.autoResumeQuestionId) {
         autoResumeQuestionId = result.autoResumeQuestionId;
       }
     } finally {
       this.activeTurnHandle = null;
       this.activeTurnInFlight = false;
+      this.activeTurnRunId = null;
       this.activeTurnActorToken = null;
       this.activeTurnActorId = null;
       this.activeTurnStopRequested = false;
       this.activeSnapshot = null;
     }
 
-    if (autoResumeQuestionId) {
+    const queuedResume = this.takePendingResumeAfterPark();
+
+    if (queuedResume && (!parkedRunId || queuedResume.runId === parkedRunId)) {
+      this.ctx.waitUntil(this.resumeParkedTurnInBackground(queuedResume));
+    } else if (autoResumeQuestionId) {
       this.ctx.waitUntil(
         this.resumeParkedTurnInBackground({
           questionId: autoResumeQuestionId,
@@ -356,6 +381,8 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     requestId?: string;
   }): Promise<void> {
     let autoResumeQuestionId: string | null = null;
+    let parkedRunId: string | null = null;
+    this.pendingResumeAfterPark = null;
     try {
       const result = await executeResumedTurn({
         parkedRow: params.parkedRow,
@@ -378,19 +405,27 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         },
         shouldAbortBeforeStart: () => this.activeTurnStopRequested,
       });
+      if (result.status === "parked") {
+        parkedRunId = result.runId;
+      }
       if (result.autoResumeQuestionId) {
         autoResumeQuestionId = result.autoResumeQuestionId;
       }
     } finally {
       this.activeTurnHandle = null;
       this.activeTurnInFlight = false;
+      this.activeTurnRunId = null;
       this.activeTurnActorToken = null;
       this.activeTurnActorId = null;
       this.activeTurnStopRequested = false;
       this.activeSnapshot = null;
     }
 
-    if (autoResumeQuestionId) {
+    const queuedResume = this.takePendingResumeAfterPark();
+
+    if (queuedResume && (!parkedRunId || queuedResume.runId === parkedRunId)) {
+      this.ctx.waitUntil(this.resumeParkedTurnInBackground(queuedResume));
+    } else if (autoResumeQuestionId) {
       this.ctx.waitUntil(
         this.resumeParkedTurnInBackground({
           questionId: autoResumeQuestionId,
@@ -722,6 +757,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         });
       }
       this.activeTurnStopRequested = true;
+      this.pendingResumeAfterPark = null;
       const runId = this.activeTurnHandle?.runId ?? this.activeSnapshot?.runId ?? null;
       if (this.activeTurnHandle) {
         await this.activeTurnHandle.stop();
@@ -778,11 +814,34 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         });
       }
       if (this.activeTurnInFlight) {
+        const currentRunId =
+          this.activeTurnRunId ?? this.activeTurnHandle?.runId ?? this.activeSnapshot?.runId ?? null;
+        if (
+          currentRunId === parkedRow.run_id &&
+          this.isAuthorizedForActiveTurn(actorToken, actorId)
+        ) {
+          // The member answered while this exact run was finishing its ToolPark sleep commit.
+          // Queue the resume to execute immediately once the parking execution window releases the lock.
+          this.pendingResumeAfterPark = {
+            questionId: parkedRow.question_id,
+            runId: parkedRow.run_id,
+            actorBearerToken: actorToken,
+            actorId,
+            requestId: request.headers.get("x-arx-request-id") ?? undefined,
+          };
+          return jsonResponse(200, {
+            ok: true,
+            resumed: true,
+            queued: true,
+            run_id: parkedRow.run_id,
+            question_id: parkedRow.question_id,
+          });
+        }
         return jsonResponse(409, {
           ok: false,
           code: "thread_run_in_progress",
           message: "This community AI turn is already in progress.",
-          run_id: this.activeSnapshot?.runId ?? parkedRow.run_id,
+          run_id: currentRunId ?? parkedRow.run_id,
         });
       }
 

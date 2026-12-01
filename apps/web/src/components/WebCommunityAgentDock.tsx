@@ -1541,18 +1541,18 @@ function WebCommunityAgentDock(props, ref) {
                 communityId={communityId}
                 questions={guideQuestions}
                 onAnswered={({ question }) => {
+                  const targetThreadKey = question.threadKey || threadKey;
                   if (
                     question.askedBy ||
-                    !threadKey ||
+                    !targetThreadKey ||
                     !props.session ||
                     !isCloudflareAgentHarnessEnabledForThread({
-                      threadKey,
+                      threadKey: targetThreadKey,
                       communitySlug: communitySlugForCfHarness,
                     })
                   ) {
                     return;
                   }
-                  const activeThreadKey = threadKey;
                   void props
                     .ensureSession(props.session, "member_agent_dock_resume")
                     .then((usable) => {
@@ -1560,7 +1560,7 @@ function WebCommunityAgentDock(props, ref) {
                       return resumeCloudRuntimeTurn({
                         fetchAuth: props.fetchAuth,
                         session: usable,
-                        threadId: activeThreadKey,
+                        threadId: targetThreadKey,
                         questionId: question.id,
                       });
                     })

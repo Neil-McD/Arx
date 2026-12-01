@@ -34,9 +34,21 @@ function waitingRows(ctx: any, communityId: any, userId: any) {
 }
 
 async function view(ctx: any, row: any): Promise<GuideQuestionView> {
+  let threadKey: string | undefined;
+  if (!row.ownAiApp && typeof row.runId === "string" && row.runId.trim()) {
+    const run: any = await ctx.db
+      .query("runtimeRuns")
+      .withIndex("by_owner_runId", (q: any) => q.eq("ownerId", row.userId).eq("runId", row.runId))
+      .first();
+    const thread: any = run?.threadId ? await ctx.db.get(run.threadId) : null;
+    if (typeof thread?.threadKey === "string" && thread.threadKey.trim()) {
+      threadKey = thread.threadKey.trim();
+    }
+  }
   const shown: GuideQuestionView = { id: String(row._id), kind: row.kind, question: row.question, text: row.text ?? null, items: row.items ?? [],
     canAlways: !row.ownAiApp && GUIDE_ASK_ALWAYS_ALLOWABLE[row.kind as GuideAsk] === true,
-    ...(row.ownAiApp ? { askedBy: String(row.ownAiApp) } : {}) };
+    ...(row.ownAiApp ? { askedBy: String(row.ownAiApp) } : {}),
+    ...(threadKey ? { threadKey } : {}) };
   if (!row.pictures?.length) return shown;
   // Drawn from the person's own talk files, as the talk draws them; a
   // picture whose message they deleted since has no address.
