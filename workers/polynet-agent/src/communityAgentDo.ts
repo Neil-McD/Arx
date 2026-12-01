@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { Models } from "@earendil-works/pi-ai/models";
 import {
+  buildAuthorizedStatusPayload,
   constantTimeEqual,
   extractBearerToken,
   hasValidBridgeSecret,
@@ -128,26 +129,20 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     };
   }
 
-  private buildStatusEvent(): AgentStreamEvent {
-    if (!this.activeSnapshot) {
-      return {
-        event: "status",
-        data: {
-          active: false,
-          run_id: null,
-          full_content: "",
-          tools: [],
-        },
-      };
-    }
+  private buildStatusEventForActor(actorToken: string): AgentStreamEvent {
     return {
       event: "status",
-      data: {
-        active: true,
-        run_id: this.activeSnapshot.runId,
-        full_content: this.activeSnapshot.fullContent,
-        tools: Array.from(this.activeSnapshot.tools.values()),
-      },
+      data: buildAuthorizedStatusPayload({
+        actorToken,
+        activeActorToken: this.activeTurnActorToken,
+        activeSnapshot: this.activeSnapshot
+          ? {
+              runId: this.activeSnapshot.runId,
+              fullContent: this.activeSnapshot.fullContent,
+              tools: Array.from(this.activeSnapshot.tools.values()),
+            }
+          : null,
+      }),
     };
   }
 
@@ -292,16 +287,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       return;
     }
     this.connectionTokens.set(connection.id, token);
-    if (this.isAuthorizedForActiveTurn(token)) {
-      connection.send(JSON.stringify(this.buildStatusEvent()));
-    } else {
-      connection.send(
-        JSON.stringify({
-          event: "status",
-          data: { active: false, run_id: null, full_content: "", tools: [] },
-        } satisfies AgentStreamEvent),
-      );
-    }
+    connection.send(JSON.stringify(this.buildStatusEventForActor(token)));
   }
 
   override async onClose(connection: Connection): Promise<void> {
@@ -340,7 +326,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
 
     if (cmd.type === "ping") {
-      connection.send(JSON.stringify(this.buildStatusEvent()));
+      connection.send(JSON.stringify(this.buildStatusEventForActor(actorToken)));
       return;
     }
 
@@ -451,7 +437,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
           message: "Not authorized to inspect this active turn.",
         });
       }
-      return jsonResponse(200, { ok: true, ...this.buildStatusEvent().data });
+      return jsonResponse(200, { ok: true, ...this.buildStatusEventForActor(actorToken).data });
     }
 
     if (request.method === "POST" && pathname === "/api/agent/stop") {

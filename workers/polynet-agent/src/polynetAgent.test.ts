@@ -15,7 +15,11 @@ import {
   type StreamOptions,
 } from "@earendil-works/pi-ai";
 import { createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
-import { buildCommunityThreadDoName, parseCommunityThreadDoName } from "./auth";
+import {
+  buildAuthorizedStatusPayload,
+  buildCommunityThreadDoName,
+  parseCommunityThreadDoName,
+} from "./auth";
 import { ConvexBridgeError, createConvexBridgeClient, type ConvexBridgeClient } from "./bridgeClient";
 import { handleAgentWorkerFetch } from "./router";
 import { executeAdmittedTurn, type ActiveTurnHandle, type PiBackendAdapter } from "./turnRunner";
@@ -364,6 +368,32 @@ describe("polynet-agent Worker routing and auth fail-closed", () => {
       threadKey: "community-conversation:comm_1:episode:1",
     });
     expect(parseCommunityThreadDoName("community:bad:extra:thread:foo")).toBeNull();
+
+    // P1: status payload hides active turn content/tools from a different actor (used by onConnect + WS ping)
+    const activeSnapshot = {
+      runId: "run_private_1",
+      fullContent: "Secret member draft",
+      tools: [{ call_id: "c1", tool_name: "polynet_read", status: "running" }],
+    };
+    expect(
+      buildAuthorizedStatusPayload({
+        actorToken: "jwt_other_actor",
+        activeActorToken: "jwt_owner_actor",
+        activeSnapshot,
+      }),
+    ).toEqual({ active: false, run_id: null, full_content: "", tools: [] });
+    expect(
+      buildAuthorizedStatusPayload({
+        actorToken: "jwt_owner_actor",
+        activeActorToken: "jwt_owner_actor",
+        activeSnapshot,
+      }),
+    ).toEqual({
+      active: true,
+      run_id: "run_private_1",
+      full_content: "Secret member draft",
+      tools: [{ call_id: "c1", tool_name: "polynet_read", status: "running" }],
+    });
   });
 });
 
@@ -1014,6 +1044,115 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
         run_id: "run_timeout_1",
         outcome: "failed",
         error_code: "turn_safety_timeout",
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  test("P2: enforces maxRepeatedIdenticalCalls before calling Convex /tool and stops on consecutive failures", async () => {
+    const { backend, close } = await createMemoryPiBackend();
+    try {
+      const recordedContexts: AiContext[] = [];
+      const toolRequests: ExecuteToolRequest[] = [];
+      const settleRequests: SettleTurnRequest[] = [];
+
+      const bridge: ConvexBridgeClient = {
+        async admitTurn() {
+          return makeAdmittedTurn({
+            run_id: "run_budget_1",
+            budget: {
+              maxToolSteps: 10,
+              maxRepeatedIdenticalCalls: 1,
+              maxConsecutiveFailures: 2,
+              maxNoProgressSteps: 2,
+            },
+          });
+        },
+        async executeTool(body): Promise<ExecuteToolResponse> {
+          toolRequests.push(body);
+          return {
+            ok: true,
+            cached: false,
+            provider_call_id: body.provider_call_id,
+            tool_name: body.tool_name,
+            normalized_args: body.args,
+            tool_result: {
+              status: "error",
+              exitCode: null,
+              outputText: "",
+              errorCode: "not_found",
+              errorMessage: "File not found.",
+            },
+          };
+        },
+        async settleTurn(body): Promise<SettleTurnResponse> {
+          settleRequests.push(body);
+          return {
+            ok: true,
+            already_settled: false,
+            run_id: body.run_id,
+            status: "error",
+            receipt_status: "indeterminate",
+            assistant_message_id: null,
+            assistant_message_key: null,
+            assistant_message_seq: null,
+          };
+        },
+      };
+
+      const makeToolCallStep = (callId: string, respId: string): AssistantMessage => ({
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: callId,
+            name: "polynet_read",
+            arguments: { path: "/communities/builders/missing.md" },
+          },
+        ],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.4",
+        responseId: respId,
+        usage: {
+          input: 100,
+          output: 15,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 115,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "toolUse",
+        timestamp: Date.now(),
+      });
+
+      const models = createFakeModels(
+        [
+          () => makeToolCallStep("call_dup_1", "resp_dup_1"),
+          // Model tries the exact same failing call a second time — budget must block BEFORE Convex /tool!
+          () => makeToolCallStep("call_dup_2", "resp_dup_2"),
+          () => makeToolCallStep("call_dup_3", "resp_dup_3"),
+        ],
+        recordedContexts,
+      );
+
+      const res = await executeAdmittedTurn({
+        admitRequest: { thread_id: "community-conversation:comm_1:episode:1", idempotency_key: "run_budget_1" },
+        bridge,
+        backend,
+        createModelsForTurn: () => models,
+      });
+
+      // Only the FIRST call reached Convex /tool; the repeated call was blocked locally and tripped no-progress limit!
+      expect(toolRequests).toHaveLength(1);
+      expect(recordedContexts).toHaveLength(2);
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe("error");
+      expect(settleRequests[0]).toMatchObject({
+        run_id: "run_budget_1",
+        outcome: "failed",
+        error_code: "runtime_tool_no_progress_limit",
       });
     } finally {
       await close();

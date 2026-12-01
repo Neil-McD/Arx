@@ -57,3 +57,35 @@ export function parseCommunityThreadDoName(
   if (threadKey.includes("..")) return null;
   return { communityId, threadKey };
 }
+
+export function buildAuthorizedStatusPayload(params: {
+  actorToken: string;
+  activeActorToken: string | null;
+  activeSnapshot: {
+    runId: string;
+    fullContent: string;
+    tools: ReadonlyArray<{ call_id: string; tool_name: string; status: string }>;
+  } | null;
+}): {
+  active: boolean;
+  run_id: string | null;
+  full_content: string;
+  tools: Array<{ call_id: string; tool_name: string; status: string }>;
+} {
+  const authorized =
+    !params.activeActorToken || constantTimeEqual(params.actorToken, params.activeActorToken);
+  if (!params.activeSnapshot || !authorized) {
+    return {
+      active: false,
+      run_id: null,
+      full_content: "",
+      tools: [],
+    };
+  }
+  return {
+    active: true,
+    run_id: params.activeSnapshot.runId,
+    full_content: params.activeSnapshot.fullContent,
+    tools: [...params.activeSnapshot.tools],
+  };
+}

@@ -240,11 +240,38 @@ export interface BuildPolynetToolsExtensionOptions {
   onFatalRunStop?: (info: { code: string; message: string; cancelled: boolean }) => void;
 }
 
+function stableSerializeJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableSerializeJson(item)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableSerializeJson(record[k])}`).join(",")}}`;
+}
+
 export function buildPolynetToolsExtension(
   options: BuildPolynetToolsExtensionOptions,
 ): Extension<ToolRegistration> {
   const { admitted, bridge, onEvent, onFatalRunStop } = options;
+  const maxToolSteps = Math.max(1, Math.floor(admitted.budget?.maxToolSteps || 50));
+  const maxRepeatedIdenticalCalls = Math.max(
+    1,
+    Math.floor(admitted.budget?.maxRepeatedIdenticalCalls || 2),
+  );
+  const maxConsecutiveFailures = Math.max(
+    1,
+    Math.floor(admitted.budget?.maxConsecutiveFailures || 5),
+  );
+  const maxNoProgressSteps = Math.max(1, Math.floor(admitted.budget?.maxNoProgressSteps || 5));
+
   let iterationCounter = 0;
+  let consecutiveFailures = 0;
+  let noProgressSteps = 0;
+  let lastObservationFingerprint: string | null = null;
+  const identicalCallCounts = new Map<string, number>();
 
   const tools: ToolRegistration[] = admitted.tools.map((spec: ResponsesApiFunctionTool) =>
     defineTool({
@@ -257,12 +284,52 @@ export function buildPolynetToolsExtension(
       replay: "safe",
       executionMode: "sequential",
       async execute(args, api) {
-        iterationCounter += 1;
         const callId = api.callId;
         const normalizedInput =
           args && typeof args === "object" && !Array.isArray(args)
             ? (args as Record<string, unknown>)
             : {};
+
+        // Enforce admitted tool-loop budgets BEFORE calling Convex /tool.
+        if (iterationCounter >= maxToolSteps) {
+          const message = `Tool step budget exceeded (${maxToolSteps}).`;
+          onFatalRunStop?.({
+            code: "runtime_tool_budget_exceeded",
+            message,
+            cancelled: false,
+          });
+          return {
+            output: [{ type: "text", text: JSON.stringify({ error: "runtime_tool_budget_exceeded", message }) }],
+            isError: true,
+            control: { terminate: true },
+          };
+        }
+
+        const callSignature = `${spec.name}:${stableSerializeJson(normalizedInput)}`;
+        const priorIdenticalCount = identicalCallCounts.get(callSignature) ?? 0;
+        if (priorIdenticalCount >= maxRepeatedIdenticalCalls) {
+          noProgressSteps += 1;
+          consecutiveFailures += 1;
+          const hitLimit =
+            noProgressSteps >= maxNoProgressSteps || consecutiveFailures >= maxConsecutiveFailures;
+          const code = hitLimit
+            ? "runtime_tool_no_progress_limit"
+            : "repeated_identical_tool_call";
+          const message = hitLimit
+            ? `Tool loop stopped after reaching no-progress limit (${maxNoProgressSteps}).`
+            : `Tool "${spec.name}" was already called ${priorIdenticalCount} times with identical arguments. Try a different approach or answer with the information you have.`;
+          if (hitLimit) {
+            onFatalRunStop?.({ code, message, cancelled: false });
+          }
+          return {
+            output: [{ type: "text", text: JSON.stringify({ error: code, message }) }],
+            isError: true,
+            ...(hitLimit ? { control: { terminate: true } } : {}),
+          };
+        }
+
+        iterationCounter += 1;
+        identicalCallCounts.set(callSignature, priorIdenticalCount + 1);
 
         onEvent?.({
           event: "tool_start",
@@ -310,6 +377,39 @@ export function buildPolynetToolsExtension(
                 })
               : "ok");
 
+          const observationFingerprint = `${callSignature}=>${toolResult.status}:${outputText}`;
+          if (isError) {
+            consecutiveFailures += 1;
+            noProgressSteps += 1;
+          } else {
+            consecutiveFailures = 0;
+            if (observationFingerprint === lastObservationFingerprint) {
+              noProgressSteps += 1;
+            } else {
+              noProgressSteps = 0;
+            }
+          }
+          lastObservationFingerprint = observationFingerprint;
+
+          const hitConsecutiveFailureLimit = consecutiveFailures >= maxConsecutiveFailures;
+          const hitNoProgressLimit = noProgressSteps >= maxNoProgressSteps;
+          let budgetTerminate = false;
+          if (hitConsecutiveFailureLimit) {
+            budgetTerminate = true;
+            onFatalRunStop?.({
+              code: "runtime_tool_consecutive_failures_limit",
+              message: `Stopped after ${consecutiveFailures} consecutive tool failures.`,
+              cancelled: false,
+            });
+          } else if (hitNoProgressLimit) {
+            budgetTerminate = true;
+            onFatalRunStop?.({
+              code: "runtime_tool_no_progress_limit",
+              message: `Stopped after ${noProgressSteps} tool steps without progress.`,
+              cancelled: false,
+            });
+          }
+
           const contentParts: Array<TextContent | ImageContent> = [
             { type: "text", text: outputText },
           ];
@@ -333,8 +433,11 @@ export function buildPolynetToolsExtension(
               cached: res.cached,
               errorCode: toolResult.errorCode,
             },
+            ...(budgetTerminate ? { control: { terminate: true } } : {}),
           };
         } catch (error) {
+          consecutiveFailures += 1;
+          noProgressSteps += 1;
           const isBridgeErr = error instanceof ConvexBridgeError;
           const code = isBridgeErr ? error.code : "tool_bridge_error";
           const message =
@@ -351,21 +454,31 @@ export function buildPolynetToolsExtension(
             },
           });
 
-          // Fail closed and terminate the run immediately if Convex cancelled the run
-          // or revoked the member's community membership/lens mid-turn.
+          // Fail closed and terminate the run immediately if Convex cancelled the run,
+          // revoked the member's community membership/lens mid-turn, or tripped a budget limit.
+          const hitFailureLimit =
+            consecutiveFailures >= maxConsecutiveFailures || noProgressSteps >= maxNoProgressSteps;
           if (
-            isBridgeErr &&
-            (error.code === "runtime_run_cancelled" ||
-              error.code === "runtime_run_not_active" ||
-              error.code === "community_lens_unavailable")
+            (isBridgeErr &&
+              (error.code === "runtime_run_cancelled" ||
+                error.code === "runtime_run_not_active" ||
+                error.code === "community_lens_unavailable")) ||
+            hitFailureLimit
           ) {
+            const stopCode =
+              isBridgeErr &&
+              (error.code === "runtime_run_cancelled" ||
+                error.code === "runtime_run_not_active" ||
+                error.code === "community_lens_unavailable")
+                ? error.code
+                : "runtime_tool_consecutive_failures_limit";
             onFatalRunStop?.({
-              code: error.code,
+              code: stopCode,
               message,
-              cancelled: error.code === "runtime_run_cancelled",
+              cancelled: stopCode === "runtime_run_cancelled",
             });
             return {
-              output: [{ type: "text", text: JSON.stringify({ error: code, message }) }],
+              output: [{ type: "text", text: JSON.stringify({ error: stopCode, message }) }],
               isError: true,
               control: { terminate: true },
             };
