@@ -8,17 +8,16 @@
 - Canonical production Convex target: `prod:wry-hawk-715`
 - Vercel is retired and is no longer a live deploy target
 
-## Default Release Model (Main = Production)
+## Default Release Model (Direct Push to Main = Production)
 
-Merging a pull request to `main` automatically deploys production through
-`.github/workflows/deploy-production.yml` (`scripts/deploy_production_ci.mjs`).
+Pushing directly to `main` automatically deploys production through
+`.github/workflows/deploy-production.yml` (`scripts/deploy_production_ci.mjs`)
+— no pull requests, no Protected Lane ceremony, and no review bots.
 
-1. Open a pull request from a short branch. GitHub runs the parallel
-   `Release Gate` and `Secret Scan` (~2 minutes).
-2. Merge to `main` (Fast Lane merges as soon as checks are green—no Codex
-   review loop; Protected Lane waits for one-shot security review + Neil's
-   explicit approval).
-3. GitHub Actions automatically deploys `main`:
+1. Run local verification (~20s): typechecks, `npm run test:unit`,
+   `npm run check:invariants`, and `npm run build && npm run check:web-bundle-budget`.
+2. Commit and `git push origin main` directly.
+3. GitHub Actions automatically deploys `main` in ~90–120 seconds:
 
 | Stage | Proves |
 |---|---|
@@ -328,10 +327,10 @@ account or entitlement surface.
 
 ## Web Production Rule
 
-- Production deploys happen automatically from `main` via `.github/workflows/deploy-production.yml` (Convex first, Vercel second).
-- Do not run raw `vercel deploy --prod`, `npm run convex:deploy`, `vercel promote`, or `vercel alias` against production from a laptop.
+- Production deploys happen automatically from `main` via `.github/workflows/deploy-production.yml` (Convex first, `polynet-agent` second, `polynet-web` third).
+- Do not run raw `wrangler deploy` or `npm run convex:deploy` against production from a laptop.
 - Do not commit manual markdown release receipts to `docs/receipts/`.
-- If a gate check fails, fix the underlying issue instead of bypassing it.
+- If a check fails, fix the underlying issue instead of bypassing it.
 
 ## Release Compatibility & Local Verification
 
@@ -340,18 +339,16 @@ briefly runs against the new backend. Keep every backend change backward
 compatible with the currently live web; otherwise split it into a two-release
 compatibility rollout.
 
-Run focused checks locally from your clean worktree at `origin/main` before
-opening a PR (never use the stale root checkout `/Users/neilmcdevitt/code/arx`):
+Run checks locally from your clean worktree at `origin/main` before pushing
+`main` (never use the stale root checkout `/Users/neilmcdevitt/code/arx`):
 
 ```bash
+npx tsc --noEmit -p convex/tsconfig.json --pretty false
 npm run check:web-typecheck
-npm run build
+npm run build && npm run check:web-bundle-budget
 npm run check:invariants
 npm run test:unit
 ```
-
-GitHub runs the parallel `Release Gate` (Typecheck & build, Tests & invariants,
-Browser checks) and `Secret Scan` on every PR.
 
 ## Post-Deploy Smoke Test
 
@@ -370,10 +367,9 @@ After production changes affecting core surfaces, verify:
 Before release, know what user problem the change solves, whether it changes
 behavior or only internals, and the likely failure mode.
 
-If a failure is web-only, use one-click rollback in the Vercel dashboard or
-`npm run release:rollback -- <deployment-id>` (using the prior deployment ID
-recorded in the GitHub Actions deploy log). It only affects Vercel and never
-touches Convex. If the failure is backend or data-contract related, stop and
+If a failure is web-only, use Cloudflare Workers Version Rollback in the
+Cloudflare dashboard (affects `polynet-web` / `polynet-agent` only and never
+touches Convex). If the failure is backend or data-contract related, stop and
 assess before compounding the issue with more deploys.
 
 ## Weekly Alpha Operating Loop
