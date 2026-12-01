@@ -354,11 +354,12 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   Object Pi harness bridge, `httpAgentDoBridge`, paired with the isolated
   `workers/polynet-agent/` Durable Object worker `CommunityAgentDO` running
   `agents/harness/pi` + `@earendil-works/pi-durable`, reached from Studio via
-  `polynet-web` Service Binding `/api/agent/{turn,stop,steer,status,ws}` under
-  opt-in flag in `shared/cloudRuntimeTransport.ts` (SSE with automatic fallback
-  to `/runtime/runtime_turn`, refresh-proof Hibernating WebSocket live sync via
-  `shared/cloudflareAgentEventAdapter.ts`, and mid-turn Steer via
-  `/api/agent/steer`; spec in
+  `polynet-web` Service Binding `/api/agent/{turn,stop,steer,status,ws}`,
+  default-ON on Cloudflare origins in `shared/cloudRuntimeTransport.ts` (with
+  `?cf_agent=0` / `VITE_CF_AGENT_HARNESS_COMMUNITIES=off` kill switch,
+  automatic pre-stream fallback to `/runtime/runtime_turn`, refresh-proof
+  Hibernating WebSocket live sync via `shared/cloudflareAgentEventAdapter.ts`,
+  and mid-turn Steer via `/api/agent/steer`; spec in
   [cloudflare-pi-harness-v1.md](specs/cloudflare-pi-harness-v1.md));
   `/runtime/app/agent` from sites; mention serve requests.
 - **Tables:** `threads`, `cloudMessages`, `cloudThreadAttachments`,

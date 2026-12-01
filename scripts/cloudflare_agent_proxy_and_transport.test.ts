@@ -275,33 +275,70 @@ describe("Studio flag-gated Cloudflare Pi harness transport (Slice 3)", () => {
     idempotency_key: "run_1",
   };
 
-  test("defaults OFF and routes to Convex /runtime/runtime_turn unless explicitly opted in", async () => {
-    expect(shouldUseCloudflareAgentHarness(canonicalPayload, {})).toBe(false);
+  test("defaults ON on Cloudflare origins, OFF on local/Vercel previews, and honors kill switches & allowlists", async () => {
+    // Production and Cloudflare staging origins default ON
     expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, { envAllowlist: "other-community" }),
-    ).toBe(false);
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, { envAllowlist: "builders" }),
+      shouldUseCloudflareAgentHarness(canonicalPayload, { hostname: "www.polynet.ai" }),
     ).toBe(true);
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, { localStorageValue: "1" }),
-    ).toBe(true);
-    expect(
-      shouldUseCloudflareAgentHarness(canonicalPayload, { search: "?cf_agent=1" }),
-    ).toBe(true);
-    // Explicit ?cf_agent=0 overrides allowlist & localStorage
     expect(
       shouldUseCloudflareAgentHarness(canonicalPayload, {
+        hostname: "polynet-web-staging.polynet-ai.workers.dev",
+      }),
+    ).toBe(true);
+    // Local Vite dev and Vercel preview hosts default OFF unless explicitly opted in
+    expect(
+      shouldUseCloudflareAgentHarness(canonicalPayload, { hostname: "localhost" }),
+    ).toBe(false);
+    expect(
+      shouldUseCloudflareAgentHarness(canonicalPayload, {
+        hostname: "polynet-staging-abc.vercel.app",
+      }),
+    ).toBe(false);
+    expect(
+      shouldUseCloudflareAgentHarness(canonicalPayload, {
+        hostname: "localhost",
+        search: "?cf_agent=1",
+      }),
+    ).toBe(true);
+    // Env allowlist and global kill switch ("off")
+    expect(
+      shouldUseCloudflareAgentHarness(canonicalPayload, {
+        hostname: "www.polynet.ai",
+        envAllowlist: "off",
+      }),
+    ).toBe(false);
+    expect(
+      shouldUseCloudflareAgentHarness(canonicalPayload, {
+        hostname: "www.polynet.ai",
+        envAllowlist: "other-community",
+      }),
+    ).toBe(false);
+    expect(
+      shouldUseCloudflareAgentHarness(canonicalPayload, {
+        hostname: "www.polynet.ai",
+        envAllowlist: "builders",
+      }),
+    ).toBe(true);
+    // Explicit ?cf_agent=0 and localStorage="0" override default-ON and allowlist
+    expect(
+      shouldUseCloudflareAgentHarness(canonicalPayload, {
+        hostname: "www.polynet.ai",
         envAllowlist: "*",
         localStorageValue: "1",
         search: "?cf_agent=0",
       }),
     ).toBe(false);
-    // Legacy or non-member_agent_dock turns NEVER opt in
+    expect(
+      shouldUseCloudflareAgentHarness(canonicalPayload, {
+        hostname: "www.polynet.ai",
+        localStorageValue: "0",
+      }),
+    ).toBe(false);
+    // Legacy or non-member_agent_dock turns NEVER route to Cloudflare DO
     expect(
       shouldUseCloudflareAgentHarness(
         { ...canonicalPayload, thread_id: "member-agent:comm_abc" },
-        { localStorageValue: "1" },
+        { hostname: "www.polynet.ai", localStorageValue: "1" },
       ),
     ).toBe(false);
   });
