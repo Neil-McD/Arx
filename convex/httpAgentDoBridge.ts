@@ -36,6 +36,7 @@ import {
 } from "../shared/communityTurnContract";
 import { parseCommunityConversationIdentity } from "../shared/communityConversationIdentity";
 import {
+  type CommunityInferenceFundingAdmission,
   type FounderProviderRequestUsage,
 } from "../shared/founderInference";
 import {
@@ -54,12 +55,46 @@ import {
   buildRuntimeProviderContextAttestation,
 } from "../shared/runtimeProviderContextAttestation.ts";
 import { type RetrievalToolName } from "../shared/retrievalTools";
+import {
+  answerLineForGuide,
+  GUIDE_QUESTION_WAIT_MS,
+  WAITING_FOR_PERSON,
+} from "../shared/guideQuestions";
 import { isMessagesPath } from "../shared/operationCatalog";
 import { POLYNET_CANONICAL_TOOL_NAMES } from "../shared/polynetCanonicalToolContract.ts";
 import { normalizeToolArguments } from "../shared/toolRegistry";
 
 function isValidRuntimeRunId(value: string): boolean {
   return /^[A-Za-z0-9._:-]{1,128}$/.test(value);
+}
+
+function isValidAgentDoReceiptKeyForRun(receiptKey: string, runId: string): boolean {
+  const base = `member_agent_dock:${runId}`;
+  if (receiptKey === base) return true;
+  const resumePrefix = `${base}:resume:`;
+  if (!receiptKey.startsWith(resumePrefix)) return false;
+  const suffix = receiptKey.slice(resumePrefix.length);
+  return suffix.length > 0 && suffix.length <= 128 && !/[\s:]/.test(suffix);
+}
+
+function extractApprovalParkFromToolResult(
+  toolResult: RuntimeKernelToolExecutionResult,
+): { question_id: string; question: string; wait_ms: number } | null {
+  if (toolResult.status !== "ok" || !toolResult.outputText) return null;
+  try {
+    const parsed = JSON.parse(toolResult.outputText) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    if (parsed.status !== WAITING_FOR_PERSON) return null;
+    const questionId = typeof parsed.question_id === "string" ? parsed.question_id.trim() : "";
+    if (!questionId) return null;
+    return {
+      question_id: questionId,
+      question: typeof parsed.question === "string" ? parsed.question : "",
+      wait_ms: GUIDE_QUESTION_WAIT_MS,
+    };
+  } catch {
+    return null;
+  }
 }
 
 type HttpRouteMethod = "GET" | "POST" | "DELETE" | "OPTIONS" | "PUT" | "PATCH";
@@ -810,6 +845,7 @@ export async function handleAgentDoToolRequest(args: {
     toolName,
   );
   if (cached) {
+    const cachedPark = extractApprovalParkFromToolResult(cached.toolResult);
     return jsonResponse(req, 200, {
       ok: true,
       cached: true,
@@ -817,6 +853,7 @@ export async function handleAgentDoToolRequest(args: {
       tool_name: toolName,
       normalized_args: cached.normalizedArgs,
       tool_result: cached.toolResult,
+      ...(cachedPark ? { park: cachedPark } : {}),
     });
   }
 
@@ -959,6 +996,7 @@ export async function handleAgentDoToolRequest(args: {
     })
     .catch(() => undefined);
 
+  const park = extractApprovalParkFromToolResult(toolResult);
   return jsonResponse(req, 200, {
     ok: true,
     cached: false,
@@ -966,6 +1004,7 @@ export async function handleAgentDoToolRequest(args: {
     tool_name: toolName,
     normalized_args: normalizedArgs,
     tool_result: toolResult,
+    ...(park ? { park } : {}),
   });
 }
 
@@ -1028,8 +1067,7 @@ export async function handleAgentDoSettleRequest(args: {
       message: "Valid funding_session is required to settle a Durable Object run.",
     });
   }
-  const expectedReceiptKey = `member_agent_dock:${runId}`;
-  if (fundingSession.receiptKey !== expectedReceiptKey) {
+  if (!isValidAgentDoReceiptKeyForRun(fundingSession.receiptKey, runId)) {
     return jsonResponse(req, 403, {
       ok: false,
       code: "funding_receipt_mismatch",
@@ -1107,12 +1145,437 @@ export async function handleAgentDoSettleRequest(args: {
   });
 }
 
+type AgentDoParkInput = {
+  run_id?: unknown;
+  thread_id?: unknown;
+  thread_key?: unknown;
+  community_id?: unknown;
+  question_id?: unknown;
+  funding_session?: AgentDoSettleInput["funding_session"];
+  usage?: {
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    usage_complete?: unknown;
+    provider_requests?: unknown;
+  };
+};
+
+export async function handleAgentDoParkRequest(args: {
+  ctx: any;
+  req: Request;
+  jsonResponse: (req: Request, status: number, payload: unknown) => Response;
+  requireAuthenticatedActor: RequireAuthenticatedActor;
+}): Promise<Response> {
+  const { ctx, req, jsonResponse, requireAuthenticatedActor } = args;
+  if (!hasValidAuthBridgeSecret(req)) {
+    return jsonResponse(req, 401, {
+      ok: false,
+      code: "auth_bridge_unauthorized",
+      error: "auth_bridge_unauthorized",
+      message: "Auth bridge authorization is required.",
+    });
+  }
+
+  const auth = await requireAuthenticatedActor(ctx, req);
+  if (!auth.ok) return auth.response;
+  const actor = auth.actor;
+
+  let input: AgentDoParkInput;
+  try {
+    input = (await req.json()) as AgentDoParkInput;
+  } catch {
+    return jsonResponse(req, 400, {
+      ok: false,
+      code: "invalid_request",
+      error: "invalid_request",
+      message: "Invalid JSON payload.",
+    });
+  }
+
+  const runId = readNonEmptyString(input.run_id, 128);
+  const threadId = readNonEmptyString(input.thread_id, 128);
+  const threadKey = readNonEmptyString(input.thread_key, 256);
+  const communityId = readNonEmptyString(input.community_id, 128);
+  const questionId = readNonEmptyString(input.question_id, 128);
+
+  if (!runId || !threadId || !threadKey || !communityId || !questionId) {
+    return jsonResponse(req, 400, {
+      ok: false,
+      code: "invalid_request",
+      error: "invalid_request",
+      message: "run_id, thread_id, thread_key, community_id, and question_id are required.",
+    });
+  }
+
+  const fundingSession = parseFundingSessionInput(input.funding_session);
+  if (!fundingSession) {
+    return jsonResponse(req, 400, {
+      ok: false,
+      code: "invalid_funding_session",
+      error: "invalid_funding_session",
+      message: "Valid funding_session is required to park a Durable Object run.",
+    });
+  }
+  if (!isValidAgentDoReceiptKeyForRun(fundingSession.receiptKey, runId)) {
+    return jsonResponse(req, 403, {
+      ok: false,
+      code: "funding_receipt_mismatch",
+      error: "funding_receipt_mismatch",
+      message: "Funding receipt does not match run_id.",
+    });
+  }
+
+  const promptTokens = readNonNegativeInt(input.usage?.prompt_tokens, 0);
+  const completionTokens = readNonNegativeInt(input.usage?.completion_tokens, 0);
+  const usageComplete = input.usage?.usage_complete !== false;
+  const providerRequests = parseProviderRequests(input.usage?.provider_requests);
+
+  const parked = (await ctx.runMutation(internalRefs.threads.parkAgentDoTurnAtomicInternal, {
+    ownerId: actor.dbUserId,
+    threadId,
+    threadKey,
+    communityId,
+    runId,
+    questionId,
+    receiptKey: fundingSession.receiptKey,
+    claimToken: fundingSession.claimToken,
+    promptTokens,
+    completionTokens,
+    providerRequests,
+    usageComplete,
+    nowMs: Date.now(),
+  })) as
+    | { ok: false; status: number; code: string }
+    | {
+        ok: true;
+        alreadyParked: boolean;
+        status: "waiting_approval" | "cancelled";
+        receiptStatus: string;
+        questionStatus?: string;
+      };
+
+  if (!parked.ok) {
+    return jsonResponse(req, parked.status, {
+      ok: false,
+      code: parked.code,
+      error: parked.code,
+      message:
+        parked.status === 404
+          ? "Runtime run or approval question not found."
+          : parked.code === "guide_question_not_waiting"
+            ? "Approval question is no longer waiting."
+            : "Unable to park Durable Object run.",
+    });
+  }
+
+  return jsonResponse(req, 200, {
+    ok: true,
+    already_parked: parked.alreadyParked,
+    run_id: runId,
+    question_id: questionId,
+    status: parked.status,
+    receipt_status: parked.receiptStatus,
+    ...(parked.questionStatus ? { question_status: parked.questionStatus } : {}),
+  });
+}
+
+type AgentDoResumeInput = {
+  run_id?: unknown;
+  thread_id?: unknown;
+  thread_key?: unknown;
+  community_id?: unknown;
+  question_id?: unknown;
+};
+
+export async function handleAgentDoResumeRequest(args: {
+  ctx: any;
+  req: Request;
+  jsonResponse: (req: Request, status: number, payload: unknown) => Response;
+  requireAuthenticatedActor: RequireAuthenticatedActor;
+}): Promise<Response> {
+  const { ctx, req, jsonResponse, requireAuthenticatedActor } = args;
+  if (!hasValidAuthBridgeSecret(req)) {
+    return jsonResponse(req, 401, {
+      ok: false,
+      code: "auth_bridge_unauthorized",
+      error: "auth_bridge_unauthorized",
+      message: "Auth bridge authorization is required.",
+    });
+  }
+
+  const auth = await requireAuthenticatedActor(ctx, req);
+  if (!auth.ok) return auth.response;
+  const actor = auth.actor;
+
+  let input: AgentDoResumeInput;
+  try {
+    input = (await req.json()) as AgentDoResumeInput;
+  } catch {
+    return jsonResponse(req, 400, {
+      ok: false,
+      code: "invalid_request",
+      error: "invalid_request",
+      message: "Invalid JSON payload.",
+    });
+  }
+
+  const runId = readNonEmptyString(input.run_id, 128);
+  const threadId = readNonEmptyString(input.thread_id, 128);
+  const threadKey = readNonEmptyString(input.thread_key, 256);
+  const communityId = readNonEmptyString(input.community_id, 128);
+  const questionId = readNonEmptyString(input.question_id, 128);
+
+  if (!runId || !threadId || !threadKey || !communityId || !questionId) {
+    return jsonResponse(req, 400, {
+      ok: false,
+      code: "invalid_request",
+      error: "invalid_request",
+      message: "run_id, thread_id, thread_key, community_id, and question_id are required.",
+    });
+  }
+
+  // 1. Validate parked run + answered approval question ownership and state.
+  const state = (await ctx.runQuery(internalRefs.threads.readAgentDoResumeStateInternal, {
+    ownerId: actor.dbUserId,
+    threadId,
+    threadKey,
+    communityId,
+    runId,
+    questionId,
+  })) as
+    | { ok: false; status: number; code: string }
+    | {
+        ok: true;
+        runId: string;
+        threadId: string;
+        threadKey: string;
+        communityId: string;
+        modelId: string | null;
+        question: {
+          id: string;
+          question: string;
+          status: "done" | "declined" | "failed";
+          resultLine: string | null;
+          resultPath: string | null;
+        };
+      };
+
+  if (!state.ok) {
+    return jsonResponse(req, state.status, {
+      ok: false,
+      code: state.code,
+      error: state.code,
+      message:
+        state.code === "guide_question_still_waiting"
+          ? "Approval question has not been answered yet."
+          : state.code === "runtime_run_not_parked"
+            ? "This run is not parked awaiting this approval."
+            : state.code === "thread_run_in_progress"
+              ? "Another turn is already in progress on this thread."
+              : "Parked runtime run or approval question not found.",
+    });
+  }
+
+  // 2. Re-derive live membership, active community state, and live TalkLens (fail closed).
+  let liveContext: { community_id?: unknown; community_lens?: unknown } | null = null;
+  try {
+    liveContext = (await ctx.runQuery(
+      internalRefs.communityAgent.resolveRuntimeCommunityPromptContextInternal,
+      {
+        userId: actor.dbUserId,
+        communityId,
+        authSubject: actor.authSubject,
+      },
+    )) as { community_id?: unknown; community_lens?: unknown } | null;
+  } catch (error) {
+    const code = error instanceof Error && error.message ? error.message : "community_access_denied";
+    return jsonResponse(req, 403, {
+      ok: false,
+      code,
+      error: code,
+      message: "Community membership or lens is no longer authorized to resume this turn.",
+    });
+  }
+
+  const liveLens = parseTalkLens(liveContext?.community_lens);
+  if (!liveContext || String(liveContext.community_id ?? "") !== communityId || !liveLens) {
+    return jsonResponse(req, 403, {
+      ok: false,
+      code: "community_lens_unavailable",
+      error: "community_lens_unavailable",
+      message: "Community lens is no longer authorized to resume this turn.",
+    });
+  }
+
+  // 3. Re-check live founder funding admission before claiming a fresh post-resume lease.
+  const admission = (await ctx.runQuery(
+    internalRefs.founderInference.resolveCommunityInferenceFundingAdmissionInternal,
+    { communityId },
+  )) as CommunityInferenceFundingAdmission;
+
+  if (!admission || admission.ok === false) {
+    const fundingCode = admission?.code ?? "community_agent_funding_required";
+    return jsonResponse(req, 403, {
+      ok: false,
+      code: "community_ai_unavailable",
+      error: "community_ai_unavailable",
+      funding_code: fundingCode,
+      community_id: communityId,
+      message: "Community AI is currently unavailable. The community owner can restore it from Billing.",
+    });
+  }
+
+  const receiptKey = `member_agent_dock:${runId}:resume:${questionId}`;
+  let claimedFunding: CommunityInferenceFundingSession | null = null;
+  let runTransitionedToRunning = false;
+  let providerExecutionHandedOff = false;
+
+  try {
+    claimedFunding = await claimCommunityInferenceFundingSession({
+      ctx,
+      receiptKey,
+      sourceRunId: runId,
+      communityId,
+      actorUserId: actor.dbUserId,
+      surface: "member_agent_dock",
+      admission,
+    });
+
+    // Atomically transition run from waiting_approval -> running BEFORE marking provider started.
+    // If a concurrent resume or cancel beat us, we cleanly fail/release the fresh funding claim.
+    const resumed = (await ctx.runMutation(internalRefs.threads.resumeAgentDoTurnAtomicInternal, {
+      ownerId: actor.dbUserId,
+      threadId,
+      threadKey,
+      communityId,
+      runId,
+      questionId,
+      receiptKey: claimedFunding.receiptKey,
+      claimToken: claimedFunding.claimToken,
+      nowMs: Date.now(),
+    })) as
+      | { ok: false; status: number; code: string }
+      | {
+          ok: true;
+          runId: string;
+          status: "running";
+          question: {
+            id: string;
+            question: string;
+            status: "done" | "declined" | "failed";
+            resultLine: string | null;
+            resultPath: string | null;
+          };
+        };
+
+    if (!resumed.ok) {
+      await failCommunityInferenceFundingSession({
+        ctx,
+        session: claimedFunding,
+        promptTokens: 0,
+        completionTokens: 0,
+        usageComplete: true,
+        failureCode: resumed.code,
+        disposition: "failed",
+      }).catch(() => undefined);
+      return jsonResponse(req, resumed.status, {
+        ok: false,
+        code: resumed.code,
+        error: resumed.code,
+        message: "Unable to transition parked run back to running.",
+      });
+    }
+    runTransitionedToRunning = true;
+
+    await markCommunityInferenceFundingSessionProviderStarted({
+      ctx,
+      session: claimedFunding,
+    });
+    providerExecutionHandedOff = true;
+
+    const allowedToolNames = talkToolNames(liveLens);
+
+    return jsonResponse(req, 200, {
+      ok: true,
+      run_id: runId,
+      thread_id: threadId,
+      thread_key: threadKey,
+      community_id: communityId,
+      lens: liveLens.lens,
+      admitted_model_id: claimedFunding.modelId,
+      max_output_tokens: 2048,
+      allowed_tool_names: allowedToolNames,
+      budget: DEFAULT_RUNTIME_KERNEL_BUDGET,
+      funding_session: {
+        receipt_key: claimedFunding.receiptKey,
+        claim_token: claimedFunding.claimToken,
+        funding_mode: claimedFunding.fundingMode,
+        model_id: claimedFunding.modelId,
+        reserved_cost_micros: claimedFunding.reservedCostMicros ?? null,
+      },
+      decision: {
+        question_id: resumed.question.id,
+        question: resumed.question.question,
+        status: resumed.question.status,
+        result_line: resumed.question.resultLine,
+        result_path: resumed.question.resultPath,
+        answer_line_for_guide: answerLineForGuide({
+          question: resumed.question.question,
+          status: resumed.question.status,
+          resultLine: resumed.question.resultLine,
+        }),
+      },
+    });
+  } catch (error) {
+    const code = error instanceof Error && error.message ? error.message : "agent_do_resume_failed";
+    const isReceiptConflict =
+      code === "inference_receipt_in_progress" ||
+      code === "inference_receipt_already_settled" ||
+      code === "founder_inference_receipt_conflict";
+    if (claimedFunding) {
+      await failCommunityInferenceFundingSession({
+        ctx,
+        session: claimedFunding,
+        promptTokens: 0,
+        completionTokens: 0,
+        usageComplete: !providerExecutionHandedOff,
+        failureCode: code,
+        disposition: providerExecutionHandedOff ? "indeterminate" : "failed",
+      }).catch(() => undefined);
+    }
+    if (runTransitionedToRunning) {
+      await ctx
+        .runMutation(internalRefs.threads.finishCloudRuntimeRun, {
+          ownerId: actor.dbUserId,
+          threadId,
+          runId,
+          status: "error",
+          reason: code,
+          errorCode: code,
+          errorMessage: "Failed to hand off resumed Durable Object agent run.",
+          nowMs: Date.now(),
+        })
+        .catch(() => undefined);
+    }
+    return jsonResponse(req, isReceiptConflict ? 409 : 503, {
+      ok: false,
+      code: isReceiptConflict ? "thread_run_in_progress" : code,
+      error: isReceiptConflict ? "thread_run_in_progress" : code,
+      message: isReceiptConflict
+        ? "This parked approval has already been resumed."
+        : "Failed to resume Durable Object agent run.",
+    });
+  }
+}
+
 export function registerAgentDoBridgeRoutes(args: RegisterAgentDoBridgeRoutesArgs): void {
   const { http, httpAction, jsonResponse, optionsResponse, requireAuthenticatedActor } = args;
 
   for (const path of [
     "/runtime/agent_do/admit",
     "/runtime/agent_do/tool",
+    "/runtime/agent_do/park",
+    "/runtime/agent_do/resume",
     "/runtime/agent_do/settle",
   ]) {
     http.route({
@@ -1140,6 +1603,32 @@ export function registerAgentDoBridgeRoutes(args: RegisterAgentDoBridgeRoutesArg
     method: "POST",
     handler: httpAction(async (ctx, req) =>
       handleAgentDoToolRequest({
+        ctx,
+        req,
+        jsonResponse,
+        requireAuthenticatedActor,
+      }),
+    ),
+  });
+
+  http.route({
+    path: "/runtime/agent_do/park",
+    method: "POST",
+    handler: httpAction(async (ctx, req) =>
+      handleAgentDoParkRequest({
+        ctx,
+        req,
+        jsonResponse,
+        requireAuthenticatedActor,
+      }),
+    ),
+  });
+
+  http.route({
+    path: "/runtime/agent_do/resume",
+    method: "POST",
+    handler: httpAction(async (ctx, req) =>
+      handleAgentDoResumeRequest({
         ctx,
         req,
         jsonResponse,

@@ -248,11 +248,12 @@ export const WAITING_FOR_PERSON = "waiting_for_person";
 // At most this many requests from a person's own AIs wait for their answer at
 // once, in one community; past it the AI is told to wait.
 export const OWN_AI_WAITING_MAX = 10;
-export function waitingToolAnswer(question: string) {
+export function waitingToolAnswer(question: string, questionId?: string) {
   return {
     ok: true,
     status: WAITING_FOR_PERSON,
     question,
+    ...(questionId ? { question_id: questionId } : {}),
     note: "Not done yet. The person now sees this question, with what it would do, above the box where they type, with Yes and No. Say one short line that it is ready for their yes, and stop. Don't repeat the words and don't ask again. You are told their answer at the start of your next turn.",
   };
 }

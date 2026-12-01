@@ -134,7 +134,9 @@ type RuntimeRunLike = {
   }>;
   stopRequestedAt?: number;
   stopReason?: string;
-  status: "running" | "ok" | "error" | "cancelled";
+  parkedQuestionId?: any;
+  parkedAt?: number;
+  status: "running" | "waiting_approval" | "ok" | "error" | "cancelled";
   reason?: string;
   errorCode?: string;
   errorMessage?: string;
@@ -314,14 +316,29 @@ function normalizeRunId(raw: unknown): string {
   return value.slice(0, 200);
 }
 
-function normalizeRunStatus(raw: unknown): "running" | "ok" | "error" | "cancelled" {
+function normalizeRunStatus(raw: unknown): "running" | "waiting_approval" | "ok" | "error" | "cancelled" {
   const value = String(raw ?? "")
     .trim()
     .toLowerCase();
-  if (value === "running" || value === "ok" || value === "error" || value === "cancelled") {
+  if (
+    value === "running" ||
+    value === "waiting_approval" ||
+    value === "ok" ||
+    value === "error" ||
+    value === "cancelled"
+  ) {
     return value;
   }
   throw new Error("run_status_invalid");
+}
+
+function isValidAgentDoReceiptKeyForRun(receiptKey: string, runId: string): boolean {
+  const base = `member_agent_dock:${runId}`;
+  if (receiptKey === base) return true;
+  const resumePrefix = `${base}:resume:`;
+  if (!receiptKey.startsWith(resumePrefix)) return false;
+  const suffix = receiptKey.slice(resumePrefix.length);
+  return suffix.length > 0 && suffix.length <= 128 && !/[\s:]/.test(suffix);
 }
 
 function normalizeRunLane(raw: unknown): string {
@@ -410,7 +427,7 @@ async function finalizeRuntimeRunRecord(args: {
   ownerId: any;
   thread: ThreadLike;
   run: RuntimeRunLike;
-  status: "running" | "ok" | "error" | "cancelled";
+  status: "running" | "waiting_approval" | "ok" | "error" | "cancelled";
   reason?: string;
   errorCode?: string;
   errorMessage?: string;
@@ -418,13 +435,13 @@ async function finalizeRuntimeRunRecord(args: {
   finishedAt?: number;
 }): Promise<RuntimeRunLike> {
   const normalizedStatus = normalizeRunStatus(args.status);
-  if (normalizedStatus === "running") {
+  if (normalizedStatus === "running" || normalizedStatus === "waiting_approval") {
     throw new Error("runtime_run_finish_status_invalid");
   }
   const status = normalizedStatus;
   const run = args.run;
   if (run.threadId !== args.thread._id) throw new Error("run_thread_conflict");
-  if (run.status !== "running") return run;
+  if (run.status !== "running" && run.status !== "waiting_approval") return run;
 
   const finishedAt =
     typeof args.finishedAt === "number" && Number.isFinite(args.finishedAt) ? Math.floor(args.finishedAt) : args.nowMs;
@@ -1610,6 +1627,33 @@ async function ensureCloudRuntimeRunStartedHandler(ctx: MutationCtx, args: Objec
       throw new Error("thread_run_in_progress");
     }
 
+    // Supersede any older run parked awaiting approval when the user starts a fresh turn.
+    const parkedRuns = (await ctx.db
+      .query("runtimeRuns")
+      .withIndex("by_thread_status_startedAt", (q: any) =>
+        q.eq("threadId", thread._id).eq("status", "waiting_approval"),
+      )
+      .take(10)) as RuntimeRunLike[];
+    for (const parkedRun of parkedRuns) {
+      if (parkedRun.runId === runId) continue;
+      await finalizeRuntimeRunRecord({
+        ctx,
+        ownerId,
+        thread,
+        run: parkedRun,
+        status: "cancelled",
+        reason: "superseded_by_new_turn",
+        errorCode: "superseded_by_new_turn",
+        errorMessage: "Superseded by a newer turn before approval was answered.",
+        nowMs,
+        finishedAt: nowMs,
+      });
+      await ctx.db.patch(parkedRun._id, {
+        parkedQuestionId: undefined,
+        parkedAt: undefined,
+      });
+    }
+
     const startedAt =
       typeof args.startedAt === "number" && Number.isFinite(args.startedAt) ? Math.floor(args.startedAt) : nowMs;
     const lane = normalizeRunLane(args.lane);
@@ -1738,7 +1782,7 @@ async function appendCloudRuntimeRunEventHandler(
   ctx: MutationCtx,
   args: ObjectType<typeof appendCloudRuntimeRunEventArgs>,
   ownerId: Id<"users">,
-  options?: { allowCancelledRun?: boolean },
+  options?: { allowCancelledRun?: boolean; allowWaitingApprovalRun?: boolean },
 ) {
     const nowMs = args.nowMs ?? Date.now();
     const thread = await requireOwnedCloudThread({
@@ -1767,7 +1811,8 @@ async function appendCloudRuntimeRunEventHandler(
     }
     const canAppendForStatus =
       run.status === "running" ||
-      (options?.allowCancelledRun === true && run.status === "cancelled");
+      (options?.allowCancelledRun === true && run.status === "cancelled") ||
+      (options?.allowWaitingApprovalRun === true && run.status === "waiting_approval");
     if (!canAppendForStatus) throw new Error("runtime_run_not_active");
 
     const seq = Math.max(0, Math.floor(run.lastEventSeq ?? 0)) + 1;
@@ -1954,7 +1999,7 @@ async function finishCloudRuntimeRunHandler(ctx: MutationCtx, args: ObjectType<t
     });
     if (!run) throw new Error("runtime_run_not_found");
     if (run.threadId !== thread._id) throw new Error("run_thread_conflict");
-    if (run.status !== "running") return run;
+    if (run.status !== "running" && run.status !== "waiting_approval") return run;
 
     return await finalizeRuntimeRunRecord({
       ctx,
@@ -2112,7 +2157,7 @@ async function cancelRuntimeRunByThreadKeyForOwner(args: {
   if (!thread) return null;
 
   const explicitRunId = String(args.runId ?? "").trim();
-  const run = explicitRunId
+  let run = explicitRunId
     ? await getRuntimeRunByOwnerRunId({
       ctx,
       ownerId,
@@ -2122,11 +2167,20 @@ async function cancelRuntimeRunByThreadKeyForOwner(args: {
       ctx,
       threadId: thread._id,
     });
+  if (!run && !explicitRunId) {
+    run = (await ctx.db
+      .query("runtimeRuns")
+      .withIndex("by_thread_status_startedAt", (q: any) =>
+        q.eq("threadId", thread._id).eq("status", "waiting_approval"),
+      )
+      .order("desc")
+      .first()) as RuntimeRunLike | null;
+  }
   if (!run) return null;
   if (run.threadId !== thread._id) throw new Error("run_thread_conflict");
-  if (run.status !== "running") return run;
+  if (run.status !== "running" && run.status !== "waiting_approval") return run;
 
-  return await finalizeRuntimeRunRecord({
+  const cancelledRun = await finalizeRuntimeRunRecord({
     ctx,
     ownerId,
     thread,
@@ -2138,6 +2192,13 @@ async function cancelRuntimeRunByThreadKeyForOwner(args: {
     nowMs,
     finishedAt: nowMs,
   });
+  if (run.parkedQuestionId !== undefined || run.parkedAt !== undefined) {
+    await ctx.db.patch(run._id, {
+      parkedQuestionId: undefined,
+      parkedAt: undefined,
+    });
+  }
+  return cancelledRun;
 }
 
 export const cancelCloudRuntimeRunByThreadKey = mutation({
@@ -2242,8 +2303,7 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
       return { ok: false as const, status: 404, code: "runtime_run_not_found" };
     }
 
-    const expectedReceiptKey = `member_agent_dock:${runId}`;
-    if (args.receiptKey !== expectedReceiptKey) {
+    if (!isValidAgentDoReceiptKeyForRun(args.receiptKey, runId)) {
       return { ok: false as const, status: 403, code: "funding_receipt_mismatch" };
     }
 
@@ -2288,7 +2348,14 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
         assistantMessageSeq: null,
       };
     }
-    if (run.status !== "running" && run.status !== "cancelled") {
+    if (run.status === "waiting_approval" && args.outcome === "completed") {
+      return { ok: false as const, status: 409, code: "runtime_run_waiting_approval" };
+    }
+    if (
+      run.status !== "running" &&
+      run.status !== "cancelled" &&
+      run.status !== "waiting_approval"
+    ) {
       return {
         ok: true as const,
         alreadySettled: true,
@@ -2414,15 +2481,15 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
         nowMs,
       },
       args.ownerId,
-      { allowCancelledRun: true },
+      { allowCancelledRun: true, allowWaitingApprovalRun: true },
     );
     const updatedLastEventSeq = Math.max(
       Math.max(0, Math.floor(run.lastEventSeq ?? 0)),
       Math.max(0, Math.floor(settleEvent.seq ?? 0)),
     );
 
-    // 4. Finalize the run record if still running (preserve cancelled if already cancelled).
-    if (run.status === "running") {
+    // 4. Finalize the run record if still running or parked (preserve cancelled if already cancelled).
+    if (run.status === "running" || run.status === "waiting_approval") {
       await finalizeRuntimeRunRecord({
         ctx,
         ownerId: args.ownerId,
@@ -2435,6 +2502,12 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
         nowMs,
         finishedAt: nowMs,
       });
+      if (run.parkedQuestionId !== undefined || run.parkedAt !== undefined) {
+        await ctx.db.patch(run._id, {
+          parkedQuestionId: undefined,
+          parkedAt: undefined,
+        });
+      }
     }
 
     return {
@@ -2447,6 +2520,447 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
       assistantMessageSeq: Number.isFinite(Number(persistedMessage?.seq))
         ? Math.max(0, Math.floor(Number(persistedMessage?.seq)))
         : null,
+    };
+  },
+});
+
+// Atomically settles the pre-park founder funding slice and transitions a running
+// Cloudflare DO turn to "waiting_approval" so the 10-minute funding lease is
+// released before the Durable Object hibernates for an approval card.
+export const parkAgentDoTurnAtomicInternal = internalMutation({
+  args: {
+    ownerId: v.id("users"),
+    threadId: v.id("threads"),
+    threadKey: v.string(),
+    communityId: v.id("communities"),
+    runId: v.string(),
+    questionId: v.id("communityGuideQuestions"),
+    receiptKey: v.string(),
+    claimToken: v.string(),
+    promptTokens: v.number(),
+    completionTokens: v.number(),
+    providerRequests: v.optional(v.array(founderProviderRequestUsageValidator)),
+    usageComplete: v.boolean(),
+    nowMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const nowMs = args.nowMs ?? Date.now();
+    const runId = normalizeRunId(args.runId);
+    const threadKey = String(args.threadKey ?? "").trim();
+
+    const thread = (await ctx.db.get(args.threadId)) as ThreadLike | null;
+    if (
+      !thread ||
+      thread.ownerId !== args.ownerId ||
+      thread.threadKey !== threadKey ||
+      String(thread.communityId ?? "") !== String(args.communityId)
+    ) {
+      return { ok: false as const, status: 404, code: "runtime_run_not_found" };
+    }
+
+    const run = await getRuntimeRunByOwnerRunId({
+      ctx,
+      ownerId: args.ownerId,
+      runId,
+    });
+    if (
+      !run ||
+      run.threadId !== thread._id ||
+      String(run.communityId ?? "") !== String(args.communityId)
+    ) {
+      return { ok: false as const, status: 404, code: "runtime_run_not_found" };
+    }
+
+    const question = (await ctx.db.get(args.questionId)) as {
+      _id: Id<"communityGuideQuestions">;
+      communityId: Id<"communities">;
+      userId: Id<"users">;
+      runId?: string;
+      status: string;
+      question: string;
+    } | null;
+    if (
+      !question ||
+      String(question.userId) !== String(args.ownerId) ||
+      String(question.communityId) !== String(args.communityId) ||
+      question.runId !== runId
+    ) {
+      return { ok: false as const, status: 404, code: "guide_question_not_found" };
+    }
+
+    if (!isValidAgentDoReceiptKeyForRun(args.receiptKey, runId)) {
+      return { ok: false as const, status: 403, code: "funding_receipt_mismatch" };
+    }
+
+    const receipt = await getUniqueFounderInferenceReceiptByKey(ctx, args.receiptKey);
+    if (
+      !receipt ||
+      receipt.claimToken !== args.claimToken ||
+      receipt.sourceRunId !== runId ||
+      String(receipt.communityId) !== String(args.communityId) ||
+      String(receipt.actorUserId) !== String(args.ownerId)
+    ) {
+      return { ok: false as const, status: 403, code: "founder_inference_receipt_claim_invalid" };
+    }
+
+    // Idempotent retry when already parked on the exact same question.
+    if (
+      run.status === "waiting_approval" &&
+      String(run.parkedQuestionId ?? "") === String(args.questionId)
+    ) {
+      return {
+        ok: true as const,
+        alreadyParked: true,
+        status: "waiting_approval" as const,
+        receiptStatus: receipt.status,
+        questionStatus: question.status,
+      };
+    }
+
+    // Respect concurrent /runtime/runtime_cancel inside the same serializable transaction.
+    if (run.status === "cancelled") {
+      let receiptStatus: string = receipt.status;
+      if (receipt.status === "authorized") {
+        const failed = await finalizeFounderInferenceFailureInTransaction({
+          ctx,
+          receipt,
+          claimToken: args.claimToken,
+          promptTokens: Math.max(0, Math.floor(args.promptTokens)),
+          completionTokens: Math.max(0, Math.floor(args.completionTokens)),
+          providerRequests: args.providerRequests,
+          usageComplete: args.usageComplete,
+          failureCode: "user_cancelled",
+          disposition: "indeterminate",
+          nowMs,
+        });
+        receiptStatus = failed.status;
+      }
+      return {
+        ok: true as const,
+        alreadyParked: false,
+        status: "cancelled" as const,
+        receiptStatus,
+        questionStatus: question.status,
+      };
+    }
+
+    if (run.status !== "running") {
+      return { ok: false as const, status: 409, code: "runtime_run_not_active" };
+    }
+
+    if (
+      question.status !== "waiting" &&
+      question.status !== "running" &&
+      question.status !== "done" &&
+      question.status !== "declined" &&
+      question.status !== "failed"
+    ) {
+      return { ok: false as const, status: 409, code: "guide_question_not_waiting" };
+    }
+
+    let receiptStatus: string = receipt.status;
+    if (receipt.status === "authorized") {
+      const settled = await settleAuthorizedFounderInferenceReceipt({
+        ctx,
+        receiptKey: args.receiptKey,
+        claimToken: args.claimToken,
+        promptTokens: Math.max(0, Math.floor(args.promptTokens)),
+        completionTokens: Math.max(0, Math.floor(args.completionTokens)),
+        providerRequests: args.providerRequests,
+        usageComplete: args.usageComplete,
+        outcomeCode: "member_agent_dock_parked_approval",
+        nowMs,
+      });
+      receiptStatus = settled.status;
+    }
+
+    const parkEvent = await appendCloudRuntimeRunEventHandler(
+      ctx,
+      {
+        ownerId: args.ownerId,
+        threadId: thread._id,
+        runId,
+        eventType: "do_turn_parked",
+        eventKey: `${runId}:do_turn_parked:${String(args.questionId)}`,
+        payload: {
+          run_id: runId,
+          question_id: String(args.questionId),
+          question: question.question,
+          question_status: question.status,
+          receipt_status: receiptStatus,
+        },
+        nowMs,
+      },
+      args.ownerId,
+    );
+    const updatedLastEventSeq = Math.max(
+      Math.max(0, Math.floor(run.lastEventSeq ?? 0)),
+      Math.max(0, Math.floor(parkEvent.seq ?? 0)),
+    );
+
+    await ctx.db.patch(run._id, {
+      status: "waiting_approval",
+      parkedQuestionId: args.questionId,
+      parkedAt: nowMs,
+      lastEventSeq: updatedLastEventSeq,
+      updatedAt: nowMs,
+    });
+
+    return {
+      ok: true as const,
+      alreadyParked: false,
+      status: "waiting_approval" as const,
+      receiptStatus,
+      questionStatus: question.status,
+    };
+  },
+});
+
+export const readAgentDoResumeStateInternal = internalQuery({
+  args: {
+    ownerId: v.id("users"),
+    threadId: v.id("threads"),
+    threadKey: v.string(),
+    communityId: v.id("communities"),
+    runId: v.string(),
+    questionId: v.id("communityGuideQuestions"),
+  },
+  handler: async (ctx, args) => {
+    const runId = normalizeRunId(args.runId);
+    const threadKey = String(args.threadKey ?? "").trim();
+
+    const thread = (await ctx.db.get(args.threadId)) as ThreadLike | null;
+    if (
+      !thread ||
+      thread.ownerId !== args.ownerId ||
+      thread.threadKey !== threadKey ||
+      String(thread.communityId ?? "") !== String(args.communityId)
+    ) {
+      return { ok: false as const, status: 404, code: "runtime_run_not_found" };
+    }
+
+    const run = await getRuntimeRunByOwnerRunId({
+      ctx,
+      ownerId: args.ownerId,
+      runId,
+    });
+    if (
+      !run ||
+      run.threadId !== thread._id ||
+      String(run.communityId ?? "") !== String(args.communityId)
+    ) {
+      return { ok: false as const, status: 404, code: "runtime_run_not_found" };
+    }
+
+    const question = (await ctx.db.get(args.questionId)) as {
+      _id: Id<"communityGuideQuestions">;
+      communityId: Id<"communities">;
+      userId: Id<"users">;
+      runId?: string;
+      status: string;
+      question: string;
+      resultLine?: string;
+      resultPath?: string;
+    } | null;
+    if (
+      !question ||
+      String(question.userId) !== String(args.ownerId) ||
+      String(question.communityId) !== String(args.communityId) ||
+      question.runId !== runId
+    ) {
+      return { ok: false as const, status: 404, code: "guide_question_not_found" };
+    }
+
+    if (
+      run.status !== "waiting_approval" ||
+      String(run.parkedQuestionId ?? "") !== String(args.questionId)
+    ) {
+      return {
+        ok: false as const,
+        status: 409,
+        code: "runtime_run_not_parked",
+        runStatus: run.status,
+      };
+    }
+
+    if (question.status === "waiting" || question.status === "running") {
+      return {
+        ok: false as const,
+        status: 409,
+        code: "guide_question_still_waiting",
+        questionStatus: question.status,
+      };
+    }
+
+    const competingRun = await getRunningRuntimeRunByThread({
+      ctx,
+      threadId: thread._id,
+    });
+    if (competingRun && competingRun.runId !== runId) {
+      return { ok: false as const, status: 409, code: "thread_run_in_progress" };
+    }
+
+    return {
+      ok: true as const,
+      runId,
+      threadId: String(thread._id),
+      threadKey,
+      communityId: String(args.communityId),
+      modelId: run.modelId ?? null,
+      question: {
+        id: String(question._id),
+        question: question.question,
+        status:
+          question.status === "done" || question.status === "failed"
+            ? (question.status as "done" | "failed")
+            : ("declined" as const),
+        resultLine: question.resultLine ?? null,
+        resultPath: question.resultPath ?? null,
+      },
+    };
+  },
+});
+
+export const resumeAgentDoTurnAtomicInternal = internalMutation({
+  args: {
+    ownerId: v.id("users"),
+    threadId: v.id("threads"),
+    threadKey: v.string(),
+    communityId: v.id("communities"),
+    runId: v.string(),
+    questionId: v.id("communityGuideQuestions"),
+    receiptKey: v.string(),
+    claimToken: v.string(),
+    nowMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const nowMs = args.nowMs ?? Date.now();
+    const runId = normalizeRunId(args.runId);
+    const threadKey = String(args.threadKey ?? "").trim();
+
+    const thread = (await ctx.db.get(args.threadId)) as ThreadLike | null;
+    if (
+      !thread ||
+      thread.ownerId !== args.ownerId ||
+      thread.threadKey !== threadKey ||
+      String(thread.communityId ?? "") !== String(args.communityId)
+    ) {
+      return { ok: false as const, status: 404, code: "runtime_run_not_found" };
+    }
+
+    const run = await getRuntimeRunByOwnerRunId({
+      ctx,
+      ownerId: args.ownerId,
+      runId,
+    });
+    if (
+      !run ||
+      run.threadId !== thread._id ||
+      String(run.communityId ?? "") !== String(args.communityId)
+    ) {
+      return { ok: false as const, status: 404, code: "runtime_run_not_found" };
+    }
+
+    const expectedReceiptKey = `member_agent_dock:${runId}:resume:${String(args.questionId)}`;
+    if (args.receiptKey !== expectedReceiptKey) {
+      return { ok: false as const, status: 403, code: "funding_receipt_mismatch" };
+    }
+
+    const receipt = await getUniqueFounderInferenceReceiptByKey(ctx, args.receiptKey);
+    if (
+      !receipt ||
+      receipt.status !== "authorized" ||
+      receipt.claimToken !== args.claimToken ||
+      receipt.sourceRunId !== runId ||
+      String(receipt.communityId) !== String(args.communityId) ||
+      String(receipt.actorUserId) !== String(args.ownerId)
+    ) {
+      return { ok: false as const, status: 403, code: "founder_inference_receipt_claim_invalid" };
+    }
+
+    if (
+      run.status !== "waiting_approval" ||
+      String(run.parkedQuestionId ?? "") !== String(args.questionId)
+    ) {
+      return { ok: false as const, status: 409, code: "runtime_run_not_parked" };
+    }
+
+    const question = (await ctx.db.get(args.questionId)) as {
+      _id: Id<"communityGuideQuestions">;
+      communityId: Id<"communities">;
+      userId: Id<"users">;
+      runId?: string;
+      status: string;
+      question: string;
+      resultLine?: string;
+      resultPath?: string;
+    } | null;
+    if (
+      !question ||
+      String(question.userId) !== String(args.ownerId) ||
+      String(question.communityId) !== String(args.communityId) ||
+      question.runId !== runId
+    ) {
+      return { ok: false as const, status: 404, code: "guide_question_not_found" };
+    }
+    if (question.status === "waiting" || question.status === "running") {
+      return { ok: false as const, status: 409, code: "guide_question_still_waiting" };
+    }
+
+    const competingRun = await getRunningRuntimeRunByThread({
+      ctx,
+      threadId: thread._id,
+    });
+    if (competingRun && competingRun.runId !== runId) {
+      return { ok: false as const, status: 409, code: "thread_run_in_progress" };
+    }
+
+    const resumeEvent = await appendCloudRuntimeRunEventHandler(
+      ctx,
+      {
+        ownerId: args.ownerId,
+        threadId: thread._id,
+        runId,
+        eventType: "do_turn_resumed",
+        eventKey: `${runId}:do_turn_resumed:${String(args.questionId)}`,
+        payload: {
+          run_id: runId,
+          question_id: String(args.questionId),
+          question_status: question.status,
+          receipt_key: args.receiptKey,
+        },
+        nowMs,
+      },
+      args.ownerId,
+      { allowWaitingApprovalRun: true },
+    );
+    const updatedLastEventSeq = Math.max(
+      Math.max(0, Math.floor(run.lastEventSeq ?? 0)),
+      Math.max(0, Math.floor(resumeEvent.seq ?? 0)),
+    );
+
+    await ctx.db.patch(run._id, {
+      status: "running",
+      parkedQuestionId: undefined,
+      parkedAt: undefined,
+      lastEventSeq: updatedLastEventSeq,
+      updatedAt: nowMs,
+    });
+
+    return {
+      ok: true as const,
+      runId,
+      status: "running" as const,
+      question: {
+        id: String(question._id),
+        question: question.question,
+        status:
+          question.status === "done" || question.status === "failed"
+            ? (question.status as "done" | "failed")
+            : ("declined" as const),
+        resultLine: question.resultLine ?? null,
+        resultPath: question.resultPath ?? null,
+      },
     };
   },
 });
