@@ -121,14 +121,7 @@ function formatGuideDayLabel(iso: string | null | undefined): string {
   );
 }
 
-function formatGuideMessageTime(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
-
-function CopyGuideReplyButton(props: { text: string; timeLabel?: string; createdAt?: string | null }) {
+function CopyGuideReplyButton(props: { text: string }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
   useEffect(() => () => {
@@ -152,11 +145,6 @@ function CopyGuideReplyButton(props: { text: string; timeLabel?: string; created
         {copied ? <Check size={12} strokeWidth={2} aria-hidden="true" /> : <Copy size={12} strokeWidth={1.8} aria-hidden="true" />}
         <span>{copied ? "Copied" : "Copy"}</span>
       </button>
-      {props.timeLabel ? (
-        <time className="community-agent-msg-time" dateTime={props.createdAt ?? undefined}>
-          {props.timeLabel}
-        </time>
-      ) : null}
     </div>
   );
 }
@@ -950,7 +938,14 @@ function WebCommunityAgentDock(props, ref) {
     }
     setHomeRefreshKey((key) => key + 1);
   }, [isOpenSurface]);
-  const followConversation = Boolean(streamedText || runtimeEvents.length > 0 || kitTalking);
+  const followConversation = Boolean(
+    kitTalking ||
+    turnIsActive ||
+    streamedText ||
+    runtimeEvents.length > 0 ||
+    dockError ||
+    memberLimitNotice,
+  );
   followConversationRef.current = followConversation;
   const guideScrollEnabled = Boolean(isOpenSurface && (!homeActive || followConversation));
   const lastVisibleMessage = visibleMessages[visibleMessages.length - 1] ?? null;
@@ -958,10 +953,14 @@ function WebCommunityAgentDock(props, ref) {
     scrollRef,
     composerRef: homeActive ? kitDockRef : composerFormRef,
     scopeKey: `${episodeId ?? threadKey ?? communityId ?? "none"}:${guideScrollEnabled ? "talk" : "home"}`,
-    tailKey: `${visibleMessages.length}:${lastVisibleMessage?.id ?? ""}:${streamedText.length}:${runtimeEvents.length}`,
+    tailKey: `${visibleMessages.length}:${lastVisibleMessage?.id ?? ""}:${turnIsActive ? "1" : "0"}:${streamedText.length}:${runtimeEvents.length}`,
     enabled: guideScrollEnabled,
     topWhenDisabled: homeActive,
-    ownTail: lastVisibleMessage?.role === "user" && !streamedText && runtimeEvents.length === 0,
+    ownTail: Boolean(
+      (lastVisibleMessage?.role === "user" || turnIsActive) &&
+      !streamedText &&
+      runtimeEvents.length === 0,
+    ),
   });
 
   const startNewChat = async () => {
@@ -1394,35 +1393,25 @@ function WebCommunityAgentDock(props, ref) {
               return (
                 <Fragment key={message.id}>
                   {dayLabel ? <div className={cx("day")}>{dayLabel}</div> : null}
-                  {(() => {
-                    const timeLabel = formatGuideMessageTime(message.created_at);
-                    return message.role === "assistant" ? (
-                      <Theirs>
-                        {text ? <GuideVoice>{renderMarkdown(text)}</GuideVoice> : null}
-                        <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
-                        {text ? <CopyGuideReplyButton text={text} timeLabel={timeLabel} createdAt={message.created_at} /> : null}
-                      </Theirs>
-                    ) : (
-                      <Mine>
-                        {text}
-                        <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
-                        {timeLabel ? (
-                          <time className="community-agent-msg-time is-mine" dateTime={message.created_at ?? undefined}>
-                            {timeLabel}
-                          </time>
-                        ) : null}
-                      </Mine>
-                    );
-                  })()}
+                  {message.role === "assistant" ? (
+                    <Theirs>
+                      {text ? <GuideVoice>{renderMarkdown(text)}</GuideVoice> : null}
+                      <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
+                      {text ? <CopyGuideReplyButton text={text} /> : null}
+                    </Theirs>
+                  ) : (
+                    <Mine>
+                      {text}
+                      <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
+                    </Mine>
+                  )}
                 </Fragment>
               );
             }
-            const dockTimeLabel = formatGuideMessageTime(message.created_at);
             return (
               <article
                 key={message.id}
                 className={`community-agent-dock-message is-${message.role}${text ? "" : " is-media-only"}`}
-                title={dockTimeLabel || undefined}
               >
                 {text
                   ? message.role === "assistant"
@@ -1430,11 +1419,6 @@ function WebCommunityAgentDock(props, ref) {
                     : <p>{text}</p>
                   : null}
                 <CommunityAgentAttachmentViews attachments={messageAttachments} onOpenImage={openGuideLightbox} />
-                {dockTimeLabel ? (
-                  <time className="community-agent-msg-time" dateTime={message.created_at ?? undefined}>
-                    {dockTimeLabel}
-                  </time>
-                ) : null}
               </article>
             );
           })}

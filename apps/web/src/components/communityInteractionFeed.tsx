@@ -1084,7 +1084,7 @@ export function MemberArrivalsRow(props: {
         onMessageUser={props.onMessageUser}
         triggerClassName="community-interaction-arrival-name"
       >
-        <strong>{name}</strong>
+        {name}
       </ProfileHoverCard>
     );
   };
@@ -1132,11 +1132,6 @@ export function MemberArrivalsRow(props: {
           </>
         )}
       </span>
-      {latestCreatedAt && props.formatChatTime ? (
-        <time className="community-interaction-arrival-time" dateTime={latestCreatedAt}>
-          {props.formatChatTime(latestCreatedAt)}
-        </time>
-      ) : null}
     </div>
   );
 }

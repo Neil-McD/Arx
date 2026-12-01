@@ -10,7 +10,6 @@ import type {
   DirectMessageTypingPresenceBundle,
 } from "../../../../shared/communityTypes";
 import { formatRelativeTimeFromIso } from "../../../../shared/contentFormatting";
-import { ChatBlockMarkdown } from "../../../../shared/chatBlockMarkdownUi";
 import { renderChatInlineMarkdown } from "../../../../shared/chatInlineMarkdownUi";
 import { AttachmentChipButton } from "../../../../shared/AttachmentChipButton";
 import { PdfDocumentCard } from "./PdfDocumentCard";
@@ -225,6 +224,7 @@ function SentAttachment(props: {
   if (isImage) {
     const aspectRatio = clampedMediaAspectRatio(attachment.width, attachment.height);
     const frameStyle = aspectRatio ? { aspectRatio } : undefined;
+    const waitingStyle = aspectRatio ? { aspectRatio, height: "auto" } : undefined;
     if (url) {
       const mediaImage: CommunityChatMediaImage = {
         id: attachment.id,
@@ -261,7 +261,7 @@ function SentAttachment(props: {
         <button
           type="button"
           className="community-dm-sent-image is-waiting is-failed"
-          style={frameStyle}
+          style={waitingStyle}
           onClick={() => {
             dropProtectedBlobUrl(sessionKey, scopedKey);
             setFailed(false);
@@ -275,7 +275,7 @@ function SentAttachment(props: {
     return (
       <div
         className="community-dm-sent-image is-waiting"
-        style={frameStyle}
+        style={waitingStyle}
         role="status"
         aria-busy="true"
         aria-label={`Loading ${attachment.name}`}
@@ -1088,12 +1088,7 @@ export function WebDirectMessagePanel(props: WebDirectMessagePanelProps) {
                         <div className={`${cx(isOwn ? "mine" : "bub")}${message.local_status === "sending" ? " is-sending" : ""}`}>
                           {text ? (
                             <div className="community-dm-panel-message-text">
-                              <ChatBlockMarkdown
-                                text={text}
-                                renderInline={(inlineText) =>
-                                  renderChatInlineMarkdown(inlineText, { renderTextRun: props.renderTextWithLinks })
-                                }
-                              />
+                              {renderChatInlineMarkdown(text, { renderTextRun: props.renderTextWithLinks })}
                             </div>
                           ) : null}
                           {text ? <MessageLinkMedia text={text} /> : null}

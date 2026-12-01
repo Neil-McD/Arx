@@ -128,8 +128,8 @@ test("WebDirectMessagePanel uses the unified Kit conversation view on phones wit
   expect(html).toContain("community-dm-inbox-presence-dot is-active-now");
   expect(html).toContain("Active now · Polynet");
   expect(html).toContain("via AI");
-  expect(html).toContain('<div class="community-dm-panel-message-text"><p class="chat-md-paragraph">Hey there!<br/>Second line</p></div>');
-  expect(html).toContain('<div class="community-dm-panel-message-text"><p class="chat-md-paragraph">Hello back!</p></div>');
+  expect(html).toContain('<div class="community-dm-panel-message-text">Hey there!\nSecond line</div>');
+  expect(html).toContain('<div class="community-dm-panel-message-text">Hello back!</div>');
 });
 
 test("the person's face and name in a conversation open their profile, when there is a community to read it in", () => {
