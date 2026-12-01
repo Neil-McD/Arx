@@ -698,12 +698,7 @@ function WebCommunityAgentDock(props, ref) {
     isCurrentScope,
   ]);
 
-  const communitySlugForCfHarness =
-    props.surfaceContext?.kind === "community"
-      ? props.surfaceContext.community_slug
-      : props.community?.slug ?? null;
-
-  // Refresh-proof Hibernating WebSocket observer for opted-in Cloudflare Pi DO turns.
+  // Refresh-proof Hibernating WebSocket observer for Cloudflare Pi DO turns.
   // Hydrates an in-flight turn on page reload / tab switch and streams live deltas + tool events.
   useEffect(() => {
     if (
@@ -714,12 +709,7 @@ function WebCommunityAgentDock(props, ref) {
     ) {
       return;
     }
-    if (
-      !isCloudflareAgentHarnessEnabledForThread({
-        threadKey,
-        communitySlug: communitySlugForCfHarness,
-      })
-    ) {
+    if (!isCloudflareAgentHarnessEnabledForThread({ threadKey })) {
       return;
     }
 
@@ -794,7 +784,6 @@ function WebCommunityAgentDock(props, ref) {
     };
   }, [
     applyCloudflareAgentWsEvent,
-    communitySlugForCfHarness,
     isConversationSurfaceActive,
     isCurrentScope,
     props.isVisible,
@@ -1548,7 +1537,6 @@ function WebCommunityAgentDock(props, ref) {
                     !props.session ||
                     !isCloudflareAgentHarnessEnabledForThread({
                       threadKey: targetThreadKey,
-                      communitySlug: communitySlugForCfHarness,
                     })
                   ) {
                     return;

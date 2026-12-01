@@ -15,6 +15,7 @@ import {
 } from "./founderInferenceRuntime";
 import { buildRuntimeRunPersistenceHelpers } from "./httpRuntimeTurnState";
 import { preparePrivateTalkProviderContext } from "./runtimeAgentLoop";
+import { appendRuntimeContextIntegrityCheckBestEffort } from "./runtimeContextIntegrity";
 import {
   appendRuntimeToolCallFinished,
   appendRuntimeToolCallStarted,
@@ -533,6 +534,32 @@ export async function handleAgentDoAdmitRequest(args: {
       latestUserText,
     });
 
+    await appendRunEvent({
+      eventType: "runtime_context_resolved",
+      eventKey: `${runId}:runtime_context_resolved:1`,
+      payload: {
+        run_id: runId,
+        thread_id: String(ownedThread._id),
+        invocation_surface: invocationSurface,
+        community_id: runtimeCommunityId,
+        community_slug: runtimeCommunitySlug ?? null,
+        community_context_version: runtimeCommunityContextVersion,
+        lens: runtimeCommunityLens.lens,
+      },
+    });
+
+    await appendRunEvent({
+      eventType: "turn_contract",
+      eventKey: `${runId}:turn_contract:1`,
+      payload: {
+        run_id: runId,
+        harness_kind: "polynet",
+        fixed_runtime_tool_names: allowedToolNames,
+        contract_name: "lens_tools_v1",
+        contract_version: "v1",
+      },
+    });
+
     const prepared = await preparePrivateTalkProviderContext({
       ctx,
       userId: actor.dbUserId,
@@ -609,10 +636,25 @@ export async function handleAgentDoAdmitRequest(args: {
       toolNames: activeProviderTools.activeToolNames,
       providerTools: activeProviderTools.responsesTools,
     });
-    await appendRunEvent({
-      eventType: "runtime_provider_context_attested",
-      eventKey: `${runId}:runtime_provider_context_attested:1`,
-      payload: attestation as unknown as Record<string, unknown>,
+    const attested = (await ctx.runMutation(
+      internalRefs.threads.recordRuntimeProviderContextAttestationInternal,
+      {
+        ownerId: actor.dbUserId,
+        threadId: ownedThread._id,
+        runId,
+        attestation,
+        nowMs: Date.now(),
+      },
+    )) as { ok?: boolean; errorCode?: string } | null;
+    if (!attested?.ok) {
+      throw new Error(attested?.errorCode || "runtime_provider_context_attestation_failed");
+    }
+
+    await appendRuntimeContextIntegrityCheckBestEffort({
+      ctx,
+      ownerId: actor.dbUserId,
+      runId,
+      appendRunEvent,
     });
 
     claimedFunding = await claimCommunityInferenceFundingSession({

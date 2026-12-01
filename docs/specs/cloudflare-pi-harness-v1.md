@@ -170,4 +170,7 @@ transaction** (`internal.threads.settleAgentDoTurnAtomicInternal`):
    `.vercelignore`, and legacy Vercel deploy scripts; added `polynet.ai -> https://www.polynet.ai`
    308 apex redirect to `workers/polynet-edge/src/index.ts`; CI deploys exclusively to
    Convex + Cloudflare Workers (`polynet-agent` + `polynet-web`).
-6. **Phase D (Post-Soak Retirement):** Retire legacy Convex `/runtime/runtime_turn` SSE loop.
+6. **Phase D (Retire Legacy Convex SSE Loop — shipped):** Removed `/runtime/runtime_turn`
+   (`convex/runtimeTurnHandlers.ts`, `convex/httpStreaming.ts`) and legacy client opt-in/fallback
+   branching in `shared/cloudRuntimeTransport.ts`; Studio routes all 1:1 community agent turns
+   directly to `/api/agent/turn` (`CommunityAgentDO` + Convex `/runtime/agent_do/*` + `/runtime/runtime_cancel`).

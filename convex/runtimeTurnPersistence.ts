@@ -156,7 +156,7 @@ export async function persistRuntimeUserMessage(args: {
       messageKey: args.messageKey,
       role: "user",
       contentJson: { text: args.latestUserText },
-      engineId: "runtime_turn",
+      engineId: "cloudflare_pi_do",
       modelId: args.requestedModelId,
       runId: args.runId,
       nowMs: Date.now(),
@@ -167,91 +167,6 @@ export async function persistRuntimeUserMessage(args: {
     userMessageKey: String(persistedUser?.messageKey ?? "").trim() || null,
     userMessageSeq: Number.isFinite(Number(persistedUser?.seq))
       ? Math.max(0, Math.floor(Number(persistedUser?.seq)))
-      : null,
-  };
-}
-
-export async function persistRuntimeAssistantMessage(args: {
-  ctx: any;
-  ownerId: any;
-  threadId: string;
-  messageKey: string;
-  requestedModelId: string;
-  engineId?: string | null;
-  inferenceSource: "free" | "platform" | "user_key" | "chatgpt";
-  lane: "public" | "platform" | "chatgpt";
-  inferenceLaneFallbacks?: Array<{
-    from: "chatgpt" | "platform" | "public";
-    to: "chatgpt" | "platform" | "public";
-    reason: string;
-  }> | null;
-  runId: string;
-  content: string;
-  partialRun?: {
-    status: "error" | "cancelled";
-    reason?: string | null;
-    errorCode?: string | null;
-    errorMessage?: string | null;
-  } | null;
-}) {
-  const engineId = String(args.engineId ?? "").trim() || "runtime_turn";
-  const inferenceLaneFallbacks = Array.isArray(args.inferenceLaneFallbacks)
-    ? args.inferenceLaneFallbacks.filter(
-        (item): item is {
-          from: "chatgpt" | "platform" | "public";
-          to: "chatgpt" | "platform" | "public";
-          reason: string;
-        } =>
-          Boolean(item) &&
-          (item.from === "chatgpt" || item.from === "platform" || item.from === "public") &&
-          (item.to === "chatgpt" || item.to === "platform" || item.to === "public") &&
-          typeof item.reason === "string" &&
-          item.reason.trim().length > 0,
-      )
-    : [];
-  const persisted = (await args.ctx.runMutation(
-    internal.threads.upsertCloudThreadMessageByMessageKey as any,
-    {
-      ownerId: args.ownerId,
-      threadId: args.threadId,
-      messageKey: args.messageKey,
-      role: "assistant",
-      contentJson: {
-        text: args.content,
-        meta: {
-          model_id: args.requestedModelId,
-          runtime_engine_id: engineId,
-          inference_source: args.inferenceSource,
-          lane: args.lane,
-          ...(args.partialRun
-            ? {
-                partial_run: {
-                  incomplete: true,
-                  status: args.partialRun.status,
-                  reason: String(args.partialRun.reason ?? "").trim() || null,
-                  error_code:
-                    String(args.partialRun.errorCode ?? "").trim() || null,
-                  error_message:
-                    String(args.partialRun.errorMessage ?? "").trim() || null,
-                },
-              }
-            : null),
-          ...(inferenceLaneFallbacks.length > 0
-            ? { inference_lane_fallbacks: inferenceLaneFallbacks }
-            : null),
-        },
-      },
-      engineId,
-      modelId: args.requestedModelId,
-      runId: args.runId,
-      nowMs: Date.now(),
-    },
-  )) as { _id?: unknown; messageKey?: unknown; seq?: unknown } | null;
-  return {
-    assistantMessageId: String(persisted?._id ?? "").trim() || null,
-    assistantMessageKey: String(persisted?.messageKey ?? "").trim() || null,
-    assistantMessageSeq: Number.isFinite(Number(persisted?.seq))
-      ? Math.max(0, Math.floor(Number(persisted?.seq)))
       : null,
   };
 }

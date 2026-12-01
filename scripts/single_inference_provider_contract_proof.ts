@@ -26,6 +26,8 @@ for (const path of [
   "convex/httpContext.ts",
   "convex/modelRegistry.ts",
   "convex/providerConnectionProbes.ts",
+  "convex/runtimeTurnHandlers.ts",
+  "convex/httpStreaming.ts",
   "shared/cloudProviderConnectionsGateway.ts",
 ]) {
   assert.equal(existsSync(join(root, path)), false, `${path} must stay deleted`);
@@ -47,8 +49,8 @@ const loop = read("convex/runtimeAgentLoop.ts");
 assert.match(loop, /type RuntimeInferenceSource = "platform";/);
 assert.doesNotMatch(loop, /runOpenRouterNativeToolCompletion|runChatgptNativeToolCompletion|apiKeyOverride/);
 
-const handlers = read("convex/runtimeTurnHandlers.ts");
-assert.doesNotMatch(handlers, /runOpenRouterCompletion|runChatgptCompletion|providerApiKeyOverride/);
+const doBridge = read("convex/httpAgentDoBridge.ts");
+assert.doesNotMatch(doBridge, /runOpenRouterCompletion|runChatgptCompletion|providerApiKeyOverride/);
 
 assert.deepEqual(
   [...new Set(listRuntimeModelCapacityProfiles().map((profile) => profile.transport))],

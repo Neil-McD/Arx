@@ -14,11 +14,11 @@ assert.equal(canUseRuntimeEngine({ engine: RUNTIME_ENGINE_POLYNET }), true);
 assert.equal(resolvePolynetRuntimeEngine({ requestedRuntimeEngine: "polynet" }).ok, true);
 
 // The run's tool receipt names the lens's tools directly.
-assert.match(readFileSync("convex/runtimeTurnHandlers.ts", "utf8"), /harness_kind: "polynet",\s*fixed_runtime_tool_names: polynetAllowedToolNamesForRun,/);
+assert.match(readFileSync("convex/httpAgentDoBridge.ts", "utf8"), /harness_kind: "polynet",\s*fixed_runtime_tool_names: allowedToolNames,/);
 
 const activeSources = [
   "convex/runtimeAgentLoop.ts",
-  "convex/runtimeTurnHandlers.ts",
+  "convex/httpAgentDoBridge.ts",
   "convex/runtimeTurnResolution.ts",
   "convex/agentTools.ts",
   "shared/lens.ts",

@@ -340,7 +340,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `communityAgentFilesystem`,
   `communityAgentContext`, `communityAgentChannelAccess`, `communityAgentConcierge*`,
   `communityAgentServeWorker`, `agentTools` (the one router for the guide's tools: a run gets its lens's tools, `LENS_TOOLS` in `shared/lens.ts`, and any other tool is refused), `stagingGuideEval` (staging only, hand-run: one request through a private talk's real loop with what the guide did handed back, for measuring a change to its instructions or tools; `scripts/guide_eval.mjs` holds the requests and their checks), `httpRuntimeRoutes`,
-  `httpStreaming`, `fundedInferenceGateway`, `founderInference*`,
+  `httpAgentDoBridge`, `fundedInferenceGateway`, `founderInference*`,
   `openAiNativeToolCompletion`, `httpInferenceConfig`, `httpCommunityAgentAttachments`, `httpRuntimeSupport`,
   `httpRuntimeTurnState`, `runtimeCancellation`,
   `runtimeToolCallEvents`; web research:
@@ -349,19 +349,20 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Who pays:** every turn is founder-funded and runs on OpenAI's community model
   (`COMMUNITY_OWNER_FUNDED_MODEL_ID`). `single_inference_provider_contract_proof`
   keeps it that way.
-- **Reached by:** `/runtime/runtime_turn`, `/runtime/runtime_cancel`, streaming;
-  `/runtime/agent_do/{admit,tool,settle}` (double-authenticated Cloudflare Durable
-  Object Pi harness bridge, `httpAgentDoBridge`, paired with the isolated
-  `workers/polynet-agent/` Durable Object worker `CommunityAgentDO` running
-  `agents/harness/pi` + `@earendil-works/pi-durable`, reached from Studio via
-  `polynet-web` Service Binding `/api/agent/{turn,stop,steer,status,ws}`,
-  default-ON on Cloudflare origins in `shared/cloudRuntimeTransport.ts` (with
-  `?cf_agent=0` / `VITE_CF_AGENT_HARNESS_COMMUNITIES=off` kill switch,
-  automatic pre-stream fallback to `/runtime/runtime_turn`, refresh-proof
-  Hibernating WebSocket live sync via `shared/cloudflareAgentEventAdapter.ts`,
-  and mid-turn Steer via `/api/agent/steer`; spec in
+- **Reached by:** `/runtime/runtime_cancel` (authoritative cancel fence) and
+  `/runtime/agent_do/{admit,tool,park,resume,settle}` (double-authenticated
+  Cloudflare Durable Object Pi harness bridge, `httpAgentDoBridge`, paired with
+  the isolated `workers/polynet-agent/` Durable Object worker `CommunityAgentDO`
+  running `agents/harness/pi` + `@earendil-works/pi-durable`, reached from Studio
+  via `polynet-web` Service Binding `/api/agent/{turn,stop,steer,resume,status,ws}`
+  in `shared/cloudRuntimeTransport.ts`, with refresh-proof Hibernating WebSocket
+  live sync via `shared/cloudflareAgentEventAdapter.ts`, mid-turn Steer via
+  `/api/agent/steer`, and durable approval-card pause/resume via `ToolPark` +
+  `PiHarness.signal()`; spec in
   [cloudflare-pi-harness-v1.md](specs/cloudflare-pi-harness-v1.md));
-  `/runtime/app/agent` from sites; mention serve requests.
+  `/runtime/app/agent` from sites; mention serve requests. The legacy Convex
+  `/runtime/runtime_turn` SSE loop (`runtimeTurnHandlers`, `httpStreaming`) was
+  retired after Cloudflare Pi cutover.
 - **Tables:** `threads`, `cloudMessages`, `cloudThreadAttachments`,
   `cloudThreadAttachmentUploadTickets`,
   `runtimeRuns`, `runtimeRunEvents`, `communityAgentConfigs`,

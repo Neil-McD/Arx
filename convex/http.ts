@@ -17,7 +17,6 @@ import { registerDirectMessageAttachmentRoutes } from "./httpDirectMessageAttach
 import { registerCommunityLessonFileRoutes } from "./httpCommunityLessonFiles";
 import { registerCommunityLandingRoutes } from "./httpCommunityLanding";
 import { registerConnectedAppRoutes } from "./httpConnectedApps";
-import { sseResponseWithHeaders, type SseSource } from "./httpStreaming";
 import type { RequireAuthenticatedActor } from "./runtimeTurnResolution";
 import { normalizeEmailForVerification } from "./workosEmailVerification";
 
@@ -56,10 +55,6 @@ function optionsResponse(req: Request): Response {
     // ignore preflight logging failures
   }
   return new Response(null, { status: 204, headers: buildCorsHeaders(req) });
-}
-
-function sseResponse(req: Request, source: SseSource): Response {
-  return sseResponseWithHeaders(buildCorsHeaders(req), source);
 }
 
 function hasBearerTokenHeader(req: Request): boolean {
@@ -298,7 +293,6 @@ registerRuntimeTurnRoutes({
   httpAction,
   jsonResponse,
   optionsResponse,
-  sseResponse,
   requireAuthenticatedActor,
 });
 

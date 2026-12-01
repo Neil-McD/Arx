@@ -7,11 +7,10 @@ export type CloudRuntimeTransport<SessionT> = {
 
 const CANONICAL_CONVERSATION_THREAD_KEY_RE =
   /^community-conversation:([^:\s/]+):episode:([1-9][0-9]*)$/;
-export const CF_AGENT_HARNESS_LOCAL_STORAGE_KEY = "polynet:cf_agent_harness";
-const CF_AGENT_HARNESS_FALLBACK_STATUSES = new Set([404, 405, 503]);
+const CF_AGENT_UNAVAILABLE_STATUSES = new Set([404, 405, 503]);
 const CF_AGENT_STOP_TIMEOUT_MS = 1_500;
 
-// Tracks threads whose latest turn was routed through Cloudflare's /api/agent/turn
+// Tracks threads with an active turn on Cloudflare's CommunityAgentDO
 // so Stop sends an instant /api/agent/stop alongside Convex /runtime/runtime_cancel.
 const activeCloudflareAgentThreadKeys = new Set<string>();
 
@@ -32,111 +31,11 @@ function buildConvexRuntimeUrl(baseUrl: string, routePath: string): string {
   return `${trimTrailingSlashes(baseUrl)}${route}`;
 }
 
-export interface CloudflareAgentHarnessOptInEnv {
-  envAllowlist?: string | null;
-  search?: string | null;
-  localStorageValue?: string | null;
-  hostname?: string | null;
-}
-
-function isLocalOrVercelHost(hostname: string | null | undefined): boolean {
-  const host = String(hostname ?? "").trim().toLowerCase();
-  if (!host) return false;
-  return (
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    host === "[::1]" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".vercel.app")
-  );
-}
-
-function readBrowserOptInEnv(): CloudflareAgentHarnessOptInEnv {
-  let envAllowlist: string | null = null;
-  try {
-    const metaEnv = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
-    if (typeof metaEnv?.VITE_CF_AGENT_HARNESS_COMMUNITIES === "string") {
-      envAllowlist = metaEnv.VITE_CF_AGENT_HARNESS_COMMUNITIES;
-    }
-  } catch {
-    envAllowlist = null;
-  }
-
-  let search: string | null = null;
-  let localStorageValue: string | null = null;
-  let hostname: string | null = null;
-  try {
-    if (typeof window !== "undefined") {
-      search = typeof window.location?.search === "string" ? window.location.search : null;
-      hostname = typeof window.location?.hostname === "string" ? window.location.hostname : null;
-      localStorageValue = window.localStorage?.getItem(CF_AGENT_HARNESS_LOCAL_STORAGE_KEY) ?? null;
-    }
-  } catch {
-    // Private browsing or non-DOM runtime.
-  }
-
-  return { envAllowlist, search, localStorageValue, hostname };
-}
-
-function isOptInFlagActive(params: {
-  communitySlug: string | null;
-  env: CloudflareAgentHarnessOptInEnv;
-}): boolean {
-  const rawAllowlist = String(params.env.envAllowlist ?? "").trim();
-  const lowerAllowlist = rawAllowlist.toLowerCase();
-  // Authoritative global kill switch overrides any prior browser opt-in (?cf_agent=1 / localStorage).
-  if (
-    lowerAllowlist === "0" ||
-    lowerAllowlist === "false" ||
-    lowerAllowlist === "off" ||
-    lowerAllowlist === "none"
-  ) {
-    return false;
-  }
-
-  const search = String(params.env.search ?? "").trim();
-  if (search) {
-    try {
-      const sp = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
-      const q = sp.get("cf_agent");
-      if (q === "0" || q === "false") return false;
-      if (q === "1" || q === "true") return true;
-    } catch {
-      // Ignore malformed query strings.
-    }
-  }
-
-  const stored = String(params.env.localStorageValue ?? "").trim().toLowerCase();
-  if (stored === "0" || stored === "false") return false;
-  if (stored === "1" || stored === "true") return true;
-
-  if (lowerAllowlist) {
-    const entries = lowerAllowlist
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    if (entries.includes("*")) return true;
-    const slug = String(params.communitySlug ?? "").trim().toLowerCase();
-    return Boolean(slug && entries.includes(slug));
-  }
-
-  // Default ON for Cloudflare-hosted origins (e.g. www.polynet.ai, *.workers.dev);
-  // default OFF on local Vite dev and Vercel preview hosts unless explicitly opted in.
-  return !isLocalOrVercelHost(params.env.hostname);
-}
-
 export function isCloudflareAgentHarnessEnabledForThread(params: {
   threadKey: string | null | undefined;
-  communitySlug?: string | null;
-  envOverride?: CloudflareAgentHarnessOptInEnv;
 }): boolean {
   const threadKey = String(params.threadKey ?? "").trim();
-  if (!CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey)) return false;
-  return isOptInFlagActive({
-    communitySlug: params.communitySlug ?? null,
-    env: params.envOverride ?? readBrowserOptInEnv(),
-  });
+  return CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey);
 }
 
 export function isCloudflareAgentTurnActive(threadKey: string | null | undefined): boolean {
@@ -154,34 +53,11 @@ export function markCloudflareAgentTurnActive(
   else activeCloudflareAgentThreadKeys.delete(trimmed);
 }
 
-export function shouldUseCloudflareAgentHarness(
-  payload: unknown,
-  envOverride?: CloudflareAgentHarnessOptInEnv,
-): boolean {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
-  const record = payload as Record<string, unknown>;
-  if (record.invocation_surface !== "member_agent_dock") return false;
-  const threadKey = typeof record.thread_id === "string" ? record.thread_id.trim() : "";
-  const surfaceContext =
-    record.surface_context && typeof record.surface_context === "object" && !Array.isArray(record.surface_context)
-      ? (record.surface_context as Record<string, unknown>)
-      : null;
-  const communitySlug =
-    typeof surfaceContext?.community_slug === "string" ? surfaceContext.community_slug : null;
-
-  return isCloudflareAgentHarnessEnabledForThread({
-    threadKey,
-    communitySlug,
-    envOverride,
-  });
-}
-
 export async function invokeCloudRuntimeTurn<SessionT>(params: {
   transport: CloudRuntimeTransport<SessionT>;
   session: SessionT;
   payload: unknown;
   signal?: AbortSignal;
-  cfAgentOptInEnv?: CloudflareAgentHarnessOptInEnv;
 }): Promise<Response> {
   const payloadRecord =
     params.payload && typeof params.payload === "object" && !Array.isArray(params.payload)
@@ -189,44 +65,25 @@ export async function invokeCloudRuntimeTurn<SessionT>(params: {
       : null;
   const threadKey = typeof payloadRecord?.thread_id === "string" ? payloadRecord.thread_id.trim() : "";
 
-  if (shouldUseCloudflareAgentHarness(params.payload, params.cfAgentOptInEnv)) {
-    // Track before awaiting admission so pressing Stop during /admit still sends /api/agent/stop.
-    if (threadKey) activeCloudflareAgentThreadKeys.add(threadKey);
-    try {
-      const cfResponse = await params.transport.fetchAuth(
-        "/api/agent/turn",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(params.payload),
-          ...(params.signal ? { signal: params.signal } : null),
-        },
-        params.session,
-      );
-      if (!CF_AGENT_HARNESS_FALLBACK_STATUSES.has(cfResponse.status)) {
-        return cfResponse;
-      }
-      console.warn("[polynet:cf_agent] pre-stream fallback to Convex", { status: cfResponse.status });
-      if (threadKey) activeCloudflareAgentThreadKeys.delete(threadKey);
-    } catch (error) {
-      if (params.signal?.aborted) throw error;
-      console.warn("[polynet:cf_agent] pre-stream transport fallback to Convex");
-      if (threadKey) activeCloudflareAgentThreadKeys.delete(threadKey);
-      // Fall back cleanly to Convex /runtime/runtime_turn on pre-stream transport errors.
-    }
+  // Track before awaiting admission so pressing Stop during /admit still sends /api/agent/stop.
+  if (threadKey && CANONICAL_CONVERSATION_THREAD_KEY_RE.test(threadKey)) {
+    activeCloudflareAgentThreadKeys.add(threadKey);
   }
-
-  if (threadKey) activeCloudflareAgentThreadKeys.delete(threadKey);
-  return await params.transport.fetchAuth(
-    buildConvexRuntimeUrl(params.transport.baseUrl, "/runtime/runtime_turn"),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params.payload),
-      ...(params.signal ? { signal: params.signal } : null),
-    },
-    params.session,
-  );
+  try {
+    return await params.transport.fetchAuth(
+      "/api/agent/turn",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params.payload),
+        ...(params.signal ? { signal: params.signal } : null),
+      },
+      params.session,
+    );
+  } catch (error) {
+    if (threadKey) activeCloudflareAgentThreadKeys.delete(threadKey);
+    throw error;
+  }
 }
 
 export async function cancelCloudRuntimeTurn<SessionT>(params: {
@@ -414,7 +271,7 @@ export async function steerCloudRuntimeTurn<SessionT>(params: {
     markCloudflareAgentTurnActive(threadKey, false);
     return { status: "no_active_run", httpStatus: 409 };
   }
-  if (CF_AGENT_HARNESS_FALLBACK_STATUSES.has(response.status)) {
+  if (CF_AGENT_UNAVAILABLE_STATUSES.has(response.status)) {
     return { status: "unavailable", httpStatus: response.status };
   }
   return {
