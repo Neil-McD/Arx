@@ -142,42 +142,58 @@ export function resolveRuntimeTimeZone(value: unknown): string {
   }
 }
 
-async function executeRetrievalAgentLoop(
-  params: RuntimeCommunityPromptFields & RuntimeProviderLifecycleHooks & {
-    ctx: any;
-    req: Request;
-    userId: string;
-    threadId?: string | null;
-    requestedModelId: string;
-    inferenceSource: RuntimeInferenceSource;
-    modelRef: string;
-    messages: InferenceMessage[];
-    persistedConversationHistory?: CommunityAgentPersistedHistorySeed | null;
-    maxTokens: number;
-    runId: string;
-    harnessName: "chat_tools";
-    loopBudget: RuntimeKernelBudget;
-    allowedToolNames: readonly RetrievalToolName[];
-    invocationSurface: RuntimeInvocationSurface;
-    communityAgentSurfaceContext?: CommunityAgentSurfaceContextV1 | null;
-      communitySystemPrompt?: string | null;
-    communityContextVersion?: number | null;
-    // The community's funding, admitted when the turn was resolved.
-    communityInferenceAdmission: CommunityInferenceFundingAdmission | null;
-    threadWorkingState?: ThreadWorkingStatePrompt | null;
-    authSubject?: string | null;
-    appendRunEvent: (params: {
-      eventType: string;
-      eventKey?: string;
-      payload: Record<string, unknown>;
-    }) => Promise<void>;
-    refreshRuntimeContextSnapshot?: (
-      phase?: "started" | "active",
-      runtimeTurnEnvelope?: RuntimeTurnEnvelopeV1 | null,
-    ) => Promise<void>;
-    touchRunHeartbeat?: () => Promise<void>;
-  },
-): Promise<PrivateTalkRunResult> {
+export type PreparePrivateTalkProviderContextParams = RuntimeCommunityPromptFields & {
+  ctx: any;
+  userId: string;
+  threadId?: string | null;
+  requestedModelId: string;
+  inferenceSource: RuntimeInferenceSource;
+  modelRef: string;
+  messages: InferenceMessage[];
+  persistedConversationHistory?: CommunityAgentPersistedHistorySeed | null;
+  maxTokens: number;
+  runId: string;
+  harnessName: "chat_tools";
+  allowedToolNames: readonly RetrievalToolName[];
+  invocationSurface: RuntimeInvocationSurface;
+  communityAgentSurfaceContext?: CommunityAgentSurfaceContextV1 | null;
+  communitySystemPrompt?: string | null;
+  communityContextVersion?: number | null;
+  threadWorkingState?: ThreadWorkingStatePrompt | null;
+  authSubject?: string | null;
+  appendRunEvent: (params: {
+    eventType: string;
+    eventKey?: string;
+    payload: Record<string, unknown>;
+  }) => Promise<void>;
+  refreshRuntimeContextSnapshot?: (
+    phase?: "started" | "active",
+    runtimeTurnEnvelope?: RuntimeTurnEnvelopeV1 | null,
+  ) => Promise<void>;
+};
+
+export type PreparedPrivateTalkProviderContext = {
+  nativeTranscript: NativeToolAwareMessage[];
+  promptCacheKey: string;
+  runtimePromptBundle: ReturnType<typeof buildPlatformHarnessRuntimePromptBundle>;
+  runtimeContextManifest: ReturnType<typeof buildRuntimeContextManifest>;
+  activeProviderTools: {
+    responsesTools: ReturnType<typeof buildResponsesApiFunctionTools>;
+    activeToolNames: RetrievalToolName[];
+    activeToolPolicies: ReturnType<typeof buildRuntimeToolPolicySurface>["policies"];
+    activeToolPolicySummary: ReturnType<typeof buildRuntimeToolPolicySurface>["summary"];
+  };
+  turnContract: ReturnType<typeof buildCommunityTurnContract> | null;
+  communityConversation: boolean;
+  runtimeTurnEnvelope: RuntimeTurnEnvelopeV1;
+};
+
+export async function preparePrivateTalkProviderContext(
+  params: PreparePrivateTalkProviderContextParams,
+): Promise<
+  | { ok: true; context: PreparedPrivateTalkProviderContext }
+  | { ok: false; failure: Extract<PrivateTalkRunResult, { ok: false }> }
+> {
   const now = new Date();
   // The resources lane follows the talk's lens: builders get the builder
   // lane; members read live resources. It is recorded in the turn envelope
@@ -520,17 +536,19 @@ async function executeRetrievalAgentLoop(
       ];
       return {
         ok: false,
-        status: 503,
-        code: "persisted_history_selection_failed",
-        stopReason: "model_error",
-        message: "The agent could not safely load this conversation. Please retry.",
-        promptTokens: null,
-        completionTokens: null,
-        transcript: fallbackTranscript,
-        stepCount: 0,
-        steps: [],
-
-        funding: null,
+        failure: {
+          ok: false,
+          status: 503,
+          code: "persisted_history_selection_failed",
+          stopReason: "model_error",
+          message: "The agent could not safely load this conversation. Please retry.",
+          promptTokens: null,
+          completionTokens: null,
+          transcript: fallbackTranscript,
+          stepCount: 0,
+          steps: [],
+          funding: null,
+        },
       };
     }
   }
@@ -618,6 +636,69 @@ async function executeRetrievalAgentLoop(
   } catch {
     // Best-effort runtime evidence only.
   }
+  return {
+    ok: true,
+    context: {
+      nativeTranscript,
+      promptCacheKey,
+      runtimePromptBundle,
+      runtimeContextManifest,
+      activeProviderTools,
+      turnContract,
+      communityConversation,
+      runtimeTurnEnvelope,
+    },
+  };
+}
+
+async function executeRetrievalAgentLoop(
+  params: RuntimeCommunityPromptFields & RuntimeProviderLifecycleHooks & {
+    ctx: any;
+    req: Request;
+    userId: string;
+    threadId?: string | null;
+    requestedModelId: string;
+    inferenceSource: RuntimeInferenceSource;
+    modelRef: string;
+    messages: InferenceMessage[];
+    persistedConversationHistory?: CommunityAgentPersistedHistorySeed | null;
+    maxTokens: number;
+    runId: string;
+    harnessName: "chat_tools";
+    loopBudget: RuntimeKernelBudget;
+    allowedToolNames: readonly RetrievalToolName[];
+    invocationSurface: RuntimeInvocationSurface;
+    communityAgentSurfaceContext?: CommunityAgentSurfaceContextV1 | null;
+      communitySystemPrompt?: string | null;
+    communityContextVersion?: number | null;
+    // The community's funding, admitted when the turn was resolved.
+    communityInferenceAdmission: CommunityInferenceFundingAdmission | null;
+    threadWorkingState?: ThreadWorkingStatePrompt | null;
+    authSubject?: string | null;
+    appendRunEvent: (params: {
+      eventType: string;
+      eventKey?: string;
+      payload: Record<string, unknown>;
+    }) => Promise<void>;
+    refreshRuntimeContextSnapshot?: (
+      phase?: "started" | "active",
+      runtimeTurnEnvelope?: RuntimeTurnEnvelopeV1 | null,
+    ) => Promise<void>;
+    touchRunHeartbeat?: () => Promise<void>;
+  },
+): Promise<PrivateTalkRunResult> {
+  const prepared = await preparePrivateTalkProviderContext(params);
+  if (!prepared.ok) return prepared.failure;
+  const {
+    nativeTranscript,
+    promptCacheKey,
+    runtimePromptBundle,
+    runtimeContextManifest,
+    activeProviderTools,
+    turnContract,
+    communityConversation,
+  } = prepared.context;
+  const effectiveAllowedToolNames = params.allowedToolNames;
   const throwIfRunCannotContinue = async (): Promise<void> => {
     await throwIfRuntimeRunCannotContinue({ ctx: params.ctx, ownerId: params.userId, runId: params.runId });
   };

@@ -13,6 +13,7 @@ import {
   type CommunityInferenceSurface,
 } from "../shared/founderInference";
 import {
+  finalizeFounderInferenceFailureInTransaction,
   finalizeKnownNoSpendFounderInferenceReceipt,
   founderInferenceReceiptIdentityMatches,
   getUniqueFounderInferenceReceiptByKey,
@@ -566,52 +567,19 @@ export const finalizeCommunityInferenceFailureInternal = internalMutation({
     if (!receipt || receipt.status !== "authorized" || receipt.claimToken !== args.claimToken) {
       return { ok: false, errorCode: "founder_inference_receipt_claim_invalid" };
     }
-    const promptTokens = Math.max(0, Math.floor(args.promptTokens));
-    const completionTokens = Math.max(0, Math.floor(args.completionTokens));
-    const failureCode = boundedCode(args.failureCode, "provider_error");
-    if (
-      args.usageComplete === false ||
-      (args.disposition === "indeterminate" && promptTokens === 0 && completionTokens === 0)
-    ) {
-      await settleAuthorizedFounderInferenceReceipt({
-        ctx,
-        receiptKey: args.receiptKey,
-        claimToken: args.claimToken,
-        promptTokens,
-        completionTokens,
-        providerRequests: args.providerRequests,
-        cachedInputTokens: args.cachedInputTokens,
-        cacheWriteTokens: args.cacheWriteTokens,
-        usageComplete: false,
-        outcomeCode: failureCode,
-        failureCode: "provider_token_usage_missing",
-        nowMs: args.nowMs,
-      });
-      return { ok: true, status: "indeterminate" };
-    }
-    if (promptTokens > 0 || completionTokens > 0) {
-      await settleAuthorizedFounderInferenceReceipt({
-        ctx,
-        receiptKey: args.receiptKey,
-        claimToken: args.claimToken,
-        promptTokens,
-        completionTokens,
-        providerRequests: args.providerRequests,
-      cachedInputTokens: args.cachedInputTokens,
-        cacheWriteTokens: args.cacheWriteTokens,
-        usageComplete: true,
-        outcomeCode: failureCode,
-        nowMs: args.nowMs,
-      });
-      return { ok: true, status: "settled" };
-    }
-    await finalizeKnownNoSpendFounderInferenceReceipt({
+    return await finalizeFounderInferenceFailureInTransaction({
       ctx,
       receipt,
       claimToken: args.claimToken,
-      failureCode,
+      promptTokens: args.promptTokens,
+      completionTokens: args.completionTokens,
+      providerRequests: args.providerRequests,
+      cachedInputTokens: args.cachedInputTokens,
+      cacheWriteTokens: args.cacheWriteTokens,
+      failureCode: args.failureCode,
+      usageComplete: args.usageComplete,
+      disposition: args.disposition,
       nowMs: args.nowMs,
     });
-    return { ok: true, status: "failed" as const };
   },
 });

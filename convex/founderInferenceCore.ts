@@ -495,3 +495,70 @@ export async function finalizeKnownNoSpendFounderInferenceReceipt(args: {
     updatedAt: args.nowMs,
   };
 }
+
+export async function finalizeFounderInferenceFailureInTransaction(args: {
+  ctx: any;
+  receipt: FounderInferenceReceiptRow;
+  claimToken: string;
+  promptTokens: number;
+  completionTokens: number;
+  providerRequests?: FounderProviderRequestUsage[];
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
+  failureCode: string;
+  usageComplete?: boolean;
+  disposition: "failed" | "indeterminate";
+  nowMs: number;
+}): Promise<{ ok: true; status: "indeterminate" | "settled" | "failed" }> {
+  const { receipt } = args;
+  if (receipt.status !== "authorized" || receipt.claimToken !== args.claimToken) {
+    throw new Error("founder_inference_receipt_claim_invalid");
+  }
+  const promptTokens = Math.max(0, Math.floor(args.promptTokens));
+  const completionTokens = Math.max(0, Math.floor(args.completionTokens));
+  const failureCode = boundedCode(args.failureCode, "provider_error");
+  if (
+    args.usageComplete === false ||
+    (args.disposition === "indeterminate" && promptTokens === 0 && completionTokens === 0)
+  ) {
+    await settleAuthorizedFounderInferenceReceipt({
+      ctx: args.ctx,
+      receiptKey: receipt.receiptKey,
+      claimToken: args.claimToken,
+      promptTokens,
+      completionTokens,
+      providerRequests: args.providerRequests,
+      cachedInputTokens: args.cachedInputTokens,
+      cacheWriteTokens: args.cacheWriteTokens,
+      usageComplete: false,
+      outcomeCode: failureCode,
+      failureCode: "provider_token_usage_missing",
+      nowMs: args.nowMs,
+    });
+    return { ok: true, status: "indeterminate" };
+  }
+  if (promptTokens > 0 || completionTokens > 0) {
+    await settleAuthorizedFounderInferenceReceipt({
+      ctx: args.ctx,
+      receiptKey: receipt.receiptKey,
+      claimToken: args.claimToken,
+      promptTokens,
+      completionTokens,
+      providerRequests: args.providerRequests,
+      cachedInputTokens: args.cachedInputTokens,
+      cacheWriteTokens: args.cacheWriteTokens,
+      usageComplete: true,
+      outcomeCode: failureCode,
+      nowMs: args.nowMs,
+    });
+    return { ok: true, status: "settled" };
+  }
+  await finalizeKnownNoSpendFounderInferenceReceipt({
+    ctx: args.ctx,
+    receipt,
+    claimToken: args.claimToken,
+    failureCode,
+    nowMs: args.nowMs,
+  });
+  return { ok: true, status: "failed" };
+}

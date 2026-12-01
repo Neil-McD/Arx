@@ -9,6 +9,7 @@ import { identityProfileFromClaims, readAuthenticatedIdentityProfile, type Authe
 import { aiAppNameFromClaims, bearerToken, verifyMcpAccessToken } from "../shared/mcpAccessToken.ts";
 import { parseOptionalString } from "./httpInferenceConfig";
 import { registerRuntimeTurnRoutes } from "./httpRuntimeRoutes";
+import { registerAgentDoBridgeRoutes } from "./httpAgentDoBridge";
 import { registerRuntimeVoiceRoutes } from "./httpVoice";
 import { registerCommunityAgentAttachmentRoutes } from "./httpCommunityAgentAttachments";
 import { registerCommunityAttachmentRoutes } from "./httpCommunityAttachments";
@@ -298,6 +299,14 @@ registerRuntimeTurnRoutes({
   jsonResponse,
   optionsResponse,
   sseResponse,
+  requireAuthenticatedActor,
+});
+
+registerAgentDoBridgeRoutes({
+  http,
+  httpAction,
+  jsonResponse,
+  optionsResponse,
   requireAuthenticatedActor,
 });
 
