@@ -1,14 +1,6 @@
-rtk-ui-provider.kit-callroom-provider {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-/* The Polynet Room. Dark always (a call is a stage); Polynet's graphite
-   surfaces and hairlines, the indigo accent on small things, and the violet
-   intelligence light only on the guide's tile. */
+/* The Polynet Room, laid out like Google Meet. Dark always (a call is a
+   stage): graphite surfaces, Geist, the indigo accent on small things, the
+   violet intelligence light only for the guide. */
 .kit-callroom-backdrop {
   position: fixed;
   inset: 0;
@@ -16,149 +8,377 @@ rtk-ui-provider.kit-callroom-provider {
   box-sizing: border-box;
   width: 100vw;
   height: 100dvh;
-  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
   background: #08090a;
   color: #f4f4f5;
   font-family: Geist, ui-sans-serif, system-ui, sans-serif;
 }
-
-.kit-callroom-setup {
+.kit-callroom-backdrop button {
+  font-family: inherit;
+}
+rtk-ui-provider.kit-callroom-provider {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 12px;
-}
-.kit-callroom-setup rtk-setup-screen {
-  flex: 1 1 auto;
-  width: 100%;
-  min-height: 0;
 }
 
-.kit-callroom-bar {
-  flex: 0 0 auto;
+/* Shared buttons. */
+.kit-callroom-primary {
   height: 48px;
-  box-sizing: border-box;
-  padding: 0 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  background: #0f1011;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 12px;
-}
-.kit-callroom-bar-left,
-.kit-callroom-bar-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.kit-callroom-title {
-  font-size: 14px;
+  padding: 0 28px;
+  border: 0;
+  border-radius: 24px;
+  background: #5b63c7;
+  color: #fff;
+  font-size: 15px;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  cursor: pointer;
 }
-.kit-callroom-clock {
-  font-size: 12px;
+.kit-callroom-primary:hover:not(:disabled) {
+  background: #4f57b8;
+}
+.kit-callroom-primary:disabled {
+  background: #2a2b31;
   color: #a1a1aa;
-  font-variant-numeric: tabular-nums;
+  cursor: default;
 }
-.kit-callroom-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 26px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 12px;
+.kit-callroom-textbtn,
+.kit-callroom-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 14px;
   color: #a1a1aa;
-  white-space: nowrap;
+  cursor: pointer;
 }
-.kit-callroom-pill.rec {
-  color: #f8b4b6;
-  background: rgba(229, 72, 77, 0.12);
-  border-color: rgba(229, 72, 77, 0.35);
+.kit-callroom-textbtn:hover {
+  color: #f4f4f5;
 }
-.kit-callroom-pill.private {
-  color: #fbbf5a;
-  border-color: rgba(245, 158, 11, 0.45);
+.kit-callroom-link {
+  color: #b9a2ff;
+  font-size: inherit;
+}
+.kit-callroom-fine {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #a1a1aa;
 }
 .kit-callroom-recdot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
   border-radius: 50%;
   background: #e5484d;
 }
+.kit-callroom-spinner {
+  width: 26px;
+  height: 26px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 3px solid #34353c;
+  border-top-color: #6f78d8;
+  animation: kit-callroom-spin 0.9s linear infinite;
+}
+@keyframes kit-callroom-spin {
+  to { transform: rotate(360deg); }
+}
 
+/* Round media buttons (Meet): grey when on, red when off. */
+.kit-callroom-round {
+  width: 50px;
+  height: 50px;
+  flex: 0 0 50px;
+  border: 0;
+  border-radius: 50%;
+  background: #2a2b31;
+  color: #f4f4f5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.kit-callroom-round span {
+  display: inline-flex;
+}
+.kit-callroom-round:hover {
+  background: #34353c;
+}
+.kit-callroom-round.off {
+  background: #c93338;
+  color: #fff;
+}
+.kit-callroom-round.active {
+  background: #5b63c7;
+}
+.kit-callroom-round.overlay {
+  width: 52px;
+  height: 52px;
+  background: rgba(8, 9, 10, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.kit-callroom-round.overlay.off {
+  background: #c93338;
+  border-color: #c93338;
+}
+
+/* ---------- before: the lobby ---------- */
+.kit-callroom-lobby,
+.kit-callroom-after {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 40px;
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+.kit-callroom-lobbybar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+}
+.kit-callroom-lobbybar.end {
+  justify-content: flex-end;
+}
+.kit-callroom-lobbybody {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 56px;
+  padding: 24px 0;
+}
+.kit-callroom-preview-col {
+  width: min(760px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.kit-callroom-preview {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #1b1c21;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kit-callroom-previewtile {
+  width: 100%;
+  height: 100%;
+}
+.kit-callroom-previewmsg {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  color: #a1a1aa;
+}
+.kit-callroom-previewctl {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 14px;
+}
+.kit-callroom-devices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.kit-callroom-lobbyside {
+  width: min(400px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.kit-callroom-lobbyside h1 {
+  margin: 0;
+  font-size: 30px;
+  line-height: 1.2;
+  font-weight: 600;
+}
+.kit-callroom-when {
+  font-size: 13px;
+  color: #a1a1aa;
+}
+.kit-callroom-lobbytitle {
+  font-size: 15px;
+  color: #d4d4d8;
+}
+.kit-callroom-lobbytext {
+  margin: 6px 0 0;
+  min-height: 21px;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: #d4d4d8;
+}
+.kit-callroom-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 6px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #0f1011;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #d4d4d8;
+}
+.kit-callroom-consent .kit-callroom-recdot {
+  margin-top: 6px;
+}
+.kit-callroom-lobbyacts {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-top: 10px;
+}
+
+/* ---------- in the call ---------- */
 .kit-callroom-body {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
-  gap: 10px;
+  gap: 12px;
+  padding: 16px 16px 0;
 }
 .kit-callroom-stage {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kit-callroom-recpill {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(15, 16, 17, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 12px;
+  color: #d4d4d8;
+}
+.kit-callroom-recpill.rec {
+  border-color: rgba(229, 72, 77, 0.45);
+  color: #f8b4b6;
+}
+.kit-callroom-recpill .kit-callroom-recdot {
+  width: 7px;
+  height: 7px;
+  flex-basis: 7px;
+}
+.kit-callroom-alone {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  font-size: 13px;
+  color: #a1a1aa;
+  white-space: nowrap;
 }
 .kit-callroom-grid {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: grid;
-  grid-auto-rows: minmax(0, 1fr);
-  gap: 10px;
-}
-.kit-callroom-share {
-  flex: 1 1 auto;
-  min-height: 0;
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
   gap: 10px;
 }
-.kit-callroom-sharescreen {
-  flex: 1 1 auto;
-  min-height: 0;
-  border-radius: 14px;
-  overflow: hidden;
-}
-.kit-callroom-strip {
-  flex: 0 0 120px;
-  display: flex;
-  gap: 10px;
-  overflow-x: auto;
-}
-.kit-callroom-strip > * {
-  flex: 0 0 200px;
-}
-
 .kit-callroom-tile {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
+  display: block;
+  flex: 0 0 auto;
+  box-sizing: border-box;
   border-radius: 14px;
   overflow: hidden;
-  box-sizing: border-box;
-  border: 1px solid rgba(255, 255, 255, 0.06);
 }
 .kit-callroom-tile.speaking {
   outline: 2px solid #6f78d8;
   outline-offset: -2px;
 }
+.kit-callroom-more {
+  flex: 0 0 auto;
+  border-radius: 14px;
+  background: #15161a;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  color: #d4d4d8;
+}
 
-/* The guide's own tile: the mark, lit from inside, breathing while it listens. */
+/* Two people: the other person big, you and the guide small in the corner. */
+.kit-callroom-spot {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kit-callroom-pip {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.kit-callroom-pip > * {
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.55);
+}
+.kit-callroom-tile.pip {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+/* Screen share: the stage plus a column. */
+.kit-callroom-share {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  gap: 12px;
+}
+.kit-callroom-sharescreen {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 16px;
+  overflow: hidden;
+}
+.kit-callroom-column {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* The guide's tile: the mark lit from inside, breathing while it listens. */
 .kit-callroom-guide {
   position: relative;
-  min-height: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
   border-radius: 14px;
   overflow: hidden;
   background: #0d0c12;
@@ -174,49 +394,44 @@ rtk-ui-provider.kit-callroom-provider {
   position: absolute;
   left: 50%;
   top: 46%;
-  width: 260px;
-  height: 260px;
-  margin: -130px 0 0 -130px;
+  transform: translate(-50%, -50%);
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(185, 162, 255, 0.22) 0%, rgba(185, 162, 255, 0) 68%);
+  background: radial-gradient(circle, rgba(185, 162, 255, 0.24) 0%, rgba(185, 162, 255, 0) 68%);
   animation: kit-callroom-breathe 4.5s ease-in-out infinite;
 }
 @keyframes kit-callroom-breathe {
-  0%, 100% { opacity: 0.55; transform: scale(1); }
-  50% { opacity: 0.9; transform: scale(1.06); }
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.95; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kit-callroom-guide-light { animation: none; opacity: 0.75; }
+  .kit-callroom-guide-light,
+  .kit-callroom-afterlight i,
+  .kit-callroom-keptmark.guide,
+  .kit-callroom-spinner { animation: none; }
 }
 .kit-callroom-tilename {
   position: absolute;
   left: 12px;
-  bottom: 10px;
+  bottom: 9px;
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 13px;
 }
+.kit-callroom-guide.compact .kit-callroom-tilename {
+  left: 9px;
+  bottom: 7px;
+  font-size: 11.5px;
+}
 .kit-callroom-guide-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   font-size: 12px;
   color: #cbbcff;
 }
-.kit-callroom-guide-state i,
-.kit-callroom-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #b9a2ff;
-  display: inline-block;
-}
 
-/* Notes / Chat. */
+/* The panel: closed until you open Chat, Notes or People. */
 .kit-callroom-side {
-  flex: 0 0 330px;
-  width: 330px;
+  flex: 0 0 340px;
+  width: 340px;
   min-height: 0;
   box-sizing: border-box;
   padding: 12px 16px 16px;
@@ -225,7 +440,7 @@ rtk-ui-provider.kit-callroom-provider {
   gap: 14px;
   background: #0f1011;
   border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 14px;
+  border-radius: 16px;
 }
 .kit-callroom-tabs {
   display: flex;
@@ -237,18 +452,13 @@ rtk-ui-provider.kit-callroom-provider {
 }
 .kit-callroom-tabs button[role="tab"] {
   flex: 1 1 0;
-  height: 34px;
+  height: 32px;
   border: 0;
   border-radius: 8px;
   background: transparent;
   color: #a1a1aa;
-  font: inherit;
   font-size: 13px;
   font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
   cursor: pointer;
 }
 .kit-callroom-tabs button[role="tab"].on {
@@ -256,29 +466,17 @@ rtk-ui-provider.kit-callroom-provider {
   color: #f4f4f5;
 }
 .kit-callroom-sideclose {
-  display: none;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
   border: 0;
   border-radius: 8px;
   background: transparent;
   color: #a1a1aa;
-  cursor: pointer;
-  align-items: center;
-  justify-content: center;
-}
-.kit-callroom-count {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  box-sizing: border-box;
-  border-radius: 9px;
-  background: #5b63c7;
-  color: #fff;
-  font-size: 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  cursor: pointer;
 }
 .kit-callroom-notes {
   display: flex;
@@ -294,13 +492,6 @@ rtk-ui-provider.kit-callroom-provider {
 .kit-callroom-notes-head {
   font-size: 14px;
   font-weight: 600;
-  color: #f4f4f5;
-}
-.kit-callroom-fine {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: #a1a1aa;
 }
 .kit-callroom-chat {
   flex: 1 1 auto;
@@ -361,140 +552,279 @@ rtk-ui-provider.kit-callroom-provider {
   outline: 2px solid #6f78d8;
   outline-offset: -1px;
 }
-
-/* Four controls. */
-.kit-callroom-controls {
-  flex: 0 0 auto;
+.kit-callroom-people {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  font-size: 13.5px;
+}
+.kit-callroom-people li {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 10px;
-  padding: 4px 0 2px;
+  color: #e4e4e7;
 }
-.kit-callroom-paneltoggle {
-  display: none;
-  position: relative;
-  width: 52px;
-  height: 52px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #15161a;
-  color: #f4f4f5;
+.kit-callroom-personname {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kit-callroom-avatar {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 50%;
+  background: #2a2b31;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+}
+.kit-callroom-avatar.guide {
+  background: #0d0c12;
+  border: 1px solid rgba(185, 162, 255, 0.35);
+}
+
+/* One bottom bar: time | title, round controls, People / Chat / guide. */
+.kit-callroom-bottombar {
+  flex: 0 0 80px;
+  height: 80px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 0 24px;
+}
+.kit-callroom-bartitle {
+  font-size: 14px;
+  color: #d4d4d8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kit-callroom-bartitle i {
+  font-style: normal;
+  color: #52525b;
+  margin: 0 4px;
+}
+.kit-callroom-elapsed {
+  color: #71717a;
+  font-variant-numeric: tabular-nums;
+}
+.kit-callroom-barcenter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.kit-callroom-hangup {
+  width: 68px;
+  height: 50px;
+  border: 0;
+  border-radius: 25px;
+  background: #c93338;
+  color: #fff;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
 }
-.kit-callroom-paneltoggle .kit-callroom-count {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-}
-.kit-callroom-leave {
-  height: 48px;
-  padding: 0 22px;
-  margin-left: 6px;
-  border: 0;
-  border-radius: 14px;
-  background: #c93338;
-  color: #fff;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.kit-callroom-leave:hover {
+.kit-callroom-hangup:hover {
   background: #b12b30;
 }
+.kit-callroom-barright {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.kit-callroom-iconbtn {
+  position: relative;
+  height: 44px;
+  min-width: 44px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 22px;
+  background: transparent;
+  color: #d4d4d8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.kit-callroom-iconbtn:hover,
+.kit-callroom-iconbtn.on {
+  background: #2a2b31;
+}
+.kit-callroom-dotbadge {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #6f78d8;
+}
 
-.kit-callroom-center {
+/* ---------- after ---------- */
+.kit-callroom-afterbody {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  padding: 24px;
+  gap: 18px;
   text-align: center;
-  color: #a1a1aa;
-  max-width: 440px;
-  margin: 0 auto;
+  padding: 24px 0;
 }
-.kit-callroom-center h3 {
+.kit-callroom-afterbody h1 {
   margin: 0;
-  font-size: 16px;
+  font-size: 28px;
   font-weight: 600;
+}
+.kit-callroom-afterlight {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 6px;
+}
+.kit-callroom-afterlight i {
+  position: absolute;
+  inset: -40px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(185, 162, 255, 0.28) 0%, rgba(185, 162, 255, 0) 68%);
+  animation: kit-callroom-breathe 3s ease-in-out infinite;
+}
+.kit-callroom-afterlight svg {
+  position: relative;
+}
+.kit-callroom-kept {
+  width: min(520px, 100%);
+  box-sizing: border-box;
+  margin: 8px 0;
+  padding: 4px 20px;
+  border-radius: 16px;
+  background: #0f1011;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  text-align: left;
+}
+.kit-callroom-keptrow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 0;
+}
+.kit-callroom-keptrow + .kit-callroom-keptrow {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.kit-callroom-keptmark {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+.kit-callroom-keptmark.done {
+  background: #3fb27f;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat;
+  border-radius: 0;
+}
+.kit-callroom-keptmark.working {
+  border: 2px solid #34353c;
+  border-top-color: #a1a1aa;
+  animation: kit-callroom-spin 1s linear infinite;
+}
+.kit-callroom-keptmark.guide {
+  width: 10px;
+  height: 10px;
+  flex-basis: 10px;
+  margin: 0 3px;
+  background: #b9a2ff;
+  box-shadow: 0 0 12px rgba(185, 162, 255, 0.8);
+  animation: kit-callroom-breathe 2s ease-in-out infinite;
+}
+.kit-callroom-keptwhat {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  color: #a1a1aa;
+}
+.kit-callroom-keptwhat b {
+  font-size: 14.5px;
+  font-weight: 500;
   color: #f4f4f5;
 }
-.kit-callroom-center p {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.5;
+.kit-callroom-keptstatus {
+  font-size: 12.5px;
+  color: #a1a1aa;
+  white-space: nowrap;
+}
+.kit-callroom-keptstatus.done {
+  color: #3fb27f;
+}
+.kit-callroom-keptstatus.guide {
+  color: #cbbcff;
 }
 
-/* Phone: the panel is a sheet you open from the controls; the grid is
-   one column so each face stays big enough to see. The root data-layout
-   decides phone vs desktop, never the window width. */
-:root[data-layout="phone"] .kit-callroom-backdrop {
-  padding: 8px;
-  gap: 8px;
+/* ---------- phone (the root data-layout decides, never window width) ---------- */
+.kit-callroom-backdrop.phone .kit-callroom-lobby,
+.kit-callroom-backdrop.phone .kit-callroom-after {
+  padding: 16px;
 }
-:root[data-layout="phone"] .kit-callroom-bar-right .kit-callroom-pill {
-  max-width: 52vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.kit-callroom-backdrop.phone .kit-callroom-lobbybody {
+  gap: 20px;
+  align-content: flex-start;
 }
-:root[data-layout="phone"] .kit-callroom-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+.kit-callroom-backdrop.phone .kit-callroom-devices {
+  grid-template-columns: minmax(0, 1fr);
 }
-:root[data-layout="phone"] .kit-callroom-side {
-  display: none;
+.kit-callroom-backdrop.phone .kit-callroom-lobbyside h1 {
+  font-size: 24px;
 }
-:root[data-layout="phone"] .kit-callroom-side.open {
-  display: flex;
+.kit-callroom-backdrop.phone .kit-callroom-body {
+  padding: 8px 8px 0;
+}
+.kit-callroom-backdrop.phone .kit-callroom-side {
   position: fixed;
   left: 8px;
   right: 8px;
   bottom: 84px;
   width: auto;
   height: min(62dvh, 520px);
-  z-index: 2;
-  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5);
+  z-index: 4;
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.55);
 }
-:root[data-layout="phone"] .kit-callroom-sideclose,
-:root[data-layout="phone"] .kit-callroom-paneltoggle {
-  display: inline-flex;
+.kit-callroom-backdrop.phone .kit-callroom-bottombar {
+  grid-template-columns: auto minmax(0, 1fr);
+  padding: 0 10px;
 }
-:root[data-layout="phone"] .kit-callroom-leave {
-  flex: 1 1 auto;
-  height: 52px;
+.kit-callroom-backdrop.phone .kit-callroom-bartitle {
+  display: none;
 }
-
-/* After leaving: what is kept, and where. */
-.kit-callroom-after {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  max-width: 520px;
-  margin: 0 auto;
-  padding: 24px;
+.kit-callroom-backdrop.phone .kit-callroom-barcenter {
+  gap: 8px;
+}
+.kit-callroom-backdrop.phone .kit-callroom-iconcount {
+  display: none;
+}
+.kit-callroom-backdrop.phone .kit-callroom-pip {
+  right: 10px;
+  bottom: 10px;
+}
+.kit-callroom-backdrop.phone .kit-callroom-alone {
+  white-space: normal;
   text-align: center;
-}
-.kit-callroom-after h2 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-}
-.kit-callroom-after p {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.6;
-  color: #d4d4d8;
-}
-.kit-callroom-after-acts {
-  display: flex;
-  gap: 10px;
-  margin-top: 6px;
+  width: 80%;
 }

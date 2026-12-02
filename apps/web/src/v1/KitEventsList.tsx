@@ -249,6 +249,7 @@ export function KitEventsList(props: {
     eventId: string;
     occurrenceStartsAt: number;
     title: string;
+    podChannelId?: string | null;
   } | null>(null);
   const [pickedRoomStatus, setPickedRoomStatus] = useState<CloudEventCallRoomStatus | null>(null);
 
@@ -425,6 +426,7 @@ export function KitEventsList(props: {
                     eventId: picked.parent_event_id,
                     occurrenceStartsAt: Date.parse(picked.starts_at),
                     title: picked.title,
+                    podChannelId: picked.pod_channel_id ?? null,
                   })
                 }
               >
@@ -689,6 +691,7 @@ export function KitEventsList(props: {
                             eventId: featured.parent_event_id,
                             occurrenceStartsAt: Date.parse(featured.starts_at),
                             title: featured.title,
+                            podChannelId: featured.pod_channel_id ?? null,
                           })
                         }
                       >
@@ -746,6 +749,7 @@ export function KitEventsList(props: {
             eventId={activeCallRoom.eventId}
             occurrenceStartsAt={activeCallRoom.occurrenceStartsAt}
             title={activeCallRoom.title}
+            podChannelId={activeCallRoom.podChannelId ?? null}
             session={props.session ?? null}
             ensureSession={props.ensureSession}
             onClose={() => setActiveCallRoom(null)}

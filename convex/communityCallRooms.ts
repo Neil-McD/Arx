@@ -52,7 +52,6 @@ import {
   type CloudEventCallRoomStatus,
   type CloudJoinEventCallRoomResult,
 } from "../shared/polynetCallRoom";
-import { resolveCommunityAgentDisplayName } from "./communityAgentContext";
 import {
   CALL_CHAT_MAX_MESSAGES,
   parseRealtimeKitChatExport,
@@ -389,7 +388,6 @@ export const prepareJoinEventCallRoomInternal = internalQuery({
     if (!resolved.status.can_join_now) {
       throw new Error(`call_room_${resolved.status.join_blocked_reason ?? "unavailable"}`);
     }
-    const community: any = await ctx.db.get(args.communityId);
     const agentConfig: any = await ctx.db
       .query("communityAgentConfigs")
       .withIndex("by_community_updatedAt", (q: any) => q.eq("communityId", args.communityId))
@@ -397,10 +395,8 @@ export const prepareJoinEventCallRoomInternal = internalQuery({
       .first();
     return {
       userId,
-      guideName: resolveCommunityAgentDisplayName({
-        configuredDisplayName: agentConfig?.agentDisplayName,
-        communityName: community?.name,
-      }),
+      // The host's name for the guide; never the community's name ("test is listening").
+      guideName: String(agentConfig?.agentDisplayName ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "Guide",
       communityId: args.communityId,
       eventId: resolved.event._id,
       podChannelId: resolved.event.podChannelId ?? undefined,

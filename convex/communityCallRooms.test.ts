@@ -396,6 +396,8 @@ describe("convex/communityCallRooms", () => {
     });
     expect(joined.record_on_start).toBe(true);
     expect(joined.transcribe_on_end).toBe(false);
+    // No host-set name: the room calls it "Guide", never the community's name.
+    expect(joined.guide_name).toBe("Guide");
 
     const startedRes: any = await t.mutation(
       internal.communityCallRooms.recordRealtimeKitWebhookEventInternal,
