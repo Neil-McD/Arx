@@ -1559,11 +1559,26 @@ export const getCallRecord = query({
     if (row.visibility === "hosts_only" && !(await canManageEventCall(ctx, audience, userId))) {
       throw new Error("call_memory_not_found");
     }
+    // Who came: the people the Polynet Room let in (first names only shown in the UI).
+    const room: any = await ctx.db
+      .query("communityCallRooms")
+      .withIndex("by_scope_event_occurrence", (q: any) =>
+        q.eq("scopeKey", row.scopeKey).eq("eventId", row.eventId).eq("occurrenceStartsAt", row.occurrenceStartsAt),
+      )
+      .first();
+    const attendeeIds: any[] = Array.isArray(room?.attendedUserIds) ? room.attendedUserIds.slice(0, 50) : [];
+    const attendees: string[] = [];
+    for (const attendeeId of attendeeIds) {
+      const person: any = await ctx.db.get(attendeeId);
+      const name = String(person?.displayName ?? person?.handle ?? "").trim();
+      if (name) attendees.push(name.slice(0, 80));
+    }
     return {
       call_memory_id: String(row._id),
       started_at: Number(row.consentConfirmedAt ?? row.occurrenceStartsAt),
       transcript_text: String(row.transcriptText ?? ""),
       chat: storedChatToMessages(row.chatMessages),
+      attendees,
     };
   },
 });

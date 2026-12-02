@@ -48,6 +48,7 @@ export type CloudCallRecord = {
   started_at: number;
   transcript_text: string;
   chat: Array<{ at_ms: number; name: string; text: string }>;
+  attendees: string[];
 };
 
 export type CloudCallMemoryHostView = CloudCallMemoryMemberView & {

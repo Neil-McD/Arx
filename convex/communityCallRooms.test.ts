@@ -532,6 +532,8 @@ describe("convex/communityCallRooms", () => {
       communityId: ids.communityId,
       callMemoryId: library.calls[0].id,
     });
+    // Who came: the owner joined the room.
+    expect(record.attendees).toHaveLength(1);
     expect(record.chat.map((m: any) => [m.name, m.text])).toEqual([
       ["Maya", "Here's the event link"],
       ["Priya", "Can we record pod calls too?"],

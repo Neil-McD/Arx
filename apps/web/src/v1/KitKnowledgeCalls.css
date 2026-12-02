@@ -114,8 +114,8 @@
 
 .kit-kcalls-modal {
   width: 100%;
-  max-width: 760px;
-  max-height: min(88dvh, 860px);
+  max-width: 1040px;
+  max-height: min(90dvh, 900px);
   overflow-y: auto;
   border-radius: 14px;
   border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
@@ -233,4 +233,128 @@
   flex: 0 0 44px;
   font-variant-numeric: tabular-nums;
   color: var(--ink2, #a1a1aa);
+  font: inherit;
+  text-align: left;
+}
+button.kit-kcalls-chat-at {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: var(--accent-agent, #b9a2ff);
+  font-variant-numeric: tabular-nums;
+}
+button.kit-kcalls-chat-at:hover {
+  text-decoration: underline;
+}
+
+/* Calls area: "fills itself" after every Polynet Room call. */
+.kit-kcalls-fills {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--accent-agent, #cbbcff);
+  border: 1px solid rgba(185, 162, 255, 0.35);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.kit-kcalls-empty {
+  margin: 0;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px dashed var(--line, rgba(255, 255, 255, 0.12));
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink2, #a1a1aa);
+}
+.kit-kcalls-thumb {
+  width: 72px;
+  height: 42px;
+  flex: 0 0 72px;
+  border-radius: 7px;
+  background: var(--panel2, rgba(255, 255, 255, 0.05));
+  color: var(--ink2, #a1a1aa);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kit-kcalls-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 0 1 auto;
+}
+.kit-kcalls-row-when {
+  flex: 0 0 auto;
+  min-width: 56px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--ink2, #a1a1aa);
+}
+.kit-kcalls-badge.recap {
+  color: var(--accent-agent, #cbbcff);
+  border-color: rgba(185, 162, 255, 0.4);
+}
+
+/* One call: replay and tabs on the left, what came out of it on the right. */
+.kit-kcalls-modal-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: flex-start;
+}
+.kit-kcalls-modal-main {
+  flex: 999 1 520px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.kit-kcalls-modal-side {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.kit-kcalls-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+}
+.kit-kcalls-tabs button {
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink2, #a1a1aa);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.kit-kcalls-tabs button.on {
+  color: var(--ink, #f4f4f5);
+  border-bottom-color: var(--accent-agent, #b9a2ff);
+}
+.kit-kcalls-tabpanel {
+  font-size: 14px;
+  line-height: 1.6;
+}
+.kit-kcalls-recap {
+  margin: 0;
+}
+.kit-kcalls-transcript {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+  color: var(--ink, #e4e4e7);
+  max-height: 420px;
+  overflow-y: auto;
+}
+.kit-kcalls-people {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
 }

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { ChevronRight, ExternalLink, Lock, Play, Users, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ExternalLink, Lock, Play, Users, X } from "lucide-react";
 import { resolveAuthSubject, type AuthSessionLike } from "../../../../shared/authSession";
 import {
   listCloudCommunityCallLibrary,
@@ -40,18 +40,15 @@ export function callClock(atMs: number, startedAtMs: number): string {
   return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 
-function CallSectionList(props: { label: string; items: string[] }) {
-  if (props.items.length === 0) return null;
-  return (
-    <div className="kit-kcalls-block">
-      <div className="kit-kcalls-block-label">{props.label}</div>
-      <ul className="kit-kcalls-list-ul">
-        {props.items.map((item, idx) => (
-          <li key={`${props.label}:${idx}`}>{item}</li>
-        ))}
-      </ul>
-    </div>
-  );
+type CallTab = "recap" | "transcript" | "chat";
+
+function callTags(call: CloudCallMemoryMemberView, canManage: boolean): Array<{ key: string; label: string; tone: string }> {
+  return [
+    ...(call.has_recording ? [{ key: "replay", label: formatDuration(call.recording_duration_seconds) ?? "Replay", tone: "video" }] : []),
+    ...(call.summary_md ? [{ key: "recap", label: "Recap", tone: "recap" }] : []),
+    ...((call.chat_count ?? 0) > 0 ? [{ key: "chat", label: `Chat ${call.chat_count}`, tone: "" }] : []),
+    ...(canManage && call.visibility === "hosts_only" ? [{ key: "private", label: "Private", tone: "private" }] : []),
+  ];
 }
 
 export function KitKnowledgeCalls(props: {
@@ -65,6 +62,8 @@ export function KitKnowledgeCalls(props: {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null);
   const [record, setRecord] = useState<CloudCallRecord | null>(null);
+  const [tab, setTab] = useState<CallTab>("recap");
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playbackLoading, setPlaybackLoading] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [visBusy, setVisBusy] = useState(false);
@@ -140,10 +139,10 @@ export function KitKnowledgeCalls(props: {
     };
   }, [selected?.id, selected?.has_recording, props.session, props.communityId]);
 
-  // The chat typed during the call, kept with it.
+  // What was said and typed in the call, and who came.
   useEffect(() => {
     setRecord(null);
-    if (!selected || !(selected.chat_count ?? 0) || !props.session || !props.communityId) return;
+    if (!selected || !props.session || !props.communityId) return;
     let cancelled = false;
     void getCloudCallRecord({ session: props.session, communityId: props.communityId, callMemoryId: selected.id })
       .then((next) => { if (!cancelled) setRecord(next); })
@@ -151,7 +150,27 @@ export function KitKnowledgeCalls(props: {
     return () => {
       cancelled = true;
     };
-  }, [selected?.id, selected?.chat_count, props.session, props.communityId]);
+  }, [selected?.id, props.session, props.communityId]);
+
+  const tabs: Array<{ id: CallTab; label: string }> = selected
+    ? [
+        ...(selected.summary_md ? [{ id: "recap" as const, label: "Recap" }] : []),
+        ...(record?.transcript_text ? [{ id: "transcript" as const, label: "Transcript" }] : []),
+        ...(record && record.chat.length ? [{ id: "chat" as const, label: `Chat · ${record.chat.length}` }] : []),
+      ]
+    : [];
+  const activeTab: CallTab | null = tabs.some((item) => item.id === tab) ? tab : tabs[0]?.id ?? null;
+  useEffect(() => {
+    setTab("recap");
+  }, [selected?.id]);
+
+  // A chat line's time jumps the replay to that moment (the recording starts with the call).
+  const seekTo = (atMs: number) => {
+    const video = videoRef.current;
+    if (!video || !record) return;
+    video.currentTime = Math.max(0, (atMs - record.started_at) / 1000);
+    void video.play().catch(() => {});
+  };
 
   useEffect(() => {
     if (!selected) return;
@@ -181,52 +200,60 @@ export function KitKnowledgeCalls(props: {
     }
   };
 
-  if (visibleCalls.length === 0) return null;
+  if (!library) return null;
+  // Hosts see the Calls area before the first call, so they know where calls go.
+  if (visibleCalls.length === 0 && (props.compact || !canManage)) return null;
 
-  const listMarkup = (
+  const listMarkup = visibleCalls.length ? (
     <div className="kit-kcalls-list">
-      {visibleCalls.map((call) => {
-        const dur = formatDuration(call.recording_duration_seconds);
-        const isPrivate = call.visibility === "hosts_only";
-        return (
-          <button
-            key={call.id}
-            type="button"
-            className={`kit-kcalls-row${props.compact ? " compact" : ""}`}
-            onClick={() => setSelectedId(call.id)}
-          >
-            <div className="kit-kcalls-row-body">
-              <div className="kit-kcalls-row-top">
-                <span className="kit-kcalls-row-title">{call.title}</span>
-                {call.has_recording ? (
-                  <span className="kit-kcalls-badge video">
-                    <Play size={10} aria-hidden="true" />
-                    {dur ?? "Replay"}
-                  </span>
-                ) : null}
-                {canManage && isPrivate ? (
-                  <span className="kit-kcalls-badge private">
-                    <Lock size={10} aria-hidden="true" />
-                    Private
-                  </span>
-                ) : null}
-              </div>
-              <div className="kit-kcalls-row-meta">
-                <span>{formatCallDate(call.occurrence_starts_at)}</span>
-                {call.takeaways.length > 0 ? (
-                  <span>{call.takeaways.length} takeaways</span>
-                ) : null}
-              </div>
-              {!props.compact && call.summary_md ? (
-                <div className="kit-kcalls-row-summary">{call.summary_md}</div>
-              ) : null}
-            </div>
-            <ChevronRight size={15} aria-hidden="true" />
-          </button>
-        );
-      })}
+      {visibleCalls.map((call) => (
+        <button
+          key={call.id}
+          type="button"
+          className={`kit-kcalls-row${props.compact ? " compact" : ""}`}
+          onClick={() => setSelectedId(call.id)}
+        >
+          {props.compact ? null : (
+            <span className="kit-kcalls-thumb" aria-hidden="true">
+              <Play size={13} />
+            </span>
+          )}
+          <span className="kit-kcalls-row-body">
+            <span className="kit-kcalls-row-title">{call.title}</span>
+            {!props.compact && call.summary_md ? (
+              <span className="kit-kcalls-row-summary">{call.summary_md}</span>
+            ) : null}
+          </span>
+          <span className="kit-kcalls-tags">
+            {callTags(call, canManage).map((tag) => (
+              <span key={tag.key} className={`kit-kcalls-badge ${tag.tone}`}>
+                {tag.key === "private" ? <Lock size={10} aria-hidden="true" /> : null}
+                {tag.label}
+              </span>
+            ))}
+          </span>
+          <span className="kit-kcalls-row-when">{formatCallDate(call.occurrence_starts_at)}</span>
+        </button>
+      ))}
     </div>
+  ) : (
+    <p className="kit-kcalls-empty">
+      Hold a call in a Polynet Room and it lands here by itself: the replay and the chat, and on Chief of
+      Staff the recap and transcript too.
+    </p>
   );
+
+  const sideList = (label: string, items: string[]) =>
+    items.length ? (
+      <div className="kit-kcalls-block">
+        <div className="kit-kcalls-block-label">{label}</div>
+        <ul className="kit-kcalls-list-ul">
+          {items.map((item, idx) => (
+            <li key={`${label}:${idx}`}>{item}</li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
 
   const modalMarkup = selected ? (
     <div
@@ -246,11 +273,9 @@ export function KitKnowledgeCalls(props: {
               {[
                 formatCallDate(selected.occurrence_starts_at),
                 formatDuration(selected.recording_duration_seconds),
-                selected.visibility === "hosts_only"
-                  ? "Private (hosts only)"
-                  : props.podChannelId
-                    ? "Visible to pod members"
-                    : "Visible to members",
+                record && record.attendees.length
+                  ? `${record.attendees.length} ${record.attendees.length === 1 ? "person" : "people"}`
+                  : null,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -261,92 +286,126 @@ export function KitKnowledgeCalls(props: {
           </Btn>
         </div>
 
-        {canManage ? (
-          <div className="kit-kcalls-vis-bar">
-            <span>Who can see this call recording &amp; recap</span>
-            <div className="kit-kcalls-vis-btns">
-              <Btn
-                small
-                go={selected.visibility !== "hosts_only"}
-                disabled={visBusy}
-                onClick={() => void updateVisibility(selected, "members")}
-              >
-                <Users size={12} aria-hidden="true" />
-                {props.podChannelId ? "Pod members" : "Members"}
-              </Btn>
-              <Btn
-                small
-                go={selected.visibility === "hosts_only"}
-                disabled={visBusy}
-                onClick={() => void updateVisibility(selected, "hosts_only")}
-              >
-                <Lock size={12} aria-hidden="true" />
-                Private (hosts only)
-              </Btn>
-            </div>
-            {visError ? (
-              <p className={cx("bad")} role="alert" style={{ margin: 0, width: "100%" }}>
-                {visError}
-              </p>
+        <div className="kit-kcalls-modal-body">
+          <div className="kit-kcalls-modal-main">
+            {selected.has_recording ? (
+              <div className="kit-kcalls-video-wrap">
+                {playbackLoading ? (
+                  <div className="kit-kcalls-video-msg">Loading recording…</div>
+                ) : playbackError ? (
+                  <div className="kit-kcalls-video-msg">{playbackError}</div>
+                ) : playbackUrl ? (
+                  <video
+                    ref={videoRef}
+                    className="kit-kcalls-video"
+                    controls
+                    playsInline
+                    preload="metadata"
+                    src={playbackUrl}
+                  />
+                ) : null}
+              </div>
+            ) : selected.replay_url ? (
+              <div>
+                <a className={cx("btn")} href={selected.replay_url} target="_blank" rel="noreferrer noopener">
+                  <ExternalLink size={13} aria-hidden="true" />
+                  Watch replay
+                </a>
+              </div>
+            ) : null}
+
+            {tabs.length ? (
+              <>
+                <div className="kit-kcalls-tabs" role="tablist" aria-label="What was said">
+                  {tabs.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === item.id}
+                      className={activeTab === item.id ? "on" : undefined}
+                      onClick={() => setTab(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                <div role="tabpanel" className="kit-kcalls-tabpanel">
+                  {activeTab === "recap" ? (
+                    <p className="kit-kcalls-recap">{selected.summary_md}</p>
+                  ) : activeTab === "transcript" && record ? (
+                    <div className="kit-kcalls-transcript">{record.transcript_text}</div>
+                  ) : activeTab === "chat" && record ? (
+                    <ul className="kit-kcalls-chat">
+                      {record.chat.map((message, idx) => (
+                        <li key={`${message.at_ms}:${idx}`}>
+                          {selected.has_recording && playbackUrl ? (
+                            <button
+                              type="button"
+                              className="kit-kcalls-chat-at"
+                              aria-label={`Play from ${callClock(message.at_ms, record.started_at)}`}
+                              onClick={() => seekTo(message.at_ms)}
+                            >
+                              {callClock(message.at_ms, record.started_at)}
+                            </button>
+                          ) : (
+                            <span className="kit-kcalls-chat-at">{callClock(message.at_ms, record.started_at)}</span>
+                          )}
+                          <span>
+                            <b>{message.name}</b> {message.text}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              </>
             ) : null}
           </div>
-        ) : null}
 
-        {selected.has_recording ? (
-          <div className="kit-kcalls-video-wrap">
-            {playbackLoading ? (
-              <div className="kit-kcalls-video-msg">Loading recording…</div>
-            ) : playbackError ? (
-              <div className="kit-kcalls-video-msg">{playbackError}</div>
-            ) : playbackUrl ? (
-              <video
-                className="kit-kcalls-video"
-                controls
-                playsInline
-                preload="metadata"
-                src={playbackUrl}
-              />
+          <aside className="kit-kcalls-modal-side">
+            {sideList("Decisions", selected.decisions)}
+            {sideList("Action items", selected.action_items)}
+            {sideList("Key takeaways", selected.takeaways)}
+            {sideList("Open questions", selected.open_questions)}
+            {record && record.attendees.length ? (
+              <div className="kit-kcalls-block">
+                <div className="kit-kcalls-block-label">Who came</div>
+                <p className="kit-kcalls-people">{record.attendees.join(", ")}</p>
+              </div>
             ) : null}
-          </div>
-        ) : selected.replay_url ? (
-          <div>
-            <a
-              className={cx("btn")}
-              href={selected.replay_url}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              <ExternalLink size={13} aria-hidden="true" />
-              Watch replay
-            </a>
-          </div>
-        ) : null}
-
-        {selected.summary_md ? (
-          <div className="kit-kcalls-block">
-            <div className="kit-kcalls-block-label">Recap</div>
-            <p style={{ margin: 0, fontSize: 14, lineHeight: 1.55 }}>{selected.summary_md}</p>
-          </div>
-        ) : null}
-
-        <CallSectionList label="Key takeaways" items={selected.takeaways} />
-        <CallSectionList label="Decisions" items={selected.decisions} />
-        <CallSectionList label="Action items" items={selected.action_items} />
-        <CallSectionList label="Open questions" items={selected.open_questions} />
-
-        {record && record.chat.length ? (
-          <div className="kit-kcalls-block">
-            <div className="kit-kcalls-block-label">Chat · {record.chat.length}</div>
-            <ul className="kit-kcalls-chat">
-              {record.chat.map((message, idx) => (
-                <li key={`${message.at_ms}:${idx}`}>
-                  <span className="kit-kcalls-chat-at">{callClock(message.at_ms, record.started_at)}</span>
-                  <span><b>{message.name}</b> {message.text}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
+            {canManage ? (
+              <div className="kit-kcalls-block">
+                <div className="kit-kcalls-block-label">Who can see this call</div>
+                <div className="kit-kcalls-vis-btns">
+                  <Btn
+                    small
+                    go={selected.visibility !== "hosts_only"}
+                    disabled={visBusy}
+                    onClick={() => void updateVisibility(selected, "members")}
+                  >
+                    <Users size={12} aria-hidden="true" />
+                    {props.podChannelId ? "Pod members" : "Members"}
+                  </Btn>
+                  <Btn
+                    small
+                    go={selected.visibility === "hosts_only"}
+                    disabled={visBusy}
+                    onClick={() => void updateVisibility(selected, "hosts_only")}
+                  >
+                    <Lock size={12} aria-hidden="true" />
+                    Private
+                  </Btn>
+                </div>
+                {visError ? (
+                  <p className={cx("bad")} role="alert" style={{ margin: 0 }}>
+                    {visError}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </aside>
+        </div>
       </div>
     </div>
   ) : null;
@@ -363,11 +422,12 @@ export function KitKnowledgeCalls(props: {
   }
 
   return (
-    <section className="kit-kcalls-section" aria-label="Call recordings and recaps">
+    <section className="kit-kcalls-section" id="knowledge-calls" aria-label="Calls">
       <div className={cx("khead")}>
         <span className={cx("lab")}>Calls</span>
+        <span className="kit-kcalls-fills">Fills itself</span>
         <span className={cx("lab")} style={{ marginLeft: 10, fontWeight: 400 }}>
-          Recordings and recaps saved automatically from community calls.
+          Every Polynet Room call, saved here after it ends.
         </span>
       </div>
       {listMarkup}
