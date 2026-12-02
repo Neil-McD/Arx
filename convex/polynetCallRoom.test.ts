@@ -128,6 +128,24 @@ describe("shared/polynetCallRoom", () => {
       JSON.stringify({ name: "Alex", transcript: "Second point.", timestamp: 2 }),
     ].join("\n");
     expect(formatRealtimeKitTranscript(ndjson)).toBe("Maya: First point.\nAlex: Second point.");
+
+    // Real Cloudflare RealtimeKit JSON shape (sentence + peerData.displayName)
+    const liveJson = JSON.stringify([
+      { sentence: "Welcome everyone.", startTime: 100.5, peerData: { displayName: "Neil Host" } },
+      { sentence: "Glad to be here.", startTime: 105.2, peerData: { displayName: "Rashid" } },
+    ]);
+    expect(formatRealtimeKitTranscript(liveJson)).toBe(
+      "Neil Host: Welcome everyone.\nRashid: Glad to be here.",
+    );
+
+    // Real Cloudflare RealtimeKit CSV webhook transcript format
+    const liveCsv = [
+      '"1796227862.494","peer1","user1","cpi1","Neil Host","Welcome to Friday call."',
+      '"1796227868.514","peer1","user1","cpi1","Neil Host","Let us ship it."',
+    ].join("\n");
+    expect(formatRealtimeKitTranscript(liveCsv)).toBe(
+      "Neil Host: Welcome to Friday call. Let us ship it.",
+    );
   });
 
   test("verifies real RSA-SHA256 rtk-signature webhook headers and rejects tampering", async () => {

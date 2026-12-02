@@ -1122,7 +1122,7 @@ export const startRealtimeKitRecordingInternal = internalAction({
       },
       body: JSON.stringify({
         meeting_id: args.meetingId,
-        output_file_name: r2Location.fileName,
+        file_name_prefix: String(job.occurrenceStartsAt),
         storage_config: {
           type: "cloudflare",
           account_id: r2Env.accountId,

@@ -601,6 +601,7 @@ describe("convex/communityCallRooms", () => {
     );
     expect(startRecActionRes.ok).toBe(true);
     expect(recordingPosts).toHaveLength(1);
+    expect(recordingPosts[0].file_name_prefix).toBe(String(CALL_START));
     expect(recordingPosts[0].storage_config.bucket).toBe("polynet-call-recordings");
     expect(recordingPosts[0].storage_config.type).toBe("cloudflare");
     expect(recordingPosts[0].storage_config.secret).toBe("SECRET_R2_TEST");
@@ -616,7 +617,7 @@ describe("convex/communityCallRooms", () => {
         recordingStatus: "UPLOADED",
         recordingDurationSeconds: 1800,
         recordingPath: recordingPosts[0].storage_config.path,
-        recordingFileName: recordingPosts[0].output_file_name,
+        recordingFileName: `${CALL_START}_cf-meeting-r2-1.mp4`,
         nowMs: CALL_START + 31 * 60_000,
       },
     );

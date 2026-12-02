@@ -194,7 +194,12 @@ function parseSegmentObject(item: unknown, fallbackIndex: number): RawTranscript
   if (record.isPartialTranscript === true || record.is_partial === true) return null;
 
   const text = String(
-    record.transcript ?? record.text ?? record.utterance ?? record.content ?? "",
+    record.sentence ??
+      record.transcript ??
+      record.text ??
+      record.utterance ??
+      record.content ??
+      "",
   )
     .replace(/\s+/g, " ")
     .trim();
@@ -204,11 +209,18 @@ function parseSegmentObject(item: unknown, fallbackIndex: number): RawTranscript
     record.participant && typeof record.participant === "object"
       ? (record.participant as Record<string, unknown>)
       : null;
+  const peerData =
+    record.peerData && typeof record.peerData === "object"
+      ? (record.peerData as Record<string, unknown>)
+      : null;
   const speaker = String(
     record.name ??
       record.speaker ??
       record.speaker_name ??
       record.participant_name ??
+      peerData?.displayName ??
+      peerData?.name ??
+      participant?.displayName ??
       participant?.name ??
       "Participant",
   )
@@ -224,6 +236,57 @@ function parseSegmentObject(item: unknown, fallbackIndex: number): RawTranscript
     text,
     timestamp,
   };
+}
+
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      fields.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current);
+  return fields;
+}
+
+// Parses Cloudflare RealtimeKit's 6-column CSV transcript format:
+// "timestamp","peerId","userId","customParticipantId","displayName","sentence"
+function tryParseRealtimeKitCsv(trimmed: string): RawTranscriptSegment[] | null {
+  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return null;
+  const parsed: RawTranscriptSegment[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const cols = parseCsvLine(lines[i]!);
+    if (cols.length < 6) return null;
+    const ts = Number(cols[0]);
+    if (!Number.isFinite(ts) || ts <= 0) {
+      // Allow an optional header row on line 0
+      if (i === 0) continue;
+      return null;
+    }
+    const speaker = String(cols[4] ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "Participant";
+    const text = cols.slice(5).join(",").replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    parsed.push({ speaker, text, timestamp: ts });
+  }
+  return parsed.length > 0 ? parsed : null;
 }
 
 // Parses Cloudflare RealtimeKit transcript JSON (array, { transcript: [...] },
@@ -284,7 +347,12 @@ export function formatRealtimeKitTranscript(rawBody: string): string {
       }
     });
     if (parsedLines === 0) {
-      return trimmed;
+      const csvSegments = tryParseRealtimeKitCsv(trimmed);
+      if (csvSegments) {
+        segments.push(...csvSegments);
+      } else {
+        return trimmed;
+      }
     }
   }
 
