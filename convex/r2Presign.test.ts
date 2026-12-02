@@ -37,7 +37,17 @@ describe("shared/r2Presign", () => {
     expect(
       resolveCallRecordingR2Key({
         path: null,
+        fileName: "1796407200000_meeting-id_1796407201000.mp4",
+        fallbackPath: loc.path,
+        fallbackKey: loc.objectKey,
+      }),
+    ).toBe("call-recordings/comm_123/ev_456/1796407200000_meeting-id_1796407201000.mp4");
+
+    expect(
+      resolveCallRecordingR2Key({
+        path: null,
         fileName: null,
+        fallbackPath: loc.path,
         fallbackKey: loc.objectKey,
       }),
     ).toBe(loc.objectKey);

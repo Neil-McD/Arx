@@ -758,6 +758,7 @@ export const recordRealtimeKitWebhookEventInternal = internalMutation({
         const storageKey = resolveCallRecordingR2Key({
           path: args.recordingPath,
           fileName: args.recordingFileName,
+          fallbackPath: fallback.path,
           fallbackKey: fallback.objectKey,
         });
         const recDuration =
@@ -1182,13 +1183,23 @@ export const authorizeCallRecordingPlaybackInternal = internalQuery({
       throw new Error("call_recording_not_found");
     }
 
-    const storageKey =
+    const rawStorageKey =
       typeof memory.recordingStorageKey === "string" && memory.recordingStorageKey.trim()
         ? memory.recordingStorageKey.trim()
         : null;
-    if (!storageKey || memory.recordingStatus !== "ready") {
+    if (!rawStorageKey || memory.recordingStatus !== "ready") {
       throw new Error("call_recording_unavailable");
     }
+    const fallbackLoc = buildCallRecordingR2Location({
+      communityId: String(memory.communityId),
+      eventId: String(memory.eventId),
+      occurrenceStartsAt: Number(memory.occurrenceStartsAt),
+    });
+    const storageKey = resolveCallRecordingR2Key({
+      fileName: rawStorageKey,
+      fallbackPath: fallbackLoc.path,
+      fallbackKey: fallbackLoc.objectKey,
+    });
 
     return {
       storageKey,

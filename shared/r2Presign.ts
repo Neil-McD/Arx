@@ -36,17 +36,28 @@ export function buildCallRecordingR2Location(params: {
 export function resolveCallRecordingR2Key(params: {
   path?: string | null;
   fileName?: string | null;
+  fallbackPath?: string | null;
   fallbackKey: string;
 }): string {
   const cleanPath = String(params.path ?? "")
+    .trim()
+    .replace(/^\/+/, "");
+  const cleanFallbackPath = String(params.fallbackPath ?? "")
     .trim()
     .replace(/^\/+/, "");
   const cleanFile = String(params.fileName ?? "")
     .trim()
     .replace(/^\/+/, "");
   if (cleanFile) {
-    if (!cleanPath) return cleanFile;
-    const normalizedPrefix = cleanPath.endsWith("/") ? cleanPath : `${cleanPath}/`;
+    // If fileName already includes a directory prefix, keep it as-is.
+    if (cleanFile.includes("/")) {
+      return cleanFile;
+    }
+    // Cloudflare omits storage_config (including path) from recording.statusUpdate
+    // webhooks for security, so fall back to the deterministic upload prefix.
+    const effectivePath = cleanPath || cleanFallbackPath;
+    if (!effectivePath) return cleanFile;
+    const normalizedPrefix = effectivePath.endsWith("/") ? effectivePath : `${effectivePath}/`;
     return cleanFile.startsWith(normalizedPrefix) ? cleanFile : `${normalizedPrefix}${cleanFile}`;
   }
   return params.fallbackKey.replace(/^\/+/, "");
