@@ -7,6 +7,10 @@ import {
   POLYNET_FOUNDER_TIER_CATALOG,
   type FounderPlanTier,
 } from "../../../../../shared/founderPlan";
+import {
+  CALL_ROOM_CHIEF_MONTHLY_PARTICIPANT_MINUTES,
+  CALL_ROOM_GUIDE_MONTHLY_PARTICIPANT_MINUTES,
+} from "../../../../../shared/polynetCallRoom";
 import { rememberLandingPlanChoice } from "../../../../../shared/landingPlanChoice";
 import { StableFramedMedia } from "../../../../../shared/StableFramedMedia";
 import { FeatureSection, StatementFigures } from "./LandingScenes";
@@ -34,37 +38,41 @@ export const FEE = `${POLYNET_COMMUNITY_PLATFORM_FEE_BPS / 100}%`;
 type Plan = { tier: FounderPlanTier | null; name: string; line: string; price: string; per: string; points: string[]; ai: string | null; note?: string; button: string; lit?: boolean };
 export const LANDING_PLANS: Plan[] = [
   {
-    tier: null, name: "Free", line: "Run your community", price: "$0", per: "/ month", ai: null, button: "Start free",
+    tier: null, name: "Free", line: "Run your whole community", price: "$0", per: "/ month", ai: null, button: "Start free",
+    note: "What other community platforms charge $99/month for, free from day one.",
     points: [
-      "Unlimited members",
-      "Channels, courses, events and pods",
+      "Unlimited members with no per-seat fees",
+      "Channels, courses, events, pods and paid memberships",
       "Members board with automatic checkpoints",
-      "Paid memberships and weekly digest emails",
+      "Weekly digest emails that bring people back",
       "Connect your own Claude or ChatGPT",
     ],
   },
   {
-    tier: "guide", name: GUIDE.label, line: "It answers and remembers", price: dollars(GUIDE.monthlyPriceBaseUnits), per: "/ month per community",
+    tier: "guide", name: GUIDE.label, line: "Answer every member and keep every call", price: dollars(GUIDE.monthlyPriceBaseUnits), per: "/ month per community",
     button: `Start with ${GUIDE.label}`,
-    ai: `${formatAiCredits(GUIDE.includedCostMicros, { unit: false })} AI credits included each month`,
+    note: "Built-in Zoom plus a 24/7 support rep who knows your whole community.",
+    ai: `${formatAiCredits(GUIDE.includedCostMicros, { unit: false })} AI credits and ${CALL_ROOM_GUIDE_MONTHLY_PARTICIPANT_MINUTES.toLocaleString("en-US")} call minutes included each month`,
     points: [
       "Everything in Free",
-      "A private guide for every member",
-      "Replies when tagged in channels",
-      "Community brain that keeps what's learned",
+      "24/7 private guide for every member, plus @mentions",
+      "Host community and pod video calls right inside Polynet",
+      "Call replays and chat save straight to Knowledge",
+      "Nothing good gets buried in your Community Brain",
     ],
   },
   {
-    tier: "chief_of_staff", name: CHIEF.label, line: "It helps run the place", price: dollars(CHIEF.monthlyPriceBaseUnits), per: "/ month per community", lit: true,
+    tier: "chief_of_staff", name: CHIEF.label, line: "Retain more members and learn from every call", price: dollars(CHIEF.monthlyPriceBaseUnits), per: "/ month per community", lit: true,
     button: `Start with ${CHIEF.label}`,
-    note: "Less than a few hours of a community manager's time, every month.",
-    ai: `${formatAiCredits(CHIEF.includedCostMicros, { unit: false })} AI credits included each month · optional boosts under your cap`,
+    note: "Works like a client success manager, support team and call stack in one. Pays for itself the first member it saves.",
+    ai: `${formatAiCredits(CHIEF.includedCostMicros, { unit: false })} AI credits and ${CALL_ROOM_CHIEF_MONTHLY_PARTICIPANT_MINUTES.toLocaleString("en-US")} call minutes included each month, with optional boosts under your cap`,
     points: [
       "Everything in Guide",
-      "Daily morning brief for you",
-      "Proactive member check-ins & welcomes",
-      "Reply drafts & auto-replies for unanswered questions",
-      "AI working your Members board",
+      "Call Intelligence turns every call into recaps, decisions and permanent community memory",
+      "Start every morning with a 60-second brief on who needs you",
+      "Catch quiet or stalled members before they cancel",
+      "Reply drafts and auto-replies for unanswered questions",
+      "AI actively coaching and moving your Members board",
     ],
   },
 ];
@@ -80,7 +88,8 @@ export const INCLUDED: Array<[string, string]> = [
 
 export const QUESTIONS: Array<[string, string]> = [
   ["Is the Free plan really free?", "Yes. Unlimited members, courses, channels, pods, events and the Members board, with no time limit. You pay only if you turn on Guide or Chief of Staff, or when you sell memberships."],
-  ["How far do AI credits go?", "A typical member question or reply uses just a few credits. 3,000 credits on Guide covers hundreds of answers a month, and 20,000 credits on Chief of Staff covers daily briefs, proactive member check-ins and active discussions for a growing community."],
+  ["Do I still need Zoom or a call-recording tool?", "No. On Guide, you can host built-in video calls for events and pods (up to 25 people) and every replay and chat saves straight to Knowledge. On Chief of Staff, rooms scale to 100 people and Call Intelligence turns every call into transcripts, recaps, decisions, action items and lasting notes in your Community Brain. Any call can be flipped between Members and Private (hosts only) in one click."],
+  ["How far do AI credits go?", "A typical member question or reply uses just a few credits. 3,000 credits on Guide covers hundreds of answers a month, and 20,000 credits on Chief of Staff covers daily briefs, Call Intelligence recaps, proactive member check-ins and active discussions for a growing community."],
   ["What happens at the monthly credit limit?", "The AI pauses until your next billing cycle. You never get a surprise bill. On Chief of Staff you can turn on optional $30 boosts (+20,000 credits), under a monthly cap you set."],
   ["How does charging members work?", `Connect Stripe once and set your community to free, approval-only or paid. Payouts go to your account, less a ${FEE} Polynet fee and Stripe's processing fee.`],
   ["Can I change plans later?", "Yes. Plans are month to month per community. Start free and move up or down whenever you like."],

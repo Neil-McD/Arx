@@ -2,6 +2,12 @@ import { Fragment, useEffect } from "react";
 
 import { formatAiCredits } from "../../../../../shared/agentRoiSummary";
 import { POLYNET_FOUNDER_TIER_CATALOG } from "../../../../../shared/founderPlan";
+import {
+  CALL_ROOM_CHIEF_MAX_PARTICIPANTS,
+  CALL_ROOM_CHIEF_MONTHLY_PARTICIPANT_MINUTES,
+  CALL_ROOM_GUIDE_MAX_PARTICIPANTS,
+  CALL_ROOM_GUIDE_MONTHLY_PARTICIPANT_MINUTES,
+} from "../../../../../shared/polynetCallRoom";
 import "./ConversionLanding.css";
 import { captureProductAnalyticsEvent } from "../../posthogAnalytics";
 import { FEE, INCLUDED, LANDING_PLANS, PlanCards, PublicFrame, QUESTIONS, trackStart } from "./ConversionLanding";
@@ -28,10 +34,41 @@ export const COMPARE: Group[] = [
       { name: "Channels, threads and direct messages", cells: ALL },
       { name: "Courses and knowledge", cells: ALL },
       { name: "Members board", hint: "Stages, auto-ticking checkpoints, wins and optional Auto-move.", cells: ALL },
-      { name: "Events and recurring calls", cells: ALL },
+      { name: "Events and recurring calls", hint: "Bring your own Zoom or Meet link on Free, or host built-in rooms on Guide and Chief of Staff.", cells: ALL },
       { name: "Pods for cohorts and small groups", cells: ALL },
       { name: "Weekly digest emails", cells: ALL },
       { name: "Connect your own Claude or ChatGPT", cells: ALL },
+    ],
+  },
+  {
+    title: "Calls & Call Intelligence",
+    rows: [
+      {
+        name: "Built-in video calls (community and pods)",
+        cells: [
+          false,
+          `Up to ${CALL_ROOM_GUIDE_MAX_PARTICIPANTS} people`,
+          `Up to ${CALL_ROOM_CHIEF_MAX_PARTICIPANTS} people`,
+        ],
+      },
+      {
+        name: "Monthly call minutes included",
+        cells: [
+          false,
+          `${CALL_ROOM_GUIDE_MONTHLY_PARTICIPANT_MINUTES.toLocaleString("en-US")} / mo`,
+          `${CALL_ROOM_CHIEF_MONTHLY_PARTICIPANT_MINUTES.toLocaleString("en-US")} / mo`,
+        ],
+      },
+      { name: "Automatic video replays and call chat saved to Knowledge", cells: GUIDE_UP },
+      { name: "One-click Members or Private (hosts-only) call visibility", cells: GUIDE_UP },
+      {
+        name: "Call Intelligence: automatic transcripts, recaps, decisions and action items",
+        cells: CHIEF_ONLY,
+      },
+      {
+        name: "Calls automatically teach your Community Brain and draft a #general recap",
+        cells: CHIEF_ONLY,
+      },
     ],
   },
   {

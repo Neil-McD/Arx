@@ -92,8 +92,27 @@ test("the pricing page has the plans, what every plan includes, a full compariso
     ]);
   expect(rows.find((row) => row.name === "Members board")!.cells).toEqual([true, true, true]);
   expect(rows.find((row) => row.name === "AI follow-ups & highlights on the Members board")!.cells).toEqual([false, false, true]);
-  // Only Chief of Staff has the proactive work.
+  // Only Chief of Staff has the proactive work and Call Intelligence.
   expect(rows.find((row) => row.name === "Daily morning brief for you")!.cells).toEqual([false, false, true]);
+  expect(rows.find((row) => row.name === "Built-in video calls (community and pods)")!.cells).toEqual([
+    false,
+    "Up to 25 people",
+    "Up to 100 people",
+  ]);
+  expect(rows.find((row) => row.name === "Monthly call minutes included")!.cells).toEqual([
+    false,
+    "5,000 / mo",
+    "25,000 / mo",
+  ]);
+  expect(rows.find((row) => row.name === "Automatic video replays and call chat saved to Knowledge")!.cells).toEqual([
+    false,
+    true,
+    true,
+  ]);
+  expect(
+    rows.find((row) => row.name === "Call Intelligence: automatic transcripts, recaps, decisions and action items")!.cells,
+  ).toEqual([false, false, true]);
+  expect(html).toContain("Do I still need Zoom or a call-recording tool?");
   expect(html).toContain("How far do AI credits go?");
   expect(html.replace(/Polynet/g, "")).not.toMatch(/Coming soon|RSVP|trained on|Most popular|unlimited AI/i);
 });

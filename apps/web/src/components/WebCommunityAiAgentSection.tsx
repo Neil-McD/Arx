@@ -61,8 +61,8 @@ function ChosenPlanOffer(props: {
     <SettingsRow
       label={`You picked ${name}`}
       help={offer === "guide"
-        ? "Switch on your guide: it answers members and remembers what the community learns."
-        : "Switch on your chief of staff: a morning brief, member check-ins and reply drafts, on top of the guide."}
+        ? "Switch on Guide: 24/7 answers, Community Brain memory, and built-in video calls with automatic replays in Knowledge."
+        : "Switch on Chief of Staff: Call Intelligence, daily morning briefs, member check-ins and reply drafts, on top of Guide."}
     >
       <span style={{ display: "inline-flex", flexWrap: "wrap", gap: 8 }}>
         <SettingsButton variant="primary" disabled={props.isActing} onClick={() => props.onStart(offer)}>
@@ -130,8 +130,8 @@ function renderAgentPlanRows(plan: WebCommunityAgentPlanProps): ReactNode | null
     const currentPriceLabel = formatBuilderOfferPrice(community.monthly_price_base_units);
     const currentSummary =
       currentTier === "guide"
-        ? `${periodNote} ${currentPriceLabel} · 3,000 AI credits/month included · Reactive 1:1 chats, @mentions, active threads & living memory.`
-        : `${periodNote} ${currentPriceLabel}${isGrandfatheredLegacy ? " (grandfathered)" : ""} · 20,000 AI credits/month included · Full proactive Chief of Staff suite & optional $30 boosts (+20,000 credits).`;
+        ? `${periodNote} ${currentPriceLabel} · 3,000 AI credits and 5,000 call min/month · 24/7 member guide, Community Brain, and built-in calls with automatic replays.`
+        : `${periodNote} ${currentPriceLabel}${isGrandfatheredLegacy ? " (grandfathered)" : ""} · 20,000 AI credits and 25,000 call min/month · Call Intelligence, daily briefs, proactive check-ins, auto-replies and optional $30 boosts.`;
 
     return (
       <>
@@ -156,7 +156,7 @@ function renderAgentPlanRows(plan: WebCommunityAgentPlanProps): ReactNode | null
         {currentTier === "guide" && plan.switchTier ? (
           <SettingsRow
             label={`Upgrade to Chief of Staff — ${chiefOfStaffPriceLabel}`}
-            help="Unlocks Daily Founder Briefs, proactive member & builder check-ins, unanswered-question auto-replies, optional $30 boosts (+20,000 credits), and 20,000 AI credits/month included. Prorated immediately on your card on file."
+            help="Unlocks Call Intelligence (100-person calls with auto-transcripts, recaps, decisions and brain memory), daily morning briefs, proactive member check-ins, auto-replies, optional $30 boosts, and 20,000 AI credits + 25,000 call min/month. Prorated immediately on your card on file."
           >
             <SettingsButton
               variant="primary"
@@ -172,8 +172,8 @@ function renderAgentPlanRows(plan: WebCommunityAgentPlanProps): ReactNode | null
             label={`Switch to Guide — ${guidePriceLabel}`}
             help={
               isGrandfatheredLegacy
-                ? "Switches to reactive Guide (3,000 AI credits/month) and pauses proactive check-ins, Daily Briefs, and usage boosts. Leaving your grandfathered $79 rate moves you to current pricing if you upgrade again later."
-                : "Switches to reactive Guide (3,000 AI credits/month) and pauses proactive check-ins, Daily Briefs, and usage boosts."
+                ? "Switches to Guide (3,000 AI credits, 5,000 call min/month, 25-person calls with replays) and pauses Call Intelligence, proactive check-ins, Daily Briefs and boosts. Leaving your grandfathered $79 rate moves you to current pricing if you upgrade again later."
+                : "Switches to Guide (3,000 AI credits, 5,000 call min/month, 25-person calls with replays) and pauses Call Intelligence, proactive check-ins, Daily Briefs and boosts."
             }
           >
             <SettingsButton
@@ -251,7 +251,7 @@ function renderAgentPlanRows(plan: WebCommunityAgentPlanProps): ReactNode | null
       {guideTierAvailable ? (
         <SettingsRow
           label={`Guide — ${guidePriceLabel}`}
-          help="The community that remembers. Reactive AI guide for 1:1 chats, @mentions, active-thread follow-ups, and living community & personal memory (3,000 AI credits/month included)."
+          help="Built-in Zoom plus a 24/7 support rep who knows your whole community. Private guide, @mentions, Community Brain, and built-in calls with automatic replays in Knowledge (3,000 AI credits and 5,000 call min/month)."
         >
           <SettingsButton
             variant="secondary"
@@ -268,7 +268,7 @@ function renderAgentPlanRows(plan: WebCommunityAgentPlanProps): ReactNode | null
       ) : null}
       <SettingsRow
         label={`Chief of Staff — ${chiefOfStaffPriceLabel}`}
-        help="The agent that helps run your community. Everything in Guide plus Daily Founder Briefs, proactive member & builder check-ins, unanswered-question auto-replies, and optional $30 boosts (+20,000 credits; 20,000 AI credits/month included)."
+        help="Works like a client success manager, support team and call stack in one. Everything in Guide plus Call Intelligence (100-person calls turned into recaps, decisions and brain memory), daily morning briefs, proactive check-ins, auto-replies, and optional $30 boosts (20,000 AI credits and 25,000 call min/month)."
       >
         <SettingsButton
           variant="primary"

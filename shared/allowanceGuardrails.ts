@@ -98,7 +98,7 @@ export function buildFounderAllowanceAlertCopy(input: {
       ? `In the last 30 days, ${input.reengaged30d} of ${input.contacted30d} members checked in by your guide came back to participate.`
       : null;
   const upgradeOrBoostClause = isGuideTier
-    ? "Upgrade to Chief of Staff ($100/month with 20,000 AI credits included) anytime in Guide settings to expand your credits immediately and unlock Daily Briefs, proactive member check-ins, and auto-replies."
+    ? "Upgrade to Chief of Staff ($100/month with 20,000 AI credits and 25,000 call minutes included) anytime in Guide settings to expand your credits immediately and unlock Call Intelligence, Daily Briefs, proactive member check-ins and auto-replies."
     : input.boostAvailable
       ? "If you need extra room before reset, you can add an optional $30 boost (+20,000 AI credits) anytime in Guide settings."
       : null;

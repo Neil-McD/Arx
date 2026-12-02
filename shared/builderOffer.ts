@@ -20,26 +20,26 @@ export const POLYNET_BUILDER_OFFER = {
   scopeLabel: "per community",
   headline: "Give your community an agent",
   description:
-    "Your community is free forever. Add Guide ($20/month, $3 AI included) for reactive answers and living memory, or Chief of Staff ($100/month, $20 AI included) for proactive briefs, member check-ins, and auto-replies.",
+    "Your community is free forever. Add Guide ($20/month) for a 24/7 member guide, Community Brain, and built-in video calls with automatic replays, or Chief of Staff ($100/month) for Call Intelligence, daily morning briefs, proactive member check-ins and auto-replies.",
   purchaseHeadline: "Turn on your community agent",
   purchaseDescription:
-    "Pick Guide ($20/month) for reactive 1:1 chats and living memory, or Chief of Staff ($100/month) to run proactive briefs, check-ins, and auto-replies.",
+    "Pick Guide ($20/month) for built-in video calls, automatic replays and a 24/7 guide, or Chief of Staff ($100/month) for Call Intelligence, daily briefs, check-ins and auto-replies.",
   purchaseNote: "Your community stays free either way.",
   benefits: [
     {
-      title: "Guide ($20/month · $3 AI included)",
+      title: "Guide ($20/month · 3,000 AI credits + 5,000 call min)",
       description:
-        "The community that remembers — reactive 1:1 chats, public @mentions, active-thread follow-ups, and strictly private community & personal memory.",
+        "Built-in Zoom plus a 24/7 support rep who knows your whole community. Private guide, @mentions, Community Brain, and built-in calls with replays saved straight to Knowledge.",
     },
     {
-      title: "Chief of Staff ($100/month · $20 AI included)",
+      title: "Chief of Staff ($100/month · 20,000 AI credits + 25,000 call min)",
       description:
-        "The agent that helps run your community — everything in Guide plus Daily Founder Briefs, proactive member & builder check-ins, unanswered-question auto-replies, and optional $30 usage boosts.",
+        "Works like a client success manager, support team and call stack in one. Everything in Guide plus Call Intelligence, Daily Founder Briefs, proactive member check-ins, auto-replies and optional $30 boosts.",
     },
     {
       title: "Free community core included",
       description:
-        "Unlimited members, channels, courses, pods, events, DMs, zero-AI weekly digests, and official Polynet MCP.",
+        "What other community platforms charge $99/month for, free from day one. Unlimited members, channels, courses, pods, events, Members board, weekly digests and your own AI.",
     },
   ],
   platformFeeBps: POLYNET_COMMUNITY_PLATFORM_FEE_BPS,

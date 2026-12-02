@@ -662,7 +662,8 @@
 .pn-landing .plan .price strong { margin-right: 2px; color: var(--text); font-size: 38px; font-weight: 500; letter-spacing: -0.03em; }
 .pn-landing .plan ul { display: flex; flex-direction: column; gap: 9px; margin: 0; padding: 0; list-style: none; color: var(--secondary); font-size: 14.5px; line-height: 1.45; }
 .pn-landing .plan li.ai { color: var(--muted); }
-.pn-landing .plan-note { color: var(--ai); font-size: 13.5px; }
+.pn-landing .plan-note { padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, .07); color: var(--muted); font-size: 13.5px; line-height: 1.45; }
+.pn-landing .plan.lit .plan-note { border-top-color: rgba(196, 181, 253, .22); color: var(--ai); }
 .pn-landing .plan :is(.cta, .cta-secondary) { margin-top: auto; min-height: 46px; }
 .pn-landing .plan.lit { border-color: rgba(196, 181, 253, .5); background: linear-gradient(180deg, rgba(var(--ai-rgb), .11), rgba(var(--ai-rgb), .02)); box-shadow: 0 0 60px rgba(124, 92, 240, .16); }
 .pn-landing .plan.lit header p { color: var(--ai); }
