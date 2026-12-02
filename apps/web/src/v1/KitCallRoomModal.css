@@ -62,10 +62,14 @@
   flex-direction: column;
 }
 
+/* RealtimeKit lays out header / video grid / controls as a flex column on its
+   own host element. Never override its display: as a block, the grid collapses
+   to zero height and your own video disappears. */
 .kit-callroom-stage rtk-meeting {
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
   height: 100%;
-  display: block;
 }
 
 .kit-callroom-center {
