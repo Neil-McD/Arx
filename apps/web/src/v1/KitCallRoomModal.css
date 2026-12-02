@@ -468,3 +468,33 @@ rtk-ui-provider.kit-callroom-provider {
   flex: 1 1 auto;
   height: 52px;
 }
+
+/* After leaving: what is kept, and where. */
+.kit-callroom-after {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 24px;
+  text-align: center;
+}
+.kit-callroom-after h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+.kit-callroom-after p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #d4d4d8;
+}
+.kit-callroom-after-acts {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+}

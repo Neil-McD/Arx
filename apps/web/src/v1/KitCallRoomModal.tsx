@@ -158,6 +158,9 @@ export function KitCallRoomModal<SessionT>(props: {
   const [joined, setJoined] = useState(false);
   // RealtimeKit's own screen state: setup → waiting → joined → ended.
   const [uiState, setUiState] = useState<string>("idle");
+  // After leaving: say what is being kept and where, instead of vanishing.
+  const [left, setLeft] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [joinedAt, setJoinedAt] = useState<number>(Date.now());
   const [now, setNow] = useState(Date.now());
   const [, setTick] = useState(0);
@@ -230,7 +233,7 @@ export function KitCallRoomModal<SessionT>(props: {
           setJoinedAt(Date.now());
         });
         on(m.self, "roomLeft", () => {
-          if (!cancelled) onCloseRef.current();
+          if (!cancelled) setLeft(true);
         });
         for (const event of ["participantJoined", "participantLeft", "videoUpdate", "screenShareUpdate", "audioUpdate"]) {
           on(m.participants?.joined, event, rerender);
@@ -272,7 +275,7 @@ export function KitCallRoomModal<SessionT>(props: {
       if (instance) void instance.leave().catch(() => {});
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.communityId, props.eventId, props.occurrenceStartsAt]);
+  }, [props.communityId, props.eventId, props.occurrenceStartsAt, attempt]);
 
   useEffect(() => {
     if (!joined) return;
@@ -296,7 +299,16 @@ export function KitCallRoomModal<SessionT>(props: {
 
   const leave = () => {
     if (meeting) void meeting.leave().catch(() => {});
-    props.onClose();
+    setLeft(true);
+  };
+
+  const rejoin = () => {
+    setLeft(false);
+    setJoined(false);
+    setUiState("idle");
+    setMeeting(null);
+    setChat([]);
+    setAttempt((n) => n + 1);
   };
 
   const sendChat = (event: FormEvent) => {
@@ -355,7 +367,28 @@ export function KitCallRoomModal<SessionT>(props: {
       aria-modal="true"
       aria-label={title}
     >
-      {meeting ? (
+      {left ? (
+        <div className="kit-callroom-after">
+          {guidePresent ? <GuideMark size={44} /> : null}
+          <h2>You&apos;ve left {title}</h2>
+          <p>
+            {guidePresent
+              ? `${guideName} is putting together the recap: decisions, action items and questions. It lands in Knowledge → Calls with the replay, the transcript and the chat a few minutes after everyone leaves.`
+              : recording
+                ? "The replay and the chat land in Knowledge → Calls a few minutes after everyone leaves."
+                : "The chat is kept with the call in Knowledge → Calls."}
+          </p>
+          {meta?.call_visibility === "hosts_only" ? (
+            <p className="kit-callroom-fine">This was a Private call: only hosts can open it.</p>
+          ) : null}
+          <div className="kit-callroom-after-acts">
+            <Btn go onClick={rejoin}>Rejoin</Btn>
+            <Btn onClick={props.onClose}>Back to the event</Btn>
+          </div>
+        </div>
+      ) : null}
+
+      {meeting && !left ? (
       <RtkUiProvider
         meeting={meeting as any}
         showSetupScreen
@@ -365,7 +398,7 @@ export function KitCallRoomModal<SessionT>(props: {
           if (!next) return;
           setUiState(next);
           if (next === "joined") setJoined(true);
-          if (next === "ended") onCloseRef.current();
+          if (next === "ended") setLeft(true);
         }}
       >
       {!joined && uiState === "waiting" ? <RtkWaitingScreen /> : null}
@@ -531,7 +564,7 @@ export function KitCallRoomModal<SessionT>(props: {
       </RtkUiProvider>
       ) : null}
 
-      {!meeting ? (
+      {!meeting && !left ? (
         <div className="kit-callroom-center">
           {connecting ? (
             <>
