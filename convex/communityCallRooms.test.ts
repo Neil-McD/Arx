@@ -563,7 +563,8 @@ describe("convex/communityCallRooms", () => {
       },
     });
 
-    // First join triggers /recordings with direct R2 storage_config
+    // First join does NOT prematurely start recording before WebRTC connects;
+    // recording starts cleanly when `meeting.started` webhook fires.
     const joined = await asOwner.action(api.communityCallRooms.joinEventCallRoom, {
       userId: ids.ownerId,
       communityId: ids.communityId,
@@ -571,9 +572,38 @@ describe("convex/communityCallRooms", () => {
       occurrenceStartsAt: CALL_START,
     });
     expect(joined.record_on_start).toBe(true);
+    expect(recordingPosts).toHaveLength(0);
+
+    const startedRes: any = await t.mutation(
+      internal.communityCallRooms.recordRealtimeKitWebhookEventInternal,
+      {
+        eventType: "meeting.started",
+        webhookUuid: "wh-start-1",
+        meetingId: "cf-meeting-r2-1",
+        sessionId: "sess-r2-1",
+        nowMs: CALL_START + 5_000,
+      },
+    );
+    expect(startedRes.startedRecording).toBe(true);
+
+    const roomRow: any = await t.run(async ({ db }) =>
+      db
+        .query("communityCallRooms")
+        .withIndex("by_providerMeetingId", (q: any) => q.eq("providerMeetingId", "cf-meeting-r2-1"))
+        .first(),
+    );
+    const startRecActionRes = await t.action(
+      internal.communityCallRooms.startRealtimeKitRecordingInternal,
+      {
+        roomId: roomRow._id,
+        meetingId: "cf-meeting-r2-1",
+      },
+    );
+    expect(startRecActionRes.ok).toBe(true);
     expect(recordingPosts).toHaveLength(1);
     expect(recordingPosts[0].storage_config.bucket).toBe("polynet-call-recordings");
     expect(recordingPosts[0].storage_config.type).toBe("cloudflare");
+    expect(recordingPosts[0].storage_config.secret).toBe("SECRET_R2_TEST");
 
     // 1. recording.statusUpdate arrives BEFORE meeting.transcript (race-order test)
     const recRes: any = await t.mutation(

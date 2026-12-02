@@ -497,7 +497,6 @@ export const joinEventCallRoom = action({
     };
 
     let meetingId: string = prep.existingMeetingId ?? "";
-    const createdFreshMeeting = !meetingId;
     if (!meetingId) {
       const createRes = await fetch(`${baseUrl}/meetings`, {
         method: "POST",
@@ -531,6 +530,8 @@ export const joinEventCallRoom = action({
     }
 
     // Dedupe concurrent first-join races: always use the winning room's providerMeetingId.
+    // Recording is started asynchronously once Cloudflare fires `meeting.started`
+    // (after a participant's WebRTC session is actually active in the room).
     const ensured = await ctx.runMutation(
       internalRefs.communityCallRooms.ensureCallRoomRecordInternal,
       {
@@ -547,51 +548,7 @@ export const joinEventCallRoom = action({
         nowMs: Date.now(),
       },
     );
-    const wonCreationRace = createdFreshMeeting && ensured.providerMeetingId === meetingId;
     meetingId = ensured.providerMeetingId;
-
-    // Best-effort direct-to-R2 recording start on Chief of Staff rooms when R2 env is set.
-    // Never blocks joining the live room if recording initiation hiccups.
-    const r2Env = readR2RecordingEnv();
-    if (wonCreationRace && prep.recordOnStart && r2Env) {
-      const r2Location = buildCallRecordingR2Location({
-        communityId: String(prep.communityId),
-        eventId: String(prep.eventId),
-        occurrenceStartsAt: prep.occurrenceStartsAt,
-      });
-      try {
-        const recRes = await fetch(`${baseUrl}/recordings`, {
-          method: "POST",
-          headers: authHeaders,
-          body: JSON.stringify({
-            meeting_id: meetingId,
-            output_file_name: r2Location.fileName,
-            storage_config: {
-              type: "cloudflare",
-              account_id: r2Env.accountId,
-              bucket: r2Env.bucket,
-              region: "auto",
-              path: r2Location.path,
-              access_key: r2Env.accessKeyId,
-              secret_key: r2Env.secretAccessKey,
-            },
-          }),
-        });
-        if (!recRes.ok) {
-          const text = await recRes.text().catch(() => "");
-          console.warn("realtimekit_start_recording_failed", {
-            status: recRes.status,
-            meeting_id: meetingId,
-            body: text.slice(0, 200),
-          });
-        }
-      } catch (error) {
-        console.warn("realtimekit_start_recording_error", {
-          meeting_id: meetingId,
-          error: error instanceof Error ? error.message.slice(0, 160) : "unknown",
-        });
-      }
-    }
 
     const participantBody: Record<string, unknown> = {
       name: prep.userDisplayName,
@@ -676,6 +633,28 @@ export const recordRealtimeKitWebhookEventInternal = internalMutation({
     const attendeeCount = Array.isArray(room.attendedUserIds)
       ? Math.max(1, room.attendedUserIds.length)
       : 1;
+
+    if (args.eventType === "meeting.started") {
+      await ctx.db.patch(room._id, {
+        status: "live",
+        ...(args.sessionId ? { latestSessionId: args.sessionId } : {}),
+        ...(args.webhookUuid ? { lastWebhookUuid: args.webhookUuid } : {}),
+        updatedAt: args.nowMs,
+      });
+
+      if (room.recordOnStart) {
+        await ctx.scheduler.runAfter(
+          0,
+          internalRefs.communityCallRooms.startRealtimeKitRecordingInternal,
+          {
+            roomId: room._id,
+            meetingId: args.meetingId,
+          },
+        );
+      }
+
+      return { ok: true, matched: true, startedRecording: Boolean(room.recordOnStart) };
+    }
 
     if (args.eventType === "meeting.ended") {
       const cost = estimateRealtimeKitCallCostUsd({
@@ -1053,7 +1032,34 @@ export const ingestRealtimeKitTranscriptInternal = internalAction({
         if (!res.ok) {
           throw new Error(`transcript_api_http_${res.status}`);
         }
-        rawTranscriptBody = await res.text();
+        const apiBody = await res.text();
+        // Cloudflare RealtimeKit's /sessions/{id}/transcript endpoint returns a JSON
+        // wrapper with a presigned R2 `data.transcript_download_url`. Follow it cleanly.
+        let nestedDownloadUrl = "";
+        try {
+          const parsedApi: any = JSON.parse(apiBody);
+          nestedDownloadUrl = String(
+            parsedApi?.data?.transcript_download_url ??
+              parsedApi?.data?.transcriptDownloadUrl ??
+              parsedApi?.transcript_download_url ??
+              parsedApi?.transcriptDownloadUrl ??
+              "",
+          ).trim();
+        } catch {
+          nestedDownloadUrl = "";
+        }
+        if (nestedDownloadUrl) {
+          if (!isAllowedRealtimeKitDownloadUrl(nestedDownloadUrl)) {
+            throw new Error("untrusted_transcript_download_url");
+          }
+          const dlRes = await fetch(nestedDownloadUrl, { method: "GET" });
+          if (!dlRes.ok) {
+            throw new Error(`transcript_download_http_${dlRes.status}`);
+          }
+          rawTranscriptBody = await dlRes.text();
+        } else {
+          rawTranscriptBody = apiBody;
+        }
       } else {
         throw new Error("missing_transcript_source");
       }
@@ -1080,6 +1086,64 @@ export const ingestRealtimeKitTranscriptInternal = internalAction({
         nowMs: Date.now(),
       },
     );
+  },
+});
+
+export const startRealtimeKitRecordingInternal = internalAction({
+  args: {
+    roomId: v.id("communityCallRooms"),
+    meetingId: v.string(),
+  },
+  handler: async (ctx, args): Promise<{ ok: boolean; reason?: string }> => {
+    const env = readRealtimeKitEnv();
+    const r2Env = readR2RecordingEnv();
+    if (!env || !r2Env) {
+      return { ok: false, reason: "not_configured" };
+    }
+    const job = await ctx.runQuery(
+      internalRefs.communityCallRooms.readCallRoomForIngestInternal,
+      { roomId: args.roomId },
+    );
+    if (!job) {
+      return { ok: false, reason: "room_not_found" };
+    }
+
+    const r2Location = buildCallRecordingR2Location({
+      communityId: String(job.communityId),
+      eventId: String(job.eventId),
+      occurrenceStartsAt: job.occurrenceStartsAt,
+    });
+    const baseUrl = `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(env.accountId)}/realtime/kit/${encodeURIComponent(env.appId)}`;
+    const res = await fetch(`${baseUrl}/recordings`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.apiToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        meeting_id: args.meetingId,
+        output_file_name: r2Location.fileName,
+        storage_config: {
+          type: "cloudflare",
+          account_id: r2Env.accountId,
+          bucket: r2Env.bucket,
+          region: "auto",
+          path: r2Location.path,
+          access_key: r2Env.accessKeyId,
+          secret: r2Env.secretAccessKey,
+        },
+      }),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      console.warn("realtimekit_start_recording_failed", {
+        status: res.status,
+        meeting_id: args.meetingId,
+        body: text.slice(0, 240),
+      });
+      return { ok: false, reason: `http_${res.status}` };
+    }
+    return { ok: true };
   },
 });
 

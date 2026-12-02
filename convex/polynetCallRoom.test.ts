@@ -7,6 +7,7 @@ import {
   resolveCallRoomPlanLimits,
   verifyRealtimeKitWebhookSignature,
 } from "../shared/polynetCallRoom";
+import { extractPemKeysFromWellKnown } from "./httpCallWebhooks";
 
 function arrayBufferToPem(spki: ArrayBuffer): string {
   const base64 = Buffer.from(spki).toString("base64");
@@ -186,5 +187,15 @@ describe("shared/polynetCallRoom", () => {
     // 600 * 0.002 = $1.20 video + ~$0.03078 whisper
     expect(est.totalUsd).toBeGreaterThan(1.22);
     expect(est.totalUsd).toBeLessThan(1.25);
+  });
+
+  test("extracts Cloudflare RealtimeKit PEM key from nested data.publicKey well-known envelope", () => {
+    const samplePem = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END PUBLIC KEY-----";
+    expect(
+      extractPemKeysFromWellKnown({
+        success: true,
+        data: { publicKey: samplePem },
+      }),
+    ).toEqual([samplePem]);
   });
 });

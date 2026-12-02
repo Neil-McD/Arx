@@ -35,12 +35,31 @@ function readString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function extractPemKeysFromWellKnown(payload: unknown): string[] {
+export function extractPemKeysFromWellKnown(payload: unknown): string[] {
   const keys: string[] = [];
   const pushIfPem = (candidate: unknown) => {
     const text = readString(candidate);
-    if (text.includes("BEGIN PUBLIC KEY") || text.includes("BEGIN RSA PUBLIC KEY")) {
+    if (
+      (text.includes("BEGIN PUBLIC KEY") || text.includes("BEGIN RSA PUBLIC KEY")) &&
+      !keys.includes(text)
+    ) {
       keys.push(text);
+    }
+  };
+  const inspectRecord = (obj: Record<string, unknown>) => {
+    pushIfPem(obj.publicKey);
+    pushIfPem(obj.public_key);
+    pushIfPem(obj.key);
+    pushIfPem(obj.pem);
+    if (Array.isArray(obj.keys)) {
+      for (const item of obj.keys) {
+        if (typeof item === "string") {
+          pushIfPem(item);
+        } else {
+          const rec = asRecord(item);
+          pushIfPem(rec.publicKey ?? rec.public_key ?? rec.key ?? rec.pem);
+        }
+      }
     }
   };
   if (typeof payload === "string") {
@@ -48,18 +67,12 @@ function extractPemKeysFromWellKnown(payload: unknown): string[] {
     return keys;
   }
   const obj = asRecord(payload);
-  pushIfPem(obj.publicKey);
-  pushIfPem(obj.public_key);
-  pushIfPem(obj.key);
-  if (Array.isArray(obj.keys)) {
-    for (const item of obj.keys) {
-      if (typeof item === "string") {
-        pushIfPem(item);
-      } else {
-        const rec = asRecord(item);
-        pushIfPem(rec.publicKey ?? rec.public_key ?? rec.key ?? rec.pem);
-      }
-    }
+  inspectRecord(obj);
+  if (obj.data && typeof obj.data === "object") {
+    inspectRecord(asRecord(obj.data));
+  }
+  if (obj.result && typeof obj.result === "object") {
+    inspectRecord(asRecord(obj.result));
   }
   return keys;
 }
