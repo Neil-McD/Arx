@@ -56,7 +56,7 @@ import { useDragOrder } from "./useDragOrder";
 import { askInApp } from "../../../../shared/inAppConfirm";
 import { recallKnowledgeRail, rememberKnowledgeRail, shouldReserveKnowledgeRail } from "../../../../shared/channelRowsMemory";
 import { KitKnowledgeAddButtons, KitKnowledgeList, type KnowledgeAddResult } from "./KitKnowledgeList";
-import { KitKnowledgeCalls } from "./KitKnowledgeCalls";
+import { KitCallsShelfCard, useCallLibrary } from "./KitKnowledgeCalls";
 import { useCommunityAgentOn } from "../controllers/communityAgentOn";
 
 const DEFAULT_SHELF_SIZE = shelfPageSize(0);
@@ -157,6 +157,8 @@ export function KitClassroom(props: {
   // A course asked for by its address, or null.
   openCourseId: string | null;
   onOpenCourse: (moduleId: string | null) => void;
+  // Calls, the first card on the shelf: opens the calls like a course.
+  onOpenCalls?: () => void;
   // "What your guide knows": the builders' list of what the guide answers
   // from. The page's header belongs to the caller, so it holds this.
   guideMemoryOpen?: boolean;
@@ -206,6 +208,12 @@ export function KitClassroom(props: {
   const [shelfPage, setShelfPage] = useState(0);
   const [shelfSize, setShelfSize] = useState(initialShelfSize);
   const [shelfGridEl, setShelfGridEl] = useState<HTMLDivElement | null>(null);
+  // Calls are the first card on the shelf (hosts see it before the first call).
+  const callLibrary = useCallLibrary(props.onOpenCalls ? props.session : null, props.communityId);
+  const shelfCalls = (callLibrary.library?.calls ?? []).filter((call) => props.canManage || call.visibility !== "hosts_only");
+  const callsCard = props.onOpenCalls && callLibrary.library && (shelfCalls.length > 0 || props.canManage)
+    ? <KitCallsShelfCard communityName={props.communityName} calls={shelfCalls} onOpen={props.onOpenCalls} />
+    : null;
   useEffect(() => {
     if (!shelfGridEl) return;
     const sync = (width: number) => {
@@ -1056,6 +1064,7 @@ export function KitClassroom(props: {
         </div>
         {newCourseError ? <p className={cx("sub")} role="alert" style={{ color: "var(--bad)", marginBottom: 10 }}>{newCourseError}</p> : null}
         <div ref={setShelfGridEl} className={cx("kgrid")}>
+          {callsCard}
           {shelf.items.map(({ course, lessons }, position) => {
             const progress = courseProgress(lessons, done);
             const row = summaryBy.get(course.id);
@@ -1100,11 +1109,13 @@ export function KitClassroom(props: {
           </div>
         ) : null}
         </>) : null}
-        <KitKnowledgeCalls
-          session={props.session}
-          communityId={props.communityId}
-          asMember={!props.canManage}
-        />
+        {/* No shelf (one course for a member): Calls still has its card. */}
+        {callsCard && !(props.loaded && (props.canManage || courses.length > 1)) ? (
+          <>
+            <div className={cx("khead")}><span className={cx("lab")}>Calls</span></div>
+            <div className={cx("kgrid")}>{callsCard}</div>
+          </>
+        ) : null}
       </div>
     );
   }

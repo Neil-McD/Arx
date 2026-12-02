@@ -2,6 +2,8 @@ import { CommunityPageHeader, CommunityPageRail } from "./CommunityPageHeader";
 import { askInApp } from "../../../../shared/inAppConfirm";
 import { KitClassroom } from "../v1/KitClassroom";
 import { KitBrainPage, takeOpenBrain } from "../v1/KitBrainPage";
+import { KitCallsModule } from "../v1/KitKnowledgeCalls";
+import { useMinWidth } from "../v1/kit";
 import { deleteCloudCommunityResourceModule, prepareCloudCommunityBrandingField, saveCloudCommunityResource, saveCloudCommunityResourceModule } from "../../../../shared/cloudCommunityAdminGateway";
 import { useEffect, useRef, type ComponentProps } from "react";
 import { useRouteDetail, writeRouteDetail } from "../../../../shared/routeDetails";
@@ -83,15 +85,21 @@ function KnowledgeV1({ resources, context }: Props) {
   const lessonDirtyRef = useRef(false);
   const guideMemoryOpen = routeView === "guide";
   const brainOpen = routeView === "brain";
+  const callsOpen = routeView === "calls";
+  // Like a course: the calls beside the picked one where there is room (1200px).
+  const callsWide = useMinWidth(1200);
+  const setCallsOpen = (open: boolean) => writeRouteDetail("view", open ? "calls" : null);
   const setGuideMemoryOpen = (open: boolean) => writeRouteDetail("view", open ? "guide" : null);
   const setBrainOpen = (open: boolean) => writeRouteDetail("view", open ? "brain" : null);
   // Home's panel asks for the brain on its way here.
   useEffect(() => { if (takeOpenBrain()) writeRouteDetail("view", "brain", { replace: true }); }, [context.communityId]);
   const inGuideMemory = guideMemoryOpen && canManage && !openCourse;
   const inBrain = brainOpen && !openCourse && !inGuideMemory;
+  const inCalls = callsOpen && !openCourse && !inGuideMemory && !inBrain;
+  const communityName = context.communityName ?? "This community";
   return (
     <section className="community-knowledge-page" aria-label="Knowledge">
-      <CommunityPageHeader title={openCourse ? openCourse.name : inGuideMemory ? "What your guide knows" : inBrain ? "The community brain" : "Knowledge"}
+      <CommunityPageHeader title={openCourse ? openCourse.name : inGuideMemory ? "What your guide knows" : inBrain ? "The community brain" : inCalls ? `${communityName} calls` : "Knowledge"}
         back={openCourse ? { label: "Back to Knowledge", onBack: () => {
           // A host's lesson is edited in the page: leaving asks before dropping unsaved words.
           void (async () => {
@@ -100,7 +108,8 @@ function KnowledgeV1({ resources, context }: Props) {
           })();
         } }
           : inGuideMemory ? { label: "Back to Knowledge", onBack: () => setGuideMemoryOpen(false) }
-            : inBrain ? { label: "Back to Knowledge", onBack: () => setBrainOpen(false) } : null}>
+            : inBrain ? { label: "Back to Knowledge", onBack: () => setBrainOpen(false) }
+              : inCalls ? { label: "Back to Knowledge", onBack: () => setCallsOpen(false) } : null}>
         <div className="community-knowledge-header"><h1>Knowledge</h1></div>
       </CommunityPageHeader>
         {inBrain ? (
@@ -110,7 +119,11 @@ function KnowledgeV1({ resources, context }: Props) {
             onOpenCourse={(courseId) => { resources.actions.handleSelectModule(courseId); }}
             onOpenGuideMemory={canManage ? () => setGuideMemoryOpen(true) : undefined} />
         ) : null}
-        {inBrain ? null : <KitClassroom communityId={context.communityId!}
+        {inCalls ? (
+          <KitCallsModule session={context.session} communityId={context.communityId!} communityName={communityName}
+            canManage={canManage} wide={callsWide} />
+        ) : null}
+        {inBrain || inCalls ? null : <KitClassroom communityId={context.communityId!} onOpenCalls={() => setCallsOpen(true)}
           onOpenBrain={() => setBrainOpen(true)} communityName={context.communityName ?? "This community"} session={context.session}
           modules={resources.state.modules} resources={resources.state.resources}
           loaded={resources.state.moduleRead.hasData && resources.state.resourceRead.hasData}

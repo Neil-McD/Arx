@@ -67,6 +67,9 @@ describe("details inside a page", () => {
     expect(pathWithRouteDetail("/m/c/a/chat/beta/t1", "thread", null)).toBe("/m/c/a/chat/beta");
     expect(pathWithRouteDetail("/c/a/resources?view=guide&utm=x", "view", "brain")).toBe("/c/a/knowledge/brain?utm=x");
     expect(pathWithRouteDetail("/c/a/events", "thread", "t1")).toBe("/c/a/events");
+    // Calls is its own Knowledge view, like a course module.
+    expect(pathWithRouteDetail("/c/a/knowledge", "view", "calls")).toBe("/c/a/knowledge/calls");
+    expect(readRouteDetailAt("/c/a/knowledge/calls", "view")).toBe("calls");
   });
 
   it("are kept when the app rewrites the same page, and dropped on another", () => {

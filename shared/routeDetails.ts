@@ -91,7 +91,7 @@ export function pathWithRouteDetail(path: string, key: RouteDetailKey, value: st
   else if (key === "conversation") next.communityConversationId = readRouteId(value);
   else if (key === "event") next.communityEventKey = readRouteId(value);
   else if (key === "homeView") next.communityHomeView = value === "talk" ? "talk" : null;
-  else next.communityKnowledgeView = value === "guide" || value === "brain" ? (value as CommunityKnowledgeView) : null;
+  else next.communityKnowledgeView = value === "guide" || value === "brain" || value === "calls" ? (value as CommunityKnowledgeView) : null;
   const built = buildAppRoutePath(next);
   if (!built) return null;
   return join({ prefix: parts.prefix, pathname: built, search: withoutLegacyTags(parts.search), hash: parts.hash });

@@ -1,84 +1,281 @@
-.kit-kcalls-section {
-  margin-top: 28px;
-}
+/* Calls in Knowledge, laid out like a course. Kit tokens only (--s1, --s2,
+   --line, --ink*, --accent) so it follows the live theme like the shelf. */
 
-.kit-kcalls-list {
+/* The first card on the shelf: no banner, a small call icon. */
+.kit-kcalls-card {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 16px 16px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--s1);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.kit-kcalls-card:hover {
+  border-color: var(--line2);
+  background: var(--s2);
+}
+.kit-kcalls-card b {
+  margin-top: 8px;
+  font-size: 15px;
+  font-weight: 550;
+  letter-spacing: -0.005em;
+}
+.kit-kcalls-card-icon {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.kit-kcalls-card-sub {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink3);
+}
+.kit-kcalls-card-meta {
+  margin-top: auto;
+  padding-top: 10px;
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
   gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink3);
 }
 
+/* The calls list beside the picked call (the course's lesson rows). */
 .kit-kcalls-row {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.kit-kcalls-rowsub {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink3);
+}
+.kit-kcalls-empty {
+  max-width: 520px;
+  margin: 40px auto 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.kit-kcalls-empty b {
+  font-size: 16px;
+  font-weight: 600;
+}
+.kit-kcalls-empty p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink2);
+}
+
+/* One call, like a lesson. */
+.kit-kcall {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.kit-kcall-video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kit-kcall-video video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: #000;
+}
+.kit-kcall-videomsg {
+  font-size: 13px;
+  color: #a1a1aa;
+}
+.kit-kcall-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kit-kcall-head h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.kit-kcall-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.kit-kcall-tabs button {
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink3);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.kit-kcall-tabs button:hover {
+  color: var(--ink);
+}
+.kit-kcall-tabs button.on {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+.kit-kcall-panel {
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+.kit-kcall-recap {
+  margin: 0;
+}
+.kit-kcall-outcomes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 18px 28px;
+  margin-top: 18px;
+}
+.kit-kcall-outcomes section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kit-kcall-outcomes ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.kit-kcall-transcript {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  max-height: 480px;
+  overflow-y: auto;
+}
+.kit-kcall-chat {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.kit-kcall-chat li {
+  display: flex;
+  gap: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kit-kcall-at {
+  flex: 0 0 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  color: var(--ink3);
+}
+button.kit-kcall-at {
+  color: var(--accent);
+  cursor: pointer;
+}
+button.kit-kcall-at:hover {
+  text-decoration: underline;
+}
+.kit-kcall-quiet {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink3);
+}
+.kit-kcall-foot {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  width: 100%;
-  text-align: left;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
-  background: var(--panel, rgba(255, 255, 255, 0.02));
-  color: inherit;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+  color: var(--ink2);
+}
+.kit-kcall-vis {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.kit-kcalls-row:hover {
-  background: var(--panel-hover, rgba(255, 255, 255, 0.05));
-  border-color: var(--line2, rgba(255, 255, 255, 0.16));
-}
-
-.kit-kcalls-row.compact {
-  padding: 9px 10px;
-  border-radius: 8px;
-}
-
-.kit-kcalls-row-body {
-  min-width: 0;
-  flex: 1 1 auto;
+/* Pods: a short list, a call opens in a dialog. */
+.kit-kcalls-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
 }
-
-.kit-kcalls-row-top {
+.kit-kcalls-podrow {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--s1);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
 }
-
-.kit-kcalls-row-title {
-  font-size: 14px;
-  font-weight: 560;
-  color: var(--ink, #f4f4f5);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.kit-kcalls-podrow:hover {
+  background: var(--s2);
 }
-
-.kit-kcalls-row.compact .kit-kcalls-row-title {
+.kit-kcalls-podrow-title {
   font-size: 13px;
+  font-weight: 550;
+  color: var(--ink);
 }
-
-.kit-kcalls-row-meta {
+.kit-kcalls-podrow-tags {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--ink2, #a1a1aa);
+  align-items: center;
+  gap: 6px;
 }
-
-.kit-kcalls-row-summary {
-  font-size: 12.5px;
-  color: var(--ink2, #a1a1aa);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .kit-kcalls-badge {
   display: inline-flex;
   align-items: center;
@@ -87,20 +284,17 @@
   line-height: 1;
   padding: 3px 7px;
   border-radius: 999px;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
-  color: var(--ink2, #a1a1aa);
-  flex-shrink: 0;
+  border: 1px solid var(--line);
+  color: var(--ink2);
 }
-
+.kit-kcalls-badge.recap {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
 .kit-kcalls-badge.private {
-  color: var(--warn, #f59e0b);
+  color: #f59e0b;
   border-color: rgba(245, 158, 11, 0.35);
 }
-
-.kit-kcalls-badge.video {
-  color: var(--ink, #f4f4f5);
-}
-
 .kit-kcalls-modal-backdrop {
   position: fixed;
   inset: 0;
@@ -111,250 +305,33 @@
   justify-content: center;
   padding: 20px;
 }
-
 .kit-kcalls-modal {
   width: 100%;
-  max-width: 1040px;
+  max-width: 860px;
   max-height: min(90dvh, 900px);
   overflow-y: auto;
   border-radius: 14px;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--line);
   background: var(--bg, #111114);
   color: var(--ink, #f4f4f5);
-  padding: 20px 22px;
+  padding: 16px 22px 22px;
+}
+.kit-kcalls-modal-close {
   display: flex;
-  flex-direction: column;
-  gap: 16px;
+  justify-content: flex-end;
 }
-
-.kit-kcalls-modal-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.kit-kcalls-modal-head h2 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 620;
-  line-height: 1.3;
-}
-
-.kit-kcalls-modal-sub {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-  color: var(--ink2, #a1a1aa);
-}
-
-.kit-kcalls-video-wrap {
-  width: 100%;
-  border-radius: 10px;
-  overflow: hidden;
-  background: #000;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
-}
-
-.kit-kcalls-video {
-  width: 100%;
-  max-height: 420px;
-  display: block;
-  background: #000;
-}
-
-.kit-kcalls-video-msg {
-  padding: 28px 16px;
-  text-align: center;
-  font-size: 13px;
-  color: var(--ink2, #a1a1aa);
-}
-
-.kit-kcalls-vis-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
-  background: var(--panel, rgba(255, 255, 255, 0.03));
-  font-size: 12.5px;
-  color: var(--ink2, #a1a1aa);
-}
-
-.kit-kcalls-vis-btns {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.kit-kcalls-block {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.kit-kcalls-block-label {
-  font-size: 11.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--ink2, #a1a1aa);
-}
-
-.kit-kcalls-list-ul {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 13.5px;
-  line-height: 1.5;
-}
-
-.kit-kcalls-chat {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 13.5px;
-  line-height: 1.5;
-}
-.kit-kcalls-chat li {
-  display: flex;
-  gap: 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.kit-kcalls-chat-at {
-  flex: 0 0 44px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink2, #a1a1aa);
-  font: inherit;
-  text-align: left;
-}
-button.kit-kcalls-chat-at {
-  padding: 0;
+.kit-kcalls-x {
+  width: 32px;
+  height: 32px;
   border: 0;
-  background: none;
-  cursor: pointer;
-  color: var(--accent-agent, #b9a2ff);
-  font-variant-numeric: tabular-nums;
-}
-button.kit-kcalls-chat-at:hover {
-  text-decoration: underline;
-}
-
-/* Calls area: "fills itself" after every Polynet Room call. */
-.kit-kcalls-fills {
-  margin-left: 8px;
-  font-size: 11px;
-  color: var(--accent-agent, #cbbcff);
-  border: 1px solid rgba(185, 162, 255, 0.35);
-  border-radius: 999px;
-  padding: 2px 8px;
-}
-.kit-kcalls-empty {
-  margin: 0;
-  padding: 16px;
-  border-radius: 10px;
-  border: 1px dashed var(--line, rgba(255, 255, 255, 0.12));
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink2, #a1a1aa);
-}
-.kit-kcalls-thumb {
-  width: 72px;
-  height: 42px;
-  flex: 0 0 72px;
-  border-radius: 7px;
-  background: var(--panel2, rgba(255, 255, 255, 0.05));
-  color: var(--ink2, #a1a1aa);
-  display: flex;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink2);
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-.kit-kcalls-tags {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  flex: 0 1 auto;
-}
-.kit-kcalls-row-when {
-  flex: 0 0 auto;
-  min-width: 56px;
-  text-align: right;
-  font-size: 12px;
-  color: var(--ink2, #a1a1aa);
-}
-.kit-kcalls-badge.recap {
-  color: var(--accent-agent, #cbbcff);
-  border-color: rgba(185, 162, 255, 0.4);
-}
-
-/* One call: replay and tabs on the left, what came out of it on the right. */
-.kit-kcalls-modal-body {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 24px;
-  align-items: flex-start;
-}
-.kit-kcalls-modal-main {
-  flex: 999 1 520px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.kit-kcalls-modal-side {
-  flex: 1 1 260px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.kit-kcalls-tabs {
-  display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));
-}
-.kit-kcalls-tabs button {
-  height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--ink2, #a1a1aa);
-  font: inherit;
-  font-size: 13.5px;
-  font-weight: 500;
   cursor: pointer;
 }
-.kit-kcalls-tabs button.on {
-  color: var(--ink, #f4f4f5);
-  border-bottom-color: var(--accent-agent, #b9a2ff);
-}
-.kit-kcalls-tabpanel {
-  font-size: 14px;
-  line-height: 1.6;
-}
-.kit-kcalls-recap {
-  margin: 0;
-}
-.kit-kcalls-transcript {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 13.5px;
-  color: var(--ink, #e4e4e7);
-  max-height: 420px;
-  overflow-y: auto;
-}
-.kit-kcalls-people {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.5;
+.kit-kcalls-x:hover {
+  background: var(--s2);
 }

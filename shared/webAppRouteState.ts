@@ -8,8 +8,8 @@ import {
   type SettingsPage,
 } from "./appShellNavigation";
 
-export type CommunityKnowledgeView = "guide" | "brain";
-const KNOWLEDGE_VIEWS = new Set<string>(["guide", "brain"]);
+export type CommunityKnowledgeView = "guide" | "brain" | "calls";
+const KNOWLEDGE_VIEWS = new Set<string>(["guide", "brain", "calls"]);
 // Home has its front and the conversation with the guide (/home/talk).
 export type CommunityHomeView = "talk";
 // Members has its Table (/members) and Board (/members/board).
