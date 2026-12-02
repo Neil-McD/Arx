@@ -31,6 +31,7 @@ export type CloudCallMemoryMemberView = {
   decisions: string[];
   action_items: string[];
   open_questions: string[];
+  chat_count?: number;
   status: CallMemoryStatus;
   consent_confirmed_at: number;
   learned_note_count: number;
@@ -40,6 +41,13 @@ export type CloudCallMemoryMemberView = {
   recap_post_status?: CallRecapPostStatus | null;
   recap_post_draft_md?: string | null;
   recap_post_channel_name?: string | null;
+};
+
+export type CloudCallRecord = {
+  call_memory_id: string;
+  started_at: number;
+  transcript_text: string;
+  chat: Array<{ at_ms: number; name: string; text: string }>;
 };
 
 export type CloudCallMemoryHostView = CloudCallMemoryMemberView & {

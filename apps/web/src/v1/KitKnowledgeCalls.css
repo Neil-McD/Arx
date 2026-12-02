@@ -212,3 +212,25 @@
   font-size: 13.5px;
   line-height: 1.5;
 }
+
+.kit-kcalls-chat {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.kit-kcalls-chat li {
+  display: flex;
+  gap: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kit-kcalls-chat-at {
+  flex: 0 0 44px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink2, #a1a1aa);
+}

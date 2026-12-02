@@ -167,6 +167,21 @@ const ALLOWED_DOWNLOAD_HOST_SUFFIXES = [
   ".dyte.in",
 ];
 
+// RealtimeKit serves the chat dump from AWS S3 (a presigned URL), so chat
+// downloads also accept *.amazonaws.com. Never send credentials to it.
+export function isAllowedRealtimeKitChatDownloadUrl(rawUrl: string): boolean {
+  if (isAllowedRealtimeKitDownloadUrl(rawUrl)) return true;
+  const text = String(rawUrl ?? "").trim();
+  if (!text || text.length > 4_000) return false;
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return false;
+    return parsed.hostname.toLowerCase().endsWith(".amazonaws.com");
+  } catch {
+    return false;
+  }
+}
+
 export function isAllowedRealtimeKitDownloadUrl(rawUrl: string): boolean {
   const text = String(rawUrl ?? "").trim();
   if (!text || text.length > 4_000) return false;

@@ -1,4 +1,5 @@
 import { bootstrapConvexAuthenticatedClient } from "./convexAuthenticatedClient";
+import type { CloudCallRecord } from "./communityCallMemory";
 import type {
   CloudEventCallRoomStatus,
   CloudJoinEventCallRoomResult,
@@ -38,6 +39,19 @@ export async function joinCloudEventCallRoom<SessionT>(params: {
     eventId: params.eventId,
     occurrenceStartsAt: params.occurrenceStartsAt,
   })) as CloudJoinEventCallRoomResult;
+}
+
+export async function getCloudCallRecord<SessionT>(params: {
+  session: SessionT;
+  communityId: string;
+  callMemoryId: string;
+}): Promise<CloudCallRecord> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
+  return (await client.query("communityCallMemory:getCallRecord" as any, {
+    authSubject,
+    communityId: params.communityId,
+    callMemoryId: params.callMemoryId,
+  })) as CloudCallRecord;
 }
 
 export async function getCloudCallRecordingPlaybackUrl<SessionT>(params: {

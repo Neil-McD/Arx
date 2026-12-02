@@ -40,6 +40,7 @@ import {
   estimateRealtimeKitCallCostUsd,
   evaluateCallRoomJoinWindow,
   formatRealtimeKitTranscript,
+  isAllowedRealtimeKitChatDownloadUrl,
   isAllowedRealtimeKitDownloadUrl,
   normalizeCallRoomProvider,
   normalizeCallVisibility,
@@ -52,6 +53,11 @@ import {
   type CloudJoinEventCallRoomResult,
 } from "../shared/polynetCallRoom";
 import {
+  CALL_CHAT_MAX_MESSAGES,
+  parseRealtimeKitChatExport,
+  type CallChatMessage,
+} from "../shared/callChat";
+import {
   buildCallRecordingR2Location,
   resolveCallRecordingR2Key,
   signR2PresignedGetUrl,
@@ -59,6 +65,8 @@ import {
 
 const internalRefs = internal as any;
 const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
+// After a call ends, look for the chat even if the chatSynced webhook never comes.
+const CALL_CHAT_FALLBACK_DELAY_MS = 5 * 60 * 1000;
 const REALTIMEKIT_RECORDING_EXPORT_USD_PER_MIN = 0.01;
 const MIN_EVENT_DURATION_MS = 5 * 60 * 1000;
 const MAX_EVENT_DURATION_MS = 12 * 60 * 60 * 1000;
@@ -608,6 +616,7 @@ export const recordRealtimeKitWebhookEventInternal = internalMutation({
     startedAtIso: v.optional(v.string()),
     endedAtIso: v.optional(v.string()),
     transcriptDownloadUrl: v.optional(v.string()),
+    chatDownloadUrl: v.optional(v.string()),
     recordingId: v.optional(v.string()),
     recordingStatus: v.optional(v.string()),
     recordingDurationSeconds: v.optional(v.number()),
@@ -707,7 +716,32 @@ export const recordRealtimeKitWebhookEventInternal = internalMutation({
         });
       }
 
+      const chatSessionId = args.sessionId ?? room.latestSessionId;
+      if (chatSessionId) {
+        await ctx.scheduler.runAfter(
+          CALL_CHAT_FALLBACK_DELAY_MS,
+          internalRefs.communityCallRooms.ingestRealtimeKitChatInternal,
+          { roomId: room._id, sessionId: chatSessionId },
+        );
+      }
+
       return { ok: true, matched: true, status: nextStatus };
+    }
+
+    if (args.eventType === "meeting.chatSynced") {
+      await ctx.db.patch(room._id, {
+        ...(args.sessionId ? { latestSessionId: args.sessionId } : {}),
+        ...(args.webhookUuid ? { lastWebhookUuid: args.webhookUuid } : {}),
+        updatedAt: args.nowMs,
+      });
+      await ctx.scheduler.runAfter(0, internalRefs.communityCallRooms.ingestRealtimeKitChatInternal, {
+        roomId: room._id,
+        ...(args.sessionId ?? room.latestSessionId
+          ? { sessionId: args.sessionId ?? room.latestSessionId }
+          : {}),
+        ...(args.chatDownloadUrl ? { chatDownloadUrl: args.chatDownloadUrl } : {}),
+      });
+      return { ok: true, matched: true, scheduledChat: true };
     }
 
     if (args.eventType === "meeting.transcript") {
@@ -1079,6 +1113,25 @@ export const ingestRealtimeKitTranscriptInternal = internalAction({
     }
 
     const formatted = formatRealtimeKitTranscript(rawTranscriptBody);
+    // Read the chat first so the recap sees it too (best effort).
+    if (args.sessionId) {
+      try {
+        const chatState = await ctx.runQuery(
+          internalRefs.communityCallRooms.readCallChatStateInternal,
+          { roomId: args.roomId },
+        );
+        if (chatState && !chatState.imported) {
+          const messages = await fetchRealtimeKitChat({ sessionId: args.sessionId });
+          await ctx.runMutation(internalRefs.communityCallRooms.storeRealtimeKitCallChatInternal, {
+            roomId: args.roomId,
+            messages: toStoredChat(messages),
+            nowMs: Date.now(),
+          });
+        }
+      } catch {
+        // The chat can still arrive later via the chatSynced webhook.
+      }
+    }
     return await ctx.runMutation(
       internalRefs.communityCallRooms.commitRealtimeKitCallMemoryInternal,
       {
@@ -1087,6 +1140,139 @@ export const ingestRealtimeKitTranscriptInternal = internalAction({
         nowMs: Date.now(),
       },
     );
+  },
+});
+
+function toStoredChat(messages: CallChatMessage[]) {
+  return messages
+    .slice(0, CALL_CHAT_MAX_MESSAGES)
+    .map((message) => ({ atMs: message.at_ms, name: message.name, text: message.text }));
+}
+
+// Downloads a session's chat dump. The download URL is presigned: never send
+// the Cloudflare API token to it.
+async function fetchRealtimeKitChat(params: {
+  sessionId?: string;
+  chatDownloadUrl?: string;
+}): Promise<CallChatMessage[]> {
+  let downloadUrl = String(params.chatDownloadUrl ?? "").trim();
+  if (!downloadUrl) {
+    if (!params.sessionId) throw new Error("missing_chat_source");
+    const env = readRealtimeKitEnv();
+    if (!env) throw new Error("realtimekit_not_configured");
+    const url = `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(env.accountId)}/realtime/kit/${encodeURIComponent(env.appId)}/sessions/${encodeURIComponent(params.sessionId)}/chat`;
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${env.apiToken}` },
+    });
+    if (res.status === 404) return [];
+    if (!res.ok) throw new Error(`chat_api_http_${res.status}`);
+    const body: any = await res.json().catch(() => null);
+    downloadUrl = String(
+      body?.data?.chat_download_url ?? body?.data?.chatDownloadUrl ?? body?.chat_download_url ?? "",
+    ).trim();
+    if (!downloadUrl) return [];
+  }
+  if (!isAllowedRealtimeKitChatDownloadUrl(downloadUrl)) {
+    throw new Error("untrusted_chat_download_url");
+  }
+  const dl = await fetch(downloadUrl, { method: "GET" });
+  if (!dl.ok) throw new Error(`chat_download_http_${dl.status}`);
+  return parseRealtimeKitChatExport(await dl.text());
+}
+
+export const readCallChatStateInternal = internalQuery({
+  args: { roomId: v.id("communityCallRooms") },
+  handler: async (ctx, args) => {
+    const room: any = await ctx.db.get(args.roomId);
+    if (!room) return null;
+    const memory: any = await callMemoryForOccurrence(
+      ctx,
+      String(room.scopeKey) as ScopeKey,
+      room.eventId,
+      Number(room.occurrenceStartsAt),
+    );
+    return { imported: typeof memory?.chatImportedAt === "number" };
+  },
+});
+
+export const ingestRealtimeKitChatInternal = internalAction({
+  args: {
+    roomId: v.id("communityCallRooms"),
+    sessionId: v.optional(v.string()),
+    chatDownloadUrl: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<{ ok: boolean; skipped?: boolean; stored?: number; error?: string }> => {
+    const state = await ctx.runQuery(internalRefs.communityCallRooms.readCallChatStateInternal, {
+      roomId: args.roomId,
+    });
+    if (!state) return { ok: false, error: "room_not_found" };
+    if (state.imported) return { ok: true, skipped: true };
+    let messages: CallChatMessage[];
+    try {
+      messages = await fetchRealtimeKitChat(args);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message.slice(0, 200) : "chat_fetch_failed" };
+    }
+    const stored = await ctx.runMutation(
+      internalRefs.communityCallRooms.storeRealtimeKitCallChatInternal,
+      { roomId: args.roomId, messages: toStoredChat(messages), nowMs: Date.now() },
+    );
+    return { ok: true, stored: stored.stored };
+  },
+});
+
+// Keeps the chat with the call. Never bumps the call memory's updatedAt: a recap
+// job in flight checks it and would otherwise throw its work away.
+export const storeRealtimeKitCallChatInternal = internalMutation({
+  args: {
+    roomId: v.id("communityCallRooms"),
+    messages: v.array(v.object({ atMs: v.number(), name: v.string(), text: v.string() })),
+    nowMs: v.number(),
+  },
+  handler: async (ctx, args): Promise<{ stored: number; skipped?: boolean }> => {
+    const room: any = await ctx.db.get(args.roomId);
+    if (!room) return { stored: 0, skipped: true };
+    const scope = String(room.scopeKey) as ScopeKey;
+    const memory: any = await callMemoryForOccurrence(
+      ctx,
+      scope,
+      room.eventId,
+      Number(room.occurrenceStartsAt),
+    );
+    if (typeof memory?.chatImportedAt === "number") return { stored: 0, skipped: true };
+    const chatMessages = args.messages.slice(0, CALL_CHAT_MAX_MESSAGES);
+    if (memory) {
+      await ctx.db.patch(memory._id, { chatMessages, chatImportedAt: args.nowMs });
+      return { stored: chatMessages.length };
+    }
+    if (chatMessages.length === 0) return { stored: 0 };
+    const event: any = await ctx.db.get(room.eventId);
+    const callMemoryId = await insertCallMemory(ctx, scope, {
+      communityId: room.communityId,
+      eventId: room.eventId,
+      occurrenceStartsAt: Number(room.occurrenceStartsAt),
+      ...(room.podChannelId ? { podChannelId: room.podChannelId } : {}),
+      title: String(event?.title ?? "Community call"),
+      visibility: normalizeCallVisibility(event?.callVisibility),
+      chatMessages,
+      chatImportedAt: args.nowMs,
+      consentConfirmedAt: Number(room.startedAt ?? args.nowMs),
+      consentConfirmedByUserId: room.createdByUserId,
+      transcriptText: "",
+      summaryMd: "",
+      takeaways: [],
+      decisions: [],
+      actionItems: [],
+      openQuestions: [],
+      status: room.transcribeOnEnd ? "processing" : "ready",
+      createdByUserId: room.createdByUserId,
+      updatedByUserId: room.createdByUserId,
+      createdAt: args.nowMs,
+      updatedAt: args.nowMs,
+    });
+    await ctx.db.patch(room._id, { callMemoryId, updatedAt: args.nowMs });
+    return { stored: chatMessages.length };
   },
 });
 

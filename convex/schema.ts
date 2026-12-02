@@ -3647,6 +3647,11 @@ export default defineSchema({
     recordingStatus: v.optional(
       v.union(v.literal("recording"), v.literal("ready"), v.literal("failed")),
     ),
+    // Public chat typed during a Polynet Room call (RealtimeKit export).
+    chatMessages: v.optional(
+      v.array(v.object({ atMs: v.number(), name: v.string(), text: v.string() })),
+    ),
+    chatImportedAt: v.optional(v.number()),
     consentConfirmedAt: v.number(),
     consentConfirmedByUserId: v.id("users"),
     transcriptText: v.string(),

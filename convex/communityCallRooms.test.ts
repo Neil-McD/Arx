@@ -436,6 +436,128 @@ describe("convex/communityCallRooms", () => {
     expect(library.calls[0].takeaways).toEqual([]);
   });
 
+  test("keeps the call chat with the call: chatSynced → stored once, shown to members, hidden when Private", async () => {
+    process.env.CLOUDFLARE_ACCOUNT_ID = "cf_acct_1";
+    process.env.CLOUDFLARE_REALTIMEKIT_APP_ID = "rtk_app_1";
+    process.env.CLOUDFLARE_REALTIMEKIT_API_TOKEN = "cf_tok_1";
+
+    const chatCsv = [
+      "id,participantId,sessionId,meetingId,displayName,pinned,isEdited,payloadType,payload,createdAt",
+      `c1,p1,sess-chat-1,cf-meeting-chat-1,Maya,false,false,TEXT_MESSAGE,"Here's the event link",${new Date(CALL_START + 62_000).toISOString()}`,
+      `c2,p2,sess-chat-1,cf-meeting-chat-1,Priya,false,false,TEXT_MESSAGE,"Can we record pod calls too?",${new Date(CALL_START + 120_000).toISOString()}`,
+    ].join("\n");
+    const downloads: Array<{ url: string; auth: string | null }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url).endsWith("/meetings")) {
+          return new Response(JSON.stringify({ data: { id: "cf-meeting-chat-1" } }), { status: 201 });
+        }
+        if (String(url).includes("/participants")) {
+          return new Response(JSON.stringify({ data: { token: "jwt-chat" } }), { status: 201 });
+        }
+        if (String(url).startsWith("https://rtk-chat.s3.amazonaws.com/")) {
+          const headers = new Headers(init?.headers);
+          downloads.push({ url: String(url), auth: headers.get("authorization") });
+          return new Response(chatCsv, { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    const { t, asOwner, asMember, ids } = await makeFixture({ tier: "guide" });
+    const event = await asOwner.mutation(api.communityEvents.saveCommunityEvent, {
+      userId: ids.ownerId,
+      eventId: null,
+      payload: {
+        community_id: String(ids.communityId),
+        title: "Guide Office Hours",
+        starts_at: new Date(CALL_START).toISOString(),
+        ends_at: new Date(CALL_END).toISOString(),
+        timezone: "UTC",
+        location_type: "online",
+        call_room_provider: "polynet",
+        call_visibility: "members",
+      },
+    });
+    await asOwner.action(api.communityCallRooms.joinEventCallRoom, {
+      userId: ids.ownerId,
+      communityId: ids.communityId,
+      eventId: event.parent_event_id,
+      occurrenceStartsAt: CALL_START,
+    });
+
+    const synced: any = await t.mutation(internal.communityCallRooms.recordRealtimeKitWebhookEventInternal, {
+      eventType: "meeting.chatSynced",
+      webhookUuid: "wh-chat-1",
+      meetingId: "cf-meeting-chat-1",
+      sessionId: "sess-chat-1",
+      chatDownloadUrl: "https://rtk-chat.s3.amazonaws.com/sess-chat-1.csv?X-Amz-Signature=abc",
+      nowMs: CALL_END + 60_000,
+    });
+    expect(synced.scheduledChat).toBe(true);
+
+    const roomRow: any = await t.run(async ({ db }) =>
+      db
+        .query("communityCallRooms")
+        .withIndex("by_providerMeetingId", (q: any) => q.eq("providerMeetingId", "cf-meeting-chat-1"))
+        .first(),
+    );
+    const first: any = await t.action(internal.communityCallRooms.ingestRealtimeKitChatInternal, {
+      roomId: roomRow._id,
+      sessionId: "sess-chat-1",
+      chatDownloadUrl: "https://rtk-chat.s3.amazonaws.com/sess-chat-1.csv?X-Amz-Signature=abc",
+    });
+    expect(first).toEqual({ ok: true, stored: 2 });
+    // Presigned download: the Cloudflare API token never goes to S3.
+    expect(downloads).toEqual([
+      { url: "https://rtk-chat.s3.amazonaws.com/sess-chat-1.csv?X-Amz-Signature=abc", auth: null },
+    ]);
+    // The fallback after meeting.ended finds it already stored and does nothing.
+    const again: any = await t.action(internal.communityCallRooms.ingestRealtimeKitChatInternal, {
+      roomId: roomRow._id,
+      sessionId: "sess-chat-1",
+    });
+    expect(again).toEqual({ ok: true, skipped: true });
+
+    const library = await asMember.query(api.communityCallMemory.listCommunityCallLibrary, {
+      userId: ids.memberId,
+      communityId: ids.communityId,
+    });
+    expect(library.calls).toHaveLength(1);
+    expect(library.calls[0].chat_count).toBe(2);
+
+    const record = await asMember.query(api.communityCallMemory.getCallRecord, {
+      userId: ids.memberId,
+      communityId: ids.communityId,
+      callMemoryId: library.calls[0].id,
+    });
+    expect(record.chat.map((m: any) => [m.name, m.text])).toEqual([
+      ["Maya", "Here's the event link"],
+      ["Priya", "Can we record pod calls too?"],
+    ]);
+
+    await asOwner.mutation(api.communityCallMemory.setCallMemoryVisibility, {
+      userId: ids.ownerId,
+      communityId: ids.communityId,
+      callMemoryId: library.calls[0].id,
+      visibility: "hosts_only",
+    });
+    await expect(
+      asMember.query(api.communityCallMemory.getCallRecord, {
+        userId: ids.memberId,
+        communityId: ids.communityId,
+        callMemoryId: library.calls[0].id,
+      }),
+    ).rejects.toThrow("call_memory_not_found");
+    const hostRecord = await asOwner.query(api.communityCallMemory.getCallRecord, {
+      userId: ids.ownerId,
+      communityId: ids.communityId,
+      callMemoryId: library.calls[0].id,
+    });
+    expect(hostRecord.chat).toHaveLength(2);
+  });
+
   test("enforces Pod membership gate on Pod-only Polynet Rooms", async () => {
     process.env.CLOUDFLARE_ACCOUNT_ID = "cf_acct_1";
     process.env.CLOUDFLARE_REALTIMEKIT_APP_ID = "rtk_app_1";

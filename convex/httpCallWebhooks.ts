@@ -201,6 +201,7 @@ export function registerCallWebhookRoutes(args: RegisterCallWebhookRoutesArgs): 
           payload.transcript_download_url ??
           asRecord(payload.transcript).downloadUrl,
       );
+      const chatDownloadUrl = readString(payload.chatDownloadUrl ?? payload.chat_download_url);
       const recordingId = readString(recSource.id ?? recSource.recording_id);
       const recordingStatus = readString(recSource.status);
       const rawRecDuration = Number(recSource.duration ?? recSource.duration_seconds);
@@ -222,6 +223,7 @@ export function registerCallWebhookRoutes(args: RegisterCallWebhookRoutesArgs): 
           ...(startedAtIso ? { startedAtIso } : {}),
           ...(endedAtIso ? { endedAtIso } : {}),
           ...(transcriptDownloadUrl ? { transcriptDownloadUrl } : {}),
+          ...(chatDownloadUrl ? { chatDownloadUrl } : {}),
           ...(recordingId ? { recordingId } : {}),
           ...(recordingStatus ? { recordingStatus } : {}),
           ...(recordingDurationSeconds !== undefined ? { recordingDurationSeconds } : {}),

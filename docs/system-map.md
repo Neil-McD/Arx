@@ -217,7 +217,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   Chief of Staff up to 100 / 25k min/mo plus transcript, recap and learned notes; lazy per-occurrence room creation, membership/pod gating,
   direct-to-R2 MP4 recording via `storage_config` + short-lived SigV4 playback
   URLs, signed RSA-SHA256 `/runtime/call_webhooks/cloudflare` webhook feeding
-  speaker-labeled transcripts and recordings straight into Call Memory and
+  speaker-labeled transcripts, recordings and the call chat (`meeting.chatSynced`,
+  with a REST fallback 5 min after `meeting.ended`; public text only, read into
+  the Chief of Staff recap) straight into Call Memory and
   Knowledge/Pod Knowledge call archives with 1-click Members/Hosts-only toggle),
   `communityCallMemory`
   (Chief of Staff call memory & autonomous

@@ -49,12 +49,14 @@ import {
   type CloudCallMemoryHostView,
   type CloudCallMemoryLookup,
   type CloudCallMemoryMemberView,
+  type CloudCallRecord,
   type CloudCallRecapDraftView,
   type CloudCallRecapSummary,
   type CloudCommunityCallLibrary,
   type CloudEndedCallPrompt,
 } from "../shared/communityCallMemory";
 import { DEFAULT_COMMUNITY_EVENT_DURATION_MS } from "../shared/communityEventLifecycle";
+import { formatCallChatForModel, type CallChatMessage } from "../shared/callChat";
 import {
   getCommunityEventOccurrenceStartsInRange,
   normalizeCommunityEventRecurrenceFrequency,
@@ -98,6 +100,13 @@ function callEvidenceRef(callMemoryId: unknown): string {
   return `call:${String(callMemoryId)}`;
 }
 
+function storedChatToMessages(raw: unknown): CallChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item: any) => item && typeof item.text === "string")
+    .map((item: any) => ({ at_ms: Number(item.atMs), name: String(item.name ?? "Participant"), text: String(item.text) }));
+}
+
 function toMemberView(row: any): CloudCallMemoryMemberView {
   const recordingStatus =
     row.recordingStatus === "ready" ||
@@ -129,6 +138,7 @@ function toMemberView(row: any): CloudCallMemoryMemberView {
     decisions: Array.isArray(row.decisions) ? row.decisions.map(String) : [],
     action_items: Array.isArray(row.actionItems) ? row.actionItems.map(String) : [],
     open_questions: Array.isArray(row.openQuestions) ? row.openQuestions.map(String) : [],
+    chat_count: Array.isArray(row.chatMessages) ? row.chatMessages.length : 0,
     status: row.status === "ready" || row.status === "failed" ? row.status : "processing",
     consent_confirmed_at: Number(row.consentConfirmedAt ?? row.createdAt ?? 0),
     learned_note_count: Array.isArray(row.learnedNoteSlugs) ? row.learnedNoteSlugs.length : 0,
@@ -668,6 +678,7 @@ export const readCallMemoryForProcessingInternal = internalQuery({
       title: String(row.title ?? "Community call"),
       occurrenceStartsAt: Number(row.occurrenceStartsAt),
       transcriptText: String(row.transcriptText ?? ""),
+      chatText: formatCallChatForModel(storedChatToMessages(row.chatMessages), Number(row.consentConfirmedAt ?? row.occurrenceStartsAt)),
       updatedAt: Number(row.updatedAt),
     };
   },
@@ -897,6 +908,9 @@ export const processCallMemoryInternal = internalAction({
         "--- BEGIN UNTRUSTED CALL TRANSCRIPT ---",
         boundedTranscriptForModel(job.transcriptText),
         "--- END UNTRUSTED CALL TRANSCRIPT ---",
+        ...(job.chatText
+          ? ["", "--- BEGIN UNTRUSTED CALL CHAT ---", job.chatText, "--- END UNTRUSTED CALL CHAT ---"]
+          : []),
       ].join("\n");
 
       const response = await run.request({
@@ -1512,6 +1526,45 @@ export const listCommunityCallLibrary = query({
 
     calls.sort((a, b) => b.occurrence_starts_at - a.occurrence_starts_at);
     return { calls, can_manage: canManage };
+  },
+});
+
+// What was said and typed in one call: the transcript (Chief of Staff) and the
+// chat. Same audience as the replay: members on a Members call, hosts only on a
+// Private one.
+export const getCallRecord = query({
+  args: {
+    userId: v.optional(v.id("users")),
+    authSubject: v.optional(v.string()),
+    communityId: v.id("communities"),
+    callMemoryId: v.string(),
+  },
+  handler: async (ctx, args): Promise<CloudCallRecord> => {
+    const userId = await resolveUserIdForAuthenticatedRequest({
+      ctx,
+      userId: args.userId,
+      authSubject: args.authSubject ?? null,
+    });
+    await requireCommunityChatAccess({ ctx, communityId: args.communityId, userId });
+    const normalizedId = ctx.db.normalizeId("communityCallMemories", args.callMemoryId);
+    const row: any = normalizedId ? await ctx.db.get(normalizedId) : null;
+    if (!row || String(row.communityId) !== String(args.communityId)) {
+      throw new Error("call_memory_not_found");
+    }
+    const event: any = await ctx.db.get(row.eventId);
+    const audience = event ?? { communityId: row.communityId, podChannelId: row.podChannelId };
+    if (!(await eventViewer(ctx, args.communityId, userId)(audience))) {
+      throw new Error("call_memory_not_found");
+    }
+    if (row.visibility === "hosts_only" && !(await canManageEventCall(ctx, audience, userId))) {
+      throw new Error("call_memory_not_found");
+    }
+    return {
+      call_memory_id: String(row._id),
+      started_at: Number(row.consentConfirmedAt ?? row.occurrenceStartsAt),
+      transcript_text: String(row.transcriptText ?? ""),
+      chat: storedChatToMessages(row.chatMessages),
+    };
   },
 });
 

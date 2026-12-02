@@ -5,10 +5,11 @@ import {
   listCloudCommunityCallLibrary,
   setCloudCallMemoryVisibility,
 } from "../../../../shared/cloudCommunityCallMemoryGateway";
-import { getCloudCallRecordingPlaybackUrl } from "../../../../shared/cloudCommunityCallRoomsGateway";
+import { getCloudCallRecord, getCloudCallRecordingPlaybackUrl } from "../../../../shared/cloudCommunityCallRoomsGateway";
 import type {
   CallMemoryVisibility,
   CloudCallMemoryMemberView,
+  CloudCallRecord,
   CloudCommunityCallLibrary,
 } from "../../../../shared/communityCallMemory";
 import { useLiveAnswer } from "../../../../shared/liveQuery";
@@ -32,6 +33,11 @@ function formatDuration(seconds: number | null | undefined): string | null {
   const hrs = Math.floor(totalMin / 60);
   const rem = totalMin % 60;
   return rem ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
+
+export function callClock(atMs: number, startedAtMs: number): string {
+  const total = Math.max(0, Math.floor((atMs - startedAtMs) / 1000));
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }
 
 function CallSectionList(props: { label: string; items: string[] }) {
@@ -58,6 +64,7 @@ export function KitKnowledgeCalls(props: {
   const [library, setLibrary] = useState<CloudCommunityCallLibrary | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null);
+  const [record, setRecord] = useState<CloudCallRecord | null>(null);
   const [playbackLoading, setPlaybackLoading] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [visBusy, setVisBusy] = useState(false);
@@ -132,6 +139,19 @@ export function KitKnowledgeCalls(props: {
       cancelled = true;
     };
   }, [selected?.id, selected?.has_recording, props.session, props.communityId]);
+
+  // The chat typed during the call, kept with it.
+  useEffect(() => {
+    setRecord(null);
+    if (!selected || !(selected.chat_count ?? 0) || !props.session || !props.communityId) return;
+    let cancelled = false;
+    void getCloudCallRecord({ session: props.session, communityId: props.communityId, callMemoryId: selected.id })
+      .then((next) => { if (!cancelled) setRecord(next); })
+      .catch(() => { if (!cancelled) setRecord(null); });
+    return () => {
+      cancelled = true;
+    };
+  }, [selected?.id, selected?.chat_count, props.session, props.communityId]);
 
   useEffect(() => {
     if (!selected) return;
@@ -313,6 +333,20 @@ export function KitKnowledgeCalls(props: {
         <CallSectionList label="Decisions" items={selected.decisions} />
         <CallSectionList label="Action items" items={selected.action_items} />
         <CallSectionList label="Open questions" items={selected.open_questions} />
+
+        {record && record.chat.length ? (
+          <div className="kit-kcalls-block">
+            <div className="kit-kcalls-block-label">Chat · {record.chat.length}</div>
+            <ul className="kit-kcalls-chat">
+              {record.chat.map((message, idx) => (
+                <li key={`${message.at_ms}:${idx}`}>
+                  <span className="kit-kcalls-chat-at">{callClock(message.at_ms, record.started_at)}</span>
+                  <span><b>{message.name}</b> {message.text}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
     </div>
   ) : null;
