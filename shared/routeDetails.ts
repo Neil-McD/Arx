@@ -244,6 +244,16 @@ export function goToCommunityGuideSettings(communitySlug: string): void {
 
 // One lesson of a course in Knowledge, for the community in the address bar
 // (the brain map's "Open the lesson"). The app follows the address on popstate.
+// Knowledge → Calls for the community in the address bar (the after-call
+// screen's "open it" rows). The app follows the address on popstate.
+export function goToKnowledgeCalls(): void {
+  if (typeof window === "undefined") return;
+  const match = window.location.pathname.match(/^(\/m)?\/c\/([^/]+)/);
+  if (!match) return;
+  window.history.pushState({}, "", `${match[1] ?? ""}/c/${match[2]}/knowledge/calls`);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
 export function goToCourseLesson(courseId: string, lessonId: string): void {
   if (typeof window === "undefined") return;
   const match = window.location.pathname.match(/^(\/m)?\/c\/([^/]+)/);

@@ -750,6 +750,7 @@ export function KitEventsList(props: {
             occurrenceStartsAt={activeCallRoom.occurrenceStartsAt}
             title={activeCallRoom.title}
             podChannelId={activeCallRoom.podChannelId ?? null}
+            communityName={props.communityName}
             session={props.session ?? null}
             ensureSession={props.ensureSession}
             onClose={() => setActiveCallRoom(null)}

@@ -8,19 +8,16 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Reac
 import RealtimeKitClient from "@cloudflare/realtimekit";
 import {
   RtkAudioVisualizer,
-  RtkCameraSelector,
   RtkDialogManager,
-  RtkMicrophoneSelector,
   RtkNameTag,
   RtkNotifications,
   RtkParticipantTile,
   RtkParticipantsAudio,
   RtkScreenshareView,
-  RtkSpeakerSelector,
   RtkUiProvider,
   provideRtkDesignSystem,
 } from "@cloudflare/realtimekit-react-ui";
-import { Lock, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, Users, Video, VideoOff, X } from "lucide-react";
+import { ChevronDown, Lock, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, Users, Video, VideoOff, Volume2, X } from "lucide-react";
 import { listCloudCommunityCallLibrary } from "../../../../shared/cloudCommunityCallMemoryGateway";
 import {
   getCloudEventCallRoomStatus,
@@ -29,6 +26,7 @@ import {
 import type { CloudCallMemoryMemberView } from "../../../../shared/communityCallMemory";
 import { resolveUsableSession, type EnsureSessionFn } from "../../../../shared/ensureUsableSession";
 import type { CloudJoinEventCallRoomResult } from "../../../../shared/polynetCallRoom";
+import { goToKnowledgeCalls } from "../../../../shared/routeDetails";
 import { fitTiles } from "./callRoomLayout";
 import "./KitCallRoomModal.css";
 
@@ -176,12 +174,70 @@ function MediaButton(props: {
   );
 }
 
+// One matching pill per device kind (mic, speaker, camera): the current one,
+// a native list to switch. The mic pill shows its level so you see it hears you.
+function DevicePill(props: { meeting: any; kind: "audio" | "speaker" | "video"; label: string; icon: ReactNode; level?: ReactNode }) {
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [current, setCurrent] = useState<string>("");
+  const self = props.meeting?.self;
+  useEffect(() => {
+    let cancelled = false;
+    const read = async () => {
+      try {
+        const list: MediaDeviceInfo[] =
+          props.kind === "audio" ? await self.getAudioDevices() : props.kind === "video" ? await self.getVideoDevices() : await self.getSpeakerDevices();
+        const now = self.getCurrentDevices?.() ?? {};
+        if (cancelled) return;
+        setDevices(list ?? []);
+        setCurrent(String((now as any)[props.kind]?.deviceId ?? list?.[0]?.deviceId ?? ""));
+      } catch {
+        if (!cancelled) setDevices([]);
+      }
+    };
+    void read();
+    const onChange = () => void read();
+    navigator.mediaDevices?.addEventListener?.("devicechange", onChange);
+    return () => {
+      cancelled = true;
+      navigator.mediaDevices?.removeEventListener?.("devicechange", onChange);
+    };
+  }, [self, props.kind]);
+  const chosen = devices.find((device) => device.deviceId === current) ?? devices[0] ?? null;
+  const name = (chosen?.label || props.label).replace(/^Default - /, "").replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, "");
+  const id = `kit-callroom-device-${props.kind}`;
+  return (
+    <label className="kit-callroom-device" htmlFor={id}>
+      <span className="kit-callroom-device-icon" aria-hidden="true">{props.icon}</span>
+      <span className="kit-callroom-device-name">{name}</span>
+      {props.level}
+      <ChevronDown size={15} className="kit-callroom-device-chev" aria-hidden="true" />
+      <select
+        id={id}
+        aria-label={props.label}
+        value={chosen?.deviceId ?? ""}
+        disabled={devices.length === 0}
+        onChange={(event) => {
+          const next = devices.find((device) => device.deviceId === event.target.value);
+          if (!next) return;
+          setCurrent(next.deviceId);
+          void self.setDevice(next).catch(() => {});
+        }}
+      >
+        {devices.map((device) => (
+          <option key={device.deviceId} value={device.deviceId}>{device.label || props.label}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export function KitCallRoomModal<SessionT>(props: {
   communityId: string;
   eventId: string;
   occurrenceStartsAt: number;
   title: string;
   podChannelId?: string | null;
+  communityName?: string | null;
   session: SessionT | null;
   ensureSession?: EnsureSessionFn<SessionT>;
   onClose: () => void;
@@ -407,7 +463,11 @@ export function KitCallRoomModal<SessionT>(props: {
   const self: Peer | null = m?.self ?? null;
   const others: Peer[] = (m?.participants?.joined?.toArray?.() as Peer[] | undefined) ?? [];
   const everyone: Peer[] = self ? [...others, self] : others;
-  const sharer: Peer | null = everyone.find((peer) => peer?.screenShareEnabled) ?? null;
+  // Someone else's screen takes the stage. Your own never does (you'd see your
+  // screen inside itself): you get a slim "You're presenting" bar instead.
+  const sharer: Peer | null = others.find((peer) => peer?.screenShareEnabled) ?? null;
+  const presenting = Boolean(self?.screenShareEnabled);
+  const communityName = props.communityName?.trim() || "the community";
 
   const peerTile = (peer: Peer, size: { w: number; h: number }, extraClass = "") => (
     <RtkParticipantTile
@@ -506,24 +566,30 @@ export function KitCallRoomModal<SessionT>(props: {
         : "The chat is kept with the call in Knowledge → Calls.";
 
   // ---------- before: the lobby ----------
+  const peopleLine = error
+    ? error.body
+    : inCallCount === null
+      ? " "
+      : inCallCount === 0
+        ? "No one else is here yet."
+        : `${inCallCount} ${inCallCount === 1 ? "person is" : "people are"} in the call.`;
   const lobby = (
     <div className="kit-callroom-lobby">
-      <header className="kit-callroom-lobbybar">
-        <button type="button" className="kit-callroom-textbtn" onClick={props.onClose}>← Back to the event</button>
-      </header>
       <div className="kit-callroom-lobbybody">
         <div className="kit-callroom-preview-col">
           <div className="kit-callroom-preview">
             {m && self ? (
               <>
-                <RtkParticipantTile participant={self} meeting={m} isPreview className="kit-callroom-previewtile" />
+                <RtkParticipantTile participant={self} meeting={m} isPreview className="kit-callroom-previewtile">
+                  <RtkNameTag participant={self} meeting={m} />
+                </RtkParticipantTile>
                 <div className="kit-callroom-previewctl">
                   <MediaButton
                     on={Boolean(self.audioEnabled)}
                     onLabel="Mute microphone"
                     offLabel="Turn microphone on"
-                    onIcon={<Mic size={20} />}
-                    offIcon={<MicOff size={20} />}
+                    onIcon={<Mic size={22} />}
+                    offIcon={<MicOff size={22} />}
                     overlay
                     onClick={() => void (self.audioEnabled ? self.disableAudio() : self.enableAudio())}
                   />
@@ -531,8 +597,8 @@ export function KitCallRoomModal<SessionT>(props: {
                     on={Boolean(self.videoEnabled)}
                     onLabel="Turn camera off"
                     offLabel="Turn camera on"
-                    onIcon={<Video size={20} />}
-                    offIcon={<VideoOff size={20} />}
+                    onIcon={<Video size={22} />}
+                    offIcon={<VideoOff size={22} />}
                     overlay
                     onClick={() => void (self.videoEnabled ? self.disableVideo() : self.enableVideo())}
                   />
@@ -551,44 +617,39 @@ export function KitCallRoomModal<SessionT>(props: {
               </span>
             )}
           </div>
-          {m ? (
+          {m && self ? (
             <div className="kit-callroom-devices">
-              <RtkMicrophoneSelector meeting={m} />
-              <RtkSpeakerSelector meeting={m} />
-              <RtkCameraSelector meeting={m} />
+              <DevicePill meeting={m} kind="audio" label="Microphone" icon={<Mic size={15} />}
+                level={<span className="kit-callroom-level"><RtkAudioVisualizer participant={self} size="sm" /></span>} />
+              <DevicePill meeting={m} kind="speaker" label="Speaker" icon={<Volume2 size={15} />} />
+              <DevicePill meeting={m} kind="video" label="Camera" icon={<Video size={15} />} />
             </div>
           ) : null}
         </div>
 
         <div className="kit-callroom-lobbyside">
-          <span className="kit-callroom-when">{wallClock(props.occurrenceStartsAt)}</span>
-          <h1>{error ? error.title : joining ? "Joining…" : "Ready to join?"}</h1>
-          <span className="kit-callroom-lobbytitle">{title}</span>
-          <p className="kit-callroom-lobbytext">
-            {error
-              ? error.body
-              : inCallCount === null
-                ? " "
-                : inCallCount === 0
-                  ? "No one else is here yet."
-                  : `${inCallCount} ${inCallCount === 1 ? "person is" : "people are"} in the call.`}
-          </p>
+          <span className="kit-callroom-community">
+            <span className="kit-callroom-community-mark" aria-hidden="true">{communityName.charAt(0).toUpperCase()}</span>
+            {props.communityName ?? ""}
+          </span>
+          <span className="kit-callroom-eyebrow">{error ? error.title : joining ? "Joining…" : "Ready to join?"}</span>
+          <h1>{title}</h1>
+          <span className="kit-callroom-when">Today · {wallClock(props.occurrenceStartsAt)}</span>
+          <p className="kit-callroom-lobbytext">{peopleLine}</p>
+          {error ? (
+            <button type="button" className="kit-callroom-primary wide" onClick={rejoin}>Try again</button>
+          ) : (
+            <button type="button" className="kit-callroom-primary wide" disabled={!m || joining} onClick={() => void join()}>
+              {!m ? "Getting the room ready…" : joining ? "Joining…" : "Join now"}
+            </button>
+          )}
           {meta ? (
-            <div className="kit-callroom-consent">
-              {isPrivate ? <Lock size={14} aria-hidden="true" /> : recording ? <i className="kit-callroom-recdot" aria-hidden="true" /> : null}
+            <p className="kit-callroom-consent">
+              {isPrivate ? <Lock size={13} aria-hidden="true" /> : recording ? <i className="kit-callroom-recdot" aria-hidden="true" /> : null}
               <span>{keptLine}</span>
-            </div>
+            </p>
           ) : null}
-          <div className="kit-callroom-lobbyacts">
-            {error ? (
-              <button type="button" className="kit-callroom-primary" onClick={rejoin}>Try again</button>
-            ) : (
-              <button type="button" className="kit-callroom-primary" disabled={!m || joining} onClick={() => void join()}>
-                {!m ? "Getting the room ready…" : joining ? "Joining…" : "Join now"}
-              </button>
-            )}
-            <button type="button" className="kit-callroom-textbtn" onClick={props.onClose}>Not now</button>
-          </div>
+          <button type="button" className="kit-callroom-textbtn" onClick={props.onClose}>Back to {communityName}</button>
         </div>
       </div>
     </div>
@@ -624,13 +685,12 @@ export function KitCallRoomModal<SessionT>(props: {
       tone: ready ? "done" : "guide",
     });
   }
+  const openInKnowledge = () => {
+    props.onClose();
+    goToKnowledgeCalls();
+  };
   const after = (
     <div className="kit-callroom-after">
-      <header className="kit-callroom-lobbybar end">
-        <span className="kit-callroom-fine">
-          Left by mistake? <button type="button" className="kit-callroom-link" onClick={rejoin}>Rejoin</button>
-        </span>
-      </header>
       <div className="kit-callroom-afterbody">
         {guidePresent ? (
           <span className="kit-callroom-afterlight">
@@ -651,22 +711,36 @@ export function KitCallRoomModal<SessionT>(props: {
         </span>
         {keptRows.length ? (
           <section className="kit-callroom-kept" aria-label="What is being kept">
-            {keptRows.map((row) => (
-              <div key={row.what} className="kit-callroom-keptrow">
-                <span className={`kit-callroom-keptmark ${row.tone}`} aria-hidden="true" />
-                <span className="kit-callroom-keptwhat">
-                  <b>{row.what}</b>
-                  <span>{row.detail}</span>
-                </span>
-                <span className={`kit-callroom-keptstatus ${row.tone}`}>{row.status}</span>
-              </div>
-            ))}
+            {keptRows.map((row) =>
+              row.tone === "done" ? (
+                <button key={row.what} type="button" className="kit-callroom-keptrow open" onClick={openInKnowledge}>
+                  <span className={`kit-callroom-keptmark ${row.tone}`} aria-hidden="true" />
+                  <span className="kit-callroom-keptwhat">
+                    <b>{row.what}</b>
+                    <span>{row.detail}</span>
+                  </span>
+                  <span className="kit-callroom-keptstatus done">Open</span>
+                </button>
+              ) : (
+                <div key={row.what} className="kit-callroom-keptrow">
+                  <span className={`kit-callroom-keptmark ${row.tone}`} aria-hidden="true" />
+                  <span className="kit-callroom-keptwhat">
+                    <b>{row.what}</b>
+                    <span>{row.detail}</span>
+                  </span>
+                  <span className={`kit-callroom-keptstatus ${row.tone}`}>{row.status}</span>
+                </div>
+              ),
+            )}
           </section>
         ) : null}
         <p className="kit-callroom-fine">
-          {isPrivate ? "Only hosts can open this call. " : ""}Find it in Knowledge → Calls. You can close this; everything finishes on its own.
+          {isPrivate ? "Only hosts can open this call. " : ""}It all lands in Knowledge → Calls. You can close this; it finishes on its own.
         </p>
-        <button type="button" className="kit-callroom-primary" onClick={props.onClose}>Back to the event</button>
+        <button type="button" className="kit-callroom-primary" onClick={props.onClose}>Back to {communityName}</button>
+        <span className="kit-callroom-fine">
+          Left by mistake? <button type="button" className="kit-callroom-link" onClick={rejoin}>Rejoin</button>
+        </span>
       </div>
     </div>
   );
@@ -691,7 +765,14 @@ export function KitCallRoomModal<SessionT>(props: {
                       {isPrivate ? <Lock size={11} aria-label="Private" /> : null}
                     </span>
                   ) : null}
-                  {others.length === 0 && !sharer ? (
+                  {presenting ? (
+                    <div className="kit-callroom-presenting" role="status">
+                      <MonitorUp size={16} aria-hidden="true" />
+                      <span>You're presenting to everyone</span>
+                      <button type="button" onClick={() => void self?.disableScreenShare()}>Stop presenting</button>
+                    </div>
+                  ) : null}
+                  {others.length === 0 && !sharer && !presenting ? (
                     <span className="kit-callroom-alone">You're the first one here. Others appear as they join.</span>
                   ) : null}
                   {stageView}

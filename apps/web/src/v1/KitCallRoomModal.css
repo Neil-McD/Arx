@@ -114,10 +114,15 @@ rtk-ui-provider.kit-callroom-provider {
   background: #5b63c7;
 }
 .kit-callroom-round.overlay {
-  width: 52px;
-  height: 52px;
-  background: rgba(8, 9, 10, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  width: 56px;
+  height: 56px;
+  flex-basis: 56px;
+  background: rgba(8, 9, 10, 0.45);
+  border: 1.5px solid rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(6px);
+}
+.kit-callroom-round.overlay:hover {
+  background: rgba(8, 9, 10, 0.65);
 }
 .kit-callroom-round.overlay.off {
   background: #c93338;
@@ -195,17 +200,103 @@ rtk-ui-provider.kit-callroom-provider {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
+/* One pill per device; the native list sits invisibly on top to switch. */
+.kit-callroom-device {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px 0 14px;
+  border-radius: 21px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0f1011;
+  color: #e4e4e7;
+  font-size: 13px;
+  cursor: pointer;
+}
+.kit-callroom-device:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: #15161a;
+}
+.kit-callroom-device:focus-within {
+  outline: 2px solid #6f78d8;
+  outline-offset: 1px;
+}
+.kit-callroom-device-icon {
+  display: inline-flex;
+  color: #a1a1aa;
+}
+.kit-callroom-device-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kit-callroom-device-chev {
+  flex: 0 0 auto;
+  color: #a1a1aa;
+}
+.kit-callroom-device select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 16px;
+}
+.kit-callroom-level {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
 .kit-callroom-lobbyside {
-  width: min(400px, 100%);
+  width: min(380px, 100%);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  align-items: flex-start;
+  gap: 10px;
 }
 .kit-callroom-lobbyside h1 {
   margin: 0;
   font-size: 30px;
   line-height: 1.2;
   font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.kit-callroom-community {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+  font-size: 13.5px;
+  color: #a1a1aa;
+}
+.kit-callroom-community-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #23242a;
+  color: #e4e4e7;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+}
+.kit-callroom-eyebrow {
+  font-size: 13px;
+  font-weight: 500;
+  color: #b9a2ff;
+}
+.kit-callroom-primary.wide {
+  width: 100%;
+  height: 52px;
+  margin-top: 14px;
+  border-radius: 26px;
+  font-size: 15.5px;
 }
 .kit-callroom-when {
   font-size: 13px;
@@ -225,18 +316,21 @@ rtk-ui-provider.kit-callroom-provider {
 .kit-callroom-consent {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
-  margin-top: 6px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: #0f1011;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  font-size: 13.5px;
+  gap: 10px;
+  margin: 4px 0 10px;
+  font-size: 12.5px;
   line-height: 1.55;
-  color: #d4d4d8;
+  color: #a1a1aa;
 }
 .kit-callroom-consent .kit-callroom-recdot {
+  width: 7px;
+  height: 7px;
+  flex-basis: 7px;
   margin-top: 6px;
+}
+.kit-callroom-consent svg {
+  flex: 0 0 auto;
+  margin-top: 3px;
 }
 .kit-callroom-lobbyacts {
   display: flex;
@@ -827,4 +921,53 @@ rtk-ui-provider.kit-callroom-provider {
   white-space: normal;
   text-align: center;
   width: 80%;
+}
+
+/* You're the one sharing: a slim bar, never your own screen inside itself. */
+.kit-callroom-presenting {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+  padding: 0 6px 0 16px;
+  border-radius: 20px;
+  background: #5b63c7;
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+}
+.kit-callroom-presenting button {
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.95);
+  color: #2b2f6e;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* After: a finished row opens the call in Knowledge. */
+button.kit-callroom-keptrow {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 10px;
+}
+button.kit-callroom-keptrow:hover .kit-callroom-keptwhat b {
+  text-decoration: underline;
+}
+.kit-callroom-afterbody .kit-callroom-primary {
+  margin-top: 6px;
 }
