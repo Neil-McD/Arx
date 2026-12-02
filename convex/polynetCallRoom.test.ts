@@ -26,7 +26,7 @@ describe("shared/polynetCallRoom", () => {
     expect(guide.maxParticipants).toBe(25);
     expect(guide.monthlyParticipantMinutes).toBe(5_000);
     expect(guide.autoTranscribe).toBe(false);
-    expect(guide.autoRecord).toBe(false);
+    expect(guide.autoRecord).toBe(true);
 
     const cos = resolveCallRoomPlanLimits("chief_of_staff");
     expect(cos.allowed).toBe(true);

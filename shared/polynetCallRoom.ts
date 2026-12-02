@@ -97,8 +97,10 @@ export function resolveCallRoomPlanLimits(tier: CallRoomPlanTier): CallRoomPlanL
       allowed: true,
       maxParticipants: CALL_ROOM_GUIDE_MAX_PARTICIPANTS,
       monthlyParticipantMinutes: CALL_ROOM_GUIDE_MONTHLY_PARTICIPANT_MINUTES,
+      // Guide keeps the call (video replay in Knowledge → Calls); Chief of
+      // Staff also understands it (transcript, recap, learned notes).
       autoTranscribe: false,
-      autoRecord: false,
+      autoRecord: true,
     };
   }
   return {

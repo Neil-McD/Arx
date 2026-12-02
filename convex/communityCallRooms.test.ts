@@ -343,6 +343,99 @@ describe("convex/communityCallRooms", () => {
     expect(status.auto_transcribe).toBe(false);
   });
 
+  test("Guide ($20/mo) records the replay into Knowledge → Calls without an AI recap", async () => {
+    process.env.CLOUDFLARE_ACCOUNT_ID = "cf_acct_1";
+    process.env.CLOUDFLARE_REALTIMEKIT_APP_ID = "rtk_app_1";
+    process.env.CLOUDFLARE_REALTIMEKIT_API_TOKEN = "cf_tok_1";
+    process.env.CLOUDFLARE_R2_BUCKET = "polynet-call-recordings";
+    process.env.CLOUDFLARE_R2_ACCESS_KEY_ID = "AKIA_R2_TEST";
+    process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY = "SECRET_R2_TEST";
+
+    const meetingBodies: any[] = [];
+    const recordingPosts: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        if (String(url).endsWith("/meetings")) {
+          meetingBodies.push(body);
+          return new Response(JSON.stringify({ data: { id: "cf-meeting-guide-1" } }), { status: 201 });
+        }
+        if (String(url).endsWith("/recordings")) {
+          recordingPosts.push(body);
+          return new Response(JSON.stringify({ data: { id: "rec-guide-1" } }), { status: 201 });
+        }
+        if (String(url).includes("/participants")) {
+          return new Response(JSON.stringify({ data: { token: "jwt-guide" } }), { status: 201 });
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    const { t, asOwner, asMember, ids } = await makeFixture({ tier: "guide" });
+    const event = await asOwner.mutation(api.communityEvents.saveCommunityEvent, {
+      userId: ids.ownerId,
+      eventId: null,
+      payload: {
+        community_id: String(ids.communityId),
+        title: "Guide Office Hours",
+        starts_at: new Date(CALL_START).toISOString(),
+        ends_at: new Date(CALL_END).toISOString(),
+        timezone: "UTC",
+        location_type: "online",
+        call_room_provider: "polynet",
+        call_visibility: "members",
+      },
+    });
+
+    const joined = await asOwner.action(api.communityCallRooms.joinEventCallRoom, {
+      userId: ids.ownerId,
+      communityId: ids.communityId,
+      eventId: event.parent_event_id,
+      occurrenceStartsAt: CALL_START,
+    });
+    expect(joined.record_on_start).toBe(true);
+    expect(joined.transcribe_on_end).toBe(false);
+
+    const startedRes: any = await t.mutation(
+      internal.communityCallRooms.recordRealtimeKitWebhookEventInternal,
+      {
+        eventType: "meeting.started",
+        webhookUuid: "wh-guide-start",
+        meetingId: "cf-meeting-guide-1",
+        sessionId: "sess-guide-1",
+        nowMs: CALL_START + 5_000,
+      },
+    );
+    expect(startedRes.startedRecording).toBe(true);
+
+    const recRes: any = await t.mutation(
+      internal.communityCallRooms.recordRealtimeKitWebhookEventInternal,
+      {
+        eventType: "recording.statusUpdate",
+        webhookUuid: "wh-guide-rec",
+        meetingId: "cf-meeting-guide-1",
+        recordingId: "rec-guide-1",
+        recordingStatus: "UPLOADED",
+        recordingDurationSeconds: 1500,
+        recordingFileName: `${CALL_START}_cf-meeting-guide-1.mp4`,
+        nowMs: CALL_START + 26 * 60_000,
+      },
+    );
+    expect(recRes.recordingReady).toBe(true);
+
+    const library = await asMember.query(api.communityCallMemory.listCommunityCallLibrary, {
+      userId: ids.memberId,
+      communityId: ids.communityId,
+    });
+    expect(library.calls).toHaveLength(1);
+    expect(library.calls[0].has_recording).toBe(true);
+    expect(library.calls[0].recording_status).toBe("ready");
+    expect(library.calls[0].recording_duration_seconds).toBe(1500);
+    expect(library.calls[0].summary_md).toBe("");
+    expect(library.calls[0].takeaways).toEqual([]);
+  });
+
   test("enforces Pod membership gate on Pod-only Polynet Rooms", async () => {
     process.env.CLOUDFLARE_ACCOUNT_ID = "cf_acct_1";
     process.env.CLOUDFLARE_REALTIMEKIT_APP_ID = "rtk_app_1";

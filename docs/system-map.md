@@ -213,8 +213,8 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Code:** `communityEvents` (create, edit, single-date or whole-series cancel,
   and restore; supports built-in `polynet` rooms or `external` links),
   `communityCallRooms` + `httpCallWebhooks` (built-in Polynet Rooms & Pod Rooms
-  via Cloudflare RealtimeKit: Guide up to 25 / 5k min/mo, Chief of Staff up to
-  100 / 25k min/mo; lazy per-occurrence room creation, membership/pod gating,
+  via Cloudflare RealtimeKit: Guide up to 25 / 5k min/mo with the video replay,
+  Chief of Staff up to 100 / 25k min/mo plus transcript, recap and learned notes; lazy per-occurrence room creation, membership/pod gating,
   direct-to-R2 MP4 recording via `storage_config` + short-lived SigV4 playback
   URLs, signed RSA-SHA256 `/runtime/call_webhooks/cloudflare` webhook feeding
   speaker-labeled transcripts and recordings straight into Call Memory and
