@@ -18,6 +18,7 @@ import { FeatureSection, StatementFigures } from "./LandingScenes";
 const RealAppPreview = lazy(() => import("./RealAppPreview").then((module) => ({ default: module.RealAppPreview })));
 const GuideScene = lazy(() => import("./GuideScene").then((module) => ({ default: module.GuideScene })));
 const BrainScene = lazy(() => import("./BrainScene").then((module) => ({ default: module.BrainScene })));
+const CallsScene = lazy(() => import("./CallsScene").then((module) => ({ default: module.CallsScene })));
 const ChiefScene = lazy(() => import("./ChiefScene").then((module) => ({ default: module.ChiefScene })));
 const BoardScene = lazy(() => import("./BoardScene").then((module) => ({ default: module.BoardScene })));
 import { captureProductAnalyticsEvent } from "../../posthogAnalytics";
@@ -595,6 +596,12 @@ export function ConversionLanding({ onJoin }: JoinProps) {
           live={<Suspense fallback={<div className="gsc-wait" />}><BrainScene /></Suspense>}
           features={["A map of what your community knows", "Notes the guide writes from posts and conversations", "Every note shows where it came from", "Correct or remove any note"]}>
           A great answer gets posted once, sinks into an old thread, and the next member asks all over again. Polynet keeps it. The guide turns helpful answers into notes on one map, filed under your lessons, so what one member figures out, the next one finds.
+        </FeatureSection>
+
+        <FeatureSection id="calls" title={["Your best calls", "vanish when they end."]} sceneLabel="Try a call in Knowledge: play the replay, switch between the recap, transcript and chat, and pick a chat time to jump the replay there"
+          live={<Suspense fallback={<div className="gsc-wait" />}><CallsScene /></Suspense>}
+          features={["Video calls built into every event", "Members join from the event page", "Replay and chat saved to Knowledge on their own", "Chat times jump the replay to that moment", "Recap, decisions and transcript, on Chief of Staff", "Private calls stay with hosts"]}>
+          You hold the call on Zoom, someone hits record, and nobody watches the replay. Polynet Rooms are built into every event, and the replay and chat land in Knowledge on their own. On Chief of Staff, your guide also writes the recap and remembers what was decided.
         </FeatureSection>
 
         <FeatureSection id="chief-of-staff" title={["Catch members", "before they drift away."]} sceneLabel="Try the Chief of Staff: read the 8am brief, then send, edit or skip the check-in for a quiet member and the reply drafted for an unanswered question"

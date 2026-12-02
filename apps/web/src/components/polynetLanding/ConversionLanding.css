@@ -1056,3 +1056,79 @@
 }
 .pn-landing .harness-stack-mark:first-child { margin-left: 0; }
 .pn-landing .harness-stack-mark svg { width: 13px; height: 13px; }
+
+/* The calls scene (CallsScene.tsx): last Friday's call in the Polynet Room
+   behind, the same call as it lands in Knowledge in front. Grey and muted,
+   violet only for the guide. */
+.pn-landing .clsc-room {
+  height: 100%; box-sizing: border-box; padding: 16px 16px 0 calc(14% + 56px);
+  display: flex; flex-direction: column; gap: 12px;
+  border: 1px solid rgba(255, 255, 255, .07); border-radius: 14px; background: #0b0c0d;
+  transition: opacity 900ms ease;
+}
+.pn-landing .clsc:not(.live) .clsc-room { opacity: .38; }
+.pn-landing .clsc-rec { display: inline-flex; align-items: center; align-self: flex-start; gap: 7px; height: 26px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(229, 72, 77, .4); color: #f8b4b6; font-size: 12px; }
+.pn-landing .clsc-rec i { width: 7px; height: 7px; border-radius: 50%; background: #e5484d; }
+.pn-landing .clsc-tiles { display: grid; grid-template-columns: repeat(3, 264px); grid-auto-rows: 148px; gap: 10px; }
+.pn-landing .clsc-tile { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 12px; border: 1px solid rgba(255, 255, 255, .06); background: #17181c; }
+.pn-landing .clsc-tile.speaking { border-color: #6f78d8; }
+.pn-landing .clsc-tile.guide { border-color: rgba(196, 181, 253, .32); background: #0d0c12; }
+.pn-landing .clsc-tile.guide svg { position: relative; }
+.pn-landing .clsc-light {
+  position: absolute; left: 50%; top: 46%; width: 170px; height: 170px; margin: -85px 0 0 -85px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(var(--ai-rgb), .24) 0%, rgba(var(--ai-rgb), 0) 68%);
+  animation: clsc-breathe 4.5s ease-in-out infinite; transition: filter 600ms ease;
+}
+.pn-landing .clsc.writing .clsc-light { filter: brightness(2.2); animation-duration: 1.6s; }
+.pn-landing .clsc.done .clsc-light { filter: brightness(.7); }
+@keyframes clsc-breathe { 0%, 100% { opacity: .55; transform: scale(1); } 50% { opacity: .95; transform: scale(1.06); } }
+.pn-landing .clsc-face { width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: var(--text); font-size: 20px; font-weight: 500; }
+.pn-landing .clsc-name { position: absolute; left: 10px; bottom: 8px; display: flex; gap: 6px; color: var(--secondary); font-size: 12px; }
+.pn-landing .clsc-name b { color: var(--text); font-weight: 600; }
+.pn-landing .clsc-name em { color: var(--ai); font-style: normal; }
+
+.pn-landing .clsc-card {
+  position: absolute; z-index: 2; top: 0; left: 0; width: min(480px, 100%); box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 16px; padding: 18px 20px 22px;
+  border: 1px solid var(--line-default); border-radius: 16px; background: #0f1011;
+  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, .8);
+}
+.pn-landing .clsc-where { display: inline-flex; align-items: center; gap: 8px; color: var(--quiet); font-size: 12.5px; }
+.pn-landing .clsc-head { display: flex; flex-direction: column; gap: 4px; color: var(--quiet); font-size: 12.5px; }
+.pn-landing .clsc-head b { color: var(--text); font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+.pn-landing .clsc-replay { display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 14px 0 8px; border: 1px solid var(--line); border-radius: 12px; background: #15161a; }
+.pn-landing .clsc-play { display: flex; flex: 0 0 34px; align-items: center; justify-content: center; width: 34px; height: 34px; border: 0; border-radius: 50%; background: var(--text); color: #08090a; cursor: pointer; }
+.pn-landing .clsc-track { position: relative; flex: 1 1 auto; height: 18px; }
+.pn-landing .clsc-rail, .pn-landing .clsc-done { position: absolute; top: 8px; left: 0; height: 3px; border-radius: 2px; }
+.pn-landing .clsc-rail { right: 0; background: #2a2b31; }
+.pn-landing .clsc-done { background: var(--muted); }
+.pn-landing .clsc-mark { position: absolute; top: 5px; width: 3px; height: 9px; border-radius: 2px; background: #6f78d8; }
+.pn-landing .clsc-head-dot { position: absolute; top: 3px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--text); }
+.pn-landing .clsc-time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pn-landing .clsc-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.pn-landing .clsc-tabs button { height: 34px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--quiet); font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; }
+.pn-landing .clsc-tabs button:hover { color: var(--text); }
+.pn-landing .clsc-tabs button.on { border-bottom-color: var(--ai); color: var(--text); }
+.pn-landing .clsc-panel { display: flex; flex-direction: column; gap: 14px; min-height: 132px; color: var(--secondary); font-size: 14.5px; line-height: 1.55; }
+.pn-landing .clsc-panel p { margin: 0; }
+.pn-landing .clsc-quiet { color: var(--quiet); font-size: 13.5px; }
+.pn-landing .clsc-decided { display: flex; flex-direction: column; gap: 4px; animation: pn-rise .45s ease-out both; }
+.pn-landing .clsc-decided > span { color: var(--quiet); font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase; }
+.pn-landing .clsc-by { display: inline-flex; align-items: center; gap: 8px; color: var(--ai); font-size: 12.5px; }
+.pn-landing .clsc-by i { width: 7px; height: 7px; border-radius: 50%; background: var(--ai); }
+.pn-landing .clsc-by.writing i { box-shadow: 0 0 12px rgba(196, 181, 253, .9); }
+.pn-landing .clsc-lines { display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.pn-landing .clsc-lines b { color: var(--text); font-weight: 600; }
+.pn-landing .clsc-chat { display: flex; align-items: baseline; gap: 12px; }
+.pn-landing .clsc-chat button { flex: 0 0 44px; padding: 0; border: 0; background: none; color: var(--ai); font: inherit; font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+.pn-landing .clsc-chat button:hover { text-decoration: underline; }
+@media (prefers-reduced-motion: reduce) {
+  .pn-landing .clsc-light, .pn-landing .clsc-decided { animation: none; }
+  .pn-landing .clsc-room { transition: none; }
+}
+@media (max-width: 900px) {
+  /* Phones: the card up and to the left, the room behind lower and to the right, running off the screen. */
+  .pn-landing .scene.live:has(.clsc) { height: 520px; }
+  .pn-landing .gsc.clsc { zoom: .6; height: 866px; }
+  .pn-landing .gsc.clsc .gsc-back { top: 330px; }
+}
