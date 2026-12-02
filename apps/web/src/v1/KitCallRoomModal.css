@@ -1,75 +1,409 @@
+rtk-ui-provider.kit-callroom-provider {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* The Polynet Room. Dark always (a call is a stage); Polynet's graphite
+   surfaces and hairlines, the indigo accent on small things, and the violet
+   intelligence light only on the guide's tile. */
 .kit-callroom-backdrop {
   position: fixed;
   inset: 0;
   z-index: 1200;
-  background: var(--bg, #0b0b0c);
-  display: flex;
-  flex-direction: column;
+  box-sizing: border-box;
   width: 100vw;
   height: 100dvh;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #08090a;
+  color: #f4f4f5;
+  font-family: Geist, ui-sans-serif, system-ui, sans-serif;
+}
+
+.kit-callroom-setup {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.kit-callroom-setup rtk-setup-screen {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
 }
 
 .kit-callroom-bar {
+  flex: 0 0 auto;
+  height: 48px;
+  box-sizing: border-box;
+  padding: 0 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.1));
-  background: var(--panel, #121215);
-  flex-shrink: 0;
+  background: #0f1011;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
 }
-
-.kit-callroom-bar-left {
+.kit-callroom-bar-left,
+.kit-callroom-bar-right {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
 }
-
 .kit-callroom-title {
   font-size: 14px;
   font-weight: 600;
-  color: var(--ink, #f4f4f5);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
+.kit-callroom-clock {
+  font-size: 12px;
+  color: #a1a1aa;
+  font-variant-numeric: tabular-nums;
+}
 .kit-callroom-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  line-height: 1;
-  padding: 5px 9px;
+  gap: 7px;
+  height: 26px;
+  padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
-  color: var(--ink2, #a1a1aa);
-  background: var(--bg, rgba(255, 255, 255, 0.04));
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 12px;
+  color: #a1a1aa;
   white-space: nowrap;
 }
-
+.kit-callroom-pill.rec {
+  color: #f8b4b6;
+  background: rgba(229, 72, 77, 0.12);
+  border-color: rgba(229, 72, 77, 0.35);
+}
 .kit-callroom-pill.private {
-  color: var(--warn, #f59e0b);
+  color: #fbbf5a;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.kit-callroom-recdot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e5484d;
 }
 
+.kit-callroom-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
 .kit-callroom-stage {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
-  position: relative;
   display: flex;
-  flex-direction: column;
 }
-
-/* RealtimeKit lays out header / video grid / controls as a flex column on its
-   own host element. Never override its display: as a block, the grid collapses
-   to zero height and your own video disappears. */
-.kit-callroom-stage rtk-meeting {
+.kit-callroom-grid {
   flex: 1 1 auto;
   min-height: 0;
+  display: grid;
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 10px;
+}
+.kit-callroom-share {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.kit-callroom-sharescreen {
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 14px;
+  overflow: hidden;
+}
+.kit-callroom-strip {
+  flex: 0 0 120px;
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+}
+.kit-callroom-strip > * {
+  flex: 0 0 200px;
+}
+
+.kit-callroom-tile {
   width: 100%;
   height: 100%;
+  min-height: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.kit-callroom-tile.speaking {
+  outline: 2px solid #6f78d8;
+  outline-offset: -2px;
+}
+
+/* The guide's own tile: the mark, lit from inside, breathing while it listens. */
+.kit-callroom-guide {
+  position: relative;
+  min-height: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0d0c12;
+  border: 1px solid rgba(185, 162, 255, 0.32);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kit-callroom-guide > svg {
+  position: relative;
+}
+.kit-callroom-guide-light {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 260px;
+  height: 260px;
+  margin: -130px 0 0 -130px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(185, 162, 255, 0.22) 0%, rgba(185, 162, 255, 0) 68%);
+  animation: kit-callroom-breathe 4.5s ease-in-out infinite;
+}
+@keyframes kit-callroom-breathe {
+  0%, 100% { opacity: 0.55; transform: scale(1); }
+  50% { opacity: 0.9; transform: scale(1.06); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kit-callroom-guide-light { animation: none; opacity: 0.75; }
+}
+.kit-callroom-tilename {
+  position: absolute;
+  left: 12px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.kit-callroom-guide-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #cbbcff;
+}
+.kit-callroom-guide-state i,
+.kit-callroom-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #b9a2ff;
+  display: inline-block;
+}
+
+/* Notes / Chat. */
+.kit-callroom-side {
+  flex: 0 0 330px;
+  width: 330px;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 12px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: #0f1011;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+}
+.kit-callroom-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #08090a;
+}
+.kit-callroom-tabs button[role="tab"] {
+  flex: 1 1 0;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #a1a1aa;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.kit-callroom-tabs button[role="tab"].on {
+  background: #1c1d22;
+  color: #f4f4f5;
+}
+.kit-callroom-sideclose {
+  display: none;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #a1a1aa;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+}
+.kit-callroom-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 9px;
+  background: #5b63c7;
+  color: #fff;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.kit-callroom-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #e4e4e7;
+}
+.kit-callroom-notes p {
+  margin: 0;
+}
+.kit-callroom-notes-head {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+.kit-callroom-fine {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #a1a1aa;
+}
+.kit-callroom-chat {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.kit-callroom-chatlist {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.kit-callroom-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kit-callroom-msg-meta {
+  font-size: 12px;
+  color: #a1a1aa;
+}
+.kit-callroom-msg-meta b {
+  color: #f4f4f5;
+  font-weight: 600;
+}
+.kit-callroom-msg-text {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: #e4e4e7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kit-callroom-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kit-callroom-composer label {
+  font-size: 11px;
+  color: #a1a1aa;
+}
+.kit-callroom-composer input {
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #15161a;
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 13.5px;
+}
+.kit-callroom-composer input:focus {
+  outline: 2px solid #6f78d8;
+  outline-offset: -1px;
+}
+
+/* Four controls. */
+.kit-callroom-controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 4px 0 2px;
+}
+.kit-callroom-paneltoggle {
+  display: none;
+  position: relative;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #15161a;
+  color: #f4f4f5;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.kit-callroom-paneltoggle .kit-callroom-count {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.kit-callroom-leave {
+  height: 48px;
+  padding: 0 22px;
+  margin-left: 6px;
+  border: 0;
+  border-radius: 14px;
+  background: #c93338;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.kit-callroom-leave:hover {
+  background: #b12b30;
 }
 
 .kit-callroom-center {
@@ -81,20 +415,56 @@
   gap: 12px;
   padding: 24px;
   text-align: center;
-  color: var(--ink2, #a1a1aa);
+  color: #a1a1aa;
   max-width: 440px;
   margin: 0 auto;
 }
-
 .kit-callroom-center h3 {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  color: var(--ink, #f4f4f5);
+  color: #f4f4f5;
 }
-
 .kit-callroom-center p {
   margin: 0;
   font-size: 13.5px;
   line-height: 1.5;
+}
+
+/* Phone: the panel is a sheet you open from the controls; the grid is
+   one column so each face stays big enough to see. The root data-layout
+   decides phone vs desktop, never the window width. */
+:root[data-layout="phone"] .kit-callroom-backdrop {
+  padding: 8px;
+  gap: 8px;
+}
+:root[data-layout="phone"] .kit-callroom-bar-right .kit-callroom-pill {
+  max-width: 52vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root[data-layout="phone"] .kit-callroom-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+:root[data-layout="phone"] .kit-callroom-side {
+  display: none;
+}
+:root[data-layout="phone"] .kit-callroom-side.open {
+  display: flex;
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: 84px;
+  width: auto;
+  height: min(62dvh, 520px);
+  z-index: 2;
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5);
+}
+:root[data-layout="phone"] .kit-callroom-sideclose,
+:root[data-layout="phone"] .kit-callroom-paneltoggle {
+  display: inline-flex;
+}
+:root[data-layout="phone"] .kit-callroom-leave {
+  flex: 1 1 auto;
+  height: 52px;
 }

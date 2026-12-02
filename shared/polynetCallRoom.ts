@@ -70,6 +70,8 @@ export type CloudJoinEventCallRoomResult = {
   transcribe_on_end: boolean;
   record_on_start: boolean;
   call_visibility: CallMemoryVisibility;
+  // The community guide's name, shown on its tile in the room.
+  guide_name?: string;
 };
 
 export function normalizeCallRoomProvider(raw: unknown): CallRoomProvider {
