@@ -1128,7 +1128,7 @@
 }
 @media (max-width: 900px) {
   /* Phones: the card up and to the left, the room behind lower and to the right, running off the screen. */
-  .pn-landing .scene.live:has(.clsc) { height: 520px; }
-  .pn-landing .gsc.clsc { zoom: .6; height: 866px; }
-  .pn-landing .gsc.clsc .gsc-back { top: 330px; }
+  .pn-landing .scene.live:has(.clsc) { height: 460px; }
+  .pn-landing .gsc.clsc { zoom: .6; height: 766px; }
+  .pn-landing .gsc.clsc .gsc-back { top: 280px; }
 }

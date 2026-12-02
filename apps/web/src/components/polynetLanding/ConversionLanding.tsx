@@ -202,10 +202,11 @@ const PRODUCT_MENU: Array<Array<[string, string, string]>> = [
   [
     ["The guide", "Answers your members from your courses and past posts", "/#guide"],
     ["Community brain", "What your community learns, kept and connected", "/#brain"],
+    ["Call Intelligence", "Built-in video calls, replays and recaps saved to Knowledge", "/#calls"],
     ["Chief of Staff", "Morning briefs, member check-ins and reply drafts", "/#chief-of-staff"],
-    ["Members board", "See every member's progress and who needs a nudge", "/#members-board"],
   ],
   [
+    ["Members board", "See every member's progress and who needs a nudge", "/#members-board"],
     ["Community home", "Channels, messages, courses, events and pods", "/pricing#included"],
     ["Paid memberships", "Charge for access, with payouts straight to you", "/pricing#included"],
     ["Your own AI", "Bring Claude or ChatGPT into your community", "/ai"],
@@ -600,8 +601,14 @@ export function ConversionLanding({ onJoin }: JoinProps) {
 
         <FeatureSection id="calls" title={["Your best calls", "vanish when they end."]} sceneLabel="Try a call in Knowledge: play the replay, switch between the recap, transcript and chat, and pick a chat time to jump the replay there"
           live={<Suspense fallback={<div className="gsc-wait" />}><CallsScene /></Suspense>}
-          features={["Video calls built into every event", "Members join from the event page", "Replay and chat saved to Knowledge on their own", "Chat times jump the replay to that moment", "Recap, decisions and transcript, on Chief of Staff", "Private calls stay with hosts"]}>
-          You hold the call on Zoom, someone hits record, and nobody watches the replay. Polynet Rooms are built into every event, and the replay and chat land in Knowledge on their own. On Chief of Staff, your guide also writes the recap and remembers what was decided.
+          features={[
+            "Built-in video calls for community events and private pods",
+            "Replays and call chat saved straight to Knowledge",
+            "Click any chat timestamp to jump straight to that moment in the replay",
+            "Automatic recaps, decisions, action items and transcripts (Chief of Staff)",
+            "One-click Private toggle so hosts-only calls stay strictly with hosts",
+          ]}>
+          Your best coaching, breakthroughs and decisions happen live on calls, then disappear the moment everyone hangs up. Polynet keeps them. Host calls right inside your community and pods, and the replay, chat, recap and decisions land straight in Knowledge so anyone who missed it catches up fast and your guide remembers what was said.
         </FeatureSection>
 
         <FeatureSection id="chief-of-staff" title={["Catch members", "before they drift away."]} sceneLabel="Try the Chief of Staff: read the 8am brief, then send, edit or skip the check-in for a quiet member and the reply drafted for an unanswered question"
