@@ -904,6 +904,8 @@ export const processCallMemoryInternal = internalAction({
         `Room: ${scopeLabel}`,
         `Call title: ${job.title}`,
         `Call date: ${dateLabel}`,
+        // Transcribers mishear names ("Pollinut"): spell these as written.
+        `Names to spell exactly: Polynet, ${job.communityName}${job.podName ? `, ${job.podName}` : ""}`,
         "",
         "--- BEGIN UNTRUSTED CALL TRANSCRIPT ---",
         boundedTranscriptForModel(job.transcriptText),

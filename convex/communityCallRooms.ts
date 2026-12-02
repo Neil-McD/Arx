@@ -388,6 +388,7 @@ export const prepareJoinEventCallRoomInternal = internalQuery({
     if (!resolved.status.can_join_now) {
       throw new Error(`call_room_${resolved.status.join_blocked_reason ?? "unavailable"}`);
     }
+    const community: any = await ctx.db.get(args.communityId);
     const agentConfig: any = await ctx.db
       .query("communityAgentConfigs")
       .withIndex("by_community_updatedAt", (q: any) => q.eq("communityId", args.communityId))
@@ -395,6 +396,8 @@ export const prepareJoinEventCallRoomInternal = internalQuery({
       .first();
     return {
       userId,
+      // Words the transcriber should hear right: the product, the community, the guide.
+      transcriptKeywords: callTranscriptKeywords([community?.name, agentConfig?.agentDisplayName]),
       // The host's name for the guide; never the community's name ("test is listening").
       guideName: String(agentConfig?.agentDisplayName ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "Guide",
       communityId: args.communityId,
@@ -523,7 +526,10 @@ export const joinEventCallRoom = action({
           ...(prep.transcribeOnEnd
             ? {
                 ai_config: {
-                  transcription: { language: "en" },
+                  transcription: {
+                    language: "en",
+                    ...(prep.transcriptKeywords?.length ? { keywords: prep.transcriptKeywords } : {}),
+                  },
                 },
               }
             : {}),
@@ -1150,6 +1156,16 @@ export const ingestRealtimeKitTranscriptInternal = internalAction({
     );
   },
 });
+
+// "Polynet" first (it was heard as "Pollinut"), then names from the community.
+export function callTranscriptKeywords(names: unknown[]): string[] {
+  const out: string[] = ["Polynet"];
+  for (const raw of names) {
+    const name = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+    if (name && !out.some((word) => word.toLowerCase() === name.toLowerCase())) out.push(name);
+  }
+  return out.slice(0, 10);
+}
 
 function toStoredChat(messages: CallChatMessage[]) {
   return messages

@@ -282,6 +282,9 @@ describe("convex/communityCallRooms", () => {
     expect(hostJoin.is_host).toBe(true);
     expect(hostJoin.transcribe_on_end).toBe(true);
     expect(hostJoin.auth_token).toContain("group_call_host");
+    // The transcriber is told the names it mishears ("Pollinut").
+    const created = fetchCalls.find((call) => call.url.endsWith("/meetings"));
+    expect(created?.body.ai_config.transcription.keywords).toEqual(["Polynet", "Builders HQ"]);
 
     // Member joins second -> reuses existing meeting, gets participant preset
     const memberJoin = await asMember.action(api.communityCallRooms.joinEventCallRoom, {
