@@ -414,6 +414,10 @@
 .pn-landing .gsc-talk > * { display: flex !important; flex-direction: column; gap: 16px; }
 .pn-landing .gsc .gsc-answer { font-size: 17px; }
 .pn-landing .gsc-chat [class*="dock"] { margin: 0; padding: 0; }
+/* The app's Home chat pins its dock over the conversation (#921). In this
+   small scene the dock sits under the conversation instead, with no fade. */
+.pn-landing .gsc-chat [class*="dock"] { position: static !important; padding-top: 0 !important; background: none !important; pointer-events: auto !important; }
+.pn-landing .gsc-chat [class*="dock"]::before { content: none !important; }
 .pn-landing .gsc-chat [class*="chips"] { flex-wrap: wrap; }
 .pn-landing .gsc-typing { display: inline-flex; gap: 5px; padding-top: 10px; }
 .pn-landing .gsc-typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--ai); animation: pn-typing 1.1s ease-in-out infinite; }
