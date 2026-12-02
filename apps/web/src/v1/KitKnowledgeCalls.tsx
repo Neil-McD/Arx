@@ -272,17 +272,21 @@ export function CallLessonView(props: {
   );
 }
 
-// The first card on the courses shelf: "<community> calls". No banner, a small call icon.
+// The first card on the courses shelf: "<community> calls".
+// Matches a Course card's 16:9 cover frame, title, and footer meta, using a
+// quiet gray camera cover so it sits on the exact same rhythm as courses.
 export function KitCallsShelfCard(props: { communityName: string; calls: CloudCallMemoryMemberView[]; onOpen: () => void }) {
   const newest = props.calls.reduce((max, call) => Math.max(max, call.occurrence_starts_at), 0);
+  const countLabel = `${props.calls.length} ${props.calls.length === 1 ? "call" : "calls"}`;
   return (
-    <button type="button" className="kit-kcalls-card" onClick={props.onOpen}>
-      <span className="kit-kcalls-card-icon" aria-hidden="true"><Video size={17} strokeWidth={1.8} /></span>
-      <b>{props.communityName} calls</b>
-      <span className="kit-kcalls-card-sub">Every call in a Polynet Room, saved here by itself.</span>
-      <span className="kit-kcalls-card-meta">
-        <span>{props.calls.length ? `${props.calls.length} ${props.calls.length === 1 ? "call" : "calls"}` : "No calls yet"}</span>
-        {newest ? <span>Newest {formatCallDate(newest)}</span> : null}
+    <button type="button" className={`${cx("kcourse")} kit-kcalls-shelfcard`} onClick={props.onOpen}>
+      <span className={`${cx("kcover")} kit-kcalls-cover`} aria-hidden="true">
+        <Video size={42} strokeWidth={1.5} />
+      </span>
+      <b><span>{props.communityName} calls</span></b>
+      <span className={cx("kmeta")}>
+        <span>{newest ? `Newest ${formatCallDate(newest)}` : "No calls yet"}</span>
+        <span className={cx("right")}>{props.calls.length ? countLabel : "Auto-saved"}</span>
       </span>
     </button>
   );

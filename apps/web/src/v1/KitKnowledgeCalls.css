@@ -1,58 +1,33 @@
 /* Calls in Knowledge, laid out like a course. Kit tokens only (--s1, --s2,
    --line, --ink*, --accent) so it follows the live theme like the shelf. */
 
-/* The first card on the shelf: no banner, a small call icon. */
-.kit-kcalls-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  min-height: 100%;
+/* The first card on the shelf reuses .kcourse + .kcover + .kmeta so its
+   16:9 frame, title baseline, and footer match every course card beside it. */
+.kit-kcalls-cover {
   box-sizing: border-box;
-  padding: 16px 16px 14px;
-  border-radius: 12px;
   border: 1px solid var(--line);
-  background: var(--s1);
-  color: var(--ink);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.16s ease, background 0.16s ease;
-}
-.kit-kcalls-card:hover {
-  border-color: var(--line2);
   background: var(--s2);
 }
-.kit-kcalls-card b {
-  margin-top: 8px;
-  font-size: 15px;
-  font-weight: 550;
-  letter-spacing: -0.005em;
+.kit-kcalls-cover svg {
+  color: var(--ink3);
+  opacity: 0.72;
+  transition: color 0.16s ease, opacity 0.16s ease;
+}
+.kit-kcalls-shelfcard:hover .kit-kcalls-cover svg {
+  color: var(--ink2);
+  opacity: 0.92;
 }
 .kit-kcalls-card-icon {
   width: 34px;
   height: 34px;
   flex: 0 0 34px;
   border-radius: 9px;
+  border: 1px solid var(--line);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-.kit-kcalls-card-sub {
-  font-size: 13px;
-  line-height: 1.45;
   color: var(--ink3);
-}
-.kit-kcalls-card-meta {
-  margin-top: auto;
-  padding-top: 10px;
-  display: flex;
-  width: 100%;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--ink3);
+  background: var(--s2);
 }
 
 /* The calls list beside the picked call (the course's lesson rows). */
