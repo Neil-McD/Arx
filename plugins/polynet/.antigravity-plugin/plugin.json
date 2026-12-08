@@ -1,0 +1,22 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "polynet",
+  "displayName": "Polynet",
+  "description": "Run your communities from your AI: catch up on channels, courses and events, post and reply as you, and help host the communities you lead.",
+  "version": "0.2.0",
+  "logo": "./assets/logo.png",
+  "homepage": "https://www.polynet.ai/ai",
+  "repository": "https://github.com/Neil-McD/arx",
+  "license": "AGPL-3.0",
+  "author": {
+    "name": "Polynet",
+    "email": "support@polynet.ai",
+    "url": "https://www.polynet.ai"
+  },
+  "keywords": ["community", "courses", "events", "members", "mcp"],
+  "suggestedPrompts": [
+    "What's been happening in my Polynet community this week?",
+    "What events are coming up in my Polynet community?",
+    "Has anyone in my community talked about this before?"
+  ]
+}

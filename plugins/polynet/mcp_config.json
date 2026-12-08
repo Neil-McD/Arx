@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "polynet": {
+      "url": "https://www.polynet.ai/runtime/mcp"
+    }
+  }
+}

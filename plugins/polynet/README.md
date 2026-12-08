@@ -1,7 +1,14 @@
 # Polynet skills
 
-Not published. Written with slice 2 of `docs/specs/agent-access-v0.md`;
-publishing is Neil's call.
+Four jobs for your own AI in your Polynet communities, plus the Polynet connection itself.
+
+## Install
+
+- **Antigravity:** this folder is an Antigravity plugin (`.antigravity-plugin/plugin.json`, `mcp_config.json`). Sign in
+  with your Polynet account when it asks.
+- **Claude Code:** this folder is a Claude Code plugin (`.claude-plugin/plugin.json`).
+- **Claude, ChatGPT and other AI apps:** add `https://www.polynet.ai/runtime/mcp` as a connector or MCP server and sign
+  in. Steps for each app: https://www.polynet.ai/ai
 
 Four jobs for a person's own AI connected to the Polynet MCP
 (`https://www.polynet.ai/runtime/mcp`). Each one follows the same order:
