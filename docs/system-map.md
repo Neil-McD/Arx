@@ -364,7 +364,8 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `/runtime/agent_do/{admit,tool,park,resume,settle}` (double-authenticated
   Cloudflare Durable Object Pi harness bridge, `httpAgentDoBridge`, paired with
   the isolated `workers/polynet-agent/` Durable Object worker `CommunityAgentDO`
-  running `agents/harness/pi` + `@earendil-works/pi-durable`, reached from Studio
+  running `agents@0.36.0` + `@earendil-works/pi-durable@1.9.0` + `@earendil-works/pi-ai@1.9.0`
+  with native OpenAI and Meta `muse-ember-1.1` `/v1/responses` provider routing, reached from Studio
   via `polynet-web` Service Binding `/api/agent/{turn,stop,steer,resume,status,ws}`
   in `shared/cloudRuntimeTransport.ts`, with refresh-proof Hibernating WebSocket
   live sync via `shared/cloudflareAgentEventAdapter.ts`, mid-turn Steer via

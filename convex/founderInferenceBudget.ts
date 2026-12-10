@@ -1,3 +1,7 @@
+import {
+  buildInferenceModelRef,
+  isRequestBreakdownPricedModel,
+} from "../shared/founderInference";
 import { resolveRuntimeModelCapacityProfile } from "../shared/runtimeInputBudget";
 import {
   calculateFounderRequestCosts,
@@ -16,7 +20,7 @@ export function assertPaidLuna6ProviderHeadroom(args: {
   usage: FounderInferenceUsageTotals;
   maxOutputTokens: number;
 }): void {
-  if (args.session.modelId !== "gpt-6-luna") return;
+  if (!isRequestBreakdownPricedModel(args.session.modelId)) return;
   if (!args.usage.complete) throw new Error(FOUNDER_INFERENCE_USAGE_INCOMPLETE);
   const { reservedCostMicros, pricingSnapshot } = args.session;
   if (!Number.isSafeInteger(reservedCostMicros) || (reservedCostMicros ?? 0) <= 0 || !pricingSnapshot) {
@@ -30,7 +34,7 @@ export function assertPaidLuna6ProviderHeadroom(args: {
   }
   const profile = resolveRuntimeModelCapacityProfile({
     transport: "openai_responses",
-    modelRef: `openai/${args.session.modelId}`,
+    modelRef: buildInferenceModelRef(args.session.modelId),
   });
   if (!profile) throw new Error("runtime_model_capacity_unknown");
   const spent = args.usage.providerRequests.length

@@ -1,7 +1,29 @@
 import type { FounderPlanTier } from "./founderPlan";
 
 export const COMMUNITY_OWNER_FUNDED_MODEL_ID = "gpt-6-luna";
+export const META_MUSE_EMBER_1_1_MODEL_ID = "muse-ember-1.1";
 export const COMMUNITY_OWNER_FUNDED_MODEL_SUPPORTS_IMAGE_INPUT = true;
+
+export type InferenceProviderId = "openai" | "meta";
+
+export function resolveInferenceProvider(modelId: string | null | undefined): InferenceProviderId {
+  const normalized = String(modelId ?? "").trim().toLowerCase();
+  if (normalized.startsWith("meta/") || normalized.startsWith("muse-")) {
+    return "meta";
+  }
+  return "openai";
+}
+
+export function buildInferenceModelRef(modelId: string): string {
+  const trimmed = String(modelId ?? "").trim();
+  if (trimmed.includes("/")) return trimmed;
+  return `${resolveInferenceProvider(trimmed)}/${trimmed}`;
+}
+
+export function isRequestBreakdownPricedModel(modelId: string | null | undefined): boolean {
+  const normalized = String(modelId ?? "").trim().toLowerCase();
+  return normalized === "gpt-6-luna" || normalized === META_MUSE_EMBER_1_1_MODEL_ID;
+}
 
 export const COMMUNITY_OWNER_INFERENCE_ACTOR_TURNS_PER_MINUTE = 6;
 export const COMMUNITY_OWNER_INFERENCE_COMMUNITY_TURNS_PER_MINUTE = 60;

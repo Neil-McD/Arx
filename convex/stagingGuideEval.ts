@@ -12,7 +12,11 @@ import { action, internalMutation, internalQuery } from "./_generated/server";
 import { settleCommunityInferenceFundingSession } from "./founderInferenceRuntime";
 import { founderProviderRequests } from "./founderInferenceUsage";
 import { executeChatToolsAgentLoop } from "./runtimeAgentLoop";
-import { COMMUNITY_OWNER_FUNDED_MODEL_ID } from "../shared/founderInference";
+import {
+  COMMUNITY_OWNER_FUNDED_MODEL_ID,
+  META_MUSE_EMBER_1_1_MODEL_ID,
+  buildInferenceModelRef,
+} from "../shared/founderInference";
 import { parseTalkLens, talkToolNames } from "../shared/lens";
 
 const refs = internal as any;
@@ -72,9 +76,22 @@ export const cleanUpAfterEvalInternal = internalMutation({
 // ever acts as whoever is signed in, never as someone named in the arguments.
 export const runGuideRequest = action({
   // section: the page the person is on (home, knowledge, ...), as the app sends it.
-  args: { communityId: v.id("communities"), text: v.string(), section: v.optional(v.string()) },
+  // modelId: optional staging-only eval model override (defaults to COMMUNITY_OWNER_FUNDED_MODEL_ID).
+  args: {
+    communityId: v.id("communities"),
+    text: v.string(),
+    section: v.optional(v.string()),
+    modelId: v.optional(v.string()),
+  },
   handler: async (ctx, args): Promise<any> => {
     if (process.env.POLYNET_ALLOW_SEED !== "1") throw new Error("guide_eval_not_allowed_on_this_deployment");
+    const requestedModelId = String(args.modelId ?? COMMUNITY_OWNER_FUNDED_MODEL_ID).trim() || COMMUNITY_OWNER_FUNDED_MODEL_ID;
+    if (
+      requestedModelId !== COMMUNITY_OWNER_FUNDED_MODEL_ID &&
+      requestedModelId !== META_MUSE_EMBER_1_1_MODEL_ID
+    ) {
+      throw new Error(`guide_eval_model_unsupported:${requestedModelId}`);
+    }
     const authSubject = String((await ctx.auth.getUserIdentity())?.subject ?? "").trim();
     if (!authSubject) throw new Error("guide_eval_sign_in_required");
     const user = await ctx.runQuery(refs.threads.getUserByAuthSubjectInternal, { authSubject });
@@ -106,9 +123,9 @@ export const runGuideRequest = action({
       userId: String(userId),
       threadId: null,
       authSubject,
-      requestedModelId: COMMUNITY_OWNER_FUNDED_MODEL_ID,
+      requestedModelId,
       inferenceSource: "platform",
-      modelRef: `openai/${COMMUNITY_OWNER_FUNDED_MODEL_ID}`,
+      modelRef: buildInferenceModelRef(requestedModelId),
       messages: [{ role: "user", content: args.text }],
       maxTokens: 2048,
       runId,

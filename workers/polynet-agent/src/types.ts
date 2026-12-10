@@ -7,6 +7,8 @@ export interface AgentWorkerEnv {
   ARX_AUTH_BRIDGE_SECRET: string;
   OPENAI_API_KEY: string;
   OPENAI_API_BASE_URL?: string;
+  META_API_KEY?: string;
+  META_API_BASE_URL?: string;
   CLOUDFLARE_ENV?: string;
 }
 

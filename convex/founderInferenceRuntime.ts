@@ -77,7 +77,11 @@ export async function claimCommunityInferenceFundingSession(args: {
     throw new Error(boundedCode(claim?.errorCode, "founder_inference_receipt_unavailable"));
   }
 
-  if (claim.modelId !== "gpt-5.6-luna" && claim.modelId !== "gpt-6-luna") {
+  if (
+    claim.modelId !== "gpt-5.6-luna" &&
+    claim.modelId !== "gpt-6-luna" &&
+    claim.modelId !== "muse-ember-1.1"
+  ) {
     throw new Error("founder_inference_model_unsupported");
   }
   return {

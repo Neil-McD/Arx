@@ -1,4 +1,7 @@
-import type { FounderProviderRequestUsage } from "../shared/founderInference";
+import {
+  isRequestBreakdownPricedModel,
+  type FounderProviderRequestUsage,
+} from "../shared/founderInference";
 
 export type FounderInferenceUsageTotals = {
   modelId: string;
@@ -20,7 +23,7 @@ export function recordFounderProviderSuccess(
     totals.complete = false;
     return;
   }
-  if (totals.modelId === "gpt-6-luna") {
+  if (isRequestBreakdownPricedModel(totals.modelId)) {
     if (result.providerRequestUsage?.modelId === totals.modelId) totals.providerRequests.push(result.providerRequestUsage);
     else totals.complete = false;
   }

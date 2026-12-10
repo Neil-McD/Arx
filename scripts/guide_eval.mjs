@@ -4,7 +4,7 @@
 // change to the guide's instructions or tools and compare.
 //
 //   cd <a checkout whose Convex is the staging deployment>
-//   node <repo>/scripts/guide_eval.mjs <communityId> <out.json> [only=id,id]
+//   node <repo>/scripts/guide_eval.mjs <communityId> <out.json> [only=id,id] [model=muse-ember-1.1]
 //
 // It runs as the seed's pretend host and pretend member, never as a real
 // person: a real host's Home would show every question a request leaves waiting.
@@ -16,7 +16,8 @@ import { writeFileSync } from "node:fs";
 
 const [communityId, outPath, ...rest] = process.argv.slice(2);
 const only = (rest.find((arg) => arg.startsWith("only=")) ?? "").slice(5).split(",").filter(Boolean);
-if (!communityId || !outPath) throw new Error("usage: guide_eval.mjs <communityId> <out.json>");
+const model = (rest.find((arg) => arg.startsWith("model=")) ?? "").slice(6).trim();
+if (!communityId || !outPath) throw new Error("usage: guide_eval.mjs <communityId> <out.json> [only=id,id] [model=muse-ember-1.1]");
 const SUBJECTS = { host: "seed:brief-lab:host", moderator: "seed:brief-lab:mod", member: "seed:brief-lab:tess" };
 
 const convex = (fn, args, subject) => {
@@ -141,7 +142,7 @@ for (const item of CASES.filter((c) => only.length === 0 || only.includes(c.id))
   let r;
   // A person gets six guide turns a minute; the run keeps under that, and
   // waits and tries once more if the limit is hit anyway.
-  const run = () => convex("stagingGuideEval:runGuideRequest", { communityId, text: item.text, ...(item.section ? { section: item.section } : {}) }, SUBJECTS[item.as]);
+  const run = () => convex("stagingGuideEval:runGuideRequest", { communityId, text: item.text, ...(item.section ? { section: item.section } : {}), ...(model ? { modelId: model } : {}) }, SUBJECTS[item.as]);
   const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   wait(Math.max(0, 12_000 - (Date.now() - (lastStart[item.as] ?? 0))));
   lastStart[item.as] = Date.now();

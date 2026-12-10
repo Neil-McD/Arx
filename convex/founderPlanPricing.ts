@@ -258,6 +258,18 @@ export function snapshotFounderRunPricing(
       longContextThresholdTokens: 272_000,
     };
   }
+  if (modelId === "muse-ember-1.1") {
+    // Meta Muse Ember 1.1: $0.07/M input, $0.35/M output, $0.002/M cached input,
+    // $0 cache write, flat across the full 1M context window.
+    return {
+      modelId,
+      pricingVersion: "muse_ember_1_1_standard_v1",
+      inputCostMicrosPerMillionTokens: 70_000,
+      outputCostMicrosPerMillionTokens: 350_000,
+      cachedInputCostMicrosPerMillionTokens: 2_000,
+      cacheWriteCostMicrosPerMillionTokens: 0,
+    };
+  }
   if (modelId !== "gpt-5.6-luna")
     throw new Error("founder_inference_model_unsupported");
   const snapshot = {
@@ -282,7 +294,9 @@ export function validateFounderRunPricing(
       ? "founder_plan_luna_v1"
       : modelId === "gpt-6-luna"
         ? "gpt_6_luna_standard_v1"
-        : null;
+        : modelId === "muse-ember-1.1"
+          ? "muse_ember_1_1_standard_v1"
+          : null;
   if (
     !expectedVersion ||
     pricing.modelId !== modelId ||
@@ -291,7 +305,7 @@ export function validateFounderRunPricing(
   ) {
     throw new Error("founder_inference_pricing_version_mismatch");
   }
-  if (modelId === "gpt-6-luna") {
+  if (modelId === "gpt-6-luna" || modelId === "muse-ember-1.1") {
     const expected = snapshotFounderRunPricing(modelId, pricing);
     for (const key of Object.keys(expected) as Array<keyof FounderRunPricing>) {
       if (pricing[key] !== expected[key])
@@ -325,7 +339,7 @@ export function calculateFounderRunCostMicros(args: {
   )
     throw new Error("founder_inference_usage_invalid");
   if (
-    pricing.modelId === "gpt-6-luna" &&
+    (pricing.modelId === "gpt-6-luna" || pricing.modelId === "muse-ember-1.1") &&
     (args.cachedInputTokens === undefined ||
       args.cacheWriteTokens === undefined)
   ) {

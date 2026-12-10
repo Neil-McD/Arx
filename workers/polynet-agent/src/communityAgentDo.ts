@@ -39,7 +39,7 @@ import {
 } from "./parkedTurnStore";
 import {
   buildExpiredApprovalFallbackExtension,
-  buildOpenAIModels,
+  buildProviderModels,
   type AdmittedLiveTurn,
 } from "./piAdapter";
 import {
@@ -126,9 +126,11 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
     this.pi = new PiHarness({
       harness: async ({ storage, context, onWake }) => {
-        const fallbackModels = buildOpenAIModels({
-          apiKey: this.env.OPENAI_API_KEY,
-          baseUrl: this.env.OPENAI_API_BASE_URL,
+        const fallbackModels = buildProviderModels({
+          openAiApiKey: this.env.OPENAI_API_KEY,
+          openAiBaseUrl: this.env.OPENAI_API_BASE_URL,
+          metaApiKey: this.env.META_API_KEY,
+          metaBaseUrl: this.env.META_API_BASE_URL,
           admittedModelId: "gpt-5.4",
         });
         return Harness.open(
@@ -340,9 +342,11 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         bridge: params.bridge,
         backend: this.createBackendAdapter(),
         createModelsForTurn: (admitted: AdmittedLiveTurn) =>
-          buildOpenAIModels({
-            apiKey: this.env.OPENAI_API_KEY,
-            baseUrl: this.env.OPENAI_API_BASE_URL,
+          buildProviderModels({
+            openAiApiKey: this.env.OPENAI_API_KEY,
+            openAiBaseUrl: this.env.OPENAI_API_BASE_URL,
+            metaApiKey: this.env.META_API_KEY,
+            metaBaseUrl: this.env.META_API_BASE_URL,
             admittedModelId: admitted.admitted_model_id,
             maxOutputTokens: admitted.max_output_tokens,
           }),
@@ -410,9 +414,11 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         bridge: params.bridge,
         backend: this.createBackendAdapter(),
         createModelsForResume: ({ admittedModelId, maxOutputTokens }) =>
-          buildOpenAIModels({
-            apiKey: this.env.OPENAI_API_KEY,
-            baseUrl: this.env.OPENAI_API_BASE_URL,
+          buildProviderModels({
+            openAiApiKey: this.env.OPENAI_API_KEY,
+            openAiBaseUrl: this.env.OPENAI_API_BASE_URL,
+            metaApiKey: this.env.META_API_KEY,
+            metaBaseUrl: this.env.META_API_BASE_URL,
             admittedModelId,
             maxOutputTokens,
           }),

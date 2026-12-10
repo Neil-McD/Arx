@@ -1,5 +1,6 @@
 import {
   COMMUNITY_OWNER_FUNDED_MODEL_ID,
+  isRequestBreakdownPricedModel,
   type FounderProviderRequestUsage,
   type CommunityInferenceFundingAdmission,
   type CommunityInferenceSurface,
@@ -298,7 +299,7 @@ export async function settleAuthorizedFounderInferenceReceipt(args: {
   const cycle = receipt.fundingMode === "platform_subscription"
     ? await requireFounderInferenceSettlementCycle({ ctx: args.ctx, receipt })
     : undefined;
-  const missingRequestUsage = receipt.modelId === "gpt-6-luna" && !args.providerRequests?.length;
+  const missingRequestUsage = isRequestBreakdownPricedModel(receipt.modelId) && !args.providerRequests?.length;
   if (args.usageComplete === false || missingRequestUsage) {
     if (args.providerRequests?.length) {
       if (!receipt.pricingSnapshot) throw new Error("founder_inference_pricing_version_mismatch");
@@ -369,7 +370,7 @@ export async function settleAuthorizedFounderInferenceReceipt(args: {
   if (receipt.fundingMode === "platform_subscription") {
     if (!cycle) throw new Error("founder_usage_cycle_missing");
     settledCostMicros = receipt.pricingSnapshot
-      ? (receipt.modelId === "gpt-6-luna"
+      ? (isRequestBreakdownPricedModel(receipt.modelId)
         ? calculateFounderRequestCosts({ requests: args.providerRequests!, pricing: receipt.pricingSnapshot, promptTokens, completionTokens })
         : calculateFounderRunCostMicros({ promptTokens, completionTokens, pricing: receipt.pricingSnapshot }))
       : calculateFounderInferenceCostMicros({
@@ -393,7 +394,7 @@ export async function settleAuthorizedFounderInferenceReceipt(args: {
   } else if (receipt.fundingMode === "platform_operator_grant") {
     if (receipt.pricingSnapshot) {
       validateFounderRunPricing(receipt.pricingSnapshot, receipt.modelId, receipt.pricingVersion);
-      settledCostMicros = (receipt.modelId === "gpt-6-luna"
+      settledCostMicros = (isRequestBreakdownPricedModel(receipt.modelId)
         ? calculateFounderRequestCosts({ requests: args.providerRequests!, pricing: receipt.pricingSnapshot, promptTokens, completionTokens })
         : calculateFounderRunCostMicros({ promptTokens, completionTokens, pricing: receipt.pricingSnapshot }));
     } else {

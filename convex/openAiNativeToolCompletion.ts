@@ -1,4 +1,7 @@
-import type { FounderProviderRequestUsage } from "../shared/founderInference";
+import {
+  resolveInferenceProvider,
+  type FounderProviderRequestUsage,
+} from "../shared/founderInference";
 import {
   buildAssistantToolCallsMessage,
   parseNativeToolArguments,
@@ -201,15 +204,43 @@ function parseTokenUsage(payload: Record<string, any>): {
 
 export function parseFounderProviderRequestUsage(payload: Record<string, any>): FounderProviderRequestUsage | undefined {
   const usage = parseTokenUsage(payload);
-  const cached = payload.usage?.input_tokens_details?.cached_tokens;
-  const writes = payload.usage?.input_tokens_details?.cache_write_tokens;
-  if (usage.promptTokens === null || usage.completionTokens === null
-      || !Number.isSafeInteger(cached) || cached < 0 || !Number.isSafeInteger(writes) || writes < 0
-      || cached + writes > usage.promptTokens || typeof payload.id !== "string" || !payload.id
-      || typeof payload.model !== "string" || payload.service_tier !== "default") return undefined;
-  return { requestId: payload.id, modelId: payload.model, serviceTier: payload.service_tier,
-    promptTokens: usage.promptTokens, completionTokens: usage.completionTokens,
-    cachedInputTokens: cached, cacheWriteTokens: writes };
+  if (
+    usage.promptTokens === null ||
+    usage.completionTokens === null ||
+    typeof payload.id !== "string" ||
+    !payload.id ||
+    typeof payload.model !== "string" ||
+    !payload.model
+  ) {
+    return undefined;
+  }
+  const isMeta = resolveInferenceProvider(payload.model) === "meta";
+  const rawCached = payload.usage?.input_tokens_details?.cached_tokens;
+  const rawWrites = payload.usage?.input_tokens_details?.cache_write_tokens;
+  const cached = isMeta && rawCached === undefined ? 0 : rawCached;
+  const writes = isMeta && rawWrites === undefined ? 0 : rawWrites;
+  const serviceTier = isMeta && (payload.service_tier === undefined || payload.service_tier === null)
+    ? "default"
+    : payload.service_tier;
+  if (
+    !Number.isSafeInteger(cached) ||
+    cached < 0 ||
+    !Number.isSafeInteger(writes) ||
+    writes < 0 ||
+    cached + writes > usage.promptTokens ||
+    serviceTier !== "default"
+  ) {
+    return undefined;
+  }
+  return {
+    requestId: payload.id,
+    modelId: payload.model,
+    serviceTier,
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens,
+    cachedInputTokens: cached,
+    cacheWriteTokens: writes,
+  };
 }
 
 function parseOpenAiResponsesPayload(payload: Record<string, any>): OpenAiResponsesParseResult {
@@ -339,13 +370,21 @@ export async function runOpenAiNativeToolCompletion(params: {
       pendingToolName?: string;
     }
 > {
-  const apiKey = String(params.apiKeyOverride ?? "").trim() || readEnv("OPENAI_API_KEY");
+  const provider = resolveInferenceProvider(params.modelId);
+  const isMetaProvider = provider === "meta";
+  const apiKey =
+    String(params.apiKeyOverride ?? "").trim() ||
+    (isMetaProvider ? readEnv("META_API_KEY") : readEnv("OPENAI_API_KEY"));
   if (!apiKey) {
     return {
       ok: false,
       status: 503,
       code: "provider_inference_misconfigured",
-      message: params.apiKeyOverride ? "User provider key is unavailable." : "OPENAI_API_KEY is not configured.",
+      message: params.apiKeyOverride
+        ? "User provider key is unavailable."
+        : isMetaProvider
+          ? "META_API_KEY is not configured."
+          : "OPENAI_API_KEY is not configured.",
     };
   }
 
@@ -367,26 +406,34 @@ export async function runOpenAiNativeToolCompletion(params: {
       // Medium: on low the guide skipped steps (acting on a person it had not
       // looked up). Neil, Nov 18 2026.
       requestBody.reasoning = { effort: "medium" };
+    } else if (isMetaProvider) {
+      requestBody.reasoning = { effort: "medium" };
     }
     if (normalized.instructions) requestBody.instructions = normalized.instructions;
     // Explicit breakpoints plus the implicit one at the latest message, so both
-    // the shared prefix and the conversation so far can be reused.
-    if (normalized.usesCacheBreakpoints) requestBody.prompt_cache_options = { mode: "implicit" };
-    const promptCacheKey = String(params.promptCacheKey ?? "").trim();
-    if (promptCacheKey) requestBody.prompt_cache_key = promptCacheKey.slice(0, 64);
+    // the shared prefix and the conversation so far can be reused (OpenAI only).
+    if (!isMetaProvider) {
+      if (normalized.usesCacheBreakpoints) requestBody.prompt_cache_options = { mode: "implicit" };
+      const promptCacheKey = String(params.promptCacheKey ?? "").trim();
+      if (promptCacheKey) requestBody.prompt_cache_key = promptCacheKey.slice(0, 64);
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
       status: 400,
       code: "invalid_openai_request",
-      message: message || "Invalid OpenAI request.",
+      message: message || "Invalid provider request.",
     };
   }
 
+  const endpointBase = isMetaProvider
+    ? (readEnv("META_API_BASE_URL") || "https://api.meta.ai/v1").replace(/\/+$/, "")
+    : "https://api.openai.com/v1";
+
   let response: Response;
   try {
-    response = await fetch("https://api.openai.com/v1/responses", {
+    response = await fetch(`${endpointBase}/responses`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,

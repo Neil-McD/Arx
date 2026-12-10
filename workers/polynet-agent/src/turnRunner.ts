@@ -22,8 +22,10 @@ import {
   buildPolynetToolsExtension,
   extractLivePartialText,
   extractTurnOutcomeFromEntries,
+  resolveProviderForModelId,
   seedAdmittedHistory,
   splitAdmittedTranscript,
+  stripProviderPrefix,
   type AdmittedLiveTurn,
   type PolynetToolRunContext,
 } from "./piAdapter";
@@ -861,7 +863,10 @@ export async function executeAdmittedTurn(
     prepareAndStartSession: async (toolsExt) => {
       const session = await backend.createSession({
         agent: {
-          model: { provider: "openai", modelId: admitted.admitted_model_id },
+          model: {
+            provider: resolveProviderForModelId(admitted.admitted_model_id),
+            modelId: stripProviderPrefix(admitted.admitted_model_id),
+          },
           instructions: systemInstructions || undefined,
           extensions: [toolsExt],
           maxTurns: Math.max(1, Math.floor(admitted.budget?.maxToolSteps || 50)),

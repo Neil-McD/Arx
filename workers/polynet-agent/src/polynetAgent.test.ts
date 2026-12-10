@@ -28,7 +28,13 @@ import {
 } from "./auth";
 import { ConvexBridgeError, createConvexBridgeClient, type ConvexBridgeClient } from "./bridgeClient";
 import { MemoryParkedTurnStore } from "./parkedTurnStore";
-import { buildExpiredApprovalFallbackExtension, splitAdmittedTranscript } from "./piAdapter";
+import {
+  buildExpiredApprovalFallbackExtension,
+  buildProviderModels,
+  resolveProviderForModelId,
+  splitAdmittedTranscript,
+  stripProviderPrefix,
+} from "./piAdapter";
 import { handleAgentWorkerFetch } from "./router";
 import {
   executeAdmittedTurn,
@@ -1840,5 +1846,36 @@ describe("Slice 4A-2: Durable ToolPark approval pause & PiHarness.signal() resum
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  test("buildProviderModels registers native Pi 1.9.0 Meta muse-ember-1.1 and fails closed without META_API_KEY", () => {
+    expect(resolveProviderForModelId("muse-ember-1.1")).toBe("meta");
+    expect(resolveProviderForModelId("meta/muse-ember-1.1")).toBe("meta");
+    expect(resolveProviderForModelId("gpt-6-luna")).toBe("openai");
+    expect(stripProviderPrefix("meta/muse-ember-1.1")).toBe("muse-ember-1.1");
+
+    expect(() =>
+      buildProviderModels({
+        openAiApiKey: "sk-openai-only",
+        admittedModelId: "muse-ember-1.1",
+      }),
+    ).toThrow("meta_api_key_missing");
+
+    const metaModels = buildProviderModels({
+      openAiApiKey: "sk-openai-only",
+      metaApiKey: "meta-test-key",
+      admittedModelId: "muse-ember-1.1",
+      maxOutputTokens: 2048,
+    });
+    const resolved = metaModels.getModel("meta", "muse-ember-1.1");
+    expect(resolved).toBeDefined();
+    expect(resolved?.provider).toBe("meta");
+    expect(resolved?.api).toBe("openai-responses");
+    expect(resolved?.baseUrl).toBe("https://api.meta.ai/v1");
+    expect(resolved?.contextWindow).toBe(1_048_576);
+    expect(resolved?.maxTokens).toBe(2048);
+    expect(resolved?.cost.input).toBe(0.07);
+    expect(resolved?.cost.output).toBe(0.35);
+    expect(resolved?.cost.cacheRead).toBe(0.002);
   });
 });

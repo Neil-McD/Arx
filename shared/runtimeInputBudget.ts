@@ -96,6 +96,7 @@ const RUNTIME_MODEL_CAPACITY_PROFILES: readonly RuntimeModelCapacityProfile[] = 
   capacityProfile("openai_responses", "openai/gpt-5.6-luna", 1_050_000),
   capacityProfile("openai_responses", "openai/gpt-6-luna", 1_050_000),
   capacityProfile("openai_responses", "openai/gpt-5.5", 1_050_000),
+  capacityProfile("openai_responses", "meta/muse-ember-1.1", 1_048_576),
 ];
 
 function normalizeModelRef(value: unknown): string {

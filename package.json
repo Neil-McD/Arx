@@ -83,7 +83,7 @@
     "check:runtime-tool-policy-proof": "node --experimental-strip-types --experimental-specifier-resolution=node scripts/runtime_tool_policy_proof.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "1.4.0",
+    "@earendil-works/pi-agent-core": "1.9.0",
     "convex": "^1.42.1",
     "highlight.js": "^11.11.1",
     "katex": "0.18.2",

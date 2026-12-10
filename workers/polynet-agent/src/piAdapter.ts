@@ -21,6 +21,7 @@ import {
   stream as streamOpenAIResponses,
   streamSimple as streamSimpleOpenAIResponses,
 } from "@earendil-works/pi-ai/api/openai-responses";
+import { META_MODELS } from "@earendil-works/pi-ai/providers/meta.models";
 import { createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
 import type {
   AssistantMessage,
@@ -48,6 +49,104 @@ import type {
 export const POLYNET_TOOLS_EXTENSION_NAME = "polynet.tools";
 
 export type AdmittedLiveTurn = Extract<AdmitTurnResponse, { replay: false }>;
+
+export type AgentProviderId = "openai" | "meta";
+
+export function resolveProviderForModelId(modelId: string | null | undefined): AgentProviderId {
+  const normalized = String(modelId ?? "").trim().toLowerCase();
+  if (normalized.startsWith("meta/") || normalized.startsWith("muse-")) {
+    return "meta";
+  }
+  return "openai";
+}
+
+export function stripProviderPrefix(modelId: string | null | undefined): string {
+  const trimmed = String(modelId ?? "").trim();
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0) return trimmed;
+  const prefix = trimmed.slice(0, slash).toLowerCase();
+  if (prefix === "meta" || prefix === "openai") {
+    return trimmed.slice(slash + 1).trim();
+  }
+  return trimmed;
+}
+
+export interface BuildProviderModelsOptions {
+  openAiApiKey?: string;
+  openAiBaseUrl?: string;
+  metaApiKey?: string;
+  metaBaseUrl?: string;
+  admittedModelId: string;
+  maxOutputTokens?: number;
+}
+
+export function buildProviderModels(options: BuildProviderModelsOptions): Models {
+  const provider = resolveProviderForModelId(options.admittedModelId);
+  const rawModelId = stripProviderPrefix(options.admittedModelId) || "gpt-5.4";
+  const maxTokens = Math.max(256, Math.min(32_768, Math.floor(options.maxOutputTokens ?? 4096)));
+
+  if (provider === "meta") {
+    const apiKey = String(options.metaApiKey ?? "").trim();
+    if (!apiKey) {
+      throw new Error("meta_api_key_missing");
+    }
+    const baseUrl = String(options.metaBaseUrl ?? "").trim() || "https://api.meta.ai/v1";
+    const catalogModel = (META_MODELS as Record<string, Model<"openai-responses"> | undefined>)[rawModelId];
+    const metaModel: Model<"openai-responses"> = catalogModel
+      ? {
+          ...catalogModel,
+          baseUrl,
+          maxTokens: Math.min(catalogModel.maxTokens, maxTokens),
+        }
+      : {
+          id: rawModelId,
+          name: rawModelId,
+          api: "openai-responses",
+          provider: "meta",
+          baseUrl,
+          reasoning: true,
+          input: ["text", "image"],
+          cost: { input: 0.07, output: 0.35, cacheRead: 0.002, cacheWrite: 0 },
+          contextWindow: 1_048_576,
+          maxTokens,
+        };
+
+    const models = createModels({
+      authContext: {
+        env: async (name) => (name === "META_API_KEY" && apiKey ? apiKey : undefined),
+        fileExists: async () => false,
+      },
+    });
+
+    models.setProvider(
+      createProvider({
+        id: "meta",
+        name: "Meta",
+        baseUrl,
+        auth: {
+          apiKey: {
+            name: "Meta Model API key",
+            resolve: async () => ({ auth: { apiKey }, source: "env" }),
+          },
+        },
+        models: [metaModel],
+        api: {
+          stream: streamOpenAIResponses,
+          streamSimple: streamSimpleOpenAIResponses,
+        },
+      }),
+    );
+
+    return models;
+  }
+
+  return buildOpenAIModels({
+    apiKey: String(options.openAiApiKey ?? ""),
+    baseUrl: options.openAiBaseUrl,
+    admittedModelId: rawModelId,
+    maxOutputTokens: maxTokens,
+  });
+}
 
 export interface BuildOpenAIModelsOptions {
   apiKey: string;
