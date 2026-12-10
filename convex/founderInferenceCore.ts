@@ -1,5 +1,6 @@
 import {
   COMMUNITY_OWNER_FUNDED_MODEL_ID,
+  META_MUSE_EMBER_1_1_MODEL_ID,
   isRequestBreakdownPricedModel,
   type FounderProviderRequestUsage,
   type CommunityInferenceFundingAdmission,
@@ -41,7 +42,7 @@ export type FounderInferenceReceiptRow = {
   usageCycleId?: any;
   operatorUsageCycleId?: any;
   surface: CommunityInferenceSurface;
-  provider: "openai";
+  provider: "openai" | "meta";
   modelId: string;
   status: "authorized" | "settled" | "failed" | "indeterminate";
   claimToken: string;
@@ -113,7 +114,12 @@ export async function getUniqueFounderInferenceReceiptByKey(
 
 export async function resolveCommunityInferenceModelForReceipt(
   ctx: any,
-  args: { communityId: unknown; surface: CommunityInferenceSurface; receiptKey: string },
+  args: {
+    communityId: unknown;
+    surface: CommunityInferenceSurface;
+    receiptKey: string;
+    evalModelId?: string;
+  },
 ): Promise<string> {
   const receipt = await getUniqueFounderInferenceReceiptByKey(ctx, args.receiptKey);
   if (receipt) {
@@ -121,6 +127,16 @@ export async function resolveCommunityInferenceModelForReceipt(
       throw new Error("founder_inference_receipt_conflict");
     }
     return receipt.modelId;
+  }
+  if (args.evalModelId && process.env.POLYNET_ALLOW_SEED === "1") {
+    const normalizedEval = String(args.evalModelId).trim();
+    if (
+      normalizedEval === COMMUNITY_OWNER_FUNDED_MODEL_ID ||
+      normalizedEval === META_MUSE_EMBER_1_1_MODEL_ID
+    ) {
+      return normalizedEval;
+    }
+    throw new Error("founder_inference_model_unsupported");
   }
   return COMMUNITY_OWNER_FUNDED_MODEL_ID;
 }

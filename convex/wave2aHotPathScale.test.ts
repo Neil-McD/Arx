@@ -10,7 +10,7 @@ import { markReplyDraftDue } from "./communityReplyDrafts";
 import { communityScopeKey, workFor } from "./communityNotesStore";
 
 const modules = import.meta.glob(["./*.ts", "!./*.test.ts", "./_generated/**/*.*s"]);
-const NOW = Date.UTC(2026, 10, 21, 16, 0, 0);
+const NOW = Date.now();
 
 async function seedWorld(t: any) {
   return await t.run(async (ctx: any) => {

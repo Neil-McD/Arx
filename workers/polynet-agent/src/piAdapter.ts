@@ -455,8 +455,8 @@ export async function seedAdmittedHistory(
         role: "assistant",
         content: text ? [{ type: "text", text }] : [],
         api: "openai-responses",
-        provider: "openai",
-        model: modelId,
+        provider: resolveProviderForModelId(modelId),
+        model: stripProviderPrefix(modelId),
         usage: {
           input: 0,
           output: 0,
@@ -992,7 +992,10 @@ export function extractTurnOutcomeFromEntries(params: {
         const safeOut = Math.floor(outputTokens);
         const safeCacheRead = Number.isFinite(cacheReadTokens) && cacheReadTokens >= 0 ? Math.floor(cacheReadTokens) : 0;
         const safeCacheWrite = Number.isFinite(cacheWriteTokens) && cacheWriteTokens >= 0 ? Math.floor(cacheWriteTokens) : 0;
-        promptTokens += safeIn;
+        // pi-ai splits cached and cache-write tokens out of usage.input, whereas Convex
+        // founderPlanPricing expects promptTokens to be total input tokens (inclusive of cache).
+        const totalPromptTokens = safeIn + safeCacheRead + safeCacheWrite;
+        promptTokens += totalPromptTokens;
         completionTokens += safeOut;
         providerRequests.push({
           requestId:
@@ -1006,7 +1009,7 @@ export function extractTurnOutcomeFromEntries(params: {
                 ? msg.model.trim()
                 : params.fallbackModelId,
           serviceTier: "default",
-          promptTokens: safeIn,
+          promptTokens: totalPromptTokens,
           completionTokens: safeOut,
           cachedInputTokens: safeCacheRead,
           cacheWriteTokens: safeCacheWrite,

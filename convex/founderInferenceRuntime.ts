@@ -50,6 +50,7 @@ export async function claimCommunityInferenceFundingSession(args: {
   sourceRunId: string;
   admission: CommunityInferenceFundingAdmission;
   requireProactiveTier?: boolean;
+  evalModelId?: string;
 }): Promise<CommunityInferenceFundingSession> {
   if (args.admission.ok === false) throw new Error(args.admission.code);
   const receiptKey = String(args.receiptKey ?? "").trim();
@@ -69,6 +70,7 @@ export async function claimCommunityInferenceFundingSession(args: {
         args.admission.mode === "platform_subscription" ? args.admission.subscriptionId : undefined,
       surface: args.surface,
       ...(args.requireProactiveTier ? { requireProactiveTier: true } : {}),
+      ...(args.evalModelId ? { evalModelId: args.evalModelId } : {}),
       claimToken,
       nowMs: Date.now(),
     },

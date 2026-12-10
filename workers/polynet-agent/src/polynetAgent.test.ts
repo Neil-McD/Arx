@@ -31,7 +31,9 @@ import { MemoryParkedTurnStore } from "./parkedTurnStore";
 import {
   buildExpiredApprovalFallbackExtension,
   buildProviderModels,
+  extractTurnOutcomeFromEntries,
   resolveProviderForModelId,
+  seedAdmittedHistory,
   splitAdmittedTranscript,
   stripProviderPrefix,
 } from "./piAdapter";
@@ -683,7 +685,8 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
             responseModel: "gpt-5.4",
             responseId: "resp_step_1",
             usage: {
-              input: 150,
+              // pi-ai reports uncached input separately from cacheRead/cacheWrite
+              input: 110,
               output: 30,
               cacheRead: 40,
               cacheWrite: 0,
@@ -703,7 +706,8 @@ describe("Pi durable turn runner over real @earendil-works/pi-durable Harness", 
             responseModel: "gpt-5.4",
             responseId: "resp_step_2",
             usage: {
-              input: 220,
+              // High cache hit (cacheRead > uncached input): total prompt = 100 + 120 = 220
+              input: 100,
               output: 18,
               cacheRead: 120,
               cacheWrite: 0,
@@ -1877,5 +1881,188 @@ describe("Slice 4A-2: Durable ToolPark approval pause & PiHarness.signal() resum
     expect(resolved?.cost.input).toBe(0.07);
     expect(resolved?.cost.output).toBe(0.35);
     expect(resolved?.cost.cacheRead).toBe(0.002);
+  });
+
+  test("seedAdmittedHistory tags assistant entries with resolved provider and stripped modelId", async () => {
+    const appended: Array<{ entry: unknown; payload: any }> = [];
+    const fakeTx = {
+      appendEntry: async (entry: unknown, _convId: unknown, payload: any) => {
+        appended.push({ entry, payload });
+      },
+    } as any;
+
+    await seedAdmittedHistory(
+      fakeTx,
+      1 as ConversationId,
+      [
+        { role: "user", content: "Hi" },
+        { role: "assistant", content: "Hello from Muse." },
+      ],
+      "meta/muse-ember-1.1",
+    );
+
+    expect(appended).toHaveLength(2);
+    const assistantMsg = appended[1].payload.model[0] as AssistantMessage;
+    expect(assistantMsg.provider).toBe("meta");
+    expect(assistantMsg.model).toBe("muse-ember-1.1");
+  });
+
+  test("extractTurnOutcomeFromEntries recombines pi-ai uncached input with cacheRead and cacheWrite into total promptTokens", () => {
+    const fakeAssistantEntry = {
+      kind: "pi.assistant",
+      model: [
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "Cached answer" }],
+          api: "openai-responses",
+          provider: "meta",
+          model: "muse-ember-1.1",
+          responseModel: "muse-ember-1.1-20261208",
+          responseId: "resp_cache_heavy",
+          usage: {
+            input: 200,
+            output: 50,
+            cacheRead: 8_000,
+            cacheWrite: 100,
+            totalTokens: 8_350,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "stop",
+          timestamp: Date.now(),
+        },
+      ],
+    } as any;
+
+    const extracted = extractTurnOutcomeFromEntries({
+      entries: [fakeAssistantEntry],
+      seededEntryCount: 0,
+      fallbackModelId: "muse-ember-1.1",
+    });
+
+    expect(extracted.usageComplete).toBe(true);
+    expect(extracted.promptTokens).toBe(8_300);
+    expect(extracted.completionTokens).toBe(50);
+    expect(extracted.providerRequests).toEqual([
+      {
+        requestId: "resp_cache_heavy",
+        modelId: "muse-ember-1.1-20261208",
+        serviceTier: "default",
+        promptTokens: 8_300,
+        completionTokens: 50,
+        cachedInputTokens: 8_000,
+        cacheWriteTokens: 100,
+      },
+    ]);
+  });
+
+  test("executeAdmittedTurn sets thinkingLevel to medium on Pi sessions", async () => {
+    const capturedAgentChanges: AgentChange[] = [];
+    const { backend: realBackend, close } = await createMemoryPiBackend();
+    const spyingBackend: PiBackendAdapter = {
+      ...realBackend,
+      createSession: async (args) => {
+        capturedAgentChanges.push(args.agent);
+        return await realBackend.createSession(args);
+      },
+    };
+
+    try {
+      const admitted = makeAdmittedTurn({ admitted_model_id: "muse-ember-1.1" });
+      const bridge: ConvexBridgeClient = {
+        admitTurn: async () => admitted,
+        executeTool: async () => {
+          throw new Error("unexpected tool call");
+        },
+        settleTurn: async () => ({
+          ok: true,
+          already_settled: false,
+          run_id: admitted.run_id,
+          status: "ok",
+          assistant_message_id: "msg_1",
+          assistant_message_key: "key_1",
+          assistant_message_seq: 1,
+        }),
+        parkTurn: async () => {
+          throw new Error("unexpected park");
+        },
+        resumeTurn: async () => {
+          throw new Error("unexpected resume");
+        },
+      };
+
+      const metaModel: Model<"openai-responses"> = {
+        id: "muse-ember-1.1",
+        name: "Muse Ember 1.1",
+        api: "openai-responses",
+        provider: "meta",
+        baseUrl: "https://api.meta.test/v1",
+        reasoning: true,
+        input: ["text", "image"],
+        cost: { input: 0.07, output: 0.35, cacheRead: 0.002, cacheWrite: 0 },
+        contextWindow: 1_048_576,
+        maxTokens: 2048,
+      };
+      const runMetaStep = () => {
+        const stream = createAssistantMessageEventStream();
+        void (async () => {
+          const finalMsg: AssistantMessage = {
+            role: "assistant",
+            content: [{ type: "text", text: "Hi from Meta!" }],
+            api: "openai-responses",
+            provider: "meta",
+            model: "muse-ember-1.1",
+            responseModel: "muse-ember-1.1",
+            responseId: "resp_meta_turn_1",
+            usage: {
+              input: 100,
+              output: 10,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 110,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            stopReason: "stop",
+            timestamp: Date.now(),
+          };
+          stream.push({ type: "done", reason: "stop", message: finalMsg });
+          stream.end(finalMsg);
+        })();
+        return stream;
+      };
+      const metaModels = createModels();
+      metaModels.setProvider(
+        createProvider({
+          id: "meta",
+          name: "Meta Test",
+          baseUrl: "https://api.meta.test/v1",
+          auth: {
+            apiKey: {
+              name: "Meta API key",
+              resolve: async () => ({ auth: { apiKey: "meta-test-key" }, source: "env" }),
+            },
+          },
+          models: [metaModel],
+          api: {
+            stream: runMetaStep as any,
+            streamSimple: runMetaStep as any,
+          },
+        }),
+      );
+
+      const res = await executeAdmittedTurn({
+        admitRequest: { thread_id: admitted.thread_key, idempotency_key: admitted.run_id, message: { text: "Hello" } },
+        bridge,
+        backend: spyingBackend,
+        createModelsForTurn: () => metaModels,
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.status).toBe("ok");
+      expect(capturedAgentChanges).toHaveLength(1);
+      expect(capturedAgentChanges[0].model).toEqual({ provider: "meta", modelId: "muse-ember-1.1" });
+      expect(capturedAgentChanges[0].thinkingLevel).toBe("medium");
+    } finally {
+      await close();
+    }
   });
 });

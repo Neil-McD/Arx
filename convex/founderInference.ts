@@ -8,6 +8,7 @@ import {
   PLATFORM_HOME_COMMUNITY_AGENT_LIMIT_REACHED,
   PLATFORM_HOME_MEMBER_LIMITED_SURFACES,
   PLATFORM_HOME_MEMBER_MONTHLY_AGENT_TURNS,
+  resolveInferenceProvider,
   utcMonthWindow,
   type CommunityInferenceFundingAdmission,
   type CommunityInferenceSurface,
@@ -29,11 +30,17 @@ import { isPlatformHomeCommunity } from "./platformHomeCommunity";
 import { founderProviderRequestUsageValidator, requireFounderInferencePricingFromEnv, snapshotFounderRunPricing, type FounderRunPricing } from "./founderPlanPricing";
 
 export const resolveCommunityInferenceModelInternal = internalQuery({
-  args: { communityId: v.id("communities"), surface: v.string(), receiptKey: v.string() },
+  args: {
+    communityId: v.id("communities"),
+    surface: v.string(),
+    receiptKey: v.string(),
+    evalModelId: v.optional(v.string()),
+  },
   handler: async (ctx, args) => await resolveCommunityInferenceModelForReceipt(ctx, {
     communityId: args.communityId,
     surface: args.surface as CommunityInferenceSurface,
     receiptKey: args.receiptKey,
+    ...(args.evalModelId ? { evalModelId: args.evalModelId } : {}),
   }),
 });
 
@@ -208,6 +215,7 @@ export const claimCommunityInferenceReceiptInternal = internalMutation({
     expectedFounderSubscriptionId: v.optional(v.id("founderSubscriptions")),
     surface: communityInferenceSurfaceValidator,
     requireProactiveTier: v.optional(v.boolean()),
+    evalModelId: v.optional(v.string()),
     claimToken: v.string(),
     nowMs: v.number(),
   },
@@ -341,6 +349,7 @@ export const claimCommunityInferenceReceiptInternal = internalMutation({
       communityId: args.communityId,
       surface: args.surface,
       receiptKey,
+      ...(args.evalModelId ? { evalModelId: args.evalModelId } : {}),
     });
     let usageCycleId: any | undefined;
     let operatorUsageCycleId: any | undefined;
@@ -394,7 +403,7 @@ export const claimCommunityInferenceReceiptInternal = internalMutation({
       usageCycleId,
       operatorUsageCycleId,
       surface: args.surface,
-      provider: "openai",
+      provider: resolveInferenceProvider(modelId),
       modelId,
       status: "authorized",
       claimToken,

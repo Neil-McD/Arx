@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   buildInferenceModelRef,
+  COMMUNITY_OWNER_FUNDED_MODEL_ID,
   isRequestBreakdownPricedModel,
   META_MUSE_EMBER_1_1_MODEL_ID,
   resolveInferenceProvider,
 } from "../shared/founderInference";
 import { resolveRuntimeModelCapacityProfile } from "../shared/runtimeInputBudget";
+import { resolveCommunityInferenceModelForReceipt } from "./founderInferenceCore";
+import {
+  createFounderInferenceUsageTotals,
+  founderProviderRequests,
+  recordFounderProviderSuccess,
+} from "./founderInferenceUsage";
 import {
   calculateFounderRequestCosts,
   calculateFounderRunCostMicros,
@@ -19,6 +26,7 @@ import {
 describe("Meta Muse Ember 1.1 inference support", () => {
   const originalMetaKey = process.env.META_API_KEY;
   const originalOpenAiKey = process.env.OPENAI_API_KEY;
+  const originalAllowSeed = process.env.POLYNET_ALLOW_SEED;
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -26,6 +34,8 @@ describe("Meta Muse Ember 1.1 inference support", () => {
     else process.env.META_API_KEY = originalMetaKey;
     if (originalOpenAiKey === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = originalOpenAiKey;
+    if (originalAllowSeed === undefined) delete process.env.POLYNET_ALLOW_SEED;
+    else process.env.POLYNET_ALLOW_SEED = originalAllowSeed;
   });
 
   test("resolves Meta provider, capacity profile, and flat 1M-context pricing without surcharge", () => {
@@ -174,5 +184,98 @@ describe("Meta Muse Ember 1.1 inference support", () => {
       expect(result.providerRequestUsage?.cachedInputTokens).toBe(50);
       expect(result.providerRequestUsage?.cacheWriteTokens).toBe(0);
     }
+  });
+
+  test("recordFounderProviderSuccess accepts dated snapshot model IDs for muse-ember-1.1 and settles accurately", () => {
+    const totals = createFounderInferenceUsageTotals("muse-ember-1.1");
+    recordFounderProviderSuccess(totals, {
+      promptTokens: 100_000,
+      completionTokens: 2_000,
+      providerRequestUsage: {
+        requestId: "resp_meta_snap_1",
+        modelId: "muse-ember-1.1-20261208",
+        serviceTier: "default",
+        promptTokens: 100_000,
+        completionTokens: 2_000,
+        cachedInputTokens: 80_000,
+        cacheWriteTokens: 0,
+      },
+    });
+    expect(totals.complete).toBe(true);
+    expect(founderProviderRequests(totals)).toHaveLength(1);
+
+    const pricing = snapshotFounderRunPricing("muse-ember-1.1", {
+      pricingVersion: "founder_plan_luna_v1",
+      inputCostMicrosPerMillionTokens: 0,
+      outputCostMicrosPerMillionTokens: 0,
+    });
+    // uncached 20k * 0.07 = 1,400; cached 80k * 0.002 = 160; output 2k * 0.35 = 700 -> 2,260 micros
+    expect(
+      calculateFounderRequestCosts({
+        requests: founderProviderRequests(totals)!,
+        pricing,
+        promptTokens: totals.promptTokens,
+        completionTokens: totals.completionTokens,
+      }),
+    ).toBe(2_260);
+
+    // Unrelated model ID still fails closed (marks usage incomplete)
+    recordFounderProviderSuccess(totals, {
+      promptTokens: 1_000,
+      completionTokens: 100,
+      providerRequestUsage: {
+        requestId: "resp_wrong_model",
+        modelId: "gpt-6-luna",
+        serviceTier: "default",
+        promptTokens: 1_000,
+        completionTokens: 100,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    });
+    expect(totals.complete).toBe(false);
+  });
+
+  test("resolveCommunityInferenceModelForReceipt honors evalModelId only when POLYNET_ALLOW_SEED=1", async () => {
+    const emptyReceiptCtx = {
+      db: {
+        query: () => ({
+          withIndex: () => ({
+            take: async () => [],
+          }),
+        }),
+      },
+    };
+
+    // Production (POLYNET_ALLOW_SEED unset): evalModelId is ignored, stays pinned to COMMUNITY_OWNER_FUNDED_MODEL_ID
+    delete process.env.POLYNET_ALLOW_SEED;
+    expect(
+      await resolveCommunityInferenceModelForReceipt(emptyReceiptCtx, {
+        communityId: "comm_1",
+        surface: "member_agent_dock",
+        receiptKey: "rk_prod_1",
+        evalModelId: META_MUSE_EMBER_1_1_MODEL_ID,
+      }),
+    ).toBe(COMMUNITY_OWNER_FUNDED_MODEL_ID);
+
+    // Staging (POLYNET_ALLOW_SEED=1): allowlisted evalModelId is honored, unknown fails closed
+    process.env.POLYNET_ALLOW_SEED = "1";
+    expect(
+      await resolveCommunityInferenceModelForReceipt(emptyReceiptCtx, {
+        communityId: "comm_1",
+        surface: "member_agent_dock",
+        receiptKey: "rk_staging_1",
+        evalModelId: META_MUSE_EMBER_1_1_MODEL_ID,
+      }),
+    ).toBe(META_MUSE_EMBER_1_1_MODEL_ID);
+
+    await expect(
+      resolveCommunityInferenceModelForReceipt(emptyReceiptCtx, {
+        communityId: "comm_1",
+        surface: "member_agent_dock",
+        receiptKey: "rk_staging_2",
+        evalModelId: "unknown-model-999",
+      }),
+    ).rejects.toThrow("founder_inference_model_unsupported");
   });
 });

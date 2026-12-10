@@ -30,7 +30,11 @@ import {
   type RuntimeKernelToolExecutionResult,
 } from "../shared/runtimeKernelTypes";
 import type { RuntimeKernelParams } from "../shared/runtimeKernel";
-import type { CommunityInferenceFundingAdmission, CommunityInferenceSurface } from "../shared/founderInference";
+import {
+  buildInferenceModelRef,
+  type CommunityInferenceFundingAdmission,
+  type CommunityInferenceSurface,
+} from "../shared/founderInference";
 import {
   claimCommunityInferenceFundingSession,
   failCommunityInferenceFundingSession,
@@ -162,6 +166,8 @@ export async function runFundedCommunityAgent(args: {
   // Told about each tool call as it starts and ends, beside the run's events.
   onToolStepStart?: RuntimeKernelParams<RetrievalToolName>["onToolStepStart"];
   onToolStepFinish?: RuntimeKernelParams<RetrievalToolName>["onToolStepFinish"];
+  // Staging-only eval model override (honored only when POLYNET_ALLOW_SEED=1).
+  evalModelId?: string;
 }): Promise<CommunityAgentRunResult> {
   const abortable = args.abortable ?? runDirectly;
   // Work with nobody present (reviews, briefs) is not an answer.
@@ -191,7 +197,10 @@ export async function runFundedCommunityAgent(args: {
   try {
     await args.beforeEachCompletion?.();
     const admittedModelId = await args.ctx.runQuery(internalRefs.founderInference.resolveCommunityInferenceModelInternal, {
-      communityId: args.communityId, receiptKey: args.receiptKey, surface: args.surface,
+      communityId: args.communityId,
+      receiptKey: args.receiptKey,
+      surface: args.surface,
+      ...(args.evalModelId ? { evalModelId: args.evalModelId } : {}),
     });
     usage = createFounderInferenceUsageTotals(admittedModelId);
     completion = await runPiRuntimeKernel<RetrievalToolName>({
@@ -202,7 +211,7 @@ export async function runFundedCommunityAgent(args: {
       },
       inputBudget: {
         transport: "openai_responses",
-        modelRef: `openai/${admittedModelId}`,
+        modelRef: buildInferenceModelRef(admittedModelId),
         reservedOutputTokens: args.maxOutputTokens,
         toolSchemas: tools,
         recordPlan: async (budgetPlan) => {
@@ -239,6 +248,7 @@ export async function runFundedCommunityAgent(args: {
             fundingSession = await claimCommunityInferenceFundingSession({
               ctx: args.ctx, receiptKey: args.receiptKey, sourceRunId: args.sourceRunId,
               communityId: args.communityId, actorUserId: args.actorUserId, surface: args.surface, admission: args.admission,
+              ...(args.evalModelId ? { evalModelId: args.evalModelId } : {}),
             });
           }
           if (fundingSession.modelId !== admittedModelId) throw new Error("founder_inference_model_changed_before_start");

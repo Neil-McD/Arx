@@ -15,6 +15,10 @@ export function createFounderInferenceUsageTotals(modelId: string): FounderInfer
   return { modelId, promptTokens: 0, completionTokens: 0, providerRequests: [], complete: true };
 }
 
+function providerUsageModelMatches(actual: string | undefined, expected: string): boolean {
+  return actual === expected || (typeof actual === "string" && actual.startsWith(`${expected}-`));
+}
+
 export function recordFounderProviderSuccess(
   totals: FounderInferenceUsageTotals,
   result: { promptTokens?: number | null; completionTokens?: number | null; providerRequestUsage?: FounderProviderRequestUsage },
@@ -24,8 +28,11 @@ export function recordFounderProviderSuccess(
     return;
   }
   if (isRequestBreakdownPricedModel(totals.modelId)) {
-    if (result.providerRequestUsage?.modelId === totals.modelId) totals.providerRequests.push(result.providerRequestUsage);
-    else totals.complete = false;
+    if (result.providerRequestUsage && providerUsageModelMatches(result.providerRequestUsage.modelId, totals.modelId)) {
+      totals.providerRequests.push(result.providerRequestUsage);
+    } else {
+      totals.complete = false;
+    }
   }
   totals.promptTokens += Math.max(0, Math.floor(Number(result.promptTokens)));
   totals.completionTokens += Math.max(0, Math.floor(Number(result.completionTokens)));

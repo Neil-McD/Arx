@@ -287,8 +287,8 @@ describe("Slice 2 — Realized LTV Ledger, Stage MRR, and Verified Saved Revenue
         accessSource: "paid_subscription",
         pricePointId,
         state: "active",
-        activatedAt: nowMs - 95 * DAY_MS,
-        createdAt: nowMs - 95 * DAY_MS,
+        activatedAt: nowMs - 91 * DAY_MS,
+        createdAt: nowMs - 91 * DAY_MS,
         updatedAt: nowMs - 5 * DAY_MS,
       } as any);
       await ctx.db.insert("communitySubscriptions", {
@@ -303,7 +303,7 @@ describe("Slice 2 — Realized LTV Ledger, Stage MRR, and Verified Saved Revenue
         currentPeriodStartAt: nowMs - 4 * DAY_MS,
         currentPeriodEndAt: nowMs + 26 * DAY_MS,
         cancelAtPeriodEnd: false,
-        createdAt: nowMs - 95 * DAY_MS,
+        createdAt: nowMs - 91 * DAY_MS,
         updatedAt: nowMs - 4 * DAY_MS,
       });
       // Chief of Staff sent a quiet_member rescue 18 days ago; Maya returned in the connected app 12 days ago
@@ -333,7 +333,7 @@ describe("Slice 2 — Realized LTV Ledger, Stage MRR, and Verified Saved Revenue
             source: "app",
           },
         ],
-        createdAt: nowMs - 90 * DAY_MS,
+        createdAt: nowMs - 86 * DAY_MS,
         updatedAt: nowMs - 12 * DAY_MS,
       });
       await ctx.db.insert("distributionAttributionDeliveries", {
@@ -343,8 +343,8 @@ describe("Slice 2 — Realized LTV Ledger, Stage MRR, and Verified Saved Revenue
         clickId: "clk_yt_123",
         status: "delivered",
         attemptCount: 1,
-        createdAt: nowMs - 96 * DAY_MS,
-        updatedAt: nowMs - 96 * DAY_MS,
+        createdAt: nowMs - 92 * DAY_MS,
+        updatedAt: nowMs - 92 * DAY_MS,
       });
       return { communityId, membershipId };
     });

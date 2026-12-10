@@ -349,7 +349,7 @@ export default defineSchema({
       v.literal("community_setup_generation"),
       v.literal("community_founder_brief"),
     ),
-    provider: v.literal("openai"),
+    provider: v.union(v.literal("openai"), v.literal("meta")),
     modelId: v.string(),
     status: v.union(
       v.literal("authorized"),

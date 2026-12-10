@@ -867,6 +867,7 @@ export async function executeAdmittedTurn(
             provider: resolveProviderForModelId(admitted.admitted_model_id),
             modelId: stripProviderPrefix(admitted.admitted_model_id),
           },
+          thinkingLevel: "medium",
           instructions: systemInstructions || undefined,
           extensions: [toolsExt],
           maxTurns: Math.max(1, Math.floor(admitted.budget?.maxToolSteps || 50)),

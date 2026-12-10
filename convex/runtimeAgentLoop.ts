@@ -802,6 +802,7 @@ async function executeRetrievalAgentLoop(
     receiptKey: `member_agent_dock:${params.runId}`,
     sourceRunId: `runtime:${params.runId}`,
     admission: params.communityInferenceAdmission,
+    ...(params.measurementWithoutReceipt ? { evalModelId: params.requestedModelId } : {}),
     messages: nativeTranscript,
     tools: effectiveAllowedToolNames,
     maxOutputTokens: params.maxTokens,
