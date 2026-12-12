@@ -710,7 +710,7 @@ export function personalStoredKey(principalKind: string, userId: string, key: st
 }
 
 function channelActorKind(principalKind: PolynetPrincipalKind) {
-  return principalKind === "community_app" ? "human" as const : principalKind;
+  return principalKind;
 }
 
 async function resolveCommunityTarget(args: {
@@ -4413,7 +4413,7 @@ async function takeBudgets(args: { ctx: any; userId: string; principalKind: Poly
   const parsed = parsePolynetSemanticRepositoryPath(input.path ?? input.target);
   const community = parsed.ok && parsed.kind === "community" ? parsed : null;
   const takes = budgetTakesFor({
-    ownAi: args.principalKind === "external_mcp", toolName: args.toolName,
+    ownAi: args.principalKind === "external_mcp", connectedApp: args.principalKind === "community_app", toolName: args.toolName,
     operation: typeof input.operation === "string" ? input.operation : null,
     mode: typeof input.mode === "string" ? input.mode : null,
     communitySlug: community?.communitySlug ?? null, localPath: community?.localPath ?? null,

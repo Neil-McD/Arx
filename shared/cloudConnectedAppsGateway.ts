@@ -1,4 +1,5 @@
 // Connected apps (convex/connectedApps.ts; one door, docs/specs/builder-modalities-v0.md).
+import type { ConnectedAppMemberScope } from "./connectedAppMemberScopes";
 import { bootstrapConvexAuthenticatedClient } from "./convexAuthenticatedClient";
 
 export type CloudConnectedApp = {
@@ -15,12 +16,13 @@ export type ConnectedAppAuthorizeContext =
   | {
       ok: true;
       redirect_uri: string;
+      scopes?: ConnectedAppMemberScope[];
       app: { app_id: string; name: string; app_url: string | null };
       community: { slug: string; name: string };
       user: { email: string | null; email_verified: boolean; display_name: string | null; is_blocked: boolean; setup_required?: boolean };
       access: { allowed: boolean; tier: { key: string; name: string } | null; grants: string[] };
     }
-  | { ok: false; error: "invalid_client" | "invalid_redirect_uri" | "invalid_pkce" };
+  | { ok: false; error: "invalid_client" | "invalid_redirect_uri" | "invalid_pkce" | "invalid_scope" };
 type AppsCall = { session: unknown; communityId: string };
 
 async function client(session: unknown) {
@@ -77,6 +79,7 @@ export async function fetchConnectedAppAuthorizeContext(params: {
   redirectUri: string;
   codeChallenge: string;
   codeChallengeMethod: string;
+  scope?: string;
 }): Promise<ConnectedAppAuthorizeContext> {
   const { client: convex, authSubject } = await client(params.session);
   return await convex.query("connectedApps:getConnectedAppAuthorizeContext" as any, {
@@ -85,6 +88,7 @@ export async function fetchConnectedAppAuthorizeContext(params: {
     redirectUri: params.redirectUri,
     codeChallenge: params.codeChallenge,
     codeChallengeMethod: params.codeChallengeMethod,
+    ...(params.scope !== undefined ? { scope: params.scope } : {}),
   });
 }
 
@@ -94,6 +98,7 @@ export async function approveConnectedAppAuthorization(params: {
   redirectUri: string;
   codeChallenge: string;
   codeChallengeMethod: string;
+  scope?: string;
 }): Promise<{ code: string; redirect_uri: string }> {
   const { client: convex, authSubject } = await client(params.session);
   return await convex.mutation("connectedApps:approveConnectedAppAuthorization" as any, {
@@ -102,5 +107,6 @@ export async function approveConnectedAppAuthorization(params: {
     redirectUri: params.redirectUri,
     codeChallenge: params.codeChallenge,
     codeChallengeMethod: params.codeChallengeMethod,
+    ...(params.scope !== undefined ? { scope: params.scope } : {}),
   });
 }

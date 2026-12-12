@@ -1,6 +1,7 @@
 // One door: the routes a builder's own app calls, server to server, with the
 // secret Polynet gave it ("Authorization: Bearer psk_..."). No browser calls
 // these: no CORS, and nothing here takes a Polynet session.
+import { MEMBER_SESSION_SECONDS } from "./connectedAppMemberAccess";
 import { internal } from "./_generated/api";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { normalizeCommunityAcquisitionAttribution } from "./distributionAttributionCore";
@@ -8,19 +9,66 @@ import { normalizeCommunityAcquisitionAttribution } from "./distributionAttribut
 export const CONNECTED_APP_ACCESS_PATH = "/apps/v1/access";
 export const CONNECTED_APP_SALES_PATH = "/apps/v1/sales";
 export const CONNECTED_APP_OAUTH_TOKEN_PATH = "/apps/v1/oauth/token";
+export const CONNECTED_APP_OAUTH_REVOKE_PATH = "/apps/v1/oauth/revoke";
+export const CONNECTED_APP_MEMBER_ME_PATH = "/apps/v1/member/me";
 export const CONNECTED_APP_MILESTONES_PATH = "/apps/v1/milestones";
 
 function json(status: number, payload: unknown): Response {
   return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
 
-async function requireApp(ctx: any, req: Request) {
+function appSecret(req: Request) {
   const header = req.headers.get("authorization") ?? "";
   const match = /^bearer\s+(psk_[a-f0-9]{48})$/i.exec(header.trim());
-  const secret = match && /^psk_[a-f0-9]{48}$/.test(match[1]) ? match[1] : null;
+  return match && /^psk_[a-f0-9]{48}$/.test(match[1]) ? match[1] : null;
+}
+
+async function requireApp(ctx: any, req: Request) {
+  const secret = appSecret(req);
   if (!secret) return json(401, { error: "app_secret_required" });
-  const app = await ctx.runQuery(internal.connectedApps.resolveConnectedAppBySecretInternal, { secretHash: await sha256Hex(secret) });
-  return app ?? json(401, { error: "app_secret_invalid" });
+  const appSecretHash = await sha256Hex(secret);
+  const app = await ctx.runQuery(internal.connectedApps.resolveConnectedAppBySecretInternal, { secretHash: appSecretHash });
+  return app ? { ...app, appSecretHash } : json(401, { error: "app_secret_invalid" });
+}
+
+const memberErrors = {
+  invalid_request: [400, "This endpoint takes no query parameters."],
+  app_secret_required: [401, "Provide the app secret."],
+  app_secret_invalid: [401, "The app secret is invalid."],
+  member_token_required: [401, "Provide a member token."],
+  member_session_invalid: [401, "Sign in to the app again."],
+  member_session_expired: [401, "The member session expired. Sign in again."],
+  insufficient_scope: [403, "The member has not granted this permission."],
+  member_access_denied: [403, "Community access is unavailable."],
+  rate_limited: [429, "Try again shortly."],
+  service_unavailable: [503, "The service is temporarily unavailable."],
+} as const;
+
+function memberError(code: keyof typeof memberErrors, retryAfterMs?: number) {
+  const [status, message] = memberErrors[code];
+  const response = json(status, { error: {
+    code, message, request_id: `req_${crypto.randomUUID()}`,
+    ...(retryAfterMs ? { retry_after_ms: retryAfterMs } : {}),
+  } });
+  if (retryAfterMs) response.headers.set("Retry-After", String(Math.ceil(retryAfterMs / 1000)));
+  return response;
+}
+
+async function memberMe(ctx: any, req: Request) {
+  const secret = appSecret(req);
+  if (!secret) return memberError(req.headers.has("authorization") ? "app_secret_invalid" : "app_secret_required");
+  const token = req.headers.get("x-polynet-member-token");
+  if (!token) return memberError("member_token_required");
+  if (!/^pmem_[a-f0-9]{64}$/.test(token)) return memberError("member_session_invalid");
+  if (new URL(req.url).search) return memberError("invalid_request");
+  try {
+    const result = await ctx.runMutation(internal.connectedApps.connectedAppMemberMeInternal, {
+      appSecretHash: await sha256Hex(secret), memberTokenHash: await sha256Hex(token),
+    });
+    return result.error ? memberError(result.error, result.retryAfterMs) : json(200, result.data);
+  } catch {
+    return memberError("service_unavailable");
+  }
 }
 
 export function registerConnectedAppRoutes(args: { http: any; httpAction: any }) {
@@ -198,17 +246,57 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
       if (!/^pcode_[a-f0-9]{48}$/.test(code) || !redirectUri || !codeVerifier) {
         return json(400, { error: "invalid_request" });
       }
+      // Only the hash enters Convex. A scope-less exchange discards this candidate.
+      const memberToken = "pmem_" + Array.from(crypto.getRandomValues(new Uint8Array(32)),
+        byte => byte.toString(16).padStart(2, "0")).join("");
       const exchanged = await ctx.runMutation(internal.connectedApps.exchangeConnectedAppAuthCodeInternal, {
         appId: app.appId,
         communityId: app.communityId,
         codeHash: await sha256Hex(code),
+        appSecretHash: app.appSecretHash,
+        memberTokenHash: await sha256Hex(memberToken),
         redirectUri,
         codeVerifier,
       });
       if (!exchanged.ok) {
         return json(400, { error: exchanged.error });
       }
-      return json(200, { user: exchanged.user, access: exchanged.access });
+      return json(200, {
+        user: exchanged.user, access: exchanged.access,
+        ...(exchanged.scope ? {
+          member_token: memberToken, token_type: "PolynetMember",
+          expires_in: MEMBER_SESSION_SECONDS, scope: exchanged.scope,
+        } : {}),
+      });
+    }),
+  });
+
+  args.http.route({
+    path: CONNECTED_APP_OAUTH_REVOKE_PATH,
+    method: "POST",
+    handler: args.httpAction(async (ctx: any, req: Request) => {
+      const app = await requireApp(ctx, req);
+      if (app instanceof Response) return app;
+      const raw = await req.text();
+      if (raw.length > 4000) return json(200, {});
+      let token: unknown;
+      try { token = JSON.parse(raw)?.token; } catch { return json(200, {}); }
+      if (typeof token === "string" && /^pmem_[a-f0-9]{64}$/.test(token)) {
+        await ctx.runMutation(internal.connectedApps.revokeConnectedAppMemberSessionInternal, {
+          appId: app.appId, appSecretHash: app.appSecretHash, tokenHash: await sha256Hex(token),
+        });
+      }
+      return json(200, {});
+    }),
+  });
+
+  args.http.route({
+    path: CONNECTED_APP_MEMBER_ME_PATH,
+    method: "GET",
+    handler: args.httpAction(async (ctx: any, req: Request) => {
+      const response = await memberMe(ctx, req);
+      response.headers.set("cache-control", "private, no-store");
+      return response;
     }),
   });
 

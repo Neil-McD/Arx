@@ -1,0 +1,131 @@
+import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { communityIsActive } from "../shared/communityLifecycle";
+import { parseConnectedAppScopes, type ConnectedAppMemberScope } from "../shared/connectedAppMemberScopes";
+import { budgetTakesFor } from "../shared/operationCatalog";
+import { takeAccessBudgets } from "./accessBudgets";
+import { loadAccountSetupStatusForUserId } from "./accountSetupCore";
+import { readCanonicalCommunityAgentContext } from "./communityAgentContext";
+import { getActiveCommunityBlock, getUniqueCommunityMembershipByPair, communityMembershipRowIsActive } from "./communityCore";
+import { resolveMemberGrants } from "./communityTiers";
+import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
+import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
+
+export const MEMBER_SESSION_SECONDS = 8 * 60 * 60;
+
+export type ConnectedMemberActor = {
+  appId: string;
+  sessionId: Id<"connectedAppMemberSessions">;
+  communityId: Id<"communities">;
+  userId: Id<"users">;
+  pairwiseUserId: string;
+  scopes: readonly ConnectedAppMemberScope[];
+  principalKind: "community_app";
+  lens: "member_site";
+};
+
+type Credentials = { appSecretHash: string; memberTokenHash: string };
+
+// Shared by consent, redemption and every authenticated operation. Ownership
+// permits entry without inventing a seat or inheriting administrative grants.
+export async function connectedMemberBinding(
+  ctx: QueryCtx, community: Doc<"communities">, userId: Id<"users">,
+) {
+  const communityId = community._id;
+  const [membership, block] = await Promise.all([
+    getUniqueCommunityMembershipByPair({ ctx, communityId, userId }),
+    getActiveCommunityBlock({ ctx, communityId, userId }),
+  ]);
+  if (block || !communityIsActive(community)) return null;
+  const ownerAtIssue = community.ownerId === userId;
+  const seat = membership && communityMembershipRowIsActive(membership) ? membership : null;
+  if (!ownerAtIssue && !seat) return null;
+  const access = seat
+    ? await resolveMemberGrants(ctx, communityId, userId)
+    : { allowed: true, tier: null, grants: ["community"] };
+  if (!access.allowed) return null;
+  return {
+    access,
+    binding: {
+      ownerAtIssue,
+      memberGeneration: (seat ? seat.connectedAppGeneration : community.ownerConnectedAppGeneration) ?? 0,
+      communityLifecycleGeneration: community.lifecycleGeneration ?? 0,
+      ...(seat ? { membershipId: seat._id, membershipActivationSequence: seat.activationSequence ?? 0 } : {}),
+    },
+  };
+}
+
+export async function resolveConnectedMemberActor(
+  ctx: QueryCtx, credentials: Credentials, required: readonly ConnectedAppMemberScope[],
+) {
+  const app = await ctx.db.query("connectedApps")
+    .withIndex("by_secretHash", q => q.eq("secretHash", credentials.appSecretHash)).unique();
+  if (!app || app.revokedAt !== undefined) return { error: "app_secret_invalid" } as const;
+  const session = await ctx.db.query("connectedAppMemberSessions")
+    .withIndex("by_tokenHash", q => q.eq("tokenHash", credentials.memberTokenHash)).unique();
+  if (!session || session.appId !== app.appId || session.communityId !== app.communityId ||
+      session.revokedAt !== undefined || session.appGeneration !== (app.memberSessionGeneration ?? 0) ||
+      !app.redirectUrls?.includes(session.redirectUri)) {
+    return { error: "member_session_invalid" } as const;
+  }
+  const now = Date.now();
+  if (session.expiresAt <= now || session.createdAt + MEMBER_SESSION_SECONDS * 1000 <= now) {
+    return { error: "member_session_expired" } as const;
+  }
+  if (!parseConnectedAppScopes(session.scopes.join(" ")) || required.some(scope => !session.scopes.includes(scope))) {
+    return { error: "insufficient_scope" } as const;
+  }
+  const { userId, communityId, pairwiseUserId, appId, scopes } = session;
+  const [community, user, identity] = await Promise.all([
+    ctx.db.get(communityId), ctx.db.get(userId),
+    ctx.db.query("connectedAppUserIdentities").withIndex("by_app_pairwiseUserId",
+      q => q.eq("appId", appId).eq("pairwiseUserId", pairwiseUserId)).unique(),
+  ]);
+  if (identity?.userId !== userId || identity.communityId !== communityId) {
+    return { error: "member_session_invalid" } as const;
+  }
+  if (!community || !user?.email?.trim() || !user.emailVerifiedAt ||
+      !(await loadAccountSetupStatusForUserId(ctx, userId)).completed) {
+    return { error: "member_access_denied" } as const;
+  }
+  const current = await connectedMemberBinding(ctx, community, userId);
+  if (!current) return { error: "member_access_denied" } as const;
+  const { binding, access } = current;
+  if (session.communityLifecycleGeneration !== binding.communityLifecycleGeneration ||
+      session.ownerAtIssue !== binding.ownerAtIssue || session.memberGeneration !== binding.memberGeneration ||
+      session.membershipId !== binding.membershipId ||
+      session.membershipActivationSequence !== binding.membershipActivationSequence) {
+    return { error: "member_session_invalid" } as const;
+  }
+  const actor: ConnectedMemberActor = {
+    appId, sessionId: session._id, userId, communityId, pairwiseUserId, scopes,
+    principalKind: "community_app", lens: "member_site",
+  };
+  return { actor, community, user, access };
+}
+
+export async function connectedMemberMe(ctx: MutationCtx, credentials: Credentials) {
+  const resolved = await resolveConnectedMemberActor(ctx, credentials, ["member:read"]);
+  if (resolved.error) return resolved;
+  const { actor, community, user, access } = resolved;
+  const budget = await takeAccessBudgets(ctx, {
+    userId: actor.userId,
+    takes: budgetTakesFor({ ownAi: false, connectedApp: true, toolName: "polynet_read" }),
+  });
+  if (!budget.ok) return { error: "rate_limited", retryAfterMs: budget.retryAfterMs } as const;
+  const [profile, guide, funding] = await Promise.all([
+    resolveUserProfileDisplayProjection(ctx, actor.userId),
+    readCanonicalCommunityAgentContext(ctx, actor.communityId),
+    resolveCommunityInferenceFundingAdmission(ctx, actor.communityId),
+  ]);
+  return { data: {
+    user: {
+      id: actor.pairwiseUserId,
+      name: profile?.display_name ?? (user.displayName?.trim() || null),
+      avatar_url: profile?.avatar_url ?? null,
+    },
+    community: { slug: community.slug, name: community.name },
+    access, scopes: actor.scopes,
+    guide: { available: Boolean(guide?.agentEnabled && funding.ok), name: guide?.agentDisplayName ?? "Guide" },
+  } };
+}

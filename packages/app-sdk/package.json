@@ -1,0 +1,27 @@
+{
+  "name": "@polynet/app-sdk",
+  "version": "0.1.0",
+  "description": "Zero-dependency TypeScript SDK for creator-hosted PolyNet community experiences.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./worker": {
+      "types": "./src/worker.ts",
+      "default": "./src/worker.ts"
+    }
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

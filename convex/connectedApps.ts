@@ -19,6 +19,8 @@ import { getActiveCommunityBlock, requireCommunityChatAccess, requireCommunityMa
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
 import { resolveMemberGrants } from "./communityTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
+import { connectedMemberBinding, connectedMemberMe, MEMBER_SESSION_SECONDS } from "./connectedAppMemberAccess";
+import { parseConnectedAppScopes } from "../shared/connectedAppMemberScopes";
 import { communityIsActive } from "../shared/communityLifecycle";
 
 const APPS_MAX = 3;
@@ -222,7 +224,14 @@ export const updateConnectedApp = mutation({
     }
     if (args.webhookUrl !== undefined) patch.webhookUrl = normalizeWebhookUrl(args.webhookUrl);
     if (args.appUrl !== undefined) patch.appUrl = normalizeAppUrl(args.appUrl);
-    if (args.redirectUrls !== undefined) patch.redirectUrls = normalizeRedirectUrls(args.redirectUrls);
+    if (args.redirectUrls !== undefined) {
+      const urls = normalizeRedirectUrls(args.redirectUrls);
+      patch.redirectUrls = urls;
+      // Re-adding a removed redirect must not resurrect existing credentials.
+      if (row.redirectUrls?.some((url: string) => !urls?.includes(url))) {
+        patch.memberSessionGeneration = (row.memberSessionGeneration ?? 0) + 1;
+      }
+    }
     await ctx.db.patch(row._id, patch);
     return null;
   },
@@ -235,7 +244,10 @@ export const rotateConnectedAppSecret = mutation({
     await manager(ctx, args);
     const row = await ownApp(ctx, args.communityId, args.appId);
     const secret = newAppSecret();
-    await ctx.db.patch(row._id, { secretHash: await sha256Hex(secret), secretHint: secret.slice(-4), updatedAt: Date.now() });
+    await ctx.db.patch(row._id, {
+      secretHash: await sha256Hex(secret), secretHint: secret.slice(-4), updatedAt: Date.now(),
+      memberSessionGeneration: (row.memberSessionGeneration ?? 0) + 1,
+    });
     return { secret };
   },
 });
@@ -267,8 +279,8 @@ export const listCommunityAppLinks = query({
 export const resolveConnectedAppBySecretInternal = internalQuery({
   args: { secretHash: v.string() },
   handler: async (ctx, args) => {
-    const row = await ctx.db.query("connectedApps").withIndex("by_secretHash", (q: any) => q.eq("secretHash", args.secretHash)).first();
-    if (!row || row.revokedAt) return null;
+    const row = await ctx.db.query("connectedApps").withIndex("by_secretHash", (q: any) => q.eq("secretHash", args.secretHash)).unique();
+    if (!row || row.revokedAt !== undefined) return null;
     const community = await ctx.db.get(row.communityId) as any;
     if (!community || (community.lifecycleStatus && community.lifecycleStatus !== "active")) return null;
     return { appId: row.appId, communityId: row.communityId };
@@ -291,8 +303,8 @@ export const accessForEmailInternal = internalQuery({
 // ---- Sign in with Polynet (OAuth 2.1 + PKCE S256, per connected app)
 
 async function resolveActiveAppForOAuth(ctx: any, clientId: string, rawRedirectUri: string) {
-  const app = await ctx.db.query("connectedApps").withIndex("by_appId", (q: any) => q.eq("appId", clientId)).first();
-  if (!app || app.revokedAt) return { ok: false as const, error: "invalid_client" as const };
+  const app = await ctx.db.query("connectedApps").withIndex("by_appId", (q: any) => q.eq("appId", clientId)).unique();
+  if (!app || app.revokedAt !== undefined) return { ok: false as const, error: "invalid_client" as const };
   const community = await ctx.db.get(app.communityId) as any;
   if (!community || !communityIsActive(community)) return { ok: false as const, error: "invalid_client" as const };
   const registered: string[] = Array.isArray(app.redirectUrls) ? app.redirectUrls : [];
@@ -315,12 +327,15 @@ export const getConnectedAppAuthorizeContext = query({
     redirectUri: v.string(),
     codeChallenge: v.string(),
     codeChallengeMethod: v.string(),
+    scope: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
     if (args.codeChallengeMethod !== "S256" || !isValidPkceChallenge(args.codeChallenge)) {
       return { ok: false as const, error: "invalid_pkce" as const };
     }
+    const scopes = parseConnectedAppScopes(args.scope);
+    if (!scopes) return { ok: false as const, error: "invalid_scope" as const };
     const resolved = await resolveActiveAppForOAuth(ctx, args.clientId.trim(), args.redirectUri);
     if (!resolved.ok) return resolved;
     const { app, community, redirectUri } = resolved;
@@ -328,7 +343,10 @@ export const getConnectedAppAuthorizeContext = query({
       ctx.db.get(userId),
       resolveUserProfileDisplayProjection(ctx, userId),
       getActiveCommunityBlock({ ctx, communityId: community._id, userId }),
-      resolveMemberGrants(ctx, community._id, userId),
+      scopes.length
+        ? connectedMemberBinding(ctx, community, userId).then(current =>
+            current?.access ?? { allowed: false, tier: null, grants: [] })
+        : resolveMemberGrants(ctx, community._id, userId),
       loadAccountSetupStatusForUserId(ctx, userId),
     ]);
     const email = typeof (user as any)?.email === "string" ? (user as any).email.trim().toLowerCase() : null;
@@ -336,6 +354,7 @@ export const getConnectedAppAuthorizeContext = query({
     return {
       ok: true as const,
       redirect_uri: redirectUri,
+      ...(scopes.length ? { scopes } : {}),
       app: {
         app_id: app.appId as string,
         name: app.name as string,
@@ -364,12 +383,15 @@ export const approveConnectedAppAuthorization = mutation({
     redirectUri: v.string(),
     codeChallenge: v.string(),
     codeChallengeMethod: v.string(),
+    scope: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
     if (args.codeChallengeMethod !== "S256" || !isValidPkceChallenge(args.codeChallenge)) {
       throw new Error("oauth_invalid_pkce");
     }
+    const scopes = parseConnectedAppScopes(args.scope);
+    if (!scopes) throw new Error("oauth_invalid_scope");
     const resolved = await resolveActiveAppForOAuth(ctx, args.clientId.trim(), args.redirectUri);
     if (!resolved.ok) throw new Error(`oauth_${resolved.error}`);
     const { app, community, redirectUri } = resolved;
@@ -380,6 +402,8 @@ export const approveConnectedAppAuthorization = mutation({
     if (!setup.completed) throw new Error("oauth_account_setup_required");
     const block = await getActiveCommunityBlock({ ctx, communityId: community._id, userId });
     if (block) throw new Error("oauth_community_user_blocked");
+    const current = scopes.length ? await connectedMemberBinding(ctx, community, userId) : null;
+    if (scopes.length && !current) throw new Error("oauth_member_access_denied");
 
     const nowMs = Date.now();
     const recentCodes = await ctx.db
@@ -399,6 +423,12 @@ export const approveConnectedAppAuthorization = mutation({
       redirectUri,
       codeChallenge: args.codeChallenge,
       codeChallengeMethod: "S256",
+      ...(current ? {
+        scopes,
+        appGeneration: app.memberSessionGeneration ?? 0,
+        memberGeneration: current.binding.memberGeneration,
+        communityLifecycleGeneration: current.binding.communityLifecycleGeneration,
+      } : {}),
       expiresAt: nowMs + AUTH_CODE_TTL_MS,
       createdAt: nowMs,
     });
@@ -413,12 +443,14 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     codeHash: v.string(),
     redirectUri: v.string(),
     codeVerifier: v.string(),
+    memberTokenHash: v.optional(v.string()),
+    appSecretHash: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db
       .query("connectedAppAuthCodes")
       .withIndex("by_codeHash", (q: any) => q.eq("codeHash", args.codeHash))
-      .first();
+      .unique();
     if (!row) return { ok: false as const, error: "invalid_grant" as const };
     const nowMs = Date.now();
     let canonicalRedirect = "";
@@ -429,7 +461,7 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     }
     if (
       row.usedAt !== undefined ||
-      nowMs > row.expiresAt ||
+      nowMs >= row.expiresAt ||
       row.appId !== args.appId ||
       String(row.communityId) !== String(args.communityId) ||
       !canonicalRedirect ||
@@ -450,8 +482,9 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     const app = await ctx.db
       .query("connectedApps")
       .withIndex("by_appId", (q: any) => q.eq("appId", row.appId))
-      .first();
-    if (!app || app.revokedAt || String(app.communityId) !== String(row.communityId)) {
+      .unique();
+    if (!app || app.revokedAt !== undefined || app.communityId !== row.communityId ||
+        (args.appSecretHash !== undefined && app.secretHash !== args.appSecretHash)) {
       return { ok: false as const, error: "invalid_grant" as const };
     }
     // Fail closed if the founder removed this callback URL after code issuance.
@@ -476,9 +509,18 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     if (!setup.completed) {
       return { ok: false as const, error: "invalid_grant" as const };
     }
+    const current = row.scopes?.length ? await connectedMemberBinding(ctx, community, row.userId) : null;
+    if (row.scopes?.length && (
+      !current || !parseConnectedAppScopes(row.scopes.join(" ")) ||
+      !args.memberTokenHash || !/^[a-f0-9]{64}$/.test(args.memberTokenHash) ||
+      args.appSecretHash !== app.secretHash ||
+      row.appGeneration !== (app.memberSessionGeneration ?? 0) ||
+      row.memberGeneration !== current.binding.memberGeneration ||
+      row.communityLifecycleGeneration !== current.binding.communityLifecycleGeneration
+    )) return { ok: false as const, error: "invalid_grant" as const };
     const [profile, access, pairwiseHash] = await Promise.all([
       resolveUserProfileDisplayProjection(ctx, row.userId),
-      resolveMemberGrants(ctx, row.communityId, row.userId),
+      current?.access ?? resolveMemberGrants(ctx, row.communityId, row.userId),
       sha256Hex(`${args.appId}:${String(row.userId)}`),
     ]);
     const pairwiseUserId = `pusr_${pairwiseHash.slice(0, 32)}`;
@@ -487,7 +529,7 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
       .withIndex("by_app_pairwiseUserId", (q: any) =>
         q.eq("appId", args.appId).eq("pairwiseUserId", pairwiseUserId),
       )
-      .first();
+      .unique();
     if (existingIdentity) {
       if (
         String(existingIdentity.userId) !== String(row.userId) ||
@@ -506,8 +548,17 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
         updatedAt: nowMs,
       });
     }
+    if (current && row.scopes && args.memberTokenHash) {
+      await ctx.db.insert("connectedAppMemberSessions", {
+        appId: row.appId, communityId: row.communityId, userId: row.userId, pairwiseUserId,
+        tokenHash: args.memberTokenHash, scopes: row.scopes, redirectUri: row.redirectUri,
+        appGeneration: app.memberSessionGeneration ?? 0, ...current.binding,
+        createdAt: nowMs, expiresAt: nowMs + MEMBER_SESSION_SECONDS * 1000,
+      });
+    }
     return {
       ok: true as const,
+      ...(current && row.scopes ? { scope: row.scopes.join(" ") } : {}),
       user: {
         id: pairwiseUserId,
         email,
@@ -517,6 +568,38 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
       },
       access,
     };
+  },
+});
+
+export const connectedAppMemberMeInternal = internalMutation({
+  args: { appSecretHash: v.string(), memberTokenHash: v.string() },
+  handler: connectedMemberMe,
+});
+
+export const revokeConnectedAppMemberSessionInternal = internalMutation({
+  args: { appId: v.string(), appSecretHash: v.string(), tokenHash: v.string() },
+  handler: async (ctx, args) => {
+    const app = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", args.appId)).unique();
+    if (!app || app.revokedAt !== undefined || app.secretHash !== args.appSecretHash) return {};
+    const session = await ctx.db.query("connectedAppMemberSessions")
+      .withIndex("by_tokenHash", q => q.eq("tokenHash", args.tokenHash)).unique();
+    const now = Date.now();
+    if (session && session.appId === app.appId && session.communityId === app.communityId &&
+        session.revokedAt === undefined && session.expiresAt > now) {
+      await ctx.db.patch(session._id, { revokedAt: now, revokedReason: "logout" });
+    }
+    return {};
+  },
+});
+
+export const purgeExpiredConnectedAppMemberSessionsInternal = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const expired = await ctx.db.query("connectedAppMemberSessions")
+      .withIndex("by_expiresAt", q => q.lte("expiresAt", now)).take(500);
+    for (const session of expired) await ctx.db.delete(session._id);
+    return expired.length;
   },
 });
 

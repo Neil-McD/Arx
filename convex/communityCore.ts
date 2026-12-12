@@ -77,6 +77,7 @@ export type CommunityMembershipLike = {
   pricePointId?: any;
   state: CommunityMembershipState;
   activationSequence?: number;
+  connectedAppGeneration?: number;
   activatedAt?: number;
   revokedAt?: number;
   revokedReason?: string;

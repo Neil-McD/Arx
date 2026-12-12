@@ -1,11 +1,12 @@
 import {
+  communityMembershipRowIsActive,
   getUniqueCommunityMembershipByPair,
   normalizeIdValue,
   requireCommunityChatAccess,
 } from "./communityCore";
 import { heldTiers } from "./communityHeldTiers";
 
-export type ChannelActorKind = "human" | "community_agent_for_member" | "external_mcp" | "community_agent";
+export type ChannelActorKind = "human" | "community_agent_for_member" | "external_mcp" | "community_agent" | "community_app";
 export type ChannelCapabilities = { canRead: boolean; canPost: boolean; canReply: boolean; canManage: boolean };
 export type ChannelPolicy = {
   _id?: any;
@@ -32,7 +33,7 @@ export async function resolveCommunityChannelActor(args: {
   ctx: any; communityId: any; userId: any; kind?: ChannelActorKind;
 }): Promise<ChannelActor> {
   const kind = args.kind ?? "human";
-  if (!["human", "community_agent_for_member", "external_mcp", "community_agent"].includes(kind)) {
+  if (!["human", "community_agent_for_member", "external_mcp", "community_agent", "community_app"].includes(kind)) {
     throw new Error("community_channel_actor_invalid");
   }
   const { community } = await requireCommunityChatAccess(args);
@@ -41,7 +42,8 @@ export async function resolveCommunityChannelActor(args: {
   if (kind === "community_agent") {
     return { communityId: community._id, kind, principalKey: "community_agent", isManager: false };
   }
-  const membership = normalizeIdValue(community.ownerId) === normalizeIdValue(args.userId)
+  const isOwner = normalizeIdValue(community.ownerId) === normalizeIdValue(args.userId);
+  const membership = isOwner && kind !== "community_app"
     ? null
     : await getUniqueCommunityMembershipByPair(args);
   return {
@@ -49,8 +51,8 @@ export async function resolveCommunityChannelActor(args: {
     kind,
     principalKey: `user:${normalizeIdValue(args.userId)}`,
     userId: args.userId,
-    isManager: normalizeIdValue(community.ownerId) === normalizeIdValue(args.userId) || membership?.role === "admin",
-    ...(membership ? {
+    isManager: kind !== "community_app" && (isOwner || membership?.role === "admin"),
+    ...(membership && communityMembershipRowIsActive(membership) ? {
       membershipId: normalizeIdValue(membership._id),
       membershipActivationSequence: Math.max(0, Math.floor(Number(membership.activationSequence ?? 0))),
     } : {}),
@@ -63,7 +65,7 @@ export function evaluateCommunityChannelCapabilities(args: {
   const { channel, actor, hasGrant } = args;
   const denied = { canRead: false, canPost: false, canReply: false, canManage: false };
   if (
-    !["human", "community_agent_for_member", "external_mcp", "community_agent"].includes(actor.kind) ||
+    !["human", "community_agent_for_member", "external_mcp", "community_agent", "community_app"].includes(actor.kind) ||
     !actor.principalKey ||
     !normalizeIdValue(channel.communityId) ||
     normalizeIdValue(channel.communityId) !== normalizeIdValue(actor.communityId) ||
@@ -72,7 +74,7 @@ export function evaluateCommunityChannelCapabilities(args: {
     !["members", "managers"].includes(channel.postingPolicy) ||
     !["members", "managers", "disabled"].includes(channel.replyPolicy ?? "members")
   ) return denied;
-  const manager = actor.kind !== "community_agent" && actor.isManager;
+  const manager = actor.kind !== "community_agent" && actor.kind !== "community_app" && actor.isManager === true;
   const canRead = channel.accessMode === "all_members" || manager || hasGrant;
   const publisher = manager || (actor.kind === "community_agent" && hasGrant);
   return {

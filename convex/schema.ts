@@ -4,6 +4,10 @@ import { v } from "convex/values";
 import { communityWeeklyDigestSnapshotValidator } from "./communityWeeklyDigestValidators";
 import { channelAccessModeValidator, channelPostingPolicyValidator, channelReplyPolicyValidator } from "./communityChannelValidators";
 
+const connectedAppMemberScope = v.union(
+  v.literal("member:read"), v.literal("member:write"), v.literal("guide:chat"),
+);
+
 export default defineSchema({
   users: defineTable({
     authSubject: v.string(),
@@ -898,6 +902,7 @@ export default defineSchema({
       v.union(v.literal("active"), v.literal("archived")),
     ),
     lifecycleGeneration: v.optional(v.number()),
+    ownerConnectedAppGeneration: v.optional(v.number()),
     builderKnowledgeSetupPending: v.optional(v.boolean()),
     builderKnowledgeBuildStage: v.optional(
       v.union(v.literal("architecture"), v.literal("content")),
@@ -1160,6 +1165,7 @@ export default defineSchema({
       v.literal("payment_hold"),
     ),
     activationSequence: v.optional(v.number()),
+    connectedAppGeneration: v.optional(v.number()),
     activatedAt: v.optional(v.number()),
     // History only: when and why a membership last ended. Never decides access.
     revokedAt: v.optional(v.number()),
@@ -1673,6 +1679,7 @@ export default defineSchema({
   // Connected apps (one door, connectedApps.ts): a builder's own app,
   // registered with their community. Its secret is kept only as a hash.
   connectedApps: defineTable({
+    memberSessionGeneration: v.optional(v.number()),
     communityId: v.id("communities"),
     appId: v.string(),
     name: v.string(),
@@ -1697,6 +1704,10 @@ export default defineSchema({
   // Short-lived one-time OAuth 2.1 + PKCE authorization codes for connected apps
   // ("Sign in with Polynet", connectedApps.ts). Only the SHA-256 hash is stored.
   connectedAppAuthCodes: defineTable({
+    scopes: v.optional(v.array(connectedAppMemberScope)),
+    appGeneration: v.optional(v.number()),
+    memberGeneration: v.optional(v.number()),
+    communityLifecycleGeneration: v.optional(v.number()),
     codeHash: v.string(),
     appId: v.string(),
     communityId: v.id("communities"),
@@ -1710,6 +1721,32 @@ export default defineSchema({
   })
     .index("by_codeHash", ["codeHash"])
     .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_expiresAt", ["expiresAt"]),
+  connectedAppMemberSessions: defineTable({
+    appId: v.string(),
+    communityId: v.id("communities"),
+    userId: v.id("users"),
+    pairwiseUserId: v.string(),
+    tokenHash: v.string(),
+    scopes: v.array(connectedAppMemberScope),
+    appGeneration: v.number(),
+    communityLifecycleGeneration: v.number(),
+    memberGeneration: v.number(),
+    membershipId: v.optional(v.id("communityMemberships")),
+    membershipActivationSequence: v.optional(v.number()),
+    ownerAtIssue: v.boolean(),
+    redirectUri: v.string(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    revokedAt: v.optional(v.number()),
+    revokedReason: v.optional(v.union(
+      v.literal("logout"), v.literal("app_revoked"), v.literal("secret_rotated"),
+      v.literal("access_ended"), v.literal("blocked"), v.literal("user_revoked"),
+    )),
+  })
+    .index("by_tokenHash", ["tokenHash"])
+    .index("by_app_user", ["appId", "userId"])
+    .index("by_community_user", ["communityId", "userId"])
     .index("by_expiresAt", ["expiresAt"]),
   // Pairwise Sign-in-with-Polynet user IDs (pusr_...) mapped back to users
   // for server-to-server connected-app calls (e.g. POST /apps/v1/milestones).
@@ -3548,6 +3585,7 @@ export default defineSchema({
     .index("by_createdBy", ["createdByUserId"]),
 
   polynetCanonicalOperationReceipts: defineTable({
+    connectedAppId: v.optional(v.string()),
     communityId: v.id("communities"),
     userId: v.id("users"),
     principalKind: v.union(

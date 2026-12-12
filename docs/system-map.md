@@ -476,6 +476,20 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   activation, 30/90-day retention, and Chief of Staff verified-save outcomes for
   communities with active webhook-configured connected apps). Tables:
   `connectedApps`, `connectedAppDeliveries`.
+- **Sign in with Polynet** uses PKCE at `/oauth/authorize` and
+  `POST /apps/v1/oauth/token`. Omitting scope keeps identity-only sign-in.
+  Only `member:read` is live. Approval binds `connectedAppAuthCodes` to current
+  app, community and member generations. Exchange creates a pairwise identity
+  in `connectedAppUserIdentities` and, for delegated consent, an eight-hour
+  `connectedAppMemberSessions` record storing only the token hash.
+  `GET /apps/v1/member/me` requires both the app secret and member token.
+  `connectedAppMemberAccess` checks current entitlement, callback, block and
+  generations and charges the shared per-user read budget (120/min, 5,000/day).
+  Owners need no membership row and apps receive no manager privileges.
+  Removing a callback or rotating the secret invalidates the app’s delegated
+  sessions and pending delegated codes, including after a callback is re-added.
+  `POST /apps/v1/oauth/revoke` idempotently ends the caller app’s session.
+  Expiry is enforced on every request and an hourly job purges expired rows.
 - **App sales (one door):** `communityAppSales` (sales a connected app made
   through its own checkout, reported to `POST /apps/v1/sales`; no fee; lets a
   verified account in, or waits for one). Table: `communityAppGrants`.

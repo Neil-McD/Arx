@@ -1311,6 +1311,11 @@ export const blockCommunityUserInternal = internalMutation({
       });
       return { ok: true };
     }
+    if (targetMembership) {
+      await ctx.db.patch(targetMembership._id, {
+        connectedAppGeneration: (targetMembership.connectedAppGeneration ?? 0) + 1,
+      });
+    }
     await ctx.db.insert("communityBlocks" as any, {
       communityId: args.communityId,
       userId: args.targetUserId,

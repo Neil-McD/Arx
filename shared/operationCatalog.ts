@@ -289,10 +289,10 @@ export type BudgetTake = { budget: Exclude<OperationBudget, "none"> | "post_chan
 
 // What a tool call spends, worked out from the call alone (no lookups), so it
 // is counted before anything runs. `communitySlug` and `localPath` come from
-// the path the caller named. A person's own AI is counted for everything; a
-// community's site only for what it writes (it reads to draw its pages).
+// the path the caller named. Connected apps share the user's read budget.
 export function budgetTakesFor(args: {
   ownAi: boolean;
+  connectedApp?: boolean;
   toolName: string;
   operation?: string | null;
   mode?: string | null;
@@ -303,7 +303,7 @@ export function budgetTakesFor(args: {
 }): BudgetTake[] {
   // A person's own messages: reading is a read, a reply is a message reply.
   if (isMessagesPath(args.path) && args.toolName === "polynet_write") return [{ budget: "message_reply", scope: "" }];
-  if (args.toolName === "polynet_list" || args.toolName === "polynet_read") return args.ownAi ? [{ budget: "read", scope: "" }] : [];
+  if (args.toolName === "polynet_list" || args.toolName === "polynet_read") return args.ownAi || args.connectedApp ? [{ budget: "read", scope: "" }] : [];
   if (args.toolName === "polynet_search") return args.ownAi ? [{ budget: "search", scope: "" }] : [];
   if (args.toolName === "polynet_call") {
     const budget = callOperation(String(args.operation ?? ""))?.budget ?? "builder_change";

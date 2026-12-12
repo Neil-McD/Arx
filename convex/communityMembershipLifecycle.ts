@@ -117,6 +117,7 @@ export async function activateCommunityMembershipCore(args: {
       ...attributionPatch,
       state: "active",
       activationSequence,
+      connectedAppGeneration: (existing.connectedAppGeneration ?? 0) + 1,
       activatedAt: args.nowMs,
       revokedAt: undefined,
       revokedReason: undefined,
@@ -280,6 +281,7 @@ export function endedCommunityMembershipFields(args: {
   }
   return {
     state: args.to,
+    connectedAppGeneration: (args.membership.connectedAppGeneration ?? 0) + 1,
     revokedAt: args.nowMs,
     revokedReason: args.reason,
     updatedAt: args.nowMs,

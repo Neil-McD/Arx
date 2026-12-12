@@ -1,4 +1,5 @@
 import { internalMutation } from "./_generated/server";
+import { sha256Hex } from "./communityCheckoutBuyer";
 import { v } from "convex/values";
 
 const principalKindValidator = v.union(
@@ -19,7 +20,20 @@ function newAttemptToken(): string {
   return `canonical_attempt:${crypto.randomUUID()}`;
 }
 
+// Scope all three phases identically, even across session renewal.
+async function receiptScope<T extends {
+  connectedAppId?: string; communityId: string; userId: string; principalKind: string; idempotencyKey: string;
+}>(args: T) {
+  if (args.connectedAppId === undefined) return args;
+  if (!args.connectedAppId || args.principalKind !== "community_app") throw new Error("invalid_connected_app_scope");
+  const hash = await sha256Hex(JSON.stringify([
+    args.connectedAppId, args.communityId, args.userId, args.idempotencyKey,
+  ]));
+  return { ...args, idempotencyKey: `appv1:${hash}` };
+}
+
 async function findReceipt(ctx: any, args: {
+  connectedAppId?: string;
   communityId: any;
   userId: any;
   principalKind: "community_agent_for_member" | "external_mcp" | "community_agent" | "community_app";
@@ -37,11 +51,14 @@ async function findReceipt(ctx: any, args: {
         .eq("idempotencyKey", args.idempotencyKey),
     )
     .first();
-  return await lookup(args.principalKind);
+  const row = await lookup(args.principalKind);
+  if (row && row.connectedAppId !== args.connectedAppId) throw new Error("idempotency_key_conflict");
+  return row;
 }
 
 export const reserveCanonicalOperationReceiptInternal = internalMutation({
   args: {
+    connectedAppId: v.optional(v.string()),
     communityId: v.id("communities"),
     userId: v.id("users"),
     principalKind: principalKindValidator,
@@ -49,7 +66,8 @@ export const reserveCanonicalOperationReceiptInternal = internalMutation({
     idempotencyKey: v.string(),
     requestFingerprint: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, input) => {
+    const args = await receiptScope(input);
     const existing = await findReceipt(ctx, args);
     if (existing) {
       if (existing.requestFingerprint !== args.requestFingerprint) {
@@ -128,6 +146,7 @@ export const reserveCanonicalOperationReceiptInternal = internalMutation({
 
 export const completeCanonicalOperationReceiptInternal = internalMutation({
   args: {
+    connectedAppId: v.optional(v.string()),
     communityId: v.id("communities"),
     userId: v.id("users"),
     principalKind: principalKindValidator,
@@ -137,7 +156,8 @@ export const completeCanonicalOperationReceiptInternal = internalMutation({
     attemptToken: v.string(),
     result: v.any(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, input) => {
+    const args = await receiptScope(input);
     const existing = await findReceipt(ctx, args);
     if (!existing) {
       throw new Error("polynet_operation_receipt_reservation_missing");
@@ -170,6 +190,7 @@ export const completeCanonicalOperationReceiptInternal = internalMutation({
 
 export const failCanonicalOperationReceiptInternal = internalMutation({
   args: {
+    connectedAppId: v.optional(v.string()),
     communityId: v.id("communities"),
     userId: v.id("users"),
     principalKind: principalKindValidator,
@@ -180,7 +201,8 @@ export const failCanonicalOperationReceiptInternal = internalMutation({
     errorCode: v.string(),
     errorMessage: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, input) => {
+    const args = await receiptScope(input);
     const existing = await findReceipt(ctx, args);
     if (!existing) {
       throw new Error("polynet_operation_receipt_reservation_missing");

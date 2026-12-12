@@ -620,7 +620,10 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     const stateFields = next === before
       ? {}
       : next === "active"
-        ? { state: "active" as const, revokedAt: undefined, revokedReason: undefined, updatedAt: nowMs }
+        ? {
+            state: "active" as const, revokedAt: undefined, revokedReason: undefined, updatedAt: nowMs,
+            connectedAppGeneration: (membership.connectedAppGeneration ?? 0) + 1,
+          }
         : endedCommunityMembershipFields({ membership, to: next, reason: revokedReason, nowMs });
     const updatedMembership = {
       ...membership,

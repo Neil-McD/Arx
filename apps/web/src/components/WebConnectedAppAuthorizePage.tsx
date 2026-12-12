@@ -14,6 +14,7 @@ import {
   sanitizeOAuthAuthorizeReturnPath,
   stripShellVariantFromPathname,
 } from "../../../../shared/webAppRouteState";
+import { parseConnectedAppScopes } from "../../../../shared/connectedAppMemberScopes";
 import { bindGlobalAttributionToCommunity } from "../../../../shared/distributionAttribution";
 import "./WebCommunityLandingPage.css";
 
@@ -39,6 +40,8 @@ function errorMessageForCode(code: string): string {
       return "This app isn't connected to an active Polynet community.";
     case "invalid_redirect_uri":
       return "This sign-in callback address isn't registered for this app in Polynet Settings.";
+    case "invalid_scope":
+      return "This app requested an unsupported permission. Go back to the app and ask for a new sign-in link.";
     case "invalid_pkce":
       return "This app's sign-in request is missing a valid PKCE S256 challenge.";
     case "invalid_response_type":
@@ -64,6 +67,8 @@ export function WebConnectedAppAuthorizePage() {
       redirectUri: String(params.get("redirect_uri") ?? "").trim(),
       codeChallenge: String(params.get("code_challenge") ?? "").trim(),
       codeChallengeMethod: String(params.get("code_challenge_method") ?? "").trim(),
+      scope: params.get("scope") ?? undefined,
+      duplicateScope: params.getAll("scope").length > 1,
       state: params.get("state"),
       authError: params.get("error"),
       authErrorDescription: params.get("error_description"),
@@ -81,6 +86,7 @@ export function WebConnectedAppAuthorizePage() {
 
   const paramError = useMemo(() => {
     if (query.responseType !== "code") return "invalid_response_type";
+    if (query.duplicateScope || !parseConnectedAppScopes(query.scope)) return "invalid_scope";
     if (!query.clientId) return "invalid_client";
     if (!query.redirectUri) return "invalid_redirect_uri";
     if (query.codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(query.codeChallenge)) {
@@ -130,6 +136,7 @@ export function WebConnectedAppAuthorizePage() {
       redirectUri: query.redirectUri,
       codeChallenge: query.codeChallenge,
       codeChallengeMethod: query.codeChallengeMethod,
+      scope: query.scope,
     })
       .then((next) => {
         if (cancelled) return;
@@ -150,7 +157,7 @@ export function WebConnectedAppAuthorizePage() {
   }, [session, paramError, query]);
 
   const handleApprove = async () => {
-    if (!session || !context || !context.ok || busy) return;
+    if (!session || !context || !context.ok || busy || (query.scope !== undefined && !context.access.allowed)) return;
     setBusy(true);
     setError(null);
     try {
@@ -160,6 +167,7 @@ export function WebConnectedAppAuthorizePage() {
         redirectUri: context.redirect_uri,
         codeChallenge: query.codeChallenge,
         codeChallengeMethod: query.codeChallengeMethod,
+        scope: query.scope,
       });
       window.location.assign(
         buildOAuthRedirectUrl(approved.redirect_uri, {
@@ -170,7 +178,9 @@ export function WebConnectedAppAuthorizePage() {
     } catch (failure) {
       const code = failure instanceof Error ? failure.message : String(failure ?? "");
       setError(
-        code.includes("verified_email_required")
+        code.includes("invalid_scope") ? errorMessageForCode("invalid_scope")
+          : code.includes("member_access_denied") ? "You need to join this community before continuing."
+          : code.includes("verified_email_required")
           ? "Verify your email in Polynet before signing in to connected apps."
           : code.includes("account_setup_required")
             ? "Finish setting up your Polynet account before signing in to connected apps."
@@ -237,7 +247,8 @@ export function WebConnectedAppAuthorizePage() {
 
     const { app, community, user, access } = context;
     const setupRequired = Boolean(user.setup_required);
-    const cannotApprove = !user.email_verified || user.is_blocked || setupRequired;
+    const delegated = query.scope !== undefined;
+    const cannotApprove = !user.email_verified || user.is_blocked || setupRequired || (delegated && !access.allowed);
     const joinUrl = `/c/${encodeURIComponent(community.slug)}?app=${encodeURIComponent(app.app_id)}`;
     const currentAuthorizePath = sanitizeOAuthAuthorizeReturnPath(
       `${window.location.pathname}${window.location.search}`,
@@ -275,6 +286,13 @@ export function WebConnectedAppAuthorizePage() {
           Connected to <strong>{community.name}</strong>. Continuing shares your Polynet account ID, verified email
           {user.email ? ` (${user.email})` : ""}, display name, and membership access in {community.name}.
         </p>
+        {context.scopes?.includes("member:read") ? (
+          <div className="cl-tile">
+            <div className="cl-tile-label">Allow {app.name} for 8 hours</div>
+            <p>Read your membership, plan, and visible community content in {community.name}.</p>
+            <p className="cl-fine">After approval, you’ll return to {new URL(context.redirect_uri).origin}.</p>
+          </div>
+        ) : null}
         <div className="cl-tile">
           <div className="cl-tile-label">Your status in {community.name}</div>
           <div className="cl-row">
@@ -295,6 +313,10 @@ export function WebConnectedAppAuthorizePage() {
         ) : setupRequired ? (
           <p className="cl-card-note">
             Finish setting up your Polynet profile and terms before signing in to {app.name}.
+          </p>
+        ) : delegated && !access.allowed ? (
+          <p className="cl-fine">
+            <a href={joinUrl} onClick={rememberAuthorizeForJoin}>Join {community.name}</a> before granting access to {app.name}.
           </p>
         ) : !access.allowed ? (
           <p className="cl-fine">
