@@ -1749,6 +1749,23 @@ export default defineSchema({
     .index("by_app_user", ["appId", "userId"])
     .index("by_community_user", ["communityId", "userId"])
     .index("by_expiresAt", ["expiresAt"]),
+  // Single-use participant links. Only a digest crosses the storage boundary.
+  connectedAppCallHandoffs: defineTable({
+    tokenHash: v.string(),
+    appId: v.string(),
+    sessionId: v.id("connectedAppMemberSessions"),
+    communityId: v.id("communities"),
+    userId: v.id("users"),
+    eventId: v.id("communityEvents"),
+    occurrenceStartsAtMs: v.number(),
+    receiptKey: v.optional(v.string()),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    redeemedAt: v.optional(v.number()),
+  })
+    .index("by_tokenHash", ["tokenHash"])
+    .index("by_expiresAt", ["expiresAt"])
+    .index("by_session_event", ["sessionId", "eventId", "receiptKey", "redeemedAt"]),
   // Pairwise Sign-in-with-Polynet user IDs (pusr_...) mapped back to users
   // for server-to-server connected-app calls (e.g. POST /apps/v1/milestones).
   // Scoped strictly to (appId, pairwiseUserId) so apps stay isolated.

@@ -6,6 +6,7 @@ import { takeAccessBudgets } from "./accessBudgets";
 import { findReceipt, receiptScope } from "./polynetCanonicalReceipts";
 import { pairwiseMemberId, resolveConnectedMemberActor, type Credentials } from "./connectedAppMemberAccess";
 import { parseMemberRequest, type MemberWrite } from "./connectedAppMemberRequest";
+import { issueCallHandoff, memberEvents, memberPods, memberRoomStatus } from "./connectedAppMemberCommunity";
 import { memberPage } from "./connectedAppMemberPages";
 import { memberLearning, safeMemberUrl } from "./connectedAppMemberLearning";
 import { getCommunityChannelCapabilities, resolveCommunityChannelActor } from "./communityChannelAccess";
@@ -28,7 +29,7 @@ import { truncateText } from "./communityText";
 
 type Root = Doc<"communityInteractionRoots">;
 type Reply = Doc<"communityInteractionReplies">;
-type Input = Credentials & Parameters<typeof parseMemberRequest>[0];
+type Input = Credentials & { handoffHash?: string } & Parameters<typeof parseMemberRequest>[0];
 
 function preview(text: string) {
   return truncateText(text.replace(/<[^>]*>/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -147,6 +148,12 @@ export async function connectedMemberContent(ctx: MutationCtx, input: Input) {
     const pagination = await memberPage(actor, request, secret);
     const { route, target, limit, section } = request;
     const window = { ...access, after: pagination.after, limit: limit + 1 };
+    if (route === "pods" || route === "pod") {
+      const pods = memberPods(ctx, actor, channelActor);
+      return { data: route === "pods" ? await pods.list(pagination) : (await pods.bySlug(target)).pod };
+    }
+    if (route === "events" || route === "event") return { data: await memberEvents(ctx, actor, request, pagination) };
+    if (route === "room") return { data: await memberRoomStatus(ctx, actor, target, request.occurrence!) };
     if (route === "channels") {
       const result = await listAuthorizedCommunityChannelPage({
         ...access, section, paginationOpts: { numItems: limit, cursor: pagination.position },
@@ -189,6 +196,15 @@ export async function connectedMemberContent(ctx: MutationCtx, input: Input) {
     }
     return { status, data };
   };
+  if (route === "request_join") {
+    const result = await memberPods(ctx, actor, channelActor).join(target, community.slug, replay);
+    return result.error ? result : complete(result.data, result.channelId);
+  }
+  if (route === "call_room_join") {
+    const result = await issueCallHandoff(ctx, actor, community.slug, target, request.occurrence,
+      scope.idempotencyKey, input.handoffHash);
+    return result.error ? result : complete(result.data);
+  }
   if (route === "done") {
     const learning = await memberLearning(ctx, actor);
     return complete(await learning.setDone(target, request.done, replay?.data));

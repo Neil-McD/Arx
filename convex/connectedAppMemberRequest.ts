@@ -1,15 +1,21 @@
+import { parseCommunityEventDateTimeInputValue } from "../shared/communityEventTime";
 import { MAX_INTERACTION_TEXT_CHARS } from "./communityInteractionBundlesCore";
 import { textContainsEverybodyMentionToken } from "./communityMentionBroadcasts";
 
-type ReadRoute = "channels" | "threads" | "thread" | "replies" | "courses" | "course" | "lessons" | "lesson" | "progress";
+type ReadRoute = "channels" | "threads" | "thread" | "replies" | "courses" | "course" | "lessons" | "lesson" | "progress" | "pods" | "pod" | "events" | "event" | "room";
 export type MemberRead = {
   route: ReadRoute;
   target: string;
   section: "shared" | "private";
   limit: number;
   cursor: string | null;
+  from?: number;
+  to?: number;
+  occurrence?: number;
 };
 export type MemberWrite =
+  | { route: "request_join"; target: string }
+  | { route: "call_room_join"; target: string; occurrence: number }
   | { route: "post" | "reply"; target: string; text: string }
   | { route: "reaction"; target: string; type: "root" | "reply"; emoji: string; on: boolean }
   | { route: "mark"; target: string; through: number | null }
@@ -17,30 +23,59 @@ export type MemberWrite =
 
 const paths = {
   GET: {
+    pods: "pods", "pods/:": "pod", events: "events", "events/:": "event", "events/:/call_room": "room",
     channels: "channels", "channels/:/threads": "threads", "threads/:": "thread", "threads/:/replies": "replies",
     courses: "courses", "courses/:": "course", "courses/:/lessons": "lessons", "lessons/:": "lesson",
     "courses/:/progress": "progress",
   },
   POST: {
+    "pods/:/request_join": "request_join", "events/:/call_room_join": "call_room_join",
     "channels/:/threads": "post", "threads/:/replies": "reply", reactions: "reaction",
     "channels/:/mark_read": "mark", "lessons/:/progress": "done",
   },
 } as const;
 
+// Date.parse alone accepts local times and rolls invalid dates into the next month.
+function timestamp(raw: unknown) {
+  if (typeof raw !== "string") return null;
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?)(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.exec(raw);
+  if (!match || !parseCommunityEventDateTimeInputValue(match[1])) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 function readRequest(path: string, target: string, search: string): MemberRead | null {
   const route = paths.GET[path as keyof typeof paths.GET];
   if (!Object.prototype.hasOwnProperty.call(paths.GET, path)) return null;
   const params = new URLSearchParams(search);
-  const page = !["thread", "course", "lesson"].includes(route);
+  const detail = route === "event" || route === "room";
+  const page = !detail && !["thread", "course", "lesson", "pod"].includes(route);
+  const allowed = page ? ["cursor", "limit"] : [];
+  if (route === "channels") allowed.push("section");
+  if (route === "events") allowed.push("from", "to");
+  if (detail) allowed.push("occurrence_starts_at");
   let invalid = false;
   params.forEach((_, key) => {
-    if (!page || params.getAll(key).length !== 1 ||
-        !(key === "cursor" || key === "limit" || (route === "channels" && key === "section"))) invalid = true;
+    if (!allowed.includes(key) || params.getAll(key).length !== 1) invalid = true;
   });
   const raw = params.get("limit") ?? "20";
   const section = params.get("section") ?? "shared";
   if (invalid || !/^[1-9]\d?$/.test(raw) || Number(raw) > 50 || (section !== "shared" && section !== "private")) return null;
-  return { route, target, section, limit: Number(raw), cursor: params.get("cursor") };
+  const request: MemberRead = { route, target, section, limit: Number(raw), cursor: params.get("cursor") };
+  if (detail) {
+    const occurrence = timestamp(params.get("occurrence_starts_at"));
+    if (occurrence === null) return null;
+    request.occurrence = occurrence;
+  }
+  if (route === "events") {
+    for (const key of ["from", "to"] as const) {
+      if (!params.has(key)) continue;
+      const ms = timestamp(params.get(key));
+      if (ms === null) return null;
+      request[key] = ms;
+    }
+  }
+  return request;
 }
 
 // A single emoji, including skin tones, flags, keycaps and ZWJ sequences.
@@ -53,6 +88,12 @@ function writeRequest(path: string, target: string, raw: string): MemberWrite | 
   const only = (...keys: string[]) => Object.keys(body).every(key => keys.includes(key));
   const route = paths.POST[path as keyof typeof paths.POST];
   switch (route) {
+    case "request_join":
+      return only() ? { route, target } : null;
+    case "call_room_join": {
+      const occurrence = timestamp(body.occurrence_starts_at);
+      return only("occurrence_starts_at") && occurrence !== null ? { route, target, occurrence } : null;
+    }
     case "post":
     case "reply": {
       if (!only("text") || typeof body.text !== "string") return null;

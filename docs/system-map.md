@@ -495,8 +495,8 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Connected app Member API** under `/apps/v1/member` is server-to-server.
   `httpConnectedApps` checks headers and returns private, uncached JSON.
   `connectedApps.connectedAppMemberContentInternal` runs each request in a
-  single mutation. `connectedAppMemberRequest` validates the nine content GETs
-  and five POSTs. `connectedAppMemberPages` signs positions with a private
+  single mutation. `connectedAppMemberRequest` validates 14 content GETs
+  and seven POSTs. `connectedAppMemberPages` signs positions with a private
   per-app HMAC key bound to the user, community, route, target and filters.
   `connectedAppMemberContent` uses the `community_app` channel actor for
   shared and private channels, threads, replies, reactions and read cursors.
@@ -504,10 +504,26 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `connectedAppMemberLearning` reads published courses and their populated
   non-source lessons and updates only the member's own progress through
   `communityLessonProgress`. Course publication controls lesson visibility.
+  `connectedAppMemberCommunity` lists pods, queues admission requests through
+  `communityPods`, and directs paid applicants to the first-party pod page.
+  Hidden pods and pod events require a current seat, including activation
+  and plan checks. Event pages include ongoing occurrences and the next
+  30 days by default. Explicit offsets are required for timestamps and
+  the window is capped at 90 days. Cursors preserve the window across pages.
+  Room status and joining always use participant permissions, even for owners.
   All POSTs require `member:write` and `Idempotency-Key` (1–128 printable
   ASCII characters). `polynetCanonicalOperationReceipts` scopes a key across
   routes by app, community and user. A replay checks current access and the
   original resource before returning the saved response without another debit.
+  A room join replay rechecks eligibility and rotates the unused handoff
+  for that session and key. Only the HTTP response includes the token in
+  `/c/:slug/call#handoff=…`. `connectedAppCallHandoffs` stores its SHA-256
+  digest for a 60-second, single-use exchange. The first-party action
+  `communityCallRooms.redeemConnectedAppCallHandoff` requires the same
+  signed-in user and community. One mutation rechecks the originating
+  session, seat, occurrence, plan, capacity and participant window and
+  consumes the link before RealtimeKit provisioning. Provider credentials
+  go only to the first-party caller.
   `accessBudgetCounters` limits each user across apps to 10 posts or replies
   per minute and 100 per day, one new root per channel per minute, 30 reactions
   or progress changes per minute and 500 per day, and 60 read acknowledgements
@@ -763,6 +779,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 | Recover distribution attribution deliveries | 5 min | `distributionAttribution` |
 | Recover archived community billing cleanup | 5 min | `communityColdArchive` |
 | Enqueue 24-hour event reminder emails | 15 min | `eventReminders` |
+| Purge expired connected app call handoffs | 5 min | `communityCallRooms` |
 | Stop billing for unreachable pods | 60 min | `communityPodPayments` |
 | Process pending mention emails | 15 min | `communityMentionEmails` |
 | Send due founder briefs | 15 min | `communityFounderBrief` |

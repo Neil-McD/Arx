@@ -28,7 +28,7 @@ async function openPodRoom(ctx: any, communityId: any, channelId: any) {
 // working in a pod), pass `guide`: the person who tagged it lends it no pod.
 // It sees a pod's calls only in the pod it is working in, the same rule its
 // channel reads follow (convex/communityChannels.ts).
-export function eventViewer(ctx: any, communityId: any, userId: any, guide?: { podRoomId?: string | null }): (row: any) => Promise<boolean> {
+export function eventViewer(ctx: any, communityId: any, userId: any, guide?: { podRoomId?: string | null }, kind?: "community_app"): (row: any) => Promise<boolean> {
   let actor: any = null;
   const seen = new Map<string, boolean>();
   return async (row: any) => {
@@ -40,7 +40,7 @@ export function eventViewer(ctx: any, communityId: any, userId: any, guide?: { p
     const channel = await openPodRoom(ctx, communityId, row.podChannelId);
     let visible = false;
     if (channel) {
-      actor ??= await resolveCommunityChannelActor({ ctx, communityId, userId });
+      actor ??= await resolveCommunityChannelActor({ ctx, communityId, userId, kind });
       visible = (await getCommunityChannelCapabilities({ ctx, channel, actor })).canRead;
     }
     seen.set(key, visible);

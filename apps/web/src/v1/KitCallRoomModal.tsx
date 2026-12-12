@@ -240,6 +240,7 @@ export function KitCallRoomModal<SessionT>(props: {
   communityName?: string | null;
   session: SessionT | null;
   ensureSession?: EnsureSessionFn<SessionT>;
+  preloadedJoin?: CloudJoinEventCallRoomResult | null;
   onClose: () => void;
 }) {
   const [meeting, setMeeting] = useState<Meeting | null>(null);
@@ -287,14 +288,19 @@ export function KitCallRoomModal<SessionT>(props: {
     void (async () => {
       setError(null);
       try {
-        const usable = props.ensureSession ? await resolveUsableSession(props.session, props.ensureSession) : props.session;
-        if (!usable) throw new Error("auth_required");
-        const room = await joinCloudEventCallRoom({
-          session: usable,
-          communityId: props.communityId,
-          eventId: props.eventId,
-          occurrenceStartsAt: props.occurrenceStartsAt,
-        });
+        let room: CloudJoinEventCallRoomResult;
+        if (props.preloadedJoin) {
+          room = props.preloadedJoin;
+        } else {
+          const usable = props.ensureSession ? await resolveUsableSession(props.session, props.ensureSession) : props.session;
+          if (!usable) throw new Error("auth_required");
+          room = await joinCloudEventCallRoom({
+            session: usable,
+            communityId: props.communityId,
+            eventId: props.eventId,
+            occurrenceStartsAt: props.occurrenceStartsAt,
+          });
+        }
         if (cancelled) return;
         setMeta(room);
         instance = await RealtimeKitClient.init({ authToken: room.auth_token, defaults: { audio: true, video: true } });

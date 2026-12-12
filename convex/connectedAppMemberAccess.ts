@@ -23,6 +23,7 @@ export type ConnectedMemberActor = {
   scopes: readonly ConnectedAppMemberScope[];
   principalKind: "community_app";
   lens: "member_site";
+  isManager: false;
 };
 
 export async function pairwiseMemberId(appId: string, userId: string) {
@@ -68,7 +69,16 @@ export async function resolveConnectedMemberActor(
   if (!app || app.revokedAt !== undefined) return { error: "app_secret_invalid" } as const;
   const session = await ctx.db.query("connectedAppMemberSessions")
     .withIndex("by_tokenHash", q => q.eq("tokenHash", credentials.memberTokenHash)).unique();
-  if (!session || session.appId !== app.appId || session.communityId !== app.communityId ||
+  return resolveConnectedMemberSession(ctx, app, session, required);
+}
+
+// A first-party handoff identifies a session by row id. Apply the same live
+// authority checks as a bearer request without reconstructing either secret.
+export async function resolveConnectedMemberSession(
+  ctx: QueryCtx, app: Doc<"connectedApps"> | null, session: Doc<"connectedAppMemberSessions"> | null,
+  required: readonly ConnectedAppMemberScope[],
+) {
+  if (!app || app.revokedAt !== undefined || !session || session.appId !== app.appId || session.communityId !== app.communityId ||
       session.revokedAt !== undefined || session.appGeneration !== (app.memberSessionGeneration ?? 0) ||
       !app.redirectUrls?.includes(session.redirectUri)) {
     return { error: "member_session_invalid" } as const;
@@ -104,7 +114,7 @@ export async function resolveConnectedMemberActor(
   }
   const actor: ConnectedMemberActor = {
     appId, sessionId: session._id, userId, communityId, pairwiseUserId, scopes,
-    principalKind: "community_app", lens: "member_site",
+    principalKind: "community_app", lens: "member_site", isManager: false,
   };
   return { actor, community, user, access, app };
 }

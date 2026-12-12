@@ -574,7 +574,7 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
 export const connectedAppMemberContentInternal = internalMutation({
   args: {
     appSecretHash: v.string(), memberTokenHash: v.string(), method: v.union(v.literal("GET"), v.literal("POST")),
-    path: v.string(), search: v.string(), body: v.string(), key: v.string(),
+    path: v.string(), search: v.string(), body: v.string(), key: v.string(), handoffHash: v.optional(v.string()),
   },
   handler: connectedMemberContent,
 });

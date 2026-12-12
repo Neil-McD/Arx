@@ -322,4 +322,58 @@ describe("@polynet/app-sdk", () => {
       member.threads.create("general", { text: "Missing key" }, { idempotencyKey: "" }),
     ).rejects.toMatchObject({ code: "invalid_idempotency_key" });
   });
+
+  test("Slice 1C member methods cover all 7 pods, events, and call room handoff endpoints", async () => {
+    const seen: Array<{ method: string; url: string; idempotencyKey: string | null; body: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      seen.push({
+        method,
+        url: url.replace("https://api.polynet.test", ""),
+        idempotencyKey: headers.get("idempotency-key"),
+        body,
+      });
+      return new Response(JSON.stringify({ ok: true, items: [], next_cursor: null, has_more: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const app = createPolynetApp({
+      appId: TEST_APP_ID,
+      appSecret: TEST_APP_SECRET,
+      apiOrigin: "https://api.polynet.test",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const member = app.member(TEST_MEMBER_TOKEN);
+
+    await member.pods.list({ limit: 10 });
+    await member.pods.get("builders");
+    await member.pods.requestJoin("builders", { idempotencyKey: "k-pod-1" });
+    await member.events.list({ from: "2026-12-12T00:00:00Z", to: "2027-01-10T00:00:00Z", limit: 15 });
+    await member.events.get("evt_1", { occurrenceStartsAt: "2026-12-15T18:00:00Z" });
+    await member.events.callRoom("evt_1", { occurrenceStartsAt: "2026-12-15T18:00:00Z" });
+    await member.events.joinCallRoom(
+      "evt_1",
+      { occurrence_starts_at: "2026-12-15T18:00:00Z" },
+      { idempotencyKey: "k-call-1" },
+    );
+
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
+      "GET /apps/v1/member/pods?limit=10",
+      "GET /apps/v1/member/pods/builders",
+      "POST /apps/v1/member/pods/builders/request_join",
+      "GET /apps/v1/member/events?from=2026-12-12T00%3A00%3A00Z&to=2027-01-10T00%3A00%3A00Z&limit=15",
+      "GET /apps/v1/member/events/evt_1?occurrence_starts_at=2026-12-15T18%3A00%3A00Z",
+      "GET /apps/v1/member/events/evt_1/call_room?occurrence_starts_at=2026-12-15T18%3A00%3A00Z",
+      "POST /apps/v1/member/events/evt_1/call_room_join",
+    ]);
+    expect(seen.filter((s) => s.method === "POST").map((s) => s.idempotencyKey)).toEqual([
+      "k-pod-1",
+      "k-call-1",
+    ]);
+  });
 });

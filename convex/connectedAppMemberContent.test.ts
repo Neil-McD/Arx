@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { fixture, denied } from "./_test/connectedAppMember";
+import { fixture, denied } from "../tests/connectedAppMemberTestHelper";
 import { BUDGET_LIMITS } from "../shared/operationCatalog";
 
 const write = "member:read member:write";

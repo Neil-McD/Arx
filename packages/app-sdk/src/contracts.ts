@@ -173,6 +173,55 @@ export type LessonProgressResult = {
   next_lesson_id: string | null;
 };
 
+export type MemberPod = {
+  slug: string;
+  name: string;
+  purpose: string;
+  inside: boolean;
+  admission: "request" | "paid" | "member";
+  request_status: "pending" | "waitlist" | null;
+};
+
+export type PodJoinResult = {
+  pod: MemberPod;
+  status: "pending" | "waitlist" | "member";
+};
+
+export type MemberEventOccurrence = {
+  event_id: string;
+  title: string;
+  description_md: string | null;
+  starts_at: string;
+  ends_at: string | null;
+  timezone: string;
+  pod_slug: string | null;
+  provider: "polynet" | "external";
+  external_url: string | null;
+};
+
+export type MemberRoomBlockedReason =
+  | "not_polynet_room"
+  | "plan_required"
+  | "not_configured"
+  | "too_early"
+  | "ended"
+  | "room_full"
+  | "monthly_limit_reached";
+
+export type MemberRoomStatus = {
+  can_join_now: boolean;
+  blocked_reason: MemberRoomBlockedReason | null;
+  recording: boolean;
+  transcription: boolean;
+  call_visibility: "members" | "hosts_only";
+};
+
+export type MemberRoomJoin = {
+  join_url: string;
+  expires_at: string;
+  role: "participant";
+};
+
 export type PolynetErrorPayload = {
   error?:
     | string
@@ -195,6 +244,11 @@ export type ListOptions = RequestOptions & {
 
 export type ChannelListOptions = ListOptions & {
   section?: "shared" | "private";
+};
+
+export type EventListOptions = ListOptions & {
+  from?: string;
+  to?: string;
 };
 
 export type WriteOptions = {

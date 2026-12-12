@@ -41,6 +41,25 @@ export async function joinCloudEventCallRoom<SessionT>(params: {
   })) as CloudJoinEventCallRoomResult;
 }
 
+export type CloudConnectedAppCallHandoffResult = CloudJoinEventCallRoomResult & {
+  community_id: string;
+  event_id: string;
+  occurrence_starts_at_ms: number;
+  is_host: false;
+};
+
+export async function redeemCloudConnectedAppCallHandoff<SessionT>(params: {
+  session: SessionT;
+  communitySlug: string;
+  handoffToken: string;
+}): Promise<CloudConnectedAppCallHandoffResult> {
+  const { client } = await bootstrapConvexAuthenticatedClient(params.session);
+  return (await client.action("communityCallRooms:redeemConnectedAppCallHandoff" as any, {
+    communitySlug: params.communitySlug,
+    handoffToken: params.handoffToken,
+  })) as CloudConnectedAppCallHandoffResult;
+}
+
 export async function getCloudCallRecord<SessionT>(params: {
   session: SessionT;
   communityId: string;

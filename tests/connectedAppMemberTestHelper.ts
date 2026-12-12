@@ -1,11 +1,11 @@
 import { convexTest } from "convex-test";
 import { expect } from "vitest";
-import { PLATFORM_LEGAL_DOCUMENTS } from "../../shared/legalDocuments";
-import { api } from "../_generated/api";
-import { pkceS256Challenge } from "../connectedApps";
-import schema from "../schema";
+import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
+import { api } from "../convex/_generated/api";
+import { pkceS256Challenge } from "../convex/connectedApps";
+import schema from "../convex/schema";
 
-const modules = import.meta.glob(["../**/*.ts", "!../**/*.test.ts", "!../_test/**"]);
+const modules = import.meta.glob(["../convex/**/*.ts", "!../convex/**/*.test.ts"]);
 export const redirectUri = "https://example.com/callback";
 const verifier = "a".repeat(64);
 export const read = "member:read";

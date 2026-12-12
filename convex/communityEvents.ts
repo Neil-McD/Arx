@@ -276,6 +276,32 @@ function mapCommunityEventRow(row: CommunityEventLike, occurrenceStartsAt?: numb
   };
 }
 
+// Expand only timestamps so paginated readers can merge series before
+// formatting the visible page. notBefore resumes inside an overlap window.
+export function communityEventOccurrenceStarts(row: CommunityEventLike, params: {
+  startMs: number; endMs: number; includeCancelled: boolean; limit: number; overlap?: boolean; notBefore?: number;
+}) {
+  if (!params.includeCancelled && row.status === "cancelled") return [];
+  const frequency = normalizeCommunityEventRecurrenceFrequency(row.recurrenceFrequency);
+  const interval = normalizeCommunityEventRecurrenceInterval(row.recurrenceInterval);
+  const recurrenceUntil = typeof row.recurrenceUntil === "number" ? row.recurrenceUntil : null;
+  const cancelledCount = !params.includeCancelled ? (row.cancelledOccurrences?.length ?? 0) : 0;
+  const first = params.overlap
+    ? params.startMs - (typeof row.endsAt === "number" ? Math.max(0, row.endsAt - row.startsAt) : DEFAULT_COMMUNITY_EVENT_DURATION_MS) + 1
+    : params.startMs;
+  const occurrenceStarts = getCommunityEventOccurrenceStartsInRange({
+    startsAt: row.startsAt,
+    rangeStart: Math.max(first, params.notBefore ?? first),
+    rangeEnd: params.overlap ? params.endMs - 1 : params.endMs,
+    frequency,
+    interval,
+    recurrenceUntil,
+    timeZone: row.timezone,
+    limit: Math.max(1, params.limit) + cancelledCount,
+  });
+  return params.includeCancelled ? occurrenceStarts : occurrenceStarts.filter(at => !findCancelledOccurrence(row, at));
+}
+
 export function expandCommunityEventRows(params: {
   rows: CommunityEventLike[];
   startMs: number;
@@ -286,25 +312,10 @@ export function expandCommunityEventRows(params: {
 }) {
   const expanded: ReturnType<typeof mapCommunityEventRow>[] = [];
   for (const row of params.rows) {
-    if (!params.includeCancelled && row.status === "cancelled") continue;
-    const frequency = normalizeCommunityEventRecurrenceFrequency(row.recurrenceFrequency);
-    const interval = normalizeCommunityEventRecurrenceInterval(row.recurrenceInterval);
-    const recurrenceUntil = typeof row.recurrenceUntil === "number" ? row.recurrenceUntil : null;
-    const cancelledCount = !params.includeCancelled ? (row.cancelledOccurrences?.length ?? 0) : 0;
-    const occurrenceStarts = getCommunityEventOccurrenceStartsInRange({
-      startsAt: row.startsAt,
-      rangeStart: params.overlap
-        ? params.startMs - (typeof row.endsAt === "number" ? Math.max(0, row.endsAt - row.startsAt) : DEFAULT_COMMUNITY_EVENT_DURATION_MS) + 1
-        : params.startMs,
-      rangeEnd: params.overlap ? params.endMs - 1 : params.endMs,
-      frequency,
-      interval,
-      recurrenceUntil,
-      timeZone: row.timezone,
-      limit: Math.max(1, params.limit - expanded.length + (params.overlap ? 1 : 0)) + cancelledCount,
+    const occurrenceStarts = communityEventOccurrenceStarts(row, {
+      ...params, limit: params.limit - expanded.length + (params.overlap ? 1 : 0),
     });
     for (const occurrenceStartsAt of occurrenceStarts) {
-      if (!params.includeCancelled && findCancelledOccurrence(row, occurrenceStartsAt)) continue;
       expanded.push(mapCommunityEventRow(row, occurrenceStartsAt));
       if (params.overlap && expanded.length > params.limit) {
         throw new Error("Too many events in this range. Select a narrower range.");

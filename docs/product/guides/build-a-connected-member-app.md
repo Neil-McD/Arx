@@ -45,6 +45,11 @@ Register your exact callback URL (e.g. `https://yourdomain.com/api/auth/callback
   - `member.courses.lessons(id, { cursor?, limit? })` / `member.courses.progress(id, { cursor?, limit? })`
   - `member.lessons.get(id)` → includes `body_md`, `video_url`, `video_provider`, safe `links`, and `done`
   - `member.lessons.setDone(id, { done }, { idempotencyKey })`
+- **Pods, events & live call rooms:**
+  - `member.pods.list({ cursor?, limit? })` / `member.pods.get(slug)` / `member.pods.requestJoin(slug, { idempotencyKey })`
+  - `member.events.list({ from?, to?, cursor?, limit? })` / `member.events.get(id, { occurrenceStartsAt })`
+  - `member.events.callRoom(id, { occurrenceStartsAt })` → live participant join readiness (`can_join_now`, `blocked_reason`)
+  - `member.events.joinCallRoom(id, { occurrence_starts_at }, { idempotencyKey })` → 60-second single-use participant-only PolyNet room handoff (`join_url`, `expires_at`, `role: "participant"`)
 
 ## Minimal Cloudflare Worker Example
 

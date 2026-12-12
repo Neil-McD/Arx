@@ -32,7 +32,14 @@ async function requireApp(ctx: any, req: Request) {
   return app ? { ...app, appSecretHash } : json(401, { error: "app_secret_invalid" });
 }
 
+function opaqueToken(prefix: "pmem_" | "pch_") {
+  return prefix + Array.from(crypto.getRandomValues(new Uint8Array(32)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 const memberErrors = {
+  pod_payment_required: [409, "Join this paid pod on Polynet."],
+  call_room_unavailable: [409, "This room cannot be joined now."],
   invalid_request: [400, "Check the request parameters and body."],
   invalid_cursor: [400, "This page cursor is invalid."],
   invalid_idempotency_key: [400, "Provide a valid Idempotency-Key header."],
@@ -53,10 +60,13 @@ const memberErrors = {
   service_unavailable: [503, "The service is temporarily unavailable."],
 } as const;
 
-function memberError(code: keyof typeof memberErrors, retryAfterMs?: number) {
+function memberError(code: keyof typeof memberErrors, retryAfterMs?: number,
+  details?: { admission_url?: string; blocked_reason?: string }) {
   const [status, message] = memberErrors[code];
   const response = json(status, { error: {
     code, message, request_id: `req_${crypto.randomUUID()}`,
+    ...(code === "pod_payment_required" ? { admission_url: details?.admission_url } : {}),
+    ...(code === "call_room_unavailable" ? { blocked_reason: details?.blocked_reason } : {}),
     ...(retryAfterMs ? { retry_after_ms: retryAfterMs } : {}),
   } });
   if (retryAfterMs) response.headers.set("Retry-After", String(Math.ceil(retryAfterMs / 1000)));
@@ -86,15 +96,20 @@ async function memberRequest(ctx: any, req: Request) {
   }
   try {
     const credentials = { appSecretHash: await sha256Hex(secret), memberTokenHash: await sha256Hex(token) };
+    const handoff = req.method === "POST" && url.pathname.endsWith("/call_room_join") ? opaqueToken("pch_") : null;
     const result = me
       ? await ctx.runMutation(internal.connectedApps.connectedAppMemberMeInternal, credentials)
       : await ctx.runMutation(internal.connectedApps.connectedAppMemberContentInternal, {
+          ...(handoff ? { handoffHash: await sha256Hex(handoff) } : {}),
           ...credentials, method: req.method, path: url.pathname.slice(memberPrefix.length), search: url.search, key, body,
         });
-    return result.error ? memberError(result.error, result.retryAfterMs) : json(result.status ?? 200, result.data);
+    if (result.error) return memberError(result.error, result.retryAfterMs, result);
+    // Only the HTTP response ever contains the handoff fragment.
+    if (handoff) return json(200, { ...result.data, join_url: result.data.join_url + "#handoff=" + handoff });
+    return json(result.status ?? 200, result.data);
   } catch (error) {
     if (error instanceof ConvexError && (error.data === "resource_not_found" ||
-        error.data === "participation_denied" || error.data === "invalid_cursor")) return memberError(error.data);
+        error.data === "invalid_request" || error.data === "participation_denied" || error.data === "invalid_cursor")) return memberError(error.data);
     return memberError("service_unavailable");
   }
 }
@@ -275,8 +290,7 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
         return json(400, { error: "invalid_request" });
       }
       // Only the hash enters Convex. A scope-less exchange discards this candidate.
-      const memberToken = "pmem_" + Array.from(crypto.getRandomValues(new Uint8Array(32)),
-        byte => byte.toString(16).padStart(2, "0")).join("");
+      const memberToken = opaqueToken("pmem_");
       const exchanged = await ctx.runMutation(internal.connectedApps.exchangeConnectedAppAuthCodeInternal, {
         appId: app.appId,
         communityId: app.communityId,

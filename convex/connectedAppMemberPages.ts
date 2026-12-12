@@ -18,7 +18,8 @@ function decode(text: string) {
 export async function memberPage(actor: ConnectedMemberActor, request: MemberRead, secret: string) {
   const { route, target, section, cursor, limit } = request;
   const bytes = (position: string) => utf8.encode(JSON.stringify([
-    "member:v1", actor.appId, actor.communityId, actor.userId, route, target, section, position,
+    "member:v1", actor.appId, actor.communityId, actor.userId, route, target, section,
+    ...(route === "events" ? [request.from ?? null, request.to ?? null] : []), position,
   ]));
   const key = await crypto.subtle.importKey("raw", utf8.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
   let position: string | null = null;

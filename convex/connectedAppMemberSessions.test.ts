@@ -4,7 +4,7 @@ import { sha256Hex } from "./communityCheckoutBuyer";
 import { evaluateCommunityChannelCapabilities, resolveCommunityChannelActor } from "./communityChannelAccess";
 import { activateCommunityMembershipCore } from "./communityMembershipLifecycle";
 import { unbanCommunityUserForUser } from "./communityAdmin";
-import { fixture, denied, redirectUri, read } from "./_test/connectedAppMember";
+import { fixture, denied, redirectUri, read } from "../tests/connectedAppMemberTestHelper";
 
 test("write consent requires read and survives the exchange without granting Guide access", async () => {
   const { member, auth, approve, exchange, me, app } = await fixture();

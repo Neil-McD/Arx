@@ -1,6 +1,7 @@
 import type {
   ChannelListOptions,
   CourseProgressPage,
+  EventListOptions,
   IdentityGrant,
   LessonProgressResult,
   ListOptions,
@@ -8,14 +9,19 @@ import type {
   MemberAccess,
   MemberChannel,
   MemberCourse,
+  MemberEventOccurrence,
   MemberGrant,
   MemberLesson,
   MemberLessonSummary,
   MemberMe,
+  MemberPod,
   MemberReply,
+  MemberRoomJoin,
+  MemberRoomStatus,
   MemberScope,
   MemberThread,
   Page,
+  PodJoinResult,
   ReactionResult,
   RequestOptions,
   WriteOptions,
@@ -85,6 +91,29 @@ export interface MemberClient {
       options: WriteOptions,
     ): Promise<LessonProgressResult>;
   };
+  pods: {
+    list(options?: ListOptions): Promise<Page<MemberPod>>;
+    get(slug: string, options?: RequestOptions): Promise<MemberPod>;
+    requestJoin(slug: string, options: WriteOptions): Promise<PodJoinResult>;
+  };
+  events: {
+    list(options?: EventListOptions): Promise<Page<MemberEventOccurrence>>;
+    get(
+      eventId: string,
+      input: { occurrenceStartsAt: string },
+      options?: RequestOptions,
+    ): Promise<MemberEventOccurrence>;
+    callRoom(
+      eventId: string,
+      input: { occurrenceStartsAt: string },
+      options?: RequestOptions,
+    ): Promise<MemberRoomStatus>;
+    joinCallRoom(
+      eventId: string,
+      input: { occurrence_starts_at: string },
+      options: WriteOptions,
+    ): Promise<MemberRoomJoin>;
+  };
 }
 
 export interface PolynetApp {
@@ -148,10 +177,18 @@ function encodePathSegment(value: string, field: string): string {
   return encodeURIComponent(trimmed);
 }
 
-function buildListQuery(options?: { cursor?: string; limit?: number; section?: "shared" | "private" }): string {
+function buildListQuery(options?: {
+  cursor?: string;
+  limit?: number;
+  section?: "shared" | "private";
+  from?: string;
+  to?: string;
+}): string {
   if (!options) return "";
   const params = new URLSearchParams();
   if (options.section) params.set("section", options.section);
+  if (options.from) params.set("from", options.from);
+  if (options.to) params.set("to", options.to);
   if (options.cursor) params.set("cursor", options.cursor);
   if (typeof options.limit === "number") params.set("limit", String(options.limit));
   const query = params.toString();
@@ -450,6 +487,44 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
               input,
               options,
             );
+          },
+        },
+        pods: {
+          async list(options) {
+            return await get<Page<MemberPod>>(
+              `/pods${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+          async get(slug, options) {
+            const safeSlug = encodePathSegment(slug, "slug");
+            return await get<MemberPod>(`/pods/${safeSlug}`, options?.signal);
+          },
+          async requestJoin(slug, options) {
+            const safeSlug = encodePathSegment(slug, "slug");
+            return await post<PodJoinResult>(`/pods/${safeSlug}/request_join`, {}, options);
+          },
+        },
+        events: {
+          async list(options) {
+            return await get<Page<MemberEventOccurrence>>(
+              `/events${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+          async get(eventId, input, options) {
+            const safeId = encodePathSegment(eventId, "eventId");
+            const qs = new URLSearchParams({ occurrence_starts_at: input.occurrenceStartsAt }).toString();
+            return await get<MemberEventOccurrence>(`/events/${safeId}?${qs}`, options?.signal);
+          },
+          async callRoom(eventId, input, options) {
+            const safeId = encodePathSegment(eventId, "eventId");
+            const qs = new URLSearchParams({ occurrence_starts_at: input.occurrenceStartsAt }).toString();
+            return await get<MemberRoomStatus>(`/events/${safeId}/call_room?${qs}`, options?.signal);
+          },
+          async joinCallRoom(eventId, input, options) {
+            const safeId = encodePathSegment(eventId, "eventId");
+            return await post<MemberRoomJoin>(`/events/${safeId}/call_room_join`, input, options);
           },
         },
       };

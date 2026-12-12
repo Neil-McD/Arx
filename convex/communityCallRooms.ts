@@ -7,14 +7,19 @@
 //   existing Call Memory pipeline (processCallMemoryInternal).
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import {
   action,
+  type ActionCtx,
+  type QueryCtx,
   internalAction,
   internalMutation,
   internalQuery,
   query,
 } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
+import { resolveConnectedMemberSession, type ConnectedMemberActor } from "./connectedAppMemberAccess";
+import { sha256Hex } from "./communityCheckoutBuyer";
 import { communityAgentIsOn } from "./communityApps";
 import { requireCommunityChatAccess, requireCommunityManager } from "./communityCore";
 import { eventViewer, isPodEvent, requirePodEventManager } from "./communityEventAudience";
@@ -219,6 +224,7 @@ async function computeRoomStatusForViewer(params: {
   ctx: any;
   communityId: any;
   eventIdRaw: string;
+  delegated?: "community_app";
   occurrenceStartsAt: number;
   userId: any;
   nowMs: number;
@@ -241,7 +247,7 @@ async function computeRoomStatusForViewer(params: {
   if (
     !event ||
     String(event.communityId) !== String(communityId) ||
-    !(await eventViewer(ctx, communityId, userId)(event)) ||
+    !(await eventViewer(ctx, communityId, userId, undefined, params.delegated)(event)) ||
     !validateEventOccurrence(event, occurrenceStartsAt) ||
     isOccurrenceCancelled(event, occurrenceStartsAt)
   ) {
@@ -255,7 +261,7 @@ async function computeRoomStatusForViewer(params: {
 
   const [tier, isHost, agentOn, room, monthlyUsed, userDoc] = await Promise.all([
     resolveCommunityCallRoomTier(ctx, communityId, nowMs),
-    canHostEventCall(ctx, event, userId),
+    params.delegated ? false : canHostEventCall(ctx, event, userId),
     communityAgentIsOn(ctx, communityId),
     ctx.db
       .query("communityCallRooms")
@@ -378,46 +384,96 @@ export const prepareJoinEventCallRoomInternal = internalQuery({
       authSubject: args.authSubject ?? null,
     });
     const resolved = await computeRoomStatusForViewer({
-      ctx,
-      communityId: args.communityId,
-      eventIdRaw: args.eventId,
-      occurrenceStartsAt: args.occurrenceStartsAt,
-      userId,
-      nowMs: args.nowMs,
+      ctx, communityId: args.communityId, eventIdRaw: args.eventId,
+      occurrenceStartsAt: args.occurrenceStartsAt, userId, nowMs: args.nowMs,
     });
-    if (!resolved.status.can_join_now) {
-      throw new Error(`call_room_${resolved.status.join_blocked_reason ?? "unavailable"}`);
+    return prepareRoomJoin(ctx, userId, args.communityId, args.occurrenceStartsAt, resolved);
+  },
+});
+
+async function prepareRoomJoin(
+  ctx: QueryCtx, userId: Id<"users">, communityId: Id<"communities">,
+  occurrenceStartsAt: number, resolved: Awaited<ReturnType<typeof computeRoomStatusForViewer>>,
+) {
+  if (!resolved.status.can_join_now) {
+    throw new Error(`call_room_${resolved.status.join_blocked_reason ?? "unavailable"}`);
+  }
+  const community = await ctx.db.get(communityId);
+  const agentConfig = await ctx.db
+    .query("communityAgentConfigs")
+    .withIndex("by_community_updatedAt", q => q.eq("communityId", communityId))
+    .order("desc")
+    .first();
+  return {
+    userId,
+    // Words the transcriber should hear right: the product, the community, the guide.
+    transcriptKeywords: callTranscriptKeywords([community?.name, agentConfig?.agentDisplayName]),
+    // The host's name for the guide; never the community's name ("test is listening").
+    guideName: String(agentConfig?.agentDisplayName ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "Guide",
+    communityId,
+    eventId: resolved.event._id,
+    podChannelId: resolved.event.podChannelId ?? undefined,
+    scopeKey: scopeForEvent(resolved.event),
+    occurrenceStartsAt,
+    title: String(resolved.event.title ?? "Community call").slice(0, 140),
+    isHost: resolved.isHost,
+    transcribeOnEnd: resolved.status.auto_transcribe,
+    recordOnStart: Boolean(resolved.status.auto_record && readR2RecordingEnv()),
+    callVisibility: resolved.status.call_visibility,
+    existingMeetingId: resolved.room?.providerMeetingId
+      ? String(resolved.room.providerMeetingId)
+      : null,
+    existingRoomId: resolved.room?._id ?? null,
+    userDisplayName: resolved.userDisplayName,
+    userAvatarUrl: resolved.userAvatarUrl,
+    maxParticipants: resolved.limits.maxParticipants,
+  };
+}
+
+export function connectedMemberRoom(
+  ctx: QueryCtx, actor: ConnectedMemberActor, eventIdRaw: string, occurrenceStartsAt: number,
+) {
+  return computeRoomStatusForViewer({
+    ctx, communityId: actor.communityId, userId: actor.userId, eventIdRaw, occurrenceStartsAt,
+    nowMs: Date.now(), delegated: actor.principalKind,
+  });
+}
+
+// Read, authorize and consume in one transaction. A concurrent redeemer
+// must retry against the redeemed row before it can reach RealtimeKit.
+export const consumeConnectedAppCallHandoffInternal = internalMutation({
+  args: { communitySlug: v.string(), tokenHash: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await resolveUserIdForAuthenticatedRequest({ ctx });
+    const now = Date.now();
+    const handoff = await ctx.db.query("connectedAppCallHandoffs")
+      .withIndex("by_tokenHash", q => q.eq("tokenHash", args.tokenHash)).unique();
+    if (!handoff || handoff.userId !== userId || handoff.redeemedAt != null ||
+        now >= handoff.expiresAt || now >= handoff.createdAt + 60_000) {
+      throw new Error("call_handoff_invalid");
     }
-    const community: any = await ctx.db.get(args.communityId);
-    const agentConfig: any = await ctx.db
-      .query("communityAgentConfigs")
-      .withIndex("by_community_updatedAt", (q: any) => q.eq("communityId", args.communityId))
-      .order("desc")
-      .first();
-    return {
-      userId,
-      // Words the transcriber should hear right: the product, the community, the guide.
-      transcriptKeywords: callTranscriptKeywords([community?.name, agentConfig?.agentDisplayName]),
-      // The host's name for the guide; never the community's name ("test is listening").
-      guideName: String(agentConfig?.agentDisplayName ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "Guide",
-      communityId: args.communityId,
-      eventId: resolved.event._id,
-      podChannelId: resolved.event.podChannelId ?? undefined,
-      scopeKey: scopeForEvent(resolved.event),
-      occurrenceStartsAt: args.occurrenceStartsAt,
-      title: String(resolved.event.title ?? "Community call").slice(0, 140),
-      isHost: resolved.isHost,
-      transcribeOnEnd: resolved.status.auto_transcribe,
-      recordOnStart: Boolean(resolved.status.auto_record && readR2RecordingEnv()),
-      callVisibility: resolved.status.call_visibility,
-      existingMeetingId: resolved.room?.providerMeetingId
-        ? String(resolved.room.providerMeetingId)
-        : null,
-      existingRoomId: resolved.room?._id ?? null,
-      userDisplayName: resolved.userDisplayName,
-      userAvatarUrl: resolved.userAvatarUrl,
-      maxParticipants: resolved.limits.maxParticipants,
-    };
+    const [app, session] = await Promise.all([
+      ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", handoff.appId)).unique(),
+      ctx.db.get(handoff.sessionId),
+    ]);
+    const auth = await resolveConnectedMemberSession(ctx, app, session, ["member:read", "member:write"]);
+    if (auth.error || auth.actor.userId !== userId || auth.actor.communityId !== handoff.communityId ||
+        auth.community.slug !== args.communitySlug) throw new Error("call_handoff_invalid");
+    const resolved = await connectedMemberRoom(ctx, auth.actor, handoff.eventId, handoff.occurrenceStartsAtMs);
+    const prep = await prepareRoomJoin(ctx, userId, handoff.communityId, handoff.occurrenceStartsAtMs, resolved);
+    await ctx.db.patch(handoff._id, { redeemedAt: now });
+    return prep;
+  },
+});
+
+export const purgeExpiredConnectedAppCallHandoffsInternal = internalMutation({
+  args: {},
+  handler: async ctx => {
+    const now = Date.now();
+    const expired = await ctx.db.query("connectedAppCallHandoffs")
+      .withIndex("by_expiresAt", q => q.lte("expiresAt", now)).take(500);
+    for (const row of expired) await ctx.db.delete(row._id);
+    return expired.length;
   },
 });
 
@@ -508,118 +564,146 @@ export const joinEventCallRoom = action({
       },
     );
 
-    const baseUrl = `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(env.accountId)}/realtime/kit/${encodeURIComponent(env.appId)}`;
-    const authHeaders = {
-      Authorization: `Bearer ${env.apiToken}`,
-      "Content-Type": "application/json",
-    };
+    return provisionCallParticipant(ctx, env, prep);
+  },
+});
 
-    let meetingId: string = prep.existingMeetingId ?? "";
-    if (!meetingId) {
-      const createRes = await fetch(`${baseUrl}/meetings`, {
-        method: "POST",
-        headers: authHeaders,
-        body: JSON.stringify({
-          title: prep.title,
-          transcribe_on_end: Boolean(prep.transcribeOnEnd),
-          summarize_on_end: false,
-          ...(prep.transcribeOnEnd
-            ? {
-                ai_config: {
-                  transcription: {
-                    language: "en",
-                    ...(prep.transcriptKeywords?.length ? { keywords: prep.transcriptKeywords } : {}),
-                  },
-                },
-              }
-            : {}),
-        }),
-      });
-      if (!createRes.ok) {
-        const text = await createRes.text().catch(() => "");
-        console.error("realtimekit_create_meeting_failed", {
-          status: createRes.status,
-          body: text.slice(0, 300),
-        });
-        throw new Error("call_room_provider_create_failed");
-      }
-      const createJson: any = await createRes.json();
-      meetingId = String(createJson?.data?.id ?? createJson?.result?.id ?? createJson?.id ?? "").trim();
-      if (!meetingId) {
-        throw new Error("call_room_provider_create_failed");
-      }
+export const redeemConnectedAppCallHandoff = action({
+  args: { communitySlug: v.string(), handoffToken: v.string() },
+  handler: async (ctx, args) => {
+    if (!await ctx.auth.getUserIdentity() || !/^pch_[a-f0-9]{64}$/.test(args.handoffToken)) {
+      throw new Error("call_handoff_invalid");
     }
-
-    // Dedupe concurrent first-join races: always use the winning room's providerMeetingId.
-    // Recording is started asynchronously once Cloudflare fires `meeting.started`
-    // (after a participant's WebRTC session is actually active in the room).
-    const ensured = await ctx.runMutation(
-      internalRefs.communityCallRooms.ensureCallRoomRecordInternal,
-      {
-        communityId: prep.communityId,
-        scopeKey: prep.scopeKey,
-        eventId: prep.eventId,
-        occurrenceStartsAt: prep.occurrenceStartsAt,
-        podChannelId: prep.podChannelId,
-        providerMeetingId: meetingId,
-        transcribeOnEnd: prep.transcribeOnEnd,
-        recordOnStart: prep.recordOnStart,
-        userId: prep.userId,
-        maxParticipants: prep.maxParticipants,
-        nowMs: Date.now(),
-      },
+    const env = readRealtimeKitEnv();
+    if (!env) throw new Error("call_room_not_configured");
+    const prep: Awaited<ReturnType<typeof prepareRoomJoin>> = await ctx.runMutation(
+      internalRefs.communityCallRooms.consumeConnectedAppCallHandoffInternal,
+      { communitySlug: args.communitySlug, tokenHash: await sha256Hex(args.handoffToken) },
     );
-    meetingId = ensured.providerMeetingId;
-
-    const participantBody: Record<string, unknown> = {
-      name: prep.userDisplayName,
-      preset_name: prep.isHost ? "group_call_host" : "group_call_participant",
-      custom_participant_id: String(prep.userId),
-    };
-    if (prep.userAvatarUrl) {
-      participantBody.picture = prep.userAvatarUrl;
-    }
-
-    const joinRes = await fetch(
-      `${baseUrl}/meetings/${encodeURIComponent(meetingId)}/participants`,
-      {
-        method: "POST",
-        headers: authHeaders,
-        body: JSON.stringify(participantBody),
-      },
-    );
-    if (!joinRes.ok) {
-      const text = await joinRes.text().catch(() => "");
-      console.error("realtimekit_add_participant_failed", {
-        status: joinRes.status,
-        body: text.slice(0, 300),
-      });
-      throw new Error("call_room_provider_join_failed");
-    }
-    const joinJson: any = await joinRes.json();
-    const authToken = String(
-      joinJson?.data?.token ??
-        joinJson?.data?.authToken ??
-        joinJson?.result?.token ??
-        joinJson?.token ??
-        "",
-    ).trim();
-    if (!authToken) {
-      throw new Error("call_room_provider_join_failed");
-    }
-
+    const joined = await provisionCallParticipant(ctx, env, { ...prep, isHost: false });
     return {
-      auth_token: authToken,
-      meeting_id: meetingId,
-      title: prep.title,
-      is_host: prep.isHost,
-      transcribe_on_end: prep.transcribeOnEnd,
-      record_on_start: prep.recordOnStart,
-      call_visibility: prep.callVisibility,
-      guide_name: String(prep.guideName ?? "").slice(0, 80) || "Guide",
+      ...joined, community_id: String(prep.communityId), event_id: String(prep.eventId),
+      occurrence_starts_at_ms: prep.occurrenceStartsAt, is_host: false as const,
     };
   },
 });
+
+async function provisionCallParticipant(
+  ctx: ActionCtx, env: NonNullable<ReturnType<typeof readRealtimeKitEnv>>,
+  prep: Awaited<ReturnType<typeof prepareRoomJoin>>,
+) {
+  const baseUrl = `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(env.accountId)}/realtime/kit/${encodeURIComponent(env.appId)}`;
+  const authHeaders = {
+    Authorization: `Bearer ${env.apiToken}`,
+    "Content-Type": "application/json",
+  };
+
+  let meetingId: string = prep.existingMeetingId ?? "";
+  if (!meetingId) {
+    const createRes = await fetch(`${baseUrl}/meetings`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        title: prep.title,
+        transcribe_on_end: Boolean(prep.transcribeOnEnd),
+        summarize_on_end: false,
+        ...(prep.transcribeOnEnd
+          ? {
+              ai_config: {
+                transcription: {
+                  language: "en",
+                  ...(prep.transcriptKeywords?.length ? { keywords: prep.transcriptKeywords } : {}),
+                },
+              },
+            }
+          : {}),
+      }),
+    });
+    if (!createRes.ok) {
+      const text = await createRes.text().catch(() => "");
+      console.error("realtimekit_create_meeting_failed", {
+        status: createRes.status,
+        body: text.slice(0, 300),
+      });
+      throw new Error("call_room_provider_create_failed");
+    }
+    const createJson: any = await createRes.json();
+    meetingId = String(createJson?.data?.id ?? createJson?.result?.id ?? createJson?.id ?? "").trim();
+    if (!meetingId) {
+      throw new Error("call_room_provider_create_failed");
+    }
+  }
+
+  // Dedupe concurrent first-join races: always use the winning room's providerMeetingId.
+  // Recording is started asynchronously once Cloudflare fires `meeting.started`
+  // (after a participant's WebRTC session is actually active in the room).
+  const ensured = await ctx.runMutation(
+    internalRefs.communityCallRooms.ensureCallRoomRecordInternal,
+    {
+      communityId: prep.communityId,
+      scopeKey: prep.scopeKey,
+      eventId: prep.eventId,
+      occurrenceStartsAt: prep.occurrenceStartsAt,
+      podChannelId: prep.podChannelId,
+      providerMeetingId: meetingId,
+      transcribeOnEnd: prep.transcribeOnEnd,
+      recordOnStart: prep.recordOnStart,
+      userId: prep.userId,
+      maxParticipants: prep.maxParticipants,
+      nowMs: Date.now(),
+    },
+  );
+  meetingId = ensured.providerMeetingId;
+
+  const participantBody: Record<string, unknown> = {
+    name: prep.userDisplayName,
+    preset_name: prep.isHost ? "group_call_host" : "group_call_participant",
+    custom_participant_id: String(prep.userId),
+  };
+  if (prep.userAvatarUrl) {
+    participantBody.picture = prep.userAvatarUrl;
+  }
+
+  const joinRes = await fetch(
+    `${baseUrl}/meetings/${encodeURIComponent(meetingId)}/participants`,
+    {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify(participantBody),
+    },
+  );
+  if (!joinRes.ok) {
+    const text = await joinRes.text().catch(() => "");
+    console.error("realtimekit_add_participant_failed", {
+      status: joinRes.status,
+      body: text.slice(0, 300),
+    });
+    throw new Error("call_room_provider_join_failed");
+  }
+  const joinJson: any = await joinRes.json();
+  const authToken = String(
+    joinJson?.data?.token ??
+      joinJson?.data?.authToken ??
+      joinJson?.result?.token ??
+      joinJson?.token ??
+      "",
+  ).trim();
+  if (!authToken) {
+    throw new Error("call_room_provider_join_failed");
+  }
+
+  return {
+    auth_token: authToken,
+    meeting_id: meetingId,
+    title: prep.title,
+    is_host: prep.isHost,
+    transcribe_on_end: prep.transcribeOnEnd,
+    record_on_start: prep.recordOnStart,
+    call_visibility: prep.callVisibility,
+    guide_name: String(prep.guideName ?? "").slice(0, 80) || "Guide",
+  };
+}
+
 
 export const recordRealtimeKitWebhookEventInternal = internalMutation({
   args: {

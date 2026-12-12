@@ -4,7 +4,8 @@
 // access check. A listed pod shows members who aren't in it only its outside:
 // what it is for, its hosts and seats left, never who is in it or what is said.
 import { v } from "convex/values";
-import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { getCommunityChannelCapabilities, resolveCommunityChannelActor } from "./communityChannelAccess";
 import { listAuthorizedCommunityChannelPage } from "./communityChannelCore";
@@ -486,6 +487,21 @@ export const addPodMember = mutation({
 });
 
 // Ask to join a listed pod; a full pod puts you on its waitlist.
+// Called after visibility, payment and current seat checks on each surface.
+export async function queuePodRequest(
+  ctx: MutationCtx, communityId: Id<"communities">, channelId: Id<"communityChannels">, userId: Id<"users">,
+  seats: number | undefined, occupied: number,
+): Promise<"pending" | "waitlist"> {
+  const status = typeof seats === "number" && occupied >= seats ? "waitlist" : "pending";
+  const nowMs = Date.now();
+  const existing = await ctx.db.query("communityPodRequests")
+    .withIndex("by_channel_user", q => q.eq("channelId", channelId).eq("userId", userId)).first();
+  if (existing && (existing.status === "pending" || existing.status === "waitlist")) return existing.status;
+  if (existing) await ctx.db.patch(existing._id, { status, decidedByUserId: undefined, updatedAt: nowMs });
+  else await ctx.db.insert("communityPodRequests", { communityId, channelId, userId, status, createdAt: nowMs, updatedAt: nowMs });
+  return status;
+}
+
 export const requestToJoinPod = mutation({
   args: { authSubject: v.optional(v.string()), communityId: v.id("communities"), channelId: v.id("communityChannels") },
   handler: async (ctx, args) => {
@@ -498,14 +514,7 @@ export const requestToJoinPod = mutation({
     if (podPriceOf(record)) throw new Error("community_pod_paid");
     const grants = await memberGrants(ctx, args.channelId);
     if (grants.some((row: any) => row.principalKey === `user:${normalizeIdValue(userId)}`)) return { status: "member" as const };
-    const status = typeof record?.seats === "number" && grants.length >= record.seats ? "waitlist" as const : "pending" as const;
-    const nowMs = Date.now();
-    const existing = await ctx.db.query("communityPodRequests")
-      .withIndex("by_channel_user", (q: any) => q.eq("channelId", args.channelId).eq("userId", userId)).first();
-    if (existing && (existing.status === "pending" || existing.status === "waitlist")) return { status: existing.status };
-    if (existing) await ctx.db.patch(existing._id, { status, decidedByUserId: undefined, updatedAt: nowMs });
-    else await ctx.db.insert("communityPodRequests", { communityId: args.communityId, channelId: args.channelId, userId, status, createdAt: nowMs, updatedAt: nowMs });
-    return { status };
+    return { status: await queuePodRequest(ctx, args.communityId, args.channelId, userId, record?.seats, grants.length) };
   },
 });
 
@@ -1059,27 +1068,7 @@ export const requestJoinPodForTrustedMemberInternal = internalMutation({
     if (grants.some((row: any) => row.principalKey === `user:${normalizeIdValue(args.userId)}`)) {
       return { pod: channel.slug, status: "member" as const };
     }
-    const status = typeof record?.seats === "number" && grants.length >= record.seats ? ("waitlist" as const) : ("pending" as const);
-    const nowMs = Date.now();
-    const existing = await ctx.db
-      .query("communityPodRequests")
-      .withIndex("by_channel_user", (q: any) => q.eq("channelId", channel._id).eq("userId", args.userId))
-      .first();
-    if (existing && (existing.status === "pending" || existing.status === "waitlist")) {
-      return { pod: channel.slug, status: existing.status };
-    }
-    if (existing) {
-      await ctx.db.patch(existing._id, { status, decidedByUserId: undefined, updatedAt: nowMs });
-    } else {
-      await ctx.db.insert("communityPodRequests", {
-        communityId: args.communityId,
-        channelId: channel._id,
-        userId: args.userId,
-        status,
-        createdAt: nowMs,
-        updatedAt: nowMs,
-      });
-    }
+    const status = await queuePodRequest(ctx, args.communityId, channel._id, args.userId, record?.seats, grants.length);
     return { pod: channel.slug, status };
   },
 });
