@@ -40,20 +40,26 @@ export const takeInternal = internalMutation({
 // Member API calls authenticate and debit the same counter in one transaction.
 export async function takeAccessBudgets(ctx: MutationCtx, args: {
   userId: Id<"users">;
+  connectedAppId?: string;
   takes: { budget: string; scope: string }[];
   key?: string;
 }) {
   const nowMs = Date.now();
   const planned: Array<{ budget: string; scope: string; row: Counter | null; minuteStartMs: number; minuteCount: number; dayStartMs: number; dayCount: number }> = [];
-  for (const take of args.takes.slice(0, 4)) {
+  const takes = args.takes.slice(0, 4);
+  if (args.connectedAppId) takes.push({ budget: "app_total", scope: args.connectedAppId });
+  for (const take of takes) {
     const limit: BudgetLimit | undefined = take.budget === "builder_change"
       ? await builderLimit(ctx, take.scope)
       : (BUDGET_LIMITS as Record<string, BudgetLimit>)[take.budget as BudgetName];
     // A budget nobody declared is refused, not waved through.
     if (!limit) return { ok: false as const, budget: take.budget, window: "minute" as const, retryAfterMs: MINUTE_MS };
-    const row = await ctx.db.query("accessBudgetCounters")
-      .withIndex("by_user_budget_scope", (q) => q.eq("userId", args.userId).eq("budget", take.budget).eq("scope", take.scope))
-      .first() as Counter | null;
+    const row: Counter | null = take.budget === "app_total" && args.connectedAppId
+      ? await ctx.db.query("connectedAppBudgetCounters")
+        .withIndex("by_appId", q => q.eq("appId", take.scope)).unique()
+      : await ctx.db.query("accessBudgetCounters")
+        .withIndex("by_user_budget_scope", (q) => q.eq("userId", args.userId).eq("budget", take.budget).eq("scope", take.scope))
+        .first();
     if (args.key && row?.lastKey === args.key) continue;
     const minuteFresh = !row || nowMs - row.minuteStartMs >= MINUTE_MS;
     const dayFresh = !row || nowMs - row.dayStartMs >= DAY_MS;
@@ -71,9 +77,11 @@ export async function takeAccessBudgets(ctx: MutationCtx, args: {
   }
   for (const plan of planned) {
     const fields = { minuteStartMs: plan.minuteStartMs, minuteCount: plan.minuteCount, dayStartMs: plan.dayStartMs, dayCount: plan.dayCount,
-      ...(args.key ? { lastKey: args.key } : {}), updatedAt: nowMs };
+      ...(args.key && plan.budget !== "app_total" ? { lastKey: args.key } : {}), updatedAt: nowMs };
     if (plan.row) await ctx.db.patch(plan.row._id, fields);
-    else await ctx.db.insert("accessBudgetCounters", { userId: args.userId, budget: plan.budget, scope: plan.scope, ...fields });
+    else if (plan.budget === "app_total" && args.connectedAppId) {
+      await ctx.db.insert("connectedAppBudgetCounters", { appId: args.connectedAppId, ...fields });
+    } else await ctx.db.insert("accessBudgetCounters", { userId: args.userId, budget: plan.budget, scope: plan.scope, ...fields });
   }
   return { ok: true as const };
 }

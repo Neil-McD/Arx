@@ -21,7 +21,7 @@ function newAttemptToken(): string {
 }
 
 // Scope all three phases identically, even across session renewal.
-async function receiptScope<T extends {
+export async function receiptScope<T extends {
   connectedAppId?: string; communityId: string; userId: string; principalKind: string; idempotencyKey: string;
 }>(args: T) {
   if (args.connectedAppId === undefined) return args;
@@ -32,7 +32,7 @@ async function receiptScope<T extends {
   return { ...args, idempotencyKey: `appv1:${hash}` };
 }
 
-async function findReceipt(ctx: any, args: {
+export async function findReceipt(ctx: any, args: {
   connectedAppId?: string;
   communityId: any;
   userId: any;

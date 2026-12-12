@@ -22,6 +22,8 @@ import { readCachedUserDisplayName } from "./profileCore";
 import { homeTagLines, type HomeTag } from "../shared/communityHomeTags";
 import {
   type CommunityChannelLike,
+  interactionBelongsToChannel,
+  interactionIsChannelAddressable,
   listChannelReadableRows,
   listAuthorizedCommunityChannels,
   listAuthorizedCommunityChannelPage,
@@ -75,6 +77,7 @@ type CommunityInteractionRootLike = {
 };
 
 type CommunityInteractionReplyLike = {
+  rootId: any;
   _id: any;
   communityId: any;
   channelId?: any;
@@ -155,14 +158,14 @@ const OTHERS_ACTIVITY_SCAN_LIMIT = 10;
 
 // A room's newest activity, and its newest activity by someone other than the
 // viewer: your own message never lights your own dot.
-async function getCommunityChannelActivityMarkers(
+export async function getCommunityChannelActivityMarkers(
   ctx: any,
   communityId: any,
   channel: CommunityChannelLike,
   actor: ChannelActor,
   viewerUserId: any,
 ): Promise<{ latestAt: number | null; latestFromOthersAt: number | null }> {
-  const [roots, replies] = await Promise.all([
+  const [roots, candidates] = await Promise.all([
     listChannelReadableRows<CommunityInteractionRootLike>({
       ctx, actor, tableName: "communityInteractionRoots", communityId, channel, limit: OTHERS_ACTIVITY_SCAN_LIMIT,
     }),
@@ -170,6 +173,15 @@ async function getCommunityChannelActivityMarkers(
       ctx, actor, tableName: "communityInteractionReplies", communityId, channel, limit: OTHERS_ACTIVITY_SCAN_LIMIT,
     }),
   ]);
+  // A live reply may outlive a hidden or moved root. A delegated read must
+  // not expose that activity or use a stale root.lastReplyAt as a watermark.
+  const replies = actor.kind === "community_app"
+    ? (await Promise.all(candidates.map(async reply => {
+        const root = await ctx.db.get(reply.rootId);
+        return root && root.status === "live" && root.communityId === communityId &&
+          interactionIsChannelAddressable(root) && interactionBelongsToChannel(root, channel) ? reply : null;
+      }))).filter((row): row is CommunityInteractionReplyLike => row !== null)
+    : candidates;
   const viewerKey = normalizeIdValue(viewerUserId);
   const own = (row: { actorType?: string; actorUserId?: any }) =>
     row.actorType === "human" && Boolean(viewerKey) && normalizeIdValue(row.actorUserId) === viewerKey;
@@ -180,7 +192,7 @@ async function getCommunityChannelActivityMarkers(
   return {
     latestAt: newest([
       normalizePositiveMarker(roots[0]?.createdAt),
-      normalizePositiveMarker(roots[0]?.lastReplyAt),
+      actor.kind === "community_app" ? null : normalizePositiveMarker(roots[0]?.lastReplyAt),
       normalizePositiveMarker(replies[0]?.createdAt),
     ]),
     // Replies are read from the room itself, so a root's lastReplyAt (which
@@ -593,14 +605,15 @@ async function upsertCommunitySurfaceSeen(args: {
   });
 }
 
-async function acknowledgeCommunityChatReadForUser(args: {
+export async function acknowledgeCommunityChatReadForUser(args: {
+  actor?: ChannelActor;
   ctx: any;
   communityId: any;
   channelId?: any | null;
   userId: any;
   requestedThroughAt?: number | null;
 }): Promise<{ ok: true; advanced: boolean; seenThroughAt: number }> {
-  const actor = await resolveCommunityChannelActor(args);
+  const actor = args.actor ?? await resolveCommunityChannelActor(args);
   const channel = await resolveAuthorizedCommunityChannel({
     ctx: args.ctx,
     actor, capability: "canRead",
@@ -608,18 +621,16 @@ async function acknowledgeCommunityChatReadForUser(args: {
     channelId: args.channelId,
     ensureGeneralForWrite: true,
   });
-  const latestReadableAt = await getLatestCommunityChannelChatActivityAt(
-    args.ctx,
-    args.communityId,
-    channel,
-    actor,
-  );
+  const latestReadableAt = actor.kind === "community_app"
+    ? (await getCommunityChannelActivityMarkers(args.ctx, args.communityId, channel, actor, args.userId)).latestAt
+    : await getLatestCommunityChannelChatActivityAt(args.ctx, args.communityId, channel, actor);
   const result = await advanceCommunityChatReadCursor({
+    actor,
     ctx: args.ctx,
     communityId: args.communityId,
     channelId: channel._id,
     userId: args.userId,
-    requestedThroughAt: args.requestedThroughAt ?? latestReadableAt,
+    requestedThroughAt: Math.min(Date.now(), args.requestedThroughAt ?? latestReadableAt ?? 0),
     latestReadableAt,
   });
   return {

@@ -1,6 +1,7 @@
 // One door: the routes a builder's own app calls, server to server, with the
 // secret Polynet gave it ("Authorization: Bearer psk_..."). No browser calls
 // these: no CORS, and nothing here takes a Polynet session.
+import { ConvexError } from "convex/values";
 import { MEMBER_SESSION_SECONDS } from "./connectedAppMemberAccess";
 import { internal } from "./_generated/api";
 import { sha256Hex } from "./communityCheckoutBuyer";
@@ -32,7 +33,15 @@ async function requireApp(ctx: any, req: Request) {
 }
 
 const memberErrors = {
-  invalid_request: [400, "This endpoint takes no query parameters."],
+  invalid_request: [400, "Check the request parameters and body."],
+  invalid_cursor: [400, "This page cursor is invalid."],
+  invalid_idempotency_key: [400, "Provide a valid Idempotency-Key header."],
+  resource_not_found: [404, "Resource not found."],
+  participation_denied: [403, "Participation is unavailable here."],
+  idempotency_key_conflict: [409, "This key was already used for another request."],
+  operation_in_progress: [409, "The operation is already in progress."],
+  payload_too_large: [413, "Request body is too large."],
+  unsupported_media_type: [415, "Send a JSON request body."],
   app_secret_required: [401, "Provide the app secret."],
   app_secret_invalid: [401, "The app secret is invalid."],
   member_token_required: [401, "Provide a member token."],
@@ -54,19 +63,38 @@ function memberError(code: keyof typeof memberErrors, retryAfterMs?: number) {
   return response;
 }
 
-async function memberMe(ctx: any, req: Request) {
+const memberPrefix = "/apps/v1/member/";
+
+async function memberRequest(ctx: any, req: Request) {
   const secret = appSecret(req);
   if (!secret) return memberError(req.headers.has("authorization") ? "app_secret_invalid" : "app_secret_required");
   const token = req.headers.get("x-polynet-member-token");
   if (!token) return memberError("member_token_required");
   if (!/^pmem_[a-f0-9]{64}$/.test(token)) return memberError("member_session_invalid");
-  if (new URL(req.url).search) return memberError("invalid_request");
+  const url = new URL(req.url);
+  const me = req.method === "GET" && url.pathname === CONNECTED_APP_MEMBER_ME_PATH;
+  if (me && url.search) return memberError("invalid_request");
+  const key = req.headers.get("idempotency-key") ?? "";
+  let body = "";
+  if (req.method === "POST") {
+    if (!/^[\x20-\x7e]{1,128}$/.test(key)) return memberError("invalid_idempotency_key");
+    if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      return memberError("unsupported_media_type");
+    }
+    body = await req.text();
+    if (body.length > 50_000) return memberError("payload_too_large");
+  }
   try {
-    const result = await ctx.runMutation(internal.connectedApps.connectedAppMemberMeInternal, {
-      appSecretHash: await sha256Hex(secret), memberTokenHash: await sha256Hex(token),
-    });
-    return result.error ? memberError(result.error, result.retryAfterMs) : json(200, result.data);
-  } catch {
+    const credentials = { appSecretHash: await sha256Hex(secret), memberTokenHash: await sha256Hex(token) };
+    const result = me
+      ? await ctx.runMutation(internal.connectedApps.connectedAppMemberMeInternal, credentials)
+      : await ctx.runMutation(internal.connectedApps.connectedAppMemberContentInternal, {
+          ...credentials, method: req.method, path: url.pathname.slice(memberPrefix.length), search: url.search, key, body,
+        });
+    return result.error ? memberError(result.error, result.retryAfterMs) : json(result.status ?? 200, result.data);
+  } catch (error) {
+    if (error instanceof ConvexError && (error.data === "resource_not_found" ||
+        error.data === "participation_denied" || error.data === "invalid_cursor")) return memberError(error.data);
     return memberError("service_unavailable");
   }
 }
@@ -290,15 +318,17 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
     }),
   });
 
-  args.http.route({
-    path: CONNECTED_APP_MEMBER_ME_PATH,
-    method: "GET",
-    handler: args.httpAction(async (ctx: any, req: Request) => {
-      const response = await memberMe(ctx, req);
-      response.headers.set("cache-control", "private, no-store");
-      return response;
-    }),
-  });
+  for (const method of ["GET", "POST"]) {
+    args.http.route({
+      pathPrefix: memberPrefix,
+      method,
+      handler: args.httpAction(async (ctx: any, req: Request) => {
+        const response = await memberRequest(ctx, req);
+        response.headers.set("cache-control", "private, no-store");
+        return response;
+      }),
+    });
+  }
 
   // Report a member's product milestone, win, or daily active app ping onto
   // their Member Board card (source: "app") so automated onboarding and Chief

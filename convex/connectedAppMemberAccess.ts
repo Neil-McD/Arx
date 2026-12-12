@@ -3,6 +3,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { parseConnectedAppScopes, type ConnectedAppMemberScope } from "../shared/connectedAppMemberScopes";
 import { budgetTakesFor } from "../shared/operationCatalog";
+import { sha256Hex } from "./communityCheckoutBuyer";
 import { takeAccessBudgets } from "./accessBudgets";
 import { loadAccountSetupStatusForUserId } from "./accountSetupCore";
 import { readCanonicalCommunityAgentContext } from "./communityAgentContext";
@@ -24,7 +25,11 @@ export type ConnectedMemberActor = {
   lens: "member_site";
 };
 
-type Credentials = { appSecretHash: string; memberTokenHash: string };
+export async function pairwiseMemberId(appId: string, userId: string) {
+  return "pusr_" + (await sha256Hex(`${appId}:${userId}`)).slice(0, 32);
+}
+
+export type Credentials = { appSecretHash: string; memberTokenHash: string };
 
 // Shared by consent, redemption and every authenticated operation. Ownership
 // permits entry without inventing a seat or inheriting administrative grants.
@@ -101,7 +106,7 @@ export async function resolveConnectedMemberActor(
     appId, sessionId: session._id, userId, communityId, pairwiseUserId, scopes,
     principalKind: "community_app", lens: "member_site",
   };
-  return { actor, community, user, access };
+  return { actor, community, user, access, app };
 }
 
 export async function connectedMemberMe(ctx: MutationCtx, credentials: Credentials) {
@@ -109,7 +114,7 @@ export async function connectedMemberMe(ctx: MutationCtx, credentials: Credentia
   if (resolved.error) return resolved;
   const { actor, community, user, access } = resolved;
   const budget = await takeAccessBudgets(ctx, {
-    userId: actor.userId,
+    userId: actor.userId, connectedAppId: actor.appId,
     takes: budgetTakesFor({ ownAi: false, connectedApp: true, toolName: "polynet_read" }),
   });
   if (!budget.ok) return { error: "rate_limited", retryAfterMs: budget.retryAfterMs } as const;

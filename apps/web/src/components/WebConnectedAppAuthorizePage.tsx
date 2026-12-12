@@ -290,6 +290,12 @@ export function WebConnectedAppAuthorizePage() {
           <div className="cl-tile">
             <div className="cl-tile-label">Allow {app.name} for 8 hours</div>
             <p>Read your membership, plan, and visible community content in {community.name}.</p>
+            {context.scopes.includes("member:write") ? (
+              <p>
+                Post and reply in channels, add reactions, mark channels read, and update your lesson
+                progress in {community.name}.
+              </p>
+            ) : null}
             <p className="cl-fine">After approval, you’ll return to {new URL(context.redirect_uri).origin}.</p>
           </div>
         ) : null}

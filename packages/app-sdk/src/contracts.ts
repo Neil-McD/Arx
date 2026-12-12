@@ -59,6 +59,120 @@ export type MemberMe = {
   };
 };
 
+export type Page<T> = {
+  items: T[];
+  next_cursor: string | null;
+  has_more: boolean;
+};
+
+export type MemberAuthor = {
+  id: string;
+  name: string;
+  avatar_url: string | null;
+  kind: "member" | "guide" | "system";
+  is_self: boolean;
+};
+
+export type MemberReaction = {
+  emoji: string;
+  count: number;
+  reacted: boolean;
+};
+
+export type MemberChannel = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  section: "shared" | "private";
+  pod_slug: string | null;
+  can_post: boolean;
+  unread: boolean;
+  latest_activity_at_ms: number | null;
+};
+
+export type MemberThread = {
+  id: string;
+  channel_id: string;
+  channel_slug: string;
+  author: MemberAuthor;
+  text: string;
+  preview: string;
+  created_at_ms: number;
+  updated_at_ms: number | null;
+  reply_count: number;
+  can_reply: boolean;
+  locked: boolean;
+  reactions: MemberReaction[];
+};
+
+export type MemberReply = {
+  id: string;
+  thread_id: string;
+  author: MemberAuthor;
+  text: string;
+  created_at_ms: number;
+  updated_at_ms: number | null;
+  reactions: MemberReaction[];
+};
+
+export type ReactionResult = {
+  target_type: "root" | "reply";
+  target_id: string;
+  reactions: MemberReaction[];
+};
+
+export type MarkReadResult = {
+  advanced: boolean;
+  seen_through_at_ms: number;
+};
+
+export type MemberCourse = {
+  id: string;
+  title: string;
+  summary: string | null;
+  cover_url: string | null;
+  lesson_count: number;
+  completed_count: number;
+  next_lesson_id: string | null;
+};
+
+export type MemberLessonSummary = {
+  id: string;
+  course_id: string;
+  title: string;
+  order: number;
+  done: boolean;
+  has_video: boolean;
+};
+
+export type MemberLesson = {
+  id: string;
+  course_id: string;
+  title: string;
+  order: number;
+  done: boolean;
+  body_md: string;
+  video_url: string | null;
+  video_provider: "youtube" | "vimeo" | "loom" | "cloudflare" | "direct" | "other" | null;
+  links: Array<{ label: string; url: string }>;
+};
+
+export type CourseProgressPage = Page<MemberLessonSummary> & {
+  completed_count: number;
+  lesson_count: number;
+  next_lesson_id: string | null;
+};
+
+export type LessonProgressResult = {
+  lesson_id: string;
+  course_id: string;
+  done: boolean;
+  completed_count: number;
+  lesson_count: number;
+  next_lesson_id: string | null;
+};
+
 export type PolynetErrorPayload = {
   error?:
     | string
@@ -72,6 +186,15 @@ export type PolynetErrorPayload = {
 
 export type RequestOptions = {
   signal?: AbortSignal;
+};
+
+export type ListOptions = RequestOptions & {
+  cursor?: string;
+  limit?: number;
+};
+
+export type ChannelListOptions = ListOptions & {
+  section?: "shared" | "private";
 };
 
 export type WriteOptions = {

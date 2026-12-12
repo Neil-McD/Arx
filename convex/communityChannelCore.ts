@@ -1,3 +1,4 @@
+import type { QueryCtx } from "./_generated/server";
 import { type StoredInteractionActorType } from "../shared/communityAgentIdentity";
 import { syncCommunitySearchDoc } from "./communitySearchDocs";
 import { normalizeIdValue } from "./communityCore";
@@ -1065,3 +1066,47 @@ export async function listSharedChannelReadableRows<
   });
 }
 
+
+// A timestamp alone drops rows when a page cuts through one millisecond.
+// Convex orders ties by creation time, so finish just the boundary group,
+// order it by id, and resume inclusively on that timestamp on the next call.
+export type InteractionPosition = { at: number; id: string };
+
+function newestFirst(a: GeneralChannelReadableRow, b: GeneralChannelReadableRow) {
+  return b.createdAt - a.createdAt || (a._id < b._id ? -1 : a._id > b._id ? 1 : 0);
+}
+
+export async function interactionWindow<T extends GeneralChannelReadableRow>(
+  stream: AsyncIterable<T>, after: InteractionPosition | null, limit: number,
+) {
+  const rows: T[] = [];
+  for await (const row of stream) {
+    if (after && row.createdAt === after.at && row._id <= after.id) continue;
+    if (rows.length >= limit && row.createdAt !== rows[rows.length - 1].createdAt) break;
+    rows.push(row);
+  }
+  return rows.sort(newestFirst).slice(0, limit);
+}
+
+export async function listChannelRootWindow(args: {
+  ctx: QueryCtx;
+  actor: ChannelActor;
+  channel: CommunityChannelLike;
+  after: InteractionPosition | null;
+  limit: number;
+}) {
+  const { ctx, actor, channel, after, limit } = args;
+  assertChannelForCommunity(channel, actor.communityId);
+  await requireCommunityChannelCapability({ ctx, actor, channel, capability: "canRead" });
+  const ids = channel.systemRole === "general" ? [channel._id, undefined] : [channel._id];
+  const lanes = await Promise.all(ids.flatMap(channelId => (["community", "public"] as const).map(scope => {
+    const stream = ctx.db.query("communityInteractionRoots")
+      .withIndex("by_community_channel_visibility_status_createdAt", q => {
+        const lane = q.eq("communityId", actor.communityId).eq("channelId", channelId)
+          .eq("visibilityScope", scope).eq("status", "live");
+        return after ? lane.lte("createdAt", after.at) : lane;
+      }).order("desc");
+    return interactionWindow(stream, after, limit);
+  })));
+  return lanes.flat().sort(newestFirst).slice(0, limit);
+}

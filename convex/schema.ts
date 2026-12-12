@@ -1679,6 +1679,7 @@ export default defineSchema({
   // Connected apps (one door, connectedApps.ts): a builder's own app,
   // registered with their community. Its secret is kept only as a hash.
   connectedApps: defineTable({
+    memberCursorKey: v.optional(v.string()),
     memberSessionGeneration: v.optional(v.number()),
     communityId: v.id("communities"),
     appId: v.string(),
@@ -3133,6 +3134,15 @@ export default defineSchema({
   // What a person does through their own AI (the MCP) or a community's site:
   // one row per person, budget and place, counted per minute and per day
   // (convex/accessBudgets.ts; the budgets are in shared/operationCatalog.ts).
+  connectedAppBudgetCounters: defineTable({
+    appId: v.string(),
+    minuteStartMs: v.number(),
+    minuteCount: v.number(),
+    dayStartMs: v.number(),
+    dayCount: v.number(),
+    updatedAt: v.number(),
+  }).index("by_appId", ["appId"]),
+
   accessBudgetCounters: defineTable({
     userId: v.id("users"),
     budget: v.string(),

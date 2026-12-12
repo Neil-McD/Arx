@@ -3,10 +3,11 @@ import { markCommunityBriefDue } from "./communityBriefs";
 import { markReplyDraftDue } from "./communityReplyDrafts";
 import { wakePausedCommunityHeartbeatIfNeeded } from "./communityHeartbeatWake";
 import { maybeAutoAdvanceMemberOnActivity } from "./communityMemberJourney";
-import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
+import { type QueryCtx, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { fingerprintCommunityComposerPayload } from "./communityComposerReplay";
 import { v } from "convex/values";
-import { requireCommunityChannelCapability, resolveCommunityChannelActor } from "./communityChannelAccess";
+import { type ChannelActor, requireCommunityChannelCapability, resolveCommunityChannelActor } from "./communityChannelAccess";
 import {
   resolveEmbeddedUserProfilesByPublicIds,
   resolveUserProfileDisplayProjection,
@@ -43,6 +44,9 @@ import { readCanonicalUserIdentityProjection } from "./profileCore";
 import {
   clearPinnedRootIfMatches,
   ensureReplyChannelMatchesRoot,
+  type CommunityChannelLike,
+  type InteractionPosition,
+  interactionWindow,
   interactionBelongsToChannel,
   interactionIsChannelAddressable,
   listChannelReadableRows,
@@ -143,6 +147,7 @@ export async function createCommunityInteractionComposerMessageCore(
   trustedUserId?: any,
   viaAi = false,
   everybodyEmailMode: "auto" | "in_app_only" = "auto",
+  delegatedActor?: ChannelActor,
 ) {
     const userId = trustedUserId ?? await resolveUserIdForAuthenticatedRequest({
       ctx,
@@ -151,7 +156,12 @@ export async function createCommunityInteractionComposerMessageCore(
     });
     // The agent acts within this member's access, so the channel checks are the member's.
     const forMember = args.asCommunityAgent === true;
-    const channelActor = await resolveCommunityChannelActor({
+    if (delegatedActor && (delegatedActor.kind !== "community_app" || delegatedActor.isManager ||
+        delegatedActor.userId !== userId || delegatedActor.communityId !== args.communityId ||
+        forMember || args.mentions?.length || args.attachments?.length || textContainsEverybodyMentionToken(args.text))) {
+      throw new Error("community_channel_actor_invalid");
+    }
+    const channelActor = delegatedActor ?? await resolveCommunityChannelActor({
       ctx, communityId: args.communityId, userId,
       kind: forMember ? "community_agent_for_member" : "human",
     });
@@ -1199,11 +1209,12 @@ export const listCommunityInteractionReplies = query({
   },
 });
 
-async function loadViewerReactionMapForTargets(
+export async function loadViewerReactionMapForTargets(
   ctx: any,
   userId: any,
   targetType: "root" | "reply",
   targetIds: any[],
+  maxPerTarget = MAX_VIEWER_REACTIONS_PER_TARGET,
 ): Promise<Map<string, string[]>> {
   const map = new Map<string, string[]>();
   if (!userId) return map;
@@ -1220,7 +1231,7 @@ async function loadViewerReactionMapForTargets(
               .eq(targetType === "root" ? "rootId" : "replyId", targetId)
               .eq("actorKey", actorKey),
         )
-        .take(MAX_VIEWER_REACTIONS_PER_TARGET);
+        .take(maxPerTarget);
       const emojis = rows
         .map((row: any) => String(row.emoji ?? "").trim().slice(0, 32))
         .filter(Boolean);
@@ -1249,17 +1260,27 @@ function applyReactionSummaryDelta(
 }
 
 async function requireTargetChannelAccess(args: {
-  ctx: any; target: InteractionRootRow | InteractionReplyRow; userId: any;
+  ctx: any; target: InteractionRootRow | InteractionReplyRow; userId: any; delegatedActor?: ChannelActor;
 }) {
   // Non-channel dock interactions retain their existing separate authority.
-  if (!interactionIsChannelAddressable(args.target)) return;
+  if (!interactionIsChannelAddressable(args.target)) {
+    if (args.delegatedActor) throw new Error("community_channel_unavailable");
+    return;
+  }
   const root = "rootId" in args.target
     ? await args.ctx.db.get(args.target.rootId)
     : args.target;
   if (!root || normalizeIdValue(root.communityId) !== normalizeIdValue(args.target.communityId)) {
     throw new Error("community_channel_unavailable");
   }
-  const actor = await resolveCommunityChannelActor({ ctx: args.ctx, communityId: root.communityId, userId: args.userId });
+  if (args.delegatedActor) {
+    assertCommunityReadableRoot(root);
+    if (args.delegatedActor.kind !== "community_app" || args.delegatedActor.isManager ||
+        args.delegatedActor.userId !== args.userId || args.delegatedActor.communityId !== root.communityId) {
+      throw new Error("community_channel_actor_invalid");
+    }
+  }
+  const actor = args.delegatedActor ?? await resolveCommunityChannelActor({ ctx: args.ctx, communityId: root.communityId, userId: args.userId });
   const channel = await resolveAuthorizedCommunityChannel({
     ctx: args.ctx, communityId: root.communityId, channelId: root.channelId,
     actor, capability: "canRead",
@@ -1269,9 +1290,9 @@ async function requireTargetChannelAccess(args: {
 
 // Sets one member's reaction on a post or reply. `on` undefined toggles (the
 // web composer); true or false sets it, so retries are safe (the door).
-async function setCommunityInteractionReactionCore(ctx: any, args: {
+export async function setCommunityInteractionReactionCore(ctx: any, args: {
   targetType: "root" | "reply"; targetId: string; emoji: string; on?: boolean;
-}, userId: any) {
+}, userId: any, delegatedActor?: ChannelActor) {
   const emoji = String(args.emoji).trim().slice(0, 32);
   if (!emoji) throw new Error("reaction_emoji_required");
   const { target, communityId } = await loadCommunityInteractionTarget({
@@ -1280,8 +1301,8 @@ async function setCommunityInteractionReactionCore(ctx: any, args: {
     targetId: args.targetId,
   });
   assertLiveInteractionTarget(target);
-  await requireCommunityChatAccess({ ctx, communityId, userId });
-  await requireTargetChannelAccess({ ctx, target, userId });
+  if (!delegatedActor) await requireCommunityChatAccess({ ctx, communityId, userId });
+  await requireTargetChannelAccess({ ctx, target, userId, delegatedActor });
   const actorKey = normalizeIdValue(userId);
   const nowMs = Date.now();
   const existing = await ctx.db
@@ -1643,3 +1664,31 @@ export const deleteOwnCommunityInteractionMessageForTrustedUserInternal = intern
   args: { ...deleteTargetArgs, trustedUserId: v.id("users") },
   handler: (ctx, { trustedUserId, ...args }) => deleteCommunityInteractionMessageCore(ctx, args, trustedUserId, false),
 });
+
+// The root and room must still be visible. A reply cannot choose a different
+// community or room, even if its stored root reference is malformed.
+export async function listChannelReplyWindow(args: {
+  ctx: QueryCtx;
+  root: Doc<"communityInteractionRoots">;
+  channel: CommunityChannelLike;
+  actor: ChannelActor;
+  after: InteractionPosition | null;
+  limit: number;
+}) {
+  const { ctx, root, channel, actor, after, limit } = args;
+  await requireCommunityChannelCapability({ ctx, actor, channel, capability: "canRead" });
+  if (!isReadableRootInCommunityChannel({ root, channel, communityId: actor.communityId })) {
+    throw new Error("community_channel_unavailable");
+  }
+  const stream = ctx.db.query("communityInteractionReplies").withIndex("by_root_status_createdAt", q => {
+    const lane = q.eq("rootId", root._id).eq("status", "live");
+    return after ? lane.lte("createdAt", after.at) : lane;
+  }).order("desc").filter(q => q.and(
+    q.eq(q.field("communityId"), actor.communityId),
+    q.or(q.eq(q.field("visibilityScope"), "community"), q.eq(q.field("visibilityScope"), "public")),
+    channel.systemRole === "general"
+      ? q.or(q.eq(q.field("channelId"), channel._id), q.eq(q.field("channelId"), undefined))
+      : q.eq(q.field("channelId"), channel._id),
+  ));
+  return interactionWindow(stream, after, limit);
+}

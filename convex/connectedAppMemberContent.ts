@@ -1,0 +1,239 @@
+import { ConvexError } from "convex/values";
+import type { Doc } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
+import { sha256Hex } from "./communityCheckoutBuyer";
+import { takeAccessBudgets } from "./accessBudgets";
+import { findReceipt, receiptScope } from "./polynetCanonicalReceipts";
+import { pairwiseMemberId, resolveConnectedMemberActor, type Credentials } from "./connectedAppMemberAccess";
+import { parseMemberRequest, type MemberWrite } from "./connectedAppMemberRequest";
+import { memberPage } from "./connectedAppMemberPages";
+import { memberLearning, safeMemberUrl } from "./connectedAppMemberLearning";
+import { getCommunityChannelCapabilities, resolveCommunityChannelActor } from "./communityChannelAccess";
+import {
+  type CommunityChannelLike, interactionBelongsToChannel, listAuthorizedCommunityChannelPage,
+  listChannelRootWindow, resolveAuthorizedCommunityChannel,
+} from "./communityChannelCore";
+import { acknowledgeCommunityChatReadForUser, getCommunityChannelActivityMarkers } from "./communityAttention";
+import { readCommunityChannelReadState } from "./communityReadCursorCore";
+import {
+  createCommunityInteractionComposerMessageCore, listChannelReplyWindow, loadViewerReactionMapForTargets,
+  setCommunityInteractionReactionCore,
+} from "./communityInteractions";
+import {
+  interactionVisibilityIsCommunityReadable, listContentBlocksForReply, listContentBlocksForRoot, mapReactionSummary,
+} from "./communityInteractionBundlesCore";
+import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
+import { readCanonicalCommunityAgentContext } from "./communityAgentContext";
+import { truncateText } from "./communityText";
+
+type Root = Doc<"communityInteractionRoots">;
+type Reply = Doc<"communityInteractionReplies">;
+type Input = Credentials & Parameters<typeof parseMemberRequest>[0];
+
+function preview(text: string) {
+  return truncateText(text.replace(/<[^>]*>/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*(?:#{1,6}|>|[-+*])\s+/gm, "").replace(/[*_`~]/g, ""), 200);
+}
+
+function writeBudgets(request: MemberWrite, communitySlug: string) {
+  switch (request.route) {
+    case "post": return [{ budget: "post", scope: "" }, { budget: "post_channel", scope: communitySlug + "/" + request.target }];
+    case "reply": return [{ budget: "post", scope: "" }];
+    case "mark": return [{ budget: "app_ack", scope: "" }];
+    default: return [{ budget: "light", scope: "" }];
+  }
+}
+
+function notFound(): never { throw new ConvexError("resource_not_found"); }
+
+// One transaction for current authority, receipt lookup, all budget debits,
+// canonical domain effects and the completed response. Throwing rolls back
+// *all* changes, including budgets, on a failed domain operation.
+export async function connectedMemberContent(ctx: MutationCtx, input: Input) {
+  const auth = await resolveConnectedMemberActor(ctx, input, input.method === "GET"
+    ? ["member:read"] : ["member:read", "member:write"]);
+  if (auth.error) return auth;
+  const request = parseMemberRequest(input);
+  if (!request) return { error: "invalid_request" };
+  const { actor, community, app } = auth;
+  const { communityId, userId, appId } = actor;
+  const read = "cursor" in request;
+  const scope = read ? null : await receiptScope({
+    connectedAppId: appId, communityId, userId, principalKind: actor.principalKind,
+    toolName: "polynet_write" as const, idempotencyKey: input.key,
+    requestFingerprint: await sha256Hex(JSON.stringify(request)),
+  });
+  const receipt = scope && await findReceipt(ctx, scope);
+  if (receipt && receipt.requestFingerprint !== scope?.requestFingerprint) return { error: "idempotency_key_conflict" };
+  if (receipt && (receipt.status !== "completed" || !receipt.result?.data)) return { error: "operation_in_progress" };
+  const replay = receipt?.result;
+  if (!replay) {
+    const budget = await takeAccessBudgets(ctx, {
+      userId, connectedAppId: appId,
+      takes: read ? [{ budget: "read", scope: "" }] : writeBudgets(request, community.slug),
+    });
+    if (!budget.ok) return { error: "rate_limited", retryAfterMs: budget.retryAfterMs };
+  }
+  const channelActor = await resolveCommunityChannelActor({ ctx, communityId, userId, kind: actor.principalKind });
+  const access = { ctx, communityId, actor: channelActor };
+  const writable = actor.scopes.includes("member:write");
+  const capabilities = (channel: CommunityChannelLike) => getCommunityChannelCapabilities({ ...access, channel });
+  async function channelFor(selector: { channelSlug?: string; channelId?: string }) {
+    try {
+      return await resolveAuthorizedCommunityChannel({ ...access, ...selector, capability: "canRead" });
+    } catch { return notFound(); }
+  }
+  async function thread(raw: string) {
+    const id = ctx.db.normalizeId("communityInteractionRoots", raw);
+    const root = id && await ctx.db.get(id);
+    if (!root || root.communityId !== communityId || root.status !== "live" ||
+        !interactionVisibilityIsCommunityReadable(root.visibilityScope)) return notFound();
+    const channel = await channelFor({ channelId: root.channelId });
+    if (!interactionBelongsToChannel(root, channel)) return notFound();
+    return { root, channel };
+  }
+  async function reply(raw: string) {
+    const id = ctx.db.normalizeId("communityInteractionReplies", raw);
+    const row = id && await ctx.db.get(id);
+    if (!row || row.communityId !== communityId || row.status !== "live" ||
+        !interactionVisibilityIsCommunityReadable(row.visibilityScope)) return notFound();
+    const { channel } = await thread(row.rootId);
+    if (!interactionBelongsToChannel(row, channel)) return notFound();
+    return { row, channel };
+  }
+  async function author(row: Root | Reply) {
+    if (row.actorType === "community_agent") {
+      const guide = await readCanonicalCommunityAgentContext(ctx, communityId);
+      return { id: "guide", name: guide?.agentDisplayName ?? "Guide", avatar_url: null, kind: "guide", is_self: false };
+    }
+    if (row.actorType !== "human" || !row.actorUserId) {
+      return { id: "system", name: "Polynet", avatar_url: null, kind: "system", is_self: false };
+    }
+    const profile = await resolveUserProfileDisplayProjection(ctx, row.actorUserId);
+    const name = profile.display_name;
+    return {
+      id: await pairwiseMemberId(appId, row.actorUserId), name: name && name !== row.actorUserId && !name.includes("@") ? name : "Member",
+      avatar_url: safeMemberUrl(profile.avatar_url), kind: "member", is_self: row.actorUserId === userId,
+    };
+  }
+  async function reactions(type: "root" | "reply", id: string, summary: Root["reactionSummary"]) {
+    if (!summary.length) return [];
+    // A member can have at most one row per emoji in the summary.
+    const mine = (await loadViewerReactionMapForTargets(ctx, userId, type, [id], summary.length)).get(id) ?? [];
+    return mapReactionSummary(summary).map(item => ({ ...item, reacted: mine.includes(item.emoji) }));
+  }
+  async function message(row: Root | Reply) {
+    const isReply = "rootId" in row;
+    const [by, blocks, summary] = await Promise.all([
+      author(row), isReply ? listContentBlocksForReply(ctx, row._id) : listContentBlocksForRoot(ctx, row._id),
+      reactions(isReply ? "reply" : "root", row._id, row.reactionSummary),
+    ]);
+    const text = blocks.filter(block => block.communityId === communityId && block.blockType === "markdown_text" &&
+      (isReply ? !block.rootId : !block.replyId)).map(block => block.text).join("\n").trim() || row.contentSummary;
+    return { id: row._id, author: by, text, created_at_ms: row.createdAt, updated_at_ms: row.updatedAt ?? null, reactions: summary };
+  }
+  async function threadDto(root: Root, channel: CommunityChannelLike) {
+    const base = await message(root);
+    const locked = root.lockedAt !== undefined;
+    return { ...base, channel_id: channel._id, channel_slug: channel.slug, preview: preview(base.text),
+      reply_count: root.replyCount, can_reply: writable && !locked && (await capabilities(channel)).canReply, locked };
+  }
+  const replyDto = async (row: Reply) => ({ ...await message(row), thread_id: row.rootId });
+
+  if (read) {
+    // A server-only signing key distinct from the credentials and webhook key known to the app.
+    const secret = app.memberCursorKey ?? crypto.randomUUID();
+    if (!app.memberCursorKey) await ctx.db.patch(app._id, { memberCursorKey: secret });
+    const pagination = await memberPage(actor, request, secret);
+    const { route, target, limit, section } = request;
+    const window = { ...access, after: pagination.after, limit: limit + 1 };
+    if (route === "channels") {
+      const result = await listAuthorizedCommunityChannelPage({
+        ...access, section, paginationOpts: { numItems: limit, cursor: pagination.position },
+      });
+      const items = await Promise.all(result.page.map(async channel => {
+        const [caps, state, activity] = await Promise.all([
+          capabilities(channel), readCommunityChannelReadState(ctx, communityId, userId, channel),
+          getCommunityChannelActivityMarkers(ctx, communityId, channel, channelActor, userId),
+        ]);
+        return { id: channel._id, slug: channel.slug, name: channel.name, description: channel.description ?? null,
+          section, pod_slug: section === "private" ? channel.slug : null, can_post: writable && caps.canPost,
+          unread: (activity.latestFromOthersAt ?? 0) > state.chatSeenThroughAt, latest_activity_at_ms: activity.latestAt };
+      }));
+      return { data: await pagination.page(items, result.isDone ? null : result.continueCursor) };
+    }
+    if (route === "threads") {
+      const channel = await channelFor({ channelSlug: target });
+      const roots = await listChannelRootWindow({ ...window, channel });
+      return { data: await pagination.messages(roots, row => threadDto(row, channel)) };
+    }
+    if (route === "thread" || route === "replies") {
+      const { root, channel } = await thread(target);
+      if (route === "thread") return { data: await threadDto(root, channel) };
+      const replies = await listChannelReplyWindow({ ...window, root, channel });
+      return { data: await pagination.messages(replies, replyDto) };
+    }
+    return { data: await (await memberLearning(ctx, actor)).read(request, pagination) };
+  }
+
+  if (!scope) throw new Error("missing_member_receipt_scope");
+  const { route, target } = request;
+  const status = route === "post" || route === "reply" ? 201 : 200;
+  const complete = async (data: unknown, channelId?: string) => {
+    if (!replay) {
+      const now = Date.now();
+      await ctx.db.insert("polynetCanonicalOperationReceipts", {
+        ...scope, status: "completed", attemptCount: 1, createdAt: now, updatedAt: now,
+        result: { data, ...(channelId ? { channelId } : {}) },
+      });
+    }
+    return { status, data };
+  };
+  if (route === "done") {
+    const learning = await memberLearning(ctx, actor);
+    return complete(await learning.setDone(target, request.done, replay?.data));
+  }
+  if (route === "reaction") {
+    const { type, emoji, on } = request;
+    const { channel } = type === "root" ? await thread(target) : await reply(target);
+    if (replay) return replay.channelId === channel._id ? complete(replay.data) : notFound();
+    const result = await setCommunityInteractionReactionCore(ctx, {
+      targetType: type, targetId: target, emoji, on,
+    }, userId, channelActor);
+    return complete({ target_type: type, target_id: target,
+      reactions: await reactions(type, target, result.reaction_summary) }, channel._id);
+  }
+  const parent = route === "reply" ? await thread(target) : null;
+  const channel = parent?.channel ?? await channelFor({ channelSlug: target });
+  if (replay && replay.channelId !== channel._id) return notFound();
+  if (route === "mark") {
+    if (replay) return complete(replay.data);
+    const result = await acknowledgeCommunityChatReadForUser({
+      ...access, channelId: channel._id, userId, requestedThroughAt: request.through,
+    });
+    return complete({ advanced: result.advanced, seen_through_at_ms: result.seenThroughAt }, channel._id);
+  }
+  const caps = await capabilities(channel);
+  if (parent ? !caps.canReply || parent.root.lockedAt !== undefined : !caps.canPost) {
+    throw new ConvexError("participation_denied");
+  }
+  if (replay) {
+    if (parent) {
+      const current = await reply(replay.data.id);
+      if (current.row.rootId !== parent.root._id || current.row.actorUserId !== userId) return notFound();
+    } else {
+      const current = await thread(replay.data.id);
+      if (current.channel._id !== channel._id || current.root.actorUserId !== userId) return notFound();
+    }
+    return complete(replay.data);
+  }
+  const result = await createCommunityInteractionComposerMessageCore(ctx, {
+    communityId, channelId: channel._id, rootId: parent?.root._id, text: request.text, idempotencyKey: scope.idempotencyKey,
+  }, userId, false, "in_app_only", channelActor);
+  if (parent) {
+    const current = await reply(result.interaction.reply_id!);
+    return complete(await replyDto(current.row), channel._id);
+  }
+  const current = await thread(result.interaction.root_id);
+  return complete(await threadDto(current.root, channel), channel._id);
+}

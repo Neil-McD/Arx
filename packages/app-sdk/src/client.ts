@@ -1,10 +1,24 @@
 import type {
+  ChannelListOptions,
+  CourseProgressPage,
   IdentityGrant,
+  LessonProgressResult,
+  ListOptions,
+  MarkReadResult,
   MemberAccess,
+  MemberChannel,
+  MemberCourse,
   MemberGrant,
+  MemberLesson,
+  MemberLessonSummary,
   MemberMe,
+  MemberReply,
   MemberScope,
+  MemberThread,
+  Page,
+  ReactionResult,
   RequestOptions,
+  WriteOptions,
 } from "./contracts.ts";
 import { parsePolynetError, PolynetError } from "./errors.ts";
 import {
@@ -23,6 +37,54 @@ export type AppConfig = {
 
 export interface MemberClient {
   me(options?: RequestOptions): Promise<MemberMe>;
+  channels: {
+    list(options?: ChannelListOptions): Promise<Page<MemberChannel>>;
+    markRead(
+      slug: string,
+      input: { through_at_ms?: number },
+      options: WriteOptions,
+    ): Promise<MarkReadResult>;
+  };
+  threads: {
+    list(channelSlug: string, options?: ListOptions): Promise<Page<MemberThread>>;
+    get(threadId: string, options?: RequestOptions): Promise<MemberThread>;
+    create(
+      channelSlug: string,
+      input: { text: string },
+      options: WriteOptions,
+    ): Promise<MemberThread>;
+    replies(threadId: string, options?: ListOptions): Promise<Page<MemberReply>>;
+    reply(
+      threadId: string,
+      input: { text: string },
+      options: WriteOptions,
+    ): Promise<MemberReply>;
+  };
+  reactions: {
+    set(
+      input: {
+        target_type: "root" | "reply";
+        target_id: string;
+        emoji: string;
+        on: boolean;
+      },
+      options: WriteOptions,
+    ): Promise<ReactionResult>;
+  };
+  courses: {
+    list(options?: ListOptions): Promise<Page<MemberCourse>>;
+    get(courseId: string, options?: RequestOptions): Promise<MemberCourse>;
+    lessons(courseId: string, options?: ListOptions): Promise<Page<MemberLessonSummary>>;
+    progress(courseId: string, options?: ListOptions): Promise<CourseProgressPage>;
+  };
+  lessons: {
+    get(lessonId: string, options?: RequestOptions): Promise<MemberLesson>;
+    setDone(
+      lessonId: string,
+      input: { done: boolean },
+      options: WriteOptions,
+    ): Promise<LessonProgressResult>;
+  };
 }
 
 export interface PolynetApp {
@@ -50,6 +112,7 @@ export interface PolynetApp {
 
 const DEFAULT_WEB_ORIGIN = "https://www.polynet.ai";
 const SAFE_RETRY_STATUSES = new Set([429, 502, 503, 504]);
+const MAX_AUTO_RETRY_DELAY_MS = 2_000;
 
 function normalizeOrigin(raw: string, field: string): string {
   const trimmed = String(raw ?? "").trim().replace(/\/+$/, "");
@@ -71,6 +134,40 @@ function normalizeOrigin(raw: string, field: string): string {
     });
   }
   return parsed.origin;
+}
+
+function encodePathSegment(value: string, field: string): string {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed) {
+    throw new PolynetError({
+      status: 400,
+      code: "invalid_request",
+      message: `${field} is required.`,
+    });
+  }
+  return encodeURIComponent(trimmed);
+}
+
+function buildListQuery(options?: { cursor?: string; limit?: number; section?: "shared" | "private" }): string {
+  if (!options) return "";
+  const params = new URLSearchParams();
+  if (options.section) params.set("section", options.section);
+  if (options.cursor) params.set("cursor", options.cursor);
+  if (typeof options.limit === "number") params.set("limit", String(options.limit));
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+function requireIdempotencyKey(options?: WriteOptions): string {
+  const key = String(options?.idempotencyKey ?? "").trim();
+  if (!key || !/^[\x21-\x7e]{1,128}$/.test(key)) {
+    throw new PolynetError({
+      status: 400,
+      code: "invalid_idempotency_key",
+      message: "A valid printable ASCII idempotencyKey (1-128 chars) is required for write calls.",
+    });
+  }
+  return key;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -113,9 +210,38 @@ async function fetchJsonWithSafeReadRetry<T>(params: {
     if (!SAFE_RETRY_STATUSES.has(response.status) || attempt >= maxAttempts) {
       throw err;
     }
-    const backoffMs = Math.min(2_000, err.retryAfterMs ?? 200 * attempt);
+    // Never clamp long server Retry-After delays down to a tight loop: return
+    // the typed PolynetError immediately so callers can honor retryAfterMs.
+    if (typeof err.retryAfterMs === "number" && err.retryAfterMs > MAX_AUTO_RETRY_DELAY_MS) {
+      throw err;
+    }
+    const backoffMs = err.retryAfterMs ?? 200 * attempt;
     await sleep(backoffMs, params.signal);
   }
+}
+
+async function postJson<T>(params: {
+  url: string;
+  headers: Record<string, string>;
+  body: unknown;
+  options: WriteOptions;
+  fetchImpl: typeof fetch;
+}): Promise<T> {
+  const idempotencyKey = requireIdempotencyKey(params.options);
+  const response = await params.fetchImpl(params.url, {
+    method: "POST",
+    headers: {
+      ...params.headers,
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
+    },
+    body: JSON.stringify(params.body),
+    ...(params.options.signal ? { signal: params.options.signal } : {}),
+  });
+  if (!response.ok) {
+    throw await parsePolynetError(response);
+  }
+  return (await response.json()) as T;
 }
 
 export function createPolynetApp(config: AppConfig): PolynetApp {
@@ -208,14 +334,123 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
         "x-polynet-member-token": token,
         accept: "application/json",
       };
+      const base = `${apiOrigin}/apps/v1/member`;
+      const get = <T>(path: string, signal?: AbortSignal) =>
+        fetchJsonWithSafeReadRetry<T>({
+          url: `${base}${path}`,
+          headers,
+          fetchImpl,
+          signal,
+        });
+      const post = <T>(path: string, body: unknown, options: WriteOptions) =>
+        postJson<T>({
+          url: `${base}${path}`,
+          headers,
+          body,
+          options,
+          fetchImpl,
+        });
+
       return {
         async me(options) {
-          return await fetchJsonWithSafeReadRetry<MemberMe>({
-            url: `${apiOrigin}/apps/v1/member/me`,
-            headers,
-            fetchImpl,
-            signal: options?.signal,
-          });
+          return await get<MemberMe>("/me", options?.signal);
+        },
+        channels: {
+          async list(options) {
+            return await get<Page<MemberChannel>>(
+              `/channels${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+          async markRead(slug, input, options) {
+            const safeSlug = encodePathSegment(slug, "slug");
+            return await post<MarkReadResult>(
+              `/channels/${safeSlug}/mark_read`,
+              input,
+              options,
+            );
+          },
+        },
+        threads: {
+          async list(channelSlug, options) {
+            const safeSlug = encodePathSegment(channelSlug, "channelSlug");
+            return await get<Page<MemberThread>>(
+              `/channels/${safeSlug}/threads${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+          async get(threadId, options) {
+            const safeId = encodePathSegment(threadId, "threadId");
+            return await get<MemberThread>(`/threads/${safeId}`, options?.signal);
+          },
+          async create(channelSlug, input, options) {
+            const safeSlug = encodePathSegment(channelSlug, "channelSlug");
+            return await post<MemberThread>(
+              `/channels/${safeSlug}/threads`,
+              input,
+              options,
+            );
+          },
+          async replies(threadId, options) {
+            const safeId = encodePathSegment(threadId, "threadId");
+            return await get<Page<MemberReply>>(
+              `/threads/${safeId}/replies${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+          async reply(threadId, input, options) {
+            const safeId = encodePathSegment(threadId, "threadId");
+            return await post<MemberReply>(
+              `/threads/${safeId}/replies`,
+              input,
+              options,
+            );
+          },
+        },
+        reactions: {
+          async set(input, options) {
+            return await post<ReactionResult>("/reactions", input, options);
+          },
+        },
+        courses: {
+          async list(options) {
+            return await get<Page<MemberCourse>>(
+              `/courses${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+          async get(courseId, options) {
+            const safeId = encodePathSegment(courseId, "courseId");
+            return await get<MemberCourse>(`/courses/${safeId}`, options?.signal);
+          },
+          async lessons(courseId, options) {
+            const safeId = encodePathSegment(courseId, "courseId");
+            return await get<Page<MemberLessonSummary>>(
+              `/courses/${safeId}/lessons${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+          async progress(courseId, options) {
+            const safeId = encodePathSegment(courseId, "courseId");
+            return await get<CourseProgressPage>(
+              `/courses/${safeId}/progress${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+        },
+        lessons: {
+          async get(lessonId, options) {
+            const safeId = encodePathSegment(lessonId, "lessonId");
+            return await get<MemberLesson>(`/lessons/${safeId}`, options?.signal);
+          },
+          async setDone(lessonId, input, options) {
+            const safeId = encodePathSegment(lessonId, "lessonId");
+            return await post<LessonProgressResult>(
+              `/lessons/${safeId}/progress`,
+              input,
+              options,
+            );
+          },
         },
       };
     },

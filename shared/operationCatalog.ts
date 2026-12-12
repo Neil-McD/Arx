@@ -240,6 +240,9 @@ export type BudgetLimit = { perMinute: number; perDay: number | null };
 // 17 2026), to be tuned on real use.
 export const BUDGET_LIMITS = {
   read: { perMinute: 120, perDay: 5_000 },
+  app_ack: { perMinute: 60, perDay: 2_000 },
+  // One ceiling for all member API traffic from the same app, across users.
+  app_total: { perMinute: 1_200, perDay: 50_000 },
   search: { perMinute: 30, perDay: 1_000 },
   // Posts and replies together.
   post: { perMinute: 10, perDay: 100 },

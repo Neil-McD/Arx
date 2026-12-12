@@ -6,6 +6,8 @@
 // the Knowledge shelf. Nobody else sees it: not moderators, not other members,
 // not the guide in a channel or in a member's talk.
 import { v } from "convex/values";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
@@ -42,7 +44,7 @@ async function liveLesson(ctx: any, communityId: any, resourceId: any) {
   const lesson = await ctx.db.get(resourceId);
   if (!lesson || normalizeIdValue(lesson.communityId) !== normalizeIdValue(communityId) || !lesson.moduleId) return null;
   const module = await ctx.db.get(lesson.moduleId);
-  if (!module || !communityResourceModuleIsLive(module)) return null;
+  if (!module || module.communityId !== communityId || !communityResourceModuleIsLive(module)) return null;
   return communityResourceIsLiveModulePage(lesson, new Set([normalizeIdValue(module._id)])) ? lesson : null;
 }
 
@@ -135,6 +137,30 @@ async function syncCourseProgressForUserLesson(
   });
 }
 
+// The caller resolves the member and visible lesson in this same transaction.
+export async function setMemberLessonDone(
+  ctx: MutationCtx, args: { communityId: Id<"communities">; userId: Id<"users">; done: boolean },
+  resourceId: Id<"communityResources">, moduleId: Id<"communityResourceModules">,
+) {
+  const existing = await ctx.db.query("communityLessonProgress")
+    .withIndex("by_user_resource", (q) => q.eq("userId", args.userId).eq("resourceId", resourceId)).first();
+  const nowMs = Date.now();
+  if (args.done && !existing) {
+    await ctx.db.insert("communityLessonProgress", { communityId: args.communityId, userId: args.userId, resourceId, completedAt: nowMs });
+    await wakePausedCommunityHeartbeatIfNeeded(ctx, args.communityId, nowMs);
+  } else if (!args.done && existing) {
+    await ctx.db.delete(existing._id);
+  }
+  await syncCourseProgressForUserLesson(ctx, {
+    communityId: args.communityId,
+    moduleId,
+    userId: args.userId,
+    resourceId,
+    done: args.done,
+    completedAt: existing && args.done ? existing.completedAt : nowMs,
+  });
+}
+
 export const setLessonDoneInternal = internalMutation({
   args: { communityId: v.id("communities"), userId: v.id("users"), ref: v.string(), done: v.boolean() },
   handler: async (ctx, args) => {
@@ -146,26 +172,7 @@ export const setLessonDoneInternal = internalMutation({
     if (!resourceId || !lesson) {
       return { ok: false as const, code: "lesson_not_found", message: "That lesson isn't available. List a course under resources/ for its lessons." };
     }
-    const existing = await ctx.db.query("communityLessonProgress")
-      .withIndex("by_user_resource", (q) => q.eq("userId", args.userId).eq("resourceId", resourceId)).first();
-    const nowMs = Date.now();
-    // Setting (not toggling) makes a retry safe without a receipt.
-    if (args.done && !existing) {
-      await ctx.db.insert("communityLessonProgress", { communityId: args.communityId, userId: args.userId, resourceId, completedAt: nowMs });
-      await wakePausedCommunityHeartbeatIfNeeded(ctx, args.communityId, nowMs);
-    } else if (!args.done && existing) {
-      await ctx.db.delete(existing._id);
-    }
-    if (lesson.moduleId) {
-      await syncCourseProgressForUserLesson(ctx, {
-        communityId: args.communityId,
-        moduleId: lesson.moduleId,
-        userId: args.userId,
-        resourceId,
-        done: args.done,
-        completedAt: existing && args.done ? existing.completedAt : nowMs,
-      });
-    }
+    await setMemberLessonDone(ctx, args, resourceId, lesson.moduleId);
     return { ok: true as const, ref: args.ref, done: args.done };
   },
 });
@@ -225,26 +232,7 @@ export const setMyLessonDone = mutation({
     const resourceId = ctx.db.normalizeId("communityResources", args.resourceId);
     const lesson = resourceId ? await liveLesson(ctx, args.communityId, resourceId) : null;
     if (!resourceId || !lesson) throw new Error("lesson_not_found");
-    const existing = await ctx.db.query("communityLessonProgress")
-      .withIndex("by_user_resource", (q) => q.eq("userId", userId).eq("resourceId", resourceId)).first();
-    const nowMs = Date.now();
-    // Setting (not toggling) makes a retry safe.
-    if (args.done && !existing) {
-      await ctx.db.insert("communityLessonProgress", { communityId: args.communityId, userId, resourceId, completedAt: nowMs });
-      await wakePausedCommunityHeartbeatIfNeeded(ctx, args.communityId, nowMs);
-    } else if (!args.done && existing) {
-      await ctx.db.delete(existing._id);
-    }
-    if (lesson.moduleId) {
-      await syncCourseProgressForUserLesson(ctx, {
-        communityId: args.communityId,
-        moduleId: lesson.moduleId,
-        userId,
-        resourceId,
-        done: args.done,
-        completedAt: existing && args.done ? existing.completedAt : nowMs,
-      });
-    }
+    await setMemberLessonDone(ctx, { communityId: args.communityId, userId, done: args.done }, resourceId, lesson.moduleId);
     return { done: args.done };
   },
 });
@@ -257,16 +245,22 @@ function classroomSortOrder(value: unknown): number {
 // A course's lessons as members see them, in the host's order.
 async function memberVisibleLessons(ctx: any, communityId: any, module: any) {
   if (!module || !communityResourceModuleIsLive(module)) return [];
-  const live = new Set([normalizeIdValue(module._id)]);
-  return (await ctx.db.query("communityResources")
-    .withIndex("by_community_module", (q: any) => q.eq("communityId", communityId).eq("moduleId", module._id)).take(LESSONS_PER_COURSE_CAP * 2))
-    .filter((row: any) => communityResourceIsLiveModulePage(row, live))
-    .sort((a: any, b: any) =>
+  const rows = await orderedMemberLessons(ctx, communityId, module._id, LESSONS_PER_COURSE_CAP * 2);
+  return rows.slice(0, LESSONS_PER_COURSE_CAP);
+}
+
+export async function orderedMemberLessons(
+  ctx: QueryCtx, communityId: Id<"communities">,
+  moduleId: Id<"communityResourceModules">, scanLimit: number,
+) {
+  const live = new Set([String(moduleId)]);
+  const rows = await ctx.db.query("communityResources")
+    .withIndex("by_community_module", q => q.eq("communityId", communityId).eq("moduleId", moduleId)).take(scanLimit);
+  return rows.filter(row => communityResourceIsLiveModulePage(row, live))
+    .sort((a, b) =>
       classroomSortOrder(a.sortOrder) - classroomSortOrder(b.sortOrder) ||
-      Number(a.createdAt ?? 0) - Number(b.createdAt ?? 0) ||
-      String(a._id).localeCompare(String(b._id)),
-    )
-    .slice(0, LESSONS_PER_COURSE_CAP);
+      a.createdAt - b.createdAt || a._id.localeCompare(b._id),
+    );
 }
 
 export type MemberCourseProgressSummary = {

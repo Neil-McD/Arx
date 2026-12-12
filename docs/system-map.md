@@ -478,7 +478,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `connectedApps`, `connectedAppDeliveries`.
 - **Sign in with Polynet** uses PKCE at `/oauth/authorize` and
   `POST /apps/v1/oauth/token`. Omitting scope keeps identity-only sign-in.
-  Only `member:read` is live. Approval binds `connectedAppAuthCodes` to current
+  Delegation requires `member:read`. The optional `member:write` grant also
+  requires read access. `guide:chat` remains disabled.
+  Approval binds `connectedAppAuthCodes` to current
   app, community and member generations. Exchange creates a pairwise identity
   in `connectedAppUserIdentities` and, for delegated consent, an eight-hour
   `connectedAppMemberSessions` record storing only the token hash.
@@ -490,6 +492,27 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   sessions and pending delegated codes, including after a callback is re-added.
   `POST /apps/v1/oauth/revoke` idempotently ends the caller app’s session.
   Expiry is enforced on every request and an hourly job purges expired rows.
+- **Connected app Member API** under `/apps/v1/member` is server-to-server.
+  `httpConnectedApps` checks headers and returns private, uncached JSON.
+  `connectedApps.connectedAppMemberContentInternal` runs each request in a
+  single mutation. `connectedAppMemberRequest` validates the nine content GETs
+  and five POSTs. `connectedAppMemberPages` signs positions with a private
+  per-app HMAC key bound to the user, community, route, target and filters.
+  `connectedAppMemberContent` uses the `community_app` channel actor for
+  shared and private channels, threads, replies, reactions and read cursors.
+  Human authors use the same app-specific `pusr_` ids as OAuth.
+  `connectedAppMemberLearning` reads published courses and their populated
+  non-source lessons and updates only the member's own progress through
+  `communityLessonProgress`. Course publication controls lesson visibility.
+  All POSTs require `member:write` and `Idempotency-Key` (1–128 printable
+  ASCII characters). `polynetCanonicalOperationReceipts` scopes a key across
+  routes by app, community and user. A replay checks current access and the
+  original resource before returning the saved response without another debit.
+  `accessBudgetCounters` limits each user across apps to 10 posts or replies
+  per minute and 100 per day, one new root per channel per minute, 30 reactions
+  or progress changes per minute and 500 per day, and 60 read acknowledgements
+  per minute and 2,000 per day. `connectedAppBudgetCounters` also caps each
+  app at 1,200 requests per minute and 50,000 per day, including `/me`.
 - **App sales (one door):** `communityAppSales` (sales a connected app made
   through its own checkout, reported to `POST /apps/v1/sales`; no fee; lets a
   verified account in, or waits for one). Table: `communityAppGrants`.

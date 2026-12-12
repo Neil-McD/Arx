@@ -2,7 +2,7 @@ import {
   type CommunityChannelLike,
   resolveAuthorizedCommunityChannel,
 } from "./communityChannelCore";
-import { resolveCommunityChannelActor } from "./communityChannelAccess";
+import { type ChannelActor, resolveCommunityChannelActor } from "./communityChannelAccess";
 
 type CommunityReadCursorLike = {
   _id: any;
@@ -106,6 +106,7 @@ export async function advanceCommunityChatReadCursor(args: {
   userId: any;
   requestedThroughAt?: number | null;
   latestReadableAt?: number | null;
+  actor?: ChannelActor;
   nowMs?: number;
 }): Promise<{ advanced: boolean; seenThroughAt: number }> {
   const {
@@ -114,7 +115,10 @@ export async function advanceCommunityChatReadCursor(args: {
     userId,
   } = args;
   const latestReadableAt = normalizeCommunityReadPosition(args.latestReadableAt);
-  const actor = await resolveCommunityChannelActor({ ctx, communityId, userId });
+  if (args.actor && (args.actor.userId !== userId || args.actor.communityId !== communityId)) {
+    throw new Error("community_channel_actor_invalid");
+  }
+  const actor = args.actor ?? await resolveCommunityChannelActor({ ctx, communityId, userId });
   const channel = await resolveAuthorizedCommunityChannel({
     ctx,
     actor, capability: "canRead",

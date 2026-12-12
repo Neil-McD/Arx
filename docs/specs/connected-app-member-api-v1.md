@@ -103,23 +103,19 @@ No browser CORS support. No credentials in query strings, browser storage, URLs 
 
 ## 2.3 Scopes
 
-Use seven explicit scopes.
+Use three explicit scopes (locked v1 simplicity trim).
 
 | Scope | Grants |
 |---|---|
-| `member:read` | Identity, current access and visible community content |
-| `discussion:write` | Create posts and replies, set reactions, acknowledge reads |
-| `learning:write` | Set own lesson completion |
-| `pods:join` | Request admission to listed, unpaid pods |
-| `calls:join` | Join an eligible event as a participant |
-| `guide:chat` | Read and send messages in the app’s Guide conversation |
-| `guide:approve` | Respond to eligible approval cards originating in that app |
+| `member:read` | Identity, current access, and visible community content (channels, threads, replies, courses, lessons, progress, pods, events) |
+| `member:write` | Participate as a member: create threads and replies, set reactions, acknowledge reads, update own lesson completion, request unpaid pods, and join eligible calls |
+| `guide:chat` | Read and send messages in the app’s isolated Guide conversation and answer app-scoped `member` post approval cards |
 
 Rules:
 
 - Delegated grants require `member:read`.
-- `guide:approve` requires `guide:chat`.
-- Guide actions also require their corresponding domain scope.
+- `member:write` and `guide:chat` both require `member:read`.
+- Guide member-post actions also require `member:write`.
 - Unknown or malformed scopes return `invalid_scope`.
 - Missing scope preserves the existing identity-only OAuth behavior.
 - The authorization code stores the approved scopes. Redemption cannot widen them.
@@ -133,12 +129,8 @@ Add to [schema.ts](../../convex/schema.ts) alongside the existing connected-app 
 ```ts
 const connectedAppMemberScope = v.union(
   v.literal("member:read"),
-  v.literal("discussion:write"),
-  v.literal("learning:write"),
-  v.literal("pods:join"),
-  v.literal("calls:join"),
+  v.literal("member:write"),
   v.literal("guide:chat"),
-  v.literal("guide:approve"),
 )
 
 connectedAppMemberSessions: defineTable({
@@ -308,7 +300,7 @@ With approved delegated scopes:
   "member_token": "pmem_...",
   "token_type": "PolynetMember",
   "expires_in": 28800,
-  "scope": "member:read discussion:write guide:chat"
+  "scope": "member:read member:write guide:chat"
 }
 ```
 
@@ -704,30 +696,30 @@ All paths below are relative to `/apps/v1/member`.
 | `GET /me` | `member:read` | None | `Me` |
 | `GET /channels` | `member:read` | `P`, `section=shared\|private`, default shared | `Page<Channel>` |
 | `GET /channels/:slug/threads` | `member:read` | `P` | `Page<Post>` |
-| `POST /channels/:slug/threads` | `discussion:write` | `{text}` | `201 Post` |
-| `GET /threads/:id` | `member:read` | None | `Post` |
-| `GET /threads/:id/replies` | `member:read` | `P` | `Page<Reply>` |
-| `POST /threads/:id/replies` | `discussion:write` | `{text}` | `201 Reply` |
-| `POST /reactions` | `discussion:write` | `{target_type,target_id,emoji,on}` | `{target_type,target_id,reactions:Reaction[]}` |
-| `POST /channels/:slug/mark_read` | `discussion:write` | `{through_at_ms?}` | `{advanced,seen_through_at_ms}` |
-| `GET /courses` | `member:read` | `P` | `Page<Course>` |
-| `GET /courses/:id` | `member:read` | None | `Course` |
-| `GET /courses/:id/lessons` | `member:read` | `P` | `Page<LessonSummary>` |
-| `GET /lessons/:id` | `member:read` | None | `Lesson` |
-| `GET /courses/:id/progress` | `member:read` | `P` | `Page<LessonSummary>` plus `{completed_count,lesson_count}` |
-| `POST /lessons/:id/progress` | `learning:write` | `{done:boolean}` | `{lesson_id,done}` |
+| `POST /channels/:slug/threads` | `member:write` | `{text}` | `201 MemberThread` |
+| `GET /threads/:id` | `member:read` | None | `MemberThread` |
+| `GET /threads/:id/replies` | `member:read` | `P` | `Page<MemberReply>` |
+| `POST /threads/:id/replies` | `member:write` | `{text}` | `201 MemberReply` |
+| `POST /reactions` | `member:write` | `{target_type,target_id,emoji,on}` | `{target_type,target_id,reactions:MemberReaction[]}` |
+| `POST /channels/:slug/mark_read` | `member:write` | `{through_at_ms?}` | `{advanced,seen_through_at_ms}` |
+| `GET /courses` | `member:read` | `P` | `Page<MemberCourse>` |
+| `GET /courses/:id` | `member:read` | None | `MemberCourse` |
+| `GET /courses/:id/lessons` | `member:read` | `P` | `Page<MemberLessonSummary>` |
+| `GET /lessons/:id` | `member:read` | None | `MemberLesson` |
+| `GET /courses/:id/progress` | `member:read` | `P` | `Page<MemberLessonSummary>` plus `{completed_count,lesson_count,next_lesson_id}` |
+| `POST /lessons/:id/progress` | `member:write` | `{done:boolean}` | `{lesson_id,course_id,done,completed_count,lesson_count,next_lesson_id}` |
 | `GET /pods` | `member:read` | `P` | `Page<Pod>` |
 | `GET /pods/:slug` | `member:read` | None | `Pod` |
-| `POST /pods/:slug/request_join` | `pods:join` | `{}` | `{pod,status:"pending"\|"waitlist"\|"member"}` |
+| `POST /pods/:slug/request_join` | `member:write` | `{}` | `{pod,status:"pending"\|"waitlist"\|"member"}` |
 | `GET /events` | `member:read` | `P`, `from?`, `to?` | `Page<EventOccurrence>` |
 | `GET /events/:id` | `member:read` | `occurrence_starts_at` | `EventOccurrence` |
 | `GET /events/:id/call_room` | `member:read` | `occurrence_starts_at` | `RoomStatus` |
-| `POST /events/:id/call_room_join` | `calls:join` | `{occurrence_starts_at}` | `RoomJoin` |
+| `POST /events/:id/call_room_join` | `member:write` | `{occurrence_starts_at}` | `RoomJoin` |
 | `GET /guide/thread` | `guide:chat` | `P` | `GuideThread` |
 | `POST /guide/turns` | `guide:chat` | `{text,surface_context?}` | `202 GuideTurn` |
 | `GET /guide/turns/:id` | `guide:chat` | None | `GuideTurn` |
-| `GET /guide/approvals` | `guide:approve` | `P` | `Page<GuideApproval>` |
-| `POST /guide/approvals/:id/answer` | `guide:approve` | `{answer:"yes"\|"no"}` | `202 GuideAnswer` |
+| `GET /guide/approvals` | `guide:chat` | `P` | `Page<GuideApproval>` |
+| `POST /guide/approvals/:id/answer` | `guide:chat` (+ `member:write`) | `{answer:"yes"\|"no"}` | `202 GuideAnswer` |
 
 ### Input constraints
 
@@ -1309,21 +1301,17 @@ interface MemberClient {
 
 Use typed `PolynetError` carrying `status`, `code`, `requestId` and optional `retryAfterMs`. Retry safe reads with bounded backoff. Reuse supplied write keys across retries. Never silently initiate a second paid turn.
 
-## 7.3 Worker session helper
+## 7.3 Worker session helper (Stateless AES-256-GCM Cookies)
 
 ```ts
-import {
-  createPolynetWorkerAuth,
-  createD1SessionStore,
-} from "@polynet/app-sdk/worker"
+import { createPolynetWorkerAuth } from "@polynet/app-sdk/worker"
 
 const auth = createPolynetWorkerAuth({
   app,
   origin: "https://eoncity.io",
   callbackPath: "/api/auth/callback",
-  store: createD1SessionStore(env.EON_SESSIONS),
-  encryptionKey: env.SESSION_ENCRYPTION_KEY,
-  scopes,
+  sessionSecret: env.SESSION_SECRET,
+  scopes: ["member:read", "member:write"],
 })
 ```
 
@@ -1333,22 +1321,19 @@ interface WorkerAuth {
   callback(request: Request): Promise<Response>
   logout(request: Request): Promise<Response>
   session(request: Request): Promise<BrowserSession | null>
-  requireMember(request: Request): Promise<MemberClient>
-  requireCsrf(request: Request): Promise<void>
+  requireMember(request: Request): Promise<{ session: BrowserSession; member: MemberClient }>
+  requireCsrf(request: Request): Promise<BrowserSession>
 }
 ```
 
 Include:
 
-- PKCE S256 generation.
-- 256-bit state and session IDs.
-- One-time OAuth transaction consumption.
-- AES-GCM encrypted token storage with key versions.
-- Session fixation prevention.
-- Exact-origin checking and synchronizer CSRF tokens.
+- PKCE S256 generation (`client_id`, `code_challenge_method=S256`).
+- 256-bit state and stateless AES-256-GCM sealed HttpOnly cookies (HKDF-derived subkeys, AAD bound to cookie name, appId, and origin; zero creator-side D1/KV session DB required).
+- PolyNet `connectedAppMemberSessions` as the single revocation source of truth (`POST /apps/v1/oauth/revoke` with `{ token }`).
+- Exact-origin checking and constant-time synchronizer CSRF tokens.
 - Strict same-origin return-path validation.
-- Logout revocation retries and expiration cleanup.
-- Redaction utilities and no-store responses.
+- Redaction utilities and `private, no-store` responses.
 
 ## 7.4 Coding-agent kit
 
@@ -1393,65 +1378,33 @@ The current `EON_USAGE` D1 database stores anonymous aggregate usage. Keep that 
 
 ## 8.2 Worker bindings
 
-Add to the root configuration:
+Add to the root configuration (no extra D1/KV session binding required):
 
 | Binding | Storage |
 |---|---|
 | `POLYNET_APP_ID` | Worker variable |
 | `POLYNET_API_ORIGIN` | Worker variable |
-| `POLYNET_WEB_ORIGIN` | Worker variable |
-| `POLYNET_APP_SECRET` | Encrypted Worker secret |
-| `SESSION_ENCRYPTION_KEY` | Encrypted Worker secret |
-| `EON_SESSIONS` | Separate D1 binding |
-| `EON_AUTH_LIMIT` | Rate-limit binding |
-| `EON_MEMBER_LIMIT` | Rate-limit binding |
+| `POLYNET_WEB_ORIGIN` | Worker variable (defaults to `https://www.polynet.ai`) |
+| `POLYNET_APP_SECRET` | Encrypted Worker secret (`psk_...`) |
+| `POLYNET_SESSION_SECRET` | Encrypted Worker secret (32+ chars for AES-256-GCM cookie sealing) |
+| `EON_FORUM_CHANNEL_SLUG` | Optional Worker variable (defaults to first shared channel) |
+| `EON_GARDENS_CHANNEL_SLUG` | Optional Worker variable |
+| `EON_ACADEMY_COURSE_ID` | Optional Worker variable (defaults to all published courses) |
 
 Register `https://eoncity.io/api/auth/callback` as the exact callback under the existing PolyNet app settings.
 
-Use separate development app credentials and local bindings.
+## 8.3 Sealed cookie session design
 
-## 8.3 D1 schema
-
-```sql
-CREATE TABLE oauth_transactions (
-  state_hash TEXT PRIMARY KEY,
-  browser_binding_hash TEXT NOT NULL,
-  verifier_ciphertext TEXT NOT NULL,
-  return_path TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
-);
-
-CREATE INDEX oauth_expiry
-  ON oauth_transactions(expires_at);
-
-CREATE TABLE member_sessions (
-  sid_hash TEXT PRIMARY KEY,
-  token_ciphertext TEXT NOT NULL,
-  key_version INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL,
-  revoked_at INTEGER,
-  revoke_pending INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE INDEX member_expiry
-  ON member_sessions(expires_at);
-
-CREATE INDEX member_revocations
-  ON member_sessions(revoke_pending, expires_at);
-```
-
-Use D1 for atomic transaction consumption and revocation state. KV is unnecessary.
-
-Derive the CSRF synchronizer token using an independent HMAC subkey and session ID. Return it only through an authenticated, same-origin bootstrap response.
+Stateless AES-256-GCM sealed HttpOnly cookies (HKDF-SHA256 key derivation + AAD binding cookie name, `appId`, and `origin`). PolyNet's `connectedAppMemberSessions` is the single revocation source of truth.
 
 The browser holds:
 
 ```http
-Set-Cookie: __Host-eon_session=<random-id>;
+Set-Cookie: __Host-eon_polynet_session=v1.<iv>.<ciphertext>;
   Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=28800
 ```
 
-Use a separate short-lived HttpOnly browser-binding cookie for OAuth state.
+A separate 10-minute HttpOnly `__Host-eon_polynet_tx` cookie binds PKCE `code_verifier`, `state`, and validated `return_to` across the OAuth round-trip and is immediately cleared on callback.
 
 ## 8.4 Worker routes
 
@@ -1459,12 +1412,12 @@ Process authentication and member routes in `worker.mjs` after canonical host va
 
 | Route | Behavior |
 |---|---|
-| `GET /api/auth/login?return_to=...` | Validate local destination, create OAuth transaction, redirect |
-| `GET /api/auth/callback` | Atomically consume state, validate browser binding, exchange code, rotate cookie, redirect |
-| `GET /api/auth/session` | Return signed-in state, safe identity and CSRF token |
-| `POST /api/auth/logout` | Validate CSRF, revoke remotely, invalidate D1 session and clear cookie |
-| `GET /api/member/*` | Explicit allowlisted SDK reads |
-| `POST /api/member/*` | Exact-origin and CSRF validation, allowlisted SDK writes |
+| `GET /api/auth/login?return_to=...` | Validate local destination, seal OAuth tx cookie, redirect to `/oauth/authorize` (`client_id`) |
+| `GET /api/auth/callback` | Verify state, exchange code, seal session cookie, clear tx cookie, redirect |
+| `GET /api/auth/session` | Verify live `/apps/v1/member/me`, return safe identity, tier/grants, and CSRF token |
+| `POST /api/auth/logout` | Validate exact origin + CSRF, revoke remotely (`{ token }`), clear cookies |
+| `GET /api/member/*` | Strict 14-route allowlisted PolyNet reads |
+| `POST /api/member/*` | Exact-origin, CSRF, and `Idempotency-Key` validated allowlisted PolyNet writes |
 | `GET /api/eon` | Preserve anonymous availability check |
 | `POST /api/eon` | Preserve anonymous visitor AI only |
 | `GET /api/videos` | Preserve existing feed |

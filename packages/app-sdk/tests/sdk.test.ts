@@ -215,4 +215,111 @@ describe("@polynet/app-sdk", () => {
     expect(sanitizeReturnPath("/\\evil.example")).toBe("/");
     expect(sanitizeReturnPath("https://evil.example")).toBe("/");
   });
+
+  test("returns typed PolynetError immediately when Retry-After exceeds 2s instead of clamping", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          error: { code: "rate_limited", message: "Slow down", retry_after_ms: 42_000 },
+        }),
+        {
+          status: 429,
+          headers: { "content-type": "application/json", "retry-after": "42" },
+        },
+      );
+    });
+
+    const app = createPolynetApp({
+      appId: TEST_APP_ID,
+      appSecret: TEST_APP_SECRET,
+      apiOrigin: "https://api.polynet.test",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(app.member(TEST_MEMBER_TOKEN).me()).rejects.toMatchObject({
+      status: 429,
+      code: "rate_limited",
+      retryAfterMs: 42_000,
+    });
+    expect(calls).toBe(1);
+  });
+
+  test("Slice 1B member methods cover all 14 channel, thread, reaction, course, and lesson endpoints with Idempotency-Key", async () => {
+    const seen: Array<{ method: string; url: string; idempotencyKey: string | null; body: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("authorization")).toBe(`Bearer ${TEST_APP_SECRET}`);
+      expect(headers.get("x-polynet-member-token")).toBe(TEST_MEMBER_TOKEN);
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      seen.push({
+        method,
+        url: url.replace("https://api.polynet.test", ""),
+        idempotencyKey: headers.get("idempotency-key"),
+        body,
+      });
+      return new Response(JSON.stringify({ ok: true, items: [], next_cursor: null, has_more: false }), {
+        status: method === "POST" ? 201 : 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const app = createPolynetApp({
+      appId: TEST_APP_ID,
+      appSecret: TEST_APP_SECRET,
+      apiOrigin: "https://api.polynet.test",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const member = app.member(TEST_MEMBER_TOKEN);
+
+    await member.channels.list({ section: "shared", limit: 10 });
+    await member.threads.list("general", { cursor: "cur_1", limit: 20 });
+    await member.threads.create("general", { text: "Hello world" }, { idempotencyKey: "k-thread-1" });
+    await member.threads.get("thr_1");
+    await member.threads.replies("thr_1", { limit: 15 });
+    await member.threads.reply("thr_1", { text: "Nice!" }, { idempotencyKey: "k-reply-1" });
+    await member.reactions.set(
+      { target_type: "root", target_id: "thr_1", emoji: "🔥", on: true },
+      { idempotencyKey: "k-react-1" },
+    );
+    await member.channels.markRead("general", { through_at_ms: 12345 }, { idempotencyKey: "k-read-1" });
+    await member.courses.list({ limit: 10 });
+    await member.courses.get("crs_1");
+    await member.courses.lessons("crs_1", { limit: 25 });
+    await member.lessons.get("les_1");
+    await member.courses.progress("crs_1");
+    await member.lessons.setDone("les_1", { done: true }, { idempotencyKey: "k-prog-1" });
+
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
+      "GET /apps/v1/member/channels?section=shared&limit=10",
+      "GET /apps/v1/member/channels/general/threads?cursor=cur_1&limit=20",
+      "POST /apps/v1/member/channels/general/threads",
+      "GET /apps/v1/member/threads/thr_1",
+      "GET /apps/v1/member/threads/thr_1/replies?limit=15",
+      "POST /apps/v1/member/threads/thr_1/replies",
+      "POST /apps/v1/member/reactions",
+      "POST /apps/v1/member/channels/general/mark_read",
+      "GET /apps/v1/member/courses?limit=10",
+      "GET /apps/v1/member/courses/crs_1",
+      "GET /apps/v1/member/courses/crs_1/lessons?limit=25",
+      "GET /apps/v1/member/lessons/les_1",
+      "GET /apps/v1/member/courses/crs_1/progress",
+      "POST /apps/v1/member/lessons/les_1/progress",
+    ]);
+
+    expect(seen.filter((s) => s.method === "POST").map((s) => s.idempotencyKey)).toEqual([
+      "k-thread-1",
+      "k-reply-1",
+      "k-react-1",
+      "k-read-1",
+      "k-prog-1",
+    ]);
+
+    await expect(
+      member.threads.create("general", { text: "Missing key" }, { idempotencyKey: "" }),
+    ).rejects.toMatchObject({ code: "invalid_idempotency_key" });
+  });
 });

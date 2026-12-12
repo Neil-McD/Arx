@@ -19,7 +19,8 @@ import { getActiveCommunityBlock, requireCommunityChatAccess, requireCommunityMa
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
 import { resolveMemberGrants } from "./communityTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
-import { connectedMemberBinding, connectedMemberMe, MEMBER_SESSION_SECONDS } from "./connectedAppMemberAccess";
+import { pairwiseMemberId, connectedMemberBinding, connectedMemberMe, MEMBER_SESSION_SECONDS } from "./connectedAppMemberAccess";
+import { connectedMemberContent } from "./connectedAppMemberContent";
 import { parseConnectedAppScopes } from "../shared/connectedAppMemberScopes";
 import { communityIsActive } from "../shared/communityLifecycle";
 
@@ -518,12 +519,11 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
       row.memberGeneration !== current.binding.memberGeneration ||
       row.communityLifecycleGeneration !== current.binding.communityLifecycleGeneration
     )) return { ok: false as const, error: "invalid_grant" as const };
-    const [profile, access, pairwiseHash] = await Promise.all([
+    const [profile, access, pairwiseUserId] = await Promise.all([
       resolveUserProfileDisplayProjection(ctx, row.userId),
       current?.access ?? resolveMemberGrants(ctx, row.communityId, row.userId),
-      sha256Hex(`${args.appId}:${String(row.userId)}`),
+      pairwiseMemberId(args.appId, row.userId),
     ]);
-    const pairwiseUserId = `pusr_${pairwiseHash.slice(0, 32)}`;
     const existingIdentity = await ctx.db
       .query("connectedAppUserIdentities")
       .withIndex("by_app_pairwiseUserId", (q: any) =>
@@ -569,6 +569,14 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
       access,
     };
   },
+});
+
+export const connectedAppMemberContentInternal = internalMutation({
+  args: {
+    appSecretHash: v.string(), memberTokenHash: v.string(), method: v.union(v.literal("GET"), v.literal("POST")),
+    path: v.string(), search: v.string(), body: v.string(), key: v.string(),
+  },
+  handler: connectedMemberContent,
 });
 
 export const connectedAppMemberMeInternal = internalMutation({

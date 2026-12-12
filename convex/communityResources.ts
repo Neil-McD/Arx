@@ -1,4 +1,5 @@
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { type QueryCtx, action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { v } from "convex/values";
 import {
   type CommunityResourceModuleLike,
@@ -553,6 +554,18 @@ export const runCommunityResourceBuilderBatchInternal = internalMutation({
   },
 });
 
+// Only a Studio caller supplies a management grant. Delegated members always
+// take the published directory, including owners signing in through an app.
+export async function visibleCommunityCourses(
+  ctx: QueryCtx, communityId: Id<"communities">,
+  canManageResources = false,
+) {
+  const rows = await ctx.db.query("communityResourceModules")
+    .withIndex("by_community", q => q.eq("communityId", communityId)).collect();
+  return rows.filter(row => canManageResources || communityResourceModuleIsLive(row))
+    .sort((a, b) => a.sortOrder - b.sortOrder || b.createdAt - a.createdAt || a._id.localeCompare(b._id));
+}
+
 export const listCommunityResourceModules = query({
   args: {
     userId: v.optional(v.id("users")),
@@ -578,21 +591,8 @@ export const listCommunityResourceModules = query({
       userId: args.userId,
     });
     const limit = Math.max(1, Math.min(500, Math.floor(args.limit ?? 200)));
-    const rows = (await ctx.db
-      .query("communityResourceModules" as any)
-      .withIndex("by_community", (q: any) => q.eq("communityId", args.communityId))
-      .collect()) as CommunityResourceModuleLike[];
-    return await Promise.all(
-      rows
-        .slice()
-        .sort((a, b) => {
-          if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
-          return b.createdAt - a.createdAt;
-        })
-        .filter((row) => canManageResources || communityResourceModuleIsLive(row))
-        .slice(0, limit)
-        .map((row) => mapCommunityResourceModuleRow(ctx, row)),
-    );
+    const rows = await visibleCommunityCourses(ctx, args.communityId, canManageResources);
+    return Promise.all(rows.slice(0, limit).map(row => mapCommunityResourceModuleRow(ctx, row)));
   },
 });
 

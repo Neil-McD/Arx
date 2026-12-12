@@ -324,8 +324,8 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
         </SettingsGroup>
       ) : apps.length < 3 ? (
         <SettingsGroup>
-          <SettingsRow label={apps.length ? "Connect another app" : "Connect your app"}
-            help="Your app asks Polynet what someone has here (their plan and grants) and hears when that changes. Sales your app makes itself pay no Polynet fee.">
+          <SettingsRow label={apps.length ? "Connect another app" : "Connect your app or world"}
+            help="Build a custom app or interactive 3D world powered by your community's members, conversations, courses, and plans. Sales your app makes itself pay no Polynet fee.">
             <SettingsButton variant={apps.length ? "secondary" : "primary"} onClick={() => { setError(null); setAdding({ name: "", appUrl: "", webhookUrl: "" }); }}>Connect an app</SettingsButton>
           </SettingsRow>
         </SettingsGroup>
