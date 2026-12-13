@@ -148,6 +148,7 @@ export async function createCommunityInteractionComposerMessageCore(
   viaAi = false,
   everybodyEmailMode: "auto" | "in_app_only" = "auto",
   delegatedActor?: ChannelActor,
+  approvedGuidePost = false,
 ) {
     const userId = trustedUserId ?? await resolveUserIdForAuthenticatedRequest({
       ctx,
@@ -158,7 +159,7 @@ export async function createCommunityInteractionComposerMessageCore(
     const forMember = args.asCommunityAgent === true;
     if (delegatedActor && (delegatedActor.kind !== "community_app" || delegatedActor.isManager ||
         delegatedActor.userId !== userId || delegatedActor.communityId !== args.communityId ||
-        forMember || args.mentions?.length || args.attachments?.length || textContainsEverybodyMentionToken(args.text))) {
+        (forMember && !approvedGuidePost) || args.mentions?.length || args.attachments?.length || textContainsEverybodyMentionToken(args.text))) {
       throw new Error("community_channel_actor_invalid");
     }
     const channelActor = delegatedActor ?? await resolveCommunityChannelActor({

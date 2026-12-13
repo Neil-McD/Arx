@@ -246,3 +246,21 @@ export async function handleAgentProxyRequest(
 
   return await env.AGENT_WORKER.fetch(upstreamRequest);
 }
+
+// Convex only. Never use the browser session or forward arbitrary headers.
+export async function dispatchMemberGuide(request: Request, env: EdgeEnv): Promise<Response> {
+  const expected = readEnv(env, "ARX_AUTH_BRIDGE_SECRET");
+  const provided = request.headers.get("x-arx-auth-bridge-secret") ?? "";
+  const ticket = request.headers.get("x-polynet-guide-ticket");
+  let diff = expected.length ^ provided.length;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ provided.charCodeAt(i);
+  if (request.method !== "POST" || !expected || diff || !ticket || request.headers.has("cookie") ||
+      request.headers.has("authorization") || request.headers.has("x-polynet-member-token")) {
+    return jsonResponse(401, { ok: false, code: "guide_credential_invalid" });
+  }
+  if (!env.AGENT_WORKER) return jsonResponse(503, { ok: false, code: "guide_unavailable" });
+  return env.AGENT_WORKER.fetch(new Request("https://polynet-agent.internal/api/internal/guide/dispatch", {
+    method: "POST", headers: { "content-type": "application/json", "x-arx-auth-bridge-secret": expected,
+      "x-polynet-guide-ticket": ticket }, body: await request.text(),
+  }));
+}

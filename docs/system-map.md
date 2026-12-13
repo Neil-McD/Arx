@@ -478,8 +478,8 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `connectedApps`, `connectedAppDeliveries`.
 - **Sign in with Polynet** uses PKCE at `/oauth/authorize` and
   `POST /apps/v1/oauth/token`. Omitting scope keeps identity-only sign-in.
-  Delegation requires `member:read`. The optional `member:write` grant also
-  requires read access. `guide:chat` remains disabled.
+  Delegation requires `member:read`. Both optional grants, `member:write` and
+  `guide:chat`, require read access.
   Approval binds `connectedAppAuthCodes` to current
   app, community and member generations. Exchange creates a pairwise identity
   in `connectedAppUserIdentities` and, for delegated consent, an eight-hour
@@ -511,7 +511,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   30 days by default. Explicit offsets are required for timestamps and
   the window is capped at 90 days. Cursors preserve the window across pages.
   Room status and joining always use participant permissions, even for owners.
-  All POSTs require `member:write` and `Idempotency-Key` (1–128 printable
+  All seven content POSTs require `member:write` and `Idempotency-Key` (1–128 printable
   ASCII characters). `polynetCanonicalOperationReceipts` scopes a key across
   routes by app, community and user. A replay checks current access and the
   original resource before returning the saved response without another debit.
@@ -529,6 +529,26 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   or progress changes per minute and 500 per day, and 60 read acknowledgements
   per minute and 2,000 per day. `connectedAppBudgetCounters` also caps each
   app at 1,200 requests per minute and 50,000 per day, including `/me`.
+- **Delegated Guide** under `/apps/v1/member/guide` requires `member:read`
+  and `guide:chat`. Read `thread`, `turns/:id` and `approvals`. POST `turns`
+  and `approvals/:id/answer` require the same idempotency header as content
+  writes. Only a yes to a member post requires `member:write`. The approved
+  words and channel are fixed at draft time. The composer checks live member
+  posting access on yes. Studio preferences never bypass the question.
+  `connectedAppMemberGuide` binds one private thread and at most one active
+  turn to an app, user and community. Only messages from that thread with
+  the matching app and member enter the prompt. Tools read Member API
+  projections and can draft a post with write consent. No Studio memory,
+  builder or moderation authority, DMs or proactive work enters this flow.
+  App locations and at most one visible object are validated at admission.
+  Convex sends a 60-second, single-use ticket and bridge secret to
+  `polynet-web` at `/api/internal/guide/dispatch`. The `AGENT_WORKER` binding
+  routes to a separate `CommunityAgentDO` keyed by app, user, community and
+  thread. Admit and resume exchange the ticket for a run credential. Only
+  digests persist in `connectedAppGuideTurns`. The five `/runtime/agent_do`
+  bridge calls recheck delegation and use the founder-funded Pi runtime.
+  Revocation blocks tools and assistant persistence while allowing usage
+  settlement. A minute cron expires stale turns, approvals and credentials.
 - **App sales (one door):** `communityAppSales` (sales a connected app made
   through its own checkout, reported to `POST /apps/v1/sales`; no fee; lets a
   verified account in, or waits for one). Table: `communityAppGrants`.
@@ -779,6 +799,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 | Recover distribution attribution deliveries | 5 min | `distributionAttribution` |
 | Recover archived community billing cleanup | 5 min | `communityColdArchive` |
 | Enqueue 24-hour event reminder emails | 15 min | `eventReminders` |
+| Expire stale delegated Guide turns and credentials | 1 min | `connectedAppMemberGuide` |
 | Purge expired connected app call handoffs | 5 min | `communityCallRooms` |
 | Stop billing for unreachable pods | 60 min | `communityPodPayments` |
 | Process pending mention emails | 15 min | `communityMentionEmails` |

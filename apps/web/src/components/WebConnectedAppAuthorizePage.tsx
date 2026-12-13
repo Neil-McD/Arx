@@ -296,6 +296,12 @@ export function WebConnectedAppAuthorizePage() {
                 progress, request to join pods, and join live call rooms in {community.name}.
               </p>
             ) : null}
+            {context.scopes.includes("guide:chat") ? (
+              <p>
+                Chat with {community.name}&apos;s community Guide in a separate app conversation
+                and approve posts you ask it to share.
+              </p>
+            ) : null}
             <p className="cl-fine">After approval, you’ll return to {new URL(context.redirect_uri).origin}.</p>
           </div>
         ) : null}

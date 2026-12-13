@@ -1,9 +1,16 @@
 export {
   CONNECTED_APP_MEMBER_SCOPES,
   type AccessTier,
+  type AppSurfaceContext,
   type ChannelListOptions,
   type CourseProgressPage,
   type EventListOptions,
+  type GuideAnswer,
+  type GuideApproval,
+  type GuideMessage,
+  type GuideThread,
+  type GuideTurn,
+  type GuideTurnStatus,
   type IdentityGrant,
   type LessonProgressResult,
   type ListOptions,
@@ -31,6 +38,7 @@ export {
   type PolynetErrorPayload,
   type ReactionResult,
   type RequestOptions,
+  type WaitForTurnOptions,
   type WriteOptions,
 } from "./contracts.ts";
 export { PolynetError, parsePolynetError, redactPolynetSecrets } from "./errors.ts";

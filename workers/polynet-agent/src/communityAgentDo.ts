@@ -4,6 +4,7 @@
 // Keyed deterministically by: community:${communityId}:thread:${threadKey}.
 // Convex remains canonical for users, memberships, role lenses, founder funding,
 // tool authorization, stored messages, and memory.
+import { guideDoName, type GuideDispatch } from "./router";
 import { Agent, type Connection, type ConnectionContext, type WSMessage } from "agents";
 import { PiHarness } from "agents/harness/pi";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -720,6 +721,46 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
   }
 
+  private async dispatchGuide(request: Request): Promise<Response> {
+    const ticket = request.headers.get("x-polynet-guide-ticket");
+    const scope = await request.json<GuideDispatch>().catch(() => null);
+    if (!ticket || request.method !== "POST" || request.headers.has("authorization") || request.headers.has("cookie") ||
+        !scope || guideDoName(scope) !== this.name) return jsonResponse(403, { ok: false });
+    if (!this.env.OPENAI_API_KEY?.trim()) return jsonResponse(503, { ok: false, code: "guide_unavailable" });
+    // Convex can receive a member's answer while the first park acknowledgement is in flight.
+    if (scope.questionId && this.activeTurnRunId === scope.runId && this.activeTurnInFlight) {
+      await this.delegatedWork;
+    }
+    if (this.activeTurnInFlight) return jsonResponse(409, { ok: false, code: "guide_turn_active" });
+    const { appId, userId, runId, threadId, communityId, questionId } = scope;
+    this.activeTurnInFlight = true;
+    try {
+      const bridge = createConvexBridgeClient({ convexSiteUrl: this.env.CONVEX_SITE_URL,
+        bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET, delegated: { appId, userId, ticket } });
+      const common = { bridge, actorId: userId, actorBearerToken: "" };
+      const identity = { run_id: runId, thread_id: threadId, community_id: communityId };
+      if (questionId) {
+        const row = this.parkedTurns.getByQuestionId(questionId);
+        if (!row || row.run_id !== runId || row.actor_id !== userId || row.thread_id !== threadId || row.community_id !== communityId)
+          throw new Error("guide_park_missing");
+        const resumed = await bridge.resumeTurn({ ...identity, thread_key: row.thread_key, question_id: questionId });
+        this.delegatedWork = this.executeLockedResumedTurn({ ...common, parkedRow: row, resumed });
+      } else {
+        const admitRequest = { ...identity, idempotency_key: runId };
+        const preAdmitted = await bridge.admitTurn(admitRequest);
+        this.delegatedWork = this.executeLockedTurn({ ...common, admitRequest, preAdmitted });
+      }
+      this.ctx.waitUntil(this.delegatedWork);
+      return jsonResponse(202, { ok: true, run_id: runId });
+    } catch (error) {
+      this.activeTurnInFlight = false;
+      return error instanceof ConvexBridgeError ? jsonResponse(error.status, { ok: false, code: error.code })
+        : jsonResponse(503, { ok: false, code: "guide_unavailable" });
+    }
+  }
+
+  private delegatedWork: Promise<void> | null = null;
+
   override async onRequest(request: Request): Promise<Response> {
     if (!hasValidBridgeSecret(request, this.env.ARX_AUTH_BRIDGE_SECRET)) {
       return jsonResponse(401, {
@@ -728,6 +769,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         message: "Auth bridge authorization is required.",
       });
     }
+    if (new URL(request.url).pathname === "/api/internal/guide/dispatch") return this.dispatchGuide(request);
     const actorToken = extractBearerToken(request);
     if (!actorToken) {
       return jsonResponse(401, {

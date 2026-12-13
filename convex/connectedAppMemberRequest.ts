@@ -137,3 +137,34 @@ export function parseMemberRequest(input: {
   if (input.search || !/^[\x20-\x7e]{1,128}$/.test(input.key)) return null;
   return writeRequest(path, target, input.body);
 }
+
+export type GuideRequest =
+  | { route: "guide/thread" | "guide/approvals"; limit: number; cursor: string | null; section: "shared"; target: "" }
+  | { route: "guide/turn"; target: string }
+  | { route: "guide/start"; text: string; surface?: unknown }
+  | { route: "guide/answer"; target: string; answer: "yes" | "no" };
+
+export function parseGuideRequest(input: Parameters<typeof parseMemberRequest>[0]): GuideRequest | null {
+  const { path, search, method } = input;
+  if (method === "GET") {
+    if (path === "guide/thread" || path === "guide/approvals") {
+      const page = readRequest("courses", "", search);
+      return page && { route: path, target: "", section: "shared", limit: page.limit, cursor: page.cursor };
+    }
+    const id = /^guide\/turns\/([^/]+)$/.exec(path)?.[1];
+    return id && !search ? { route: "guide/turn", target: id } : null;
+  }
+  if (search || !/^[\x20-\x7e]{1,128}$/.test(input.key)) return null;
+  let body;
+  try { body = JSON.parse(input.body); } catch { return null; }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  if (path === "guide/turns") {
+    if (Object.keys(body).some(k => k !== "text" && k !== "surface_context") || typeof body.text !== "string") return null;
+    const text = body.text.replace(/\r\n?/g, "\n").trim();
+    return text && text.length <= 4000 && !text.includes("\0")
+      ? { route: "guide/start", text, surface: body.surface_context } : null;
+  }
+  const id = /^guide\/approvals\/([^/]+)\/answer$/.exec(path)?.[1];
+  return id && Object.keys(body).length === 1 && (body.answer === "yes" || body.answer === "no")
+    ? { route: "guide/answer", target: id, answer: body.answer } : null;
+}

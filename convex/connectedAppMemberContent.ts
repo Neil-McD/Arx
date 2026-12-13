@@ -47,6 +47,18 @@ function writeBudgets(request: MemberWrite, communitySlug: string) {
 
 function notFound(): never { throw new ConvexError("resource_not_found"); }
 
+export async function readMemberThread(ctx: MutationCtx, communityId: Doc<"communities">["_id"],
+  actor: Awaited<ReturnType<typeof resolveCommunityChannelActor>>, raw: string) {
+  const id = ctx.db.normalizeId("communityInteractionRoots", raw);
+  const root = id && await ctx.db.get(id);
+  if (!root || root.communityId !== communityId || root.status !== "live" ||
+      !interactionVisibilityIsCommunityReadable(root.visibilityScope)) return notFound();
+  const channel = await resolveAuthorizedCommunityChannel({ ctx, communityId, actor, channelId: root.channelId,
+    capability: "canRead" }).catch(notFound);
+  if (!interactionBelongsToChannel(root, channel)) return notFound();
+  return { root, channel };
+}
+
 // One transaction for current authority, receipt lookup, all budget debits,
 // canonical domain effects and the completed response. Throwing rolls back
 // *all* changes, including budgets, on a failed domain operation.
@@ -56,6 +68,13 @@ export async function connectedMemberContent(ctx: MutationCtx, input: Input) {
   if (auth.error) return auth;
   const request = parseMemberRequest(input);
   if (!request) return { error: "invalid_request" };
+  return executeMemberContent(ctx, auth, request, input);
+}
+
+// Delegated Guide reads use these same projections, channel gates and budgets.
+export async function executeMemberContent(ctx: MutationCtx,
+  auth: Extract<Awaited<ReturnType<typeof resolveConnectedMemberActor>>, { actor: unknown }>,
+  request: NonNullable<ReturnType<typeof parseMemberRequest>>, input: Pick<Input, "key" | "handoffHash">) {
   const { actor, community, app } = auth;
   const { communityId, userId, appId } = actor;
   const read = "cursor" in request;
@@ -84,15 +103,7 @@ export async function connectedMemberContent(ctx: MutationCtx, input: Input) {
       return await resolveAuthorizedCommunityChannel({ ...access, ...selector, capability: "canRead" });
     } catch { return notFound(); }
   }
-  async function thread(raw: string) {
-    const id = ctx.db.normalizeId("communityInteractionRoots", raw);
-    const root = id && await ctx.db.get(id);
-    if (!root || root.communityId !== communityId || root.status !== "live" ||
-        !interactionVisibilityIsCommunityReadable(root.visibilityScope)) return notFound();
-    const channel = await channelFor({ channelId: root.channelId });
-    if (!interactionBelongsToChannel(root, channel)) return notFound();
-    return { root, channel };
-  }
+  const thread = (raw: string) => readMemberThread(ctx, communityId, channelActor, raw);
   async function reply(raw: string) {
     const id = ctx.db.normalizeId("communityInteractionReplies", raw);
     const row = id && await ctx.db.get(id);

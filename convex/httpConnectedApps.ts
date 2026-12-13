@@ -2,6 +2,7 @@
 // secret Polynet gave it ("Authorization: Bearer psk_..."). No browser calls
 // these: no CORS, and nothing here takes a Polynet session.
 import { ConvexError } from "convex/values";
+import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 import { MEMBER_SESSION_SECONDS } from "./connectedAppMemberAccess";
 import { internal } from "./_generated/api";
 import { sha256Hex } from "./communityCheckoutBuyer";
@@ -38,6 +39,14 @@ function opaqueToken(prefix: "pmem_" | "pch_") {
 }
 
 const memberErrors = {
+  invalid_surface_context: [400, "Check the app location and member-visible object."],
+  guide_turn_not_found: [404, "Guide turn not found."],
+  guide_plan_required: [403, "The community needs a funded Guide."],
+  guide_unavailable: [503, "The Guide is unavailable."],
+  guide_budget_exhausted: [429, "The Guide allowance is exhausted."],
+  guide_turn_active: [409, "Finish the active turn first."],
+  approval_expired: [409, "The approval has expired."],
+  approval_already_answered: [409, "This approval has already been answered."],
   pod_payment_required: [409, "Join this paid pod on Polynet."],
   call_room_unavailable: [409, "This room cannot be joined now."],
   invalid_request: [400, "Check the request parameters and body."],
@@ -96,6 +105,35 @@ async function memberRequest(ctx: any, req: Request) {
   }
   try {
     const credentials = { appSecretHash: await sha256Hex(secret), memberTokenHash: await sha256Hex(token) };
+    if (url.pathname.startsWith(memberPrefix + "guide/")) {
+      const secret = process.env.ARX_AUTH_BRIDGE_SECRET?.trim();
+      let origin = "";
+      try { origin = readCanonicalPublicAppOrigin(); } catch { /* unavailable */ }
+      const ticket = req.method === "POST" && secret && origin.startsWith("https:") ? crypto.randomUUID() : null;
+      const ticketHash = ticket ? await sha256Hex(ticket) : undefined;
+      const result = await ctx.runMutation(internal.connectedAppMemberGuide.memberGuideInternal, {
+        ...credentials, method: req.method, path: url.pathname.slice(memberPrefix.length), search: url.search, key, body, ticketHash,
+      });
+      if (result.error) return memberError(result.error, result.retryAfterMs);
+      if (result.dispatch && ticket && secret) {
+        let failure: keyof typeof memberErrors | null = "guide_unavailable";
+        try {
+          const response = await fetch(origin + "/api/internal/guide/dispatch", { method: "POST", redirect: "error",
+            headers: { "content-type": "application/json", "x-arx-auth-bridge-secret": secret, "x-polynet-guide-ticket": ticket },
+            body: JSON.stringify(result.dispatch), signal: AbortSignal.timeout(15000) });
+          const ack = await response.json();
+          if (response.status === 202 && ack.ok === true && ack.run_id === result.dispatch.runId) failure = null;
+          else if (["guide_budget_exhausted", "guide_plan_required", "rate_limited", "invalid_surface_context"].includes(ack.code)) failure = ack.code;
+        } catch { /* ambiguous delivery is reconciled against the one-use ticket */ }
+        if (failure) {
+          const failed = await ctx.runMutation(internal.connectedAppMemberGuide.failGuideDispatchInternal,
+            { runId: result.dispatch.runId, ticketHash, code: failure });
+          // An approved post already committed. Report its actual result even if the follow-up fails.
+          if (failed && !result.dispatch.questionId) return memberError(failure);
+        }
+      }
+      return json(result.status ?? 200, result.data);
+    }
     const handoff = req.method === "POST" && url.pathname.endsWith("/call_room_join") ? opaqueToken("pch_") : null;
     const result = me
       ? await ctx.runMutation(internal.connectedApps.connectedAppMemberMeInternal, credentials)

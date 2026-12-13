@@ -2066,3 +2066,55 @@ describe("Slice 4A-2: Durable ToolPark approval pause & PiHarness.signal() resum
     }
   });
 });
+
+describe("delegated Guide Worker transport", () => {
+  test("only secret and ticket route to independent app + member Durable Objects", async () => {
+    const names: string[] = [];
+    const env = { ARX_AUTH_BRIDGE_SECRET: TEST_SECRET, COMMUNITY_AGENT: {
+      idFromName(name: string) { names.push(name); return name; },
+      get() { return { fetch: async () => new Response(null, { status: 202 }) }; },
+    } } as unknown as AgentWorkerEnv;
+    const path = "https://polynet-agent.internal/api/internal/guide/dispatch";
+    const route = (headers: Record<string, string>, appId = "app1", userId = "u1") =>
+      handleAgentWorkerFetch(new Request(path, { method: "POST", headers,
+        body: JSON.stringify({ appId, userId, communityId: "club", threadId: "t", runId: "run" }) }), env);
+    const both = { "x-arx-auth-bridge-secret": TEST_SECRET, "x-polynet-guide-ticket": "one-use" };
+    expect((await route({ "x-arx-auth-bridge-secret": TEST_SECRET })).status).toBe(401);
+    expect((await route({ "x-polynet-guide-ticket": "one-use" })).status).toBe(401);
+    expect((await route({ ...both, authorization: "Bearer psk_app" })).status).toBe(401);
+    expect((await route({ ...both, cookie: "studio=session" })).status).toBe(401);
+    expect((await route(both, "app:invalid")).status).toBe(400);
+    expect((await route(both)).status).toBe(202);
+    await route(both, "app2");
+    await route(both, "app1", "u2");
+    expect(names).toEqual(["delegated:app1:u1:club:t", "delegated:app2:u1:club:t", "delegated:app1:u2:club:t"]);
+  });
+
+  test("never sends a bearer, rotates execution credentials on resume and limits tickets to admission", async () => {
+    const requests: Array<{ headers: Headers; body: Record<string, string> }> = [];
+    const client = (ticket: string) => createConvexBridgeClient({
+      convexSiteUrl: "https://convex.test", bridgeSecret: TEST_SECRET, delegated: { appId: "app", userId: "member", ticket },
+      fetchImpl: async (_, init) => {
+        requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+        return Response.json({ ok: true });
+      },
+    });
+    const first = client("ticket1");
+    await first.admitTurn({ thread_id: "thread" });
+    await first.executeTool({} as ExecuteToolRequest);
+    await first.parkTurn({} as ParkTurnRequest);
+    const next = client("ticket2");
+    await next.resumeTurn({} as ResumeTurnRequest);
+    await next.settleTurn({} as SettleTurnRequest);
+    for (const { body, headers } of requests) {
+      expect(body).toMatchObject({ app_id: "app", user_id: "member" });
+      expect(headers.has("authorization")).toBe(false);
+      expect(headers.get("x-arx-auth-bridge-secret")).toBe(TEST_SECRET);
+    }
+    expect(requests.map(r => r.headers.get("x-polynet-guide-ticket"))).toEqual(["ticket1", null, null, "ticket2", null]);
+    const ids = requests.map(r => r.headers.get("x-polynet-guide-execution"));
+    expect(ids[0]).toBeTruthy();
+    expect(ids[3]).not.toBe(ids[0]);
+    expect(ids).toEqual([ids[0], ids[0], ids[0], ids[3], ids[3]]);
+  });
+});

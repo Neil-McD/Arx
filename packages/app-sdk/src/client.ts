@@ -1,7 +1,12 @@
 import type {
+  AppSurfaceContext,
   ChannelListOptions,
   CourseProgressPage,
   EventListOptions,
+  GuideAnswer,
+  GuideApproval,
+  GuideThread,
+  GuideTurn,
   IdentityGrant,
   LessonProgressResult,
   ListOptions,
@@ -24,6 +29,7 @@ import type {
   PodJoinResult,
   ReactionResult,
   RequestOptions,
+  WaitForTurnOptions,
   WriteOptions,
 } from "./contracts.ts";
 import { parsePolynetError, PolynetError } from "./errors.ts";
@@ -113,6 +119,21 @@ export interface MemberClient {
       input: { occurrence_starts_at: string },
       options: WriteOptions,
     ): Promise<MemberRoomJoin>;
+  };
+  guide: {
+    thread(options?: ListOptions): Promise<GuideThread>;
+    sendTurn(
+      input: { text: string; surface_context?: AppSurfaceContext },
+      options: WriteOptions,
+    ): Promise<GuideTurn>;
+    getTurn(turnId: string, options?: RequestOptions): Promise<GuideTurn>;
+    waitForTurn(turnId: string, options?: WaitForTurnOptions): Promise<GuideTurn>;
+    approvals(options?: ListOptions): Promise<Page<GuideApproval>>;
+    answerApproval(
+      approvalId: string,
+      input: { answer: "yes" | "no" },
+      options: WriteOptions,
+    ): Promise<GuideAnswer>;
   };
 }
 
@@ -525,6 +546,61 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
           async joinCallRoom(eventId, input, options) {
             const safeId = encodePathSegment(eventId, "eventId");
             return await post<MemberRoomJoin>(`/events/${safeId}/call_room_join`, input, options);
+          },
+        },
+        guide: {
+          async thread(options) {
+            return await get<GuideThread>(`/guide/thread${buildListQuery(options)}`, options?.signal);
+          },
+          async sendTurn(input, options) {
+            return await post<GuideTurn>("/guide/turns", input, options);
+          },
+          async getTurn(turnId, options) {
+            const safeId = encodePathSegment(turnId, "turnId");
+            return await get<GuideTurn>(`/guide/turns/${safeId}`, options?.signal);
+          },
+          async waitForTurn(turnId, options) {
+            const safeId = encodePathSegment(turnId, "turnId");
+            const intervals = options?.pollIntervalsMs ?? [1_500, 2_000, 3_000, 5_000];
+            const timeoutMs = options?.timeoutMs ?? 90_000;
+            const deadline = Date.now() + timeoutMs;
+            let pollIndex = 0;
+            while (true) {
+              const turn = await get<GuideTurn>(`/guide/turns/${safeId}`, options?.signal);
+              options?.onPoll?.(turn);
+              if (turn.status !== "queued" && turn.status !== "running") {
+                return turn;
+              }
+              if (Date.now() >= deadline) {
+                throw new PolynetError({
+                  status: 504,
+                  code: "guide_turn_timeout",
+                  message: "Timed out waiting for the community Guide turn to finish.",
+                });
+              }
+              const fallbackDelay = intervals[Math.min(pollIndex, intervals.length - 1)] ?? 5_000;
+              const waitMs = Math.max(
+                100,
+                Math.min(
+                  typeof turn.poll_after_ms === "number" && turn.poll_after_ms > 0
+                    ? turn.poll_after_ms
+                    : fallbackDelay,
+                  Math.max(100, deadline - Date.now()),
+                ),
+              );
+              pollIndex += 1;
+              await sleep(waitMs, options?.signal);
+            }
+          },
+          async approvals(options) {
+            return await get<Page<GuideApproval>>(
+              `/guide/approvals${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+          async answerApproval(approvalId, input, options) {
+            const safeId = encodePathSegment(approvalId, "approvalId");
+            return await post<GuideAnswer>(`/guide/approvals/${safeId}/answer`, input, options);
           },
         },
       };

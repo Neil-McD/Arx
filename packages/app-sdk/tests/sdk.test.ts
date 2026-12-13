@@ -376,4 +376,79 @@ describe("@polynet/app-sdk", () => {
       "k-call-1",
     ]);
   });
+
+  test("Slice 1D guide methods cover all 5 endpoints plus waitForTurn progressive polling", async () => {
+    const seen: Array<{ method: string; url: string; idempotencyKey: string | null }> = [];
+    let pollCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      seen.push({
+        method,
+        url: url.replace("https://api.polynet.test", ""),
+        idempotencyKey: headers.get("idempotency-key"),
+      });
+      if (url.endsWith("/apps/v1/member/guide/turns/turn_1")) {
+        pollCount += 1;
+        return new Response(
+          JSON.stringify({
+            id: "turn_1",
+            status: pollCount === 1 ? "running" : "completed",
+            message:
+              pollCount === 1
+                ? null
+                : { id: "msg_2", role: "assistant", text: "Welcome to Eon City.", created_at: "2026-12-12T19:00:00Z" },
+            approval_id: null,
+            error: null,
+            poll_after_ms: pollCount === 1 ? 10 : null,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: "turn_1",
+          status: "queued",
+          items: [],
+          next_cursor: null,
+          has_more: false,
+          active_turn_id: null,
+        }),
+        { status: method === "POST" ? 202 : 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const app = createPolynetApp({
+      appId: TEST_APP_ID,
+      appSecret: TEST_APP_SECRET,
+      apiOrigin: "https://api.polynet.test",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const member = app.member(TEST_MEMBER_TOKEN);
+
+    await member.guide.thread({ limit: 20 });
+    await member.guide.sendTurn(
+      { text: "Hello Eon", surface_context: { location: "promenade" } },
+      { idempotencyKey: "k-turn-1" },
+    );
+    const done = await member.guide.waitForTurn("turn_1", { pollIntervalsMs: [10], timeoutMs: 2_000 });
+    expect(done.status).toBe("completed");
+    expect(done.message?.text).toBe("Welcome to Eon City.");
+    await member.guide.approvals({ limit: 10 });
+    await member.guide.answerApproval("apr_1", { answer: "yes" }, { idempotencyKey: "k-apr-1" });
+
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
+      "GET /apps/v1/member/guide/thread?limit=20",
+      "POST /apps/v1/member/guide/turns",
+      "GET /apps/v1/member/guide/turns/turn_1",
+      "GET /apps/v1/member/guide/turns/turn_1",
+      "GET /apps/v1/member/guide/approvals?limit=10",
+      "POST /apps/v1/member/guide/approvals/apr_1/answer",
+    ]);
+    expect(seen.filter((s) => s.method === "POST").map((s) => s.idempotencyKey)).toEqual([
+      "k-turn-1",
+      "k-apr-1",
+    ]);
+  });
 });

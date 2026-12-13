@@ -36,7 +36,8 @@ export interface ConvexBridgeClient {
 export interface CreateConvexBridgeClientOptions {
   convexSiteUrl: string;
   bridgeSecret: string;
-  actorBearerToken: string;
+  actorBearerToken?: string;
+  delegated?: { ticket: string; appId: string; userId: string };
   fetchImpl?: typeof fetch;
   requestId?: string;
 }
@@ -67,6 +68,11 @@ export function createConvexBridgeClient(options: CreateConvexBridgeClientOption
   if (!baseUrl) {
     throw new ConvexBridgeError(500, "convex_site_url_missing", "CONVEX_SITE_URL is not configured.");
   }
+  const delegated = options.delegated;
+  const execution = delegated ? crypto.randomUUID() : null;
+  if ((!execution && !options.actorBearerToken) || (execution && options.actorBearerToken)) {
+    throw new ConvexBridgeError(401, "actor_required", "Exactly one actor credential is required.");
+  }
   const fetchFn = options.fetchImpl ?? fetch;
 
   async function postJson<T>(
@@ -82,15 +88,21 @@ export function createConvexBridgeClient(options: CreateConvexBridgeClientOption
         const headers: Record<string, string> = {
           "content-type": "application/json",
           "x-arx-auth-bridge-secret": options.bridgeSecret,
-          authorization: `Bearer ${options.actorBearerToken}`,
         };
+        if (delegated && execution) {
+          headers["x-polynet-guide-execution"] = execution;
+          if (path.endsWith("/admit") || path.endsWith("/resume")) headers["x-polynet-guide-ticket"] = delegated.ticket;
+        } else {
+          headers.authorization = `Bearer ${options.actorBearerToken}`;
+        }
         if (options.requestId) {
           headers["x-arx-request-id"] = options.requestId;
         }
         const res = await fetchFn(`${baseUrl}${path}`, {
           method: "POST",
           headers,
-          body: JSON.stringify(body),
+          body: JSON.stringify(delegated ? { ...body as object, app_id: delegated.appId, user_id: delegated.userId } : body),
+          redirect: "error",
           signal: opts.signal,
         });
         const text = await res.text();

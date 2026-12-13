@@ -4,7 +4,9 @@
 // Convex stays canonical for users, memberships, role lenses, founder funding,
 // tool authorization, stored messages, and audit receipts. Every endpoint here
 // requires BOTH constant-time X-Arx-Auth-Bridge-Secret AND a verified member
-// WorkOS Bearer JWT (requireAuthenticatedActor).
+// WorkOS Bearer JWT or a turn-bound delegated Guide credential.
+import { ConvexError } from "convex/values";
+import { sha256Hex } from "./communityCheckoutBuyer";
 import { internal } from "./_generated/api";
 import { runAgentTool } from "./agentTools";
 import {
@@ -1606,6 +1608,25 @@ export async function handleAgentDoResumeRequest(args: {
   }
 }
 
+async function delegatedBridge(ctx: any, req: Request, op: string, json: RegisterAgentDoBridgeRoutesArgs["jsonResponse"]) {
+  const execution = req.headers.get("x-polynet-guide-execution");
+  const ticket = req.headers.get("x-polynet-guide-ticket");
+  if (!hasValidAuthBridgeSecret(req) || !execution || req.headers.has("authorization") || req.headers.has("cookie")) {
+    return json(req, 401, { ok: false, code: "guide_credential_invalid" });
+  }
+  try {
+    const input = await req.json() as any;
+    if (input?.usage) input.usage.provider_requests = parseProviderRequests(input.usage.provider_requests);
+    const response = await ctx.runMutation(internal.connectedAppMemberGuide.guideBridgeInternal, {
+      op, input, executionHash: await sha256Hex(execution), ticketHash: ticket ? await sha256Hex(ticket) : undefined,
+    });
+    return json(req, response.ok ? 200 : response.status, response);
+  } catch (error) {
+    const code = error instanceof ConvexError && typeof error.data === "string" ? error.data : "guide_unavailable";
+    return json(req, code === "rate_limited" || code === "guide_budget_exhausted" ? 429 : 403, { ok: false, code });
+  }
+}
+
 export function registerAgentDoBridgeRoutes(args: RegisterAgentDoBridgeRoutesArgs): void {
   const { http, httpAction, jsonResponse, optionsResponse, requireAuthenticatedActor } = args;
 
@@ -1627,6 +1648,7 @@ export function registerAgentDoBridgeRoutes(args: RegisterAgentDoBridgeRoutesArg
     path: "/runtime/agent_do/admit",
     method: "POST",
     handler: httpAction(async (ctx, req) =>
+      req.headers.has("x-polynet-guide-execution") ? delegatedBridge(ctx, req, "admit", jsonResponse) :
       handleAgentDoAdmitRequest({
         ctx,
         req,
@@ -1640,6 +1662,7 @@ export function registerAgentDoBridgeRoutes(args: RegisterAgentDoBridgeRoutesArg
     path: "/runtime/agent_do/tool",
     method: "POST",
     handler: httpAction(async (ctx, req) =>
+      req.headers.has("x-polynet-guide-execution") ? delegatedBridge(ctx, req, "tool", jsonResponse) :
       handleAgentDoToolRequest({
         ctx,
         req,
@@ -1653,6 +1676,7 @@ export function registerAgentDoBridgeRoutes(args: RegisterAgentDoBridgeRoutesArg
     path: "/runtime/agent_do/park",
     method: "POST",
     handler: httpAction(async (ctx, req) =>
+      req.headers.has("x-polynet-guide-execution") ? delegatedBridge(ctx, req, "park", jsonResponse) :
       handleAgentDoParkRequest({
         ctx,
         req,
@@ -1666,6 +1690,7 @@ export function registerAgentDoBridgeRoutes(args: RegisterAgentDoBridgeRoutesArg
     path: "/runtime/agent_do/resume",
     method: "POST",
     handler: httpAction(async (ctx, req) =>
+      req.headers.has("x-polynet-guide-execution") ? delegatedBridge(ctx, req, "resume", jsonResponse) :
       handleAgentDoResumeRequest({
         ctx,
         req,
@@ -1679,6 +1704,7 @@ export function registerAgentDoBridgeRoutes(args: RegisterAgentDoBridgeRoutesArg
     path: "/runtime/agent_do/settle",
     method: "POST",
     handler: httpAction(async (ctx, req) =>
+      req.headers.has("x-polynet-guide-execution") ? delegatedBridge(ctx, req, "settle", jsonResponse) :
       handleAgentDoSettleRequest({
         ctx,
         req,

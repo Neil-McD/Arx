@@ -15,7 +15,7 @@ function decode(text: string) {
 
 // Positions contain only a channel continuation, a public item id or a
 // timestamp/id pair. The caller never receives the signing key or user id.
-export async function memberPage(actor: ConnectedMemberActor, request: MemberRead, secret: string) {
+export async function memberPage(actor: ConnectedMemberActor, request: MemberRead | (Omit<MemberRead, "route"> & { route: "guide/thread" | "guide/approvals" }), secret: string) {
   const { route, target, section, cursor, limit } = request;
   const bytes = (position: string) => utf8.encode(JSON.stringify([
     "member:v1", actor.appId, actor.communityId, actor.userId, route, target, section,

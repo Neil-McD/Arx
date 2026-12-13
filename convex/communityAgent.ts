@@ -100,7 +100,7 @@ async function resolveRuntimeCommunityPromptContextForUser(args: {
     .order("desc").take(20);
   const answers = answered
     // The guide's own questions: not what the person's own AI asked about.
-    .filter((row: any) => !row.dropped && !row.ownAiApp && (row.status === "done" || row.status === "declined" || row.status === "failed"))
+    .filter((row: any) => row.connectedAppId === undefined && !row.dropped && !row.ownAiApp && (row.status === "done" || row.status === "declined" || row.status === "failed"))
     .slice(0, TALK_LENS_ANSWERS_MAX).reverse()
     .map((row: any) => answerLineForGuide({ question: row.question, status: row.status, resultLine: row.resultLine ?? null }));
   // The community stores no time zone of its own, so it is the zone its most

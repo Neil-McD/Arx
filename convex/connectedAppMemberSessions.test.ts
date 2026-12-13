@@ -33,7 +33,7 @@ test("omitted scope still lets a non-member sign in, but delegated approval requ
 
 test("unknown, unavailable and malformed scopes fail in both consent and approval", async () => {
   const { member, auth } = await fixture();
-  for (const scope of ["", " ", "member:write", "guide:chat", "member:read guide:chat", "admin", "member:read\tadmin"]) {
+  for (const scope of ["", " ", "member:write", "guide:chat", "member:write guide:chat", "admin", "member:read\tadmin"]) {
     expect(await member.query(api.connectedApps.getConnectedAppAuthorizeContext, { ...auth, scope }))
       .toEqual({ ok: false, error: "invalid_scope" });
     await expect(member.mutation(api.connectedApps.approveConnectedAppAuthorization, { ...auth, scope }))

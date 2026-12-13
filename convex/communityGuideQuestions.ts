@@ -29,7 +29,7 @@ const INPUT_MAX_CHARS = 60_000;
 function waitingRows(ctx: any, communityId: any, userId: any) {
   const since = Date.now() - GUIDE_QUESTION_WAIT_MS;
   return ctx.db.query("communityGuideQuestions")
-    .withIndex("by_community_user_status_createdAt", (q: any) => q.eq("communityId", communityId).eq("userId", userId).eq("status", "waiting").gt("createdAt", since))
+    .withIndex("by_app_member_status", (q: any) => q.eq("connectedAppId", undefined).eq("communityId", communityId).eq("userId", userId).eq("status", "waiting").gt("createdAt", since))
     .order("asc").take(20);
 }
 
@@ -269,7 +269,7 @@ export const claimInternal = internalMutation({
   handler: async (ctx, args) => {
     const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
     const row = await ctx.db.get(args.questionId);
-    if (!row || String(row.userId) !== String(userId) || String(row.communityId) !== String(args.communityId)) throw new Error("guide_question_not_found");
+    if (!row || row.connectedAppId !== undefined || String(row.userId) !== String(userId) || String(row.communityId) !== String(args.communityId)) throw new Error("guide_question_not_found");
     if (row.status !== "waiting") return { run: false as const, status: row.status, resultLine: row.resultLine ?? null, resultPath: row.resultPath ?? null };
     const nowMs = Date.now();
     if (args.answer === "no" || row.createdAt <= nowMs - GUIDE_QUESTION_WAIT_MS) {

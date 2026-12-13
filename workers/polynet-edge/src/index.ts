@@ -1,4 +1,4 @@
-import { handleAgentProxyRequest } from "./agentProxy";
+import { dispatchMemberGuide, handleAgentProxyRequest } from "./agentProxy";
 import {
   handleAuthLogout,
   handleAuthRefresh,
@@ -72,6 +72,8 @@ async function fetchAsset(
 export async function handleEdgeRequest(request: Request, env: EdgeEnv): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
+
+  if (pathname === "/api/internal/guide/dispatch") return dispatchMemberGuide(request, env);
 
   // 0. Canonical apex redirect: polynet.ai -> https://www.polynet.ai (preserves path & query).
   if (url.hostname.toLowerCase() === "polynet.ai") {

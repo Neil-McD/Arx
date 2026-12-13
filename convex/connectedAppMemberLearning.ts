@@ -76,6 +76,7 @@ export async function memberLearning(ctx: MutationCtx, actor: ConnectedMemberAct
     return { row, rows, index, course };
   }
   return {
+    courseById, visibleLesson,
     async read(request: MemberRead, pagination: MemberPage) {
       if (request.route === "courses") {
         return pagination.directory(await visibleCommunityCourses(ctx, communityId), courseDto);

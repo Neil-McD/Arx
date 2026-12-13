@@ -50,6 +50,7 @@ import {
 import { founderProviderRequestUsageValidator } from "./founderPlanPricing";
 
 type ThreadLike = {
+  connectedAppId?: string;
   _id: any;
   ownerId: any;
   title?: string;
@@ -68,6 +69,7 @@ type ThreadLike = {
 };
 
 type CloudMessageLike = {
+  connectedAppId?: string;
   _id: any;
   ownerId: any;
   threadId: any;
@@ -106,6 +108,7 @@ type CommunityAgentEpisodeLike = {
 };
 
 type RuntimeRunLike = {
+  connectedAppId?: string;
   _id: any;
   ownerId: any;
   threadId: any;
@@ -372,19 +375,20 @@ async function getCloudThreadByThreadKeyInternal(args: {
     .withIndex("by_owner_threadKey", (q: any) => q.eq("ownerId", args.ownerId).eq("threadKey", args.threadKey))
     .first();
   if (!row) return null;
-  if (typeof row.archivedAt === "number") return null;
+  if (row.connectedAppId !== undefined || typeof row.archivedAt === "number") return null;
   await requireCommunityConversationAccess(args.ctx, row);
   return row as ThreadLike;
 }
 
 async function requireOwnedCloudThread(args: {
+  connectedAppId?: string;
   ctx: any;
   ownerId: any;
   threadId: any;
 }): Promise<ThreadLike> {
   const row = (await args.ctx.db.get(args.threadId)) as ThreadLike | null;
   if (!row) throw new Error("thread_not_found");
-  if (row.ownerId !== args.ownerId) throw new Error("thread_access_denied");
+  if (row.connectedAppId !== args.connectedAppId || row.ownerId !== args.ownerId) throw new Error("thread_access_denied");
   await requireCommunityConversationAccess(args.ctx, row);
   return row;
 }
@@ -830,7 +834,7 @@ export const listCommunityAgentRuntimeMessagesInternal = internalQuery({
   },
   handler: async (ctx, args) => {
     const thread = (await ctx.db.get(args.threadId)) as ThreadLike | null;
-    if (!thread || thread.ownerId !== args.ownerId || typeof thread.archivedAt === "number") {
+    if (!thread || thread.connectedAppId !== undefined || thread.ownerId !== args.ownerId || typeof thread.archivedAt === "number") {
       throw new Error("member_agent_thread_not_found");
     }
     if (communityConversationScope(thread)) await requireWritableCommunityAgentThread({ ctx, ownerId: args.ownerId, thread, role: "user" });
@@ -1007,7 +1011,7 @@ async function getCloudThreadMessageByOwnerMessageKeyHandler(ctx: QueryCtx, args
       .query("cloudMessages")
       .withIndex("by_owner_messageKey", (q) => q.eq("ownerId", ownerId).eq("messageKey", messageKey))
       .first()) as CloudMessageLike | null;
-    if (!row) return null;
+    if (!row || row.connectedAppId !== undefined) return null;
     if (args.threadId && row.threadId !== args.threadId) return null;
     await requireOwnedCloudThread({ ctx, ownerId, threadId: row.threadId });
     return row;
@@ -1255,9 +1259,10 @@ const upsertCloudThreadMessageByMessageKeyArgs = {
     nowMs: v.optional(v.number()),
 };
 
-async function upsertCloudThreadMessageByMessageKeyHandler(ctx: MutationCtx, args: ObjectType<typeof upsertCloudThreadMessageByMessageKeyArgs>, ownerId: Id<"users">) {
+async function upsertCloudThreadMessageByMessageKeyHandler(ctx: MutationCtx, args: ObjectType<typeof upsertCloudThreadMessageByMessageKeyArgs>, ownerId: Id<"users">, connectedAppId?: string) {
     const nowMs = args.nowMs ?? Date.now();
     const thread = await requireOwnedCloudThread({
+      connectedAppId,
       ctx,
       ownerId,
       threadId: args.threadId,
@@ -1333,6 +1338,7 @@ async function upsertCloudThreadMessageByMessageKeyHandler(ctx: MutationCtx, arg
         ? Math.floor(args.createdAt)
         : nowMs;
     const id = await ctx.db.insert("cloudMessages", {
+      connectedAppId,
       ownerId,
       threadId: thread._id,
       messageKey,
@@ -1451,7 +1457,7 @@ export const getCloudRuntimeRunByOwnerRunId = query({
       ownerId,
       runId,
     });
-    if (!row) return null;
+    if (!row || row.connectedAppId !== undefined) return null;
     if (args.threadId && row.threadId !== args.threadId) return null;
     return row;
   },
@@ -1806,10 +1812,11 @@ async function appendCloudRuntimeRunEventHandler(
   ctx: MutationCtx,
   args: ObjectType<typeof appendCloudRuntimeRunEventArgs>,
   ownerId: Id<"users">,
-  options?: { allowCancelledRun?: boolean; allowWaitingApprovalRun?: boolean },
+  options?: { connectedAppId?: string; allowCancelledRun?: boolean; allowWaitingApprovalRun?: boolean },
 ) {
     const nowMs = args.nowMs ?? Date.now();
     const thread = await requireOwnedCloudThread({
+      connectedAppId: options?.connectedAppId,
       ctx,
       ownerId,
       threadId: args.threadId,
@@ -2279,6 +2286,7 @@ export const cancelCloudRuntimeRunByThreadKeyInternal = internalMutation({
 //    still reconciles and finishes the run cleanly instead of returning 403.
 export const settleAgentDoTurnAtomicInternal = internalMutation({
   args: {
+    connectedAppId: v.optional(v.string()),
     ownerId: v.id("users"),
     threadId: v.id("threads"),
     threadKey: v.string(),
@@ -2307,6 +2315,7 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
     const thread = (await ctx.db.get(args.threadId)) as ThreadLike | null;
     if (
       !thread ||
+      thread.connectedAppId !== args.connectedAppId ||
       thread.ownerId !== args.ownerId ||
       thread.threadKey !== threadKey ||
       String(thread.communityId ?? "") !== String(args.communityId)
@@ -2321,6 +2330,7 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
     });
     if (
       !run ||
+      run.connectedAppId !== args.connectedAppId ||
       run.threadId !== thread._id ||
       String(run.communityId ?? "") !== String(args.communityId)
     ) {
@@ -2489,6 +2499,7 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
           nowMs,
         },
         args.ownerId,
+        args.connectedAppId,
       )) as { _id?: unknown; messageKey?: unknown; seq?: unknown } | null;
     }
 
@@ -2505,7 +2516,7 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
         nowMs,
       },
       args.ownerId,
-      { allowCancelledRun: true, allowWaitingApprovalRun: true },
+      { connectedAppId: args.connectedAppId, allowCancelledRun: true, allowWaitingApprovalRun: true },
     );
     const updatedLastEventSeq = Math.max(
       Math.max(0, Math.floor(run.lastEventSeq ?? 0)),
@@ -2553,6 +2564,7 @@ export const settleAgentDoTurnAtomicInternal = internalMutation({
 // released before the Durable Object hibernates for an approval card.
 export const parkAgentDoTurnAtomicInternal = internalMutation({
   args: {
+    connectedAppId: v.optional(v.string()),
     ownerId: v.id("users"),
     threadId: v.id("threads"),
     threadKey: v.string(),
@@ -2575,6 +2587,7 @@ export const parkAgentDoTurnAtomicInternal = internalMutation({
     const thread = (await ctx.db.get(args.threadId)) as ThreadLike | null;
     if (
       !thread ||
+      thread.connectedAppId !== args.connectedAppId ||
       thread.ownerId !== args.ownerId ||
       thread.threadKey !== threadKey ||
       String(thread.communityId ?? "") !== String(args.communityId)
@@ -2589,6 +2602,7 @@ export const parkAgentDoTurnAtomicInternal = internalMutation({
     });
     if (
       !run ||
+      run.connectedAppId !== args.connectedAppId ||
       run.threadId !== thread._id ||
       String(run.communityId ?? "") !== String(args.communityId)
     ) {
@@ -2596,6 +2610,7 @@ export const parkAgentDoTurnAtomicInternal = internalMutation({
     }
 
     const question = (await ctx.db.get(args.questionId)) as {
+      connectedAppId?: string;
       _id: Id<"communityGuideQuestions">;
       communityId: Id<"communities">;
       userId: Id<"users">;
@@ -2605,6 +2620,7 @@ export const parkAgentDoTurnAtomicInternal = internalMutation({
     } | null;
     if (
       !question ||
+      question.connectedAppId !== args.connectedAppId ||
       String(question.userId) !== String(args.ownerId) ||
       String(question.communityId) !== String(args.communityId) ||
       question.runId !== runId
@@ -2733,6 +2749,7 @@ export const parkAgentDoTurnAtomicInternal = internalMutation({
         nowMs,
       },
       args.ownerId,
+      { connectedAppId: args.connectedAppId },
     );
     const updatedLastEventSeq = Math.max(
       Math.max(0, Math.floor(run.lastEventSeq ?? 0)),
@@ -2759,6 +2776,7 @@ export const parkAgentDoTurnAtomicInternal = internalMutation({
 
 export const readAgentDoResumeStateInternal = internalQuery({
   args: {
+    connectedAppId: v.optional(v.string()),
     ownerId: v.id("users"),
     threadId: v.id("threads"),
     threadKey: v.string(),
@@ -2773,6 +2791,7 @@ export const readAgentDoResumeStateInternal = internalQuery({
     const thread = (await ctx.db.get(args.threadId)) as ThreadLike | null;
     if (
       !thread ||
+      thread.connectedAppId !== args.connectedAppId ||
       thread.ownerId !== args.ownerId ||
       thread.threadKey !== threadKey ||
       String(thread.communityId ?? "") !== String(args.communityId)
@@ -2787,6 +2806,7 @@ export const readAgentDoResumeStateInternal = internalQuery({
     });
     if (
       !run ||
+      run.connectedAppId !== args.connectedAppId ||
       run.threadId !== thread._id ||
       String(run.communityId ?? "") !== String(args.communityId)
     ) {
@@ -2794,6 +2814,7 @@ export const readAgentDoResumeStateInternal = internalQuery({
     }
 
     const question = (await ctx.db.get(args.questionId)) as {
+      connectedAppId?: string;
       _id: Id<"communityGuideQuestions">;
       communityId: Id<"communities">;
       userId: Id<"users">;
@@ -2805,6 +2826,7 @@ export const readAgentDoResumeStateInternal = internalQuery({
     } | null;
     if (
       !question ||
+      question.connectedAppId !== args.connectedAppId ||
       String(question.userId) !== String(args.ownerId) ||
       String(question.communityId) !== String(args.communityId) ||
       question.runId !== runId
@@ -2864,6 +2886,7 @@ export const readAgentDoResumeStateInternal = internalQuery({
 
 export const resumeAgentDoTurnAtomicInternal = internalMutation({
   args: {
+    connectedAppId: v.optional(v.string()),
     ownerId: v.id("users"),
     threadId: v.id("threads"),
     threadKey: v.string(),
@@ -2880,6 +2903,7 @@ export const resumeAgentDoTurnAtomicInternal = internalMutation({
     const thread = (await ctx.db.get(args.threadId)) as ThreadLike | null;
     if (
       !thread ||
+      thread.connectedAppId !== args.connectedAppId ||
       thread.ownerId !== args.ownerId ||
       thread.threadKey !== threadKey ||
       String(thread.communityId ?? "") !== String(args.communityId)
@@ -2894,6 +2918,7 @@ export const resumeAgentDoTurnAtomicInternal = internalMutation({
     });
     if (
       !run ||
+      run.connectedAppId !== args.connectedAppId ||
       run.threadId !== thread._id ||
       String(run.communityId ?? "") !== String(args.communityId)
     ) {
@@ -2919,6 +2944,7 @@ export const resumeAgentDoTurnAtomicInternal = internalMutation({
     }
 
     const question = (await ctx.db.get(args.questionId)) as {
+      connectedAppId?: string;
       _id: Id<"communityGuideQuestions">;
       communityId: Id<"communities">;
       userId: Id<"users">;
@@ -2930,6 +2956,7 @@ export const resumeAgentDoTurnAtomicInternal = internalMutation({
     } | null;
     if (
       !question ||
+      question.connectedAppId !== args.connectedAppId ||
       String(question.userId) !== String(args.ownerId) ||
       String(question.communityId) !== String(args.communityId) ||
       question.runId !== runId
@@ -2966,7 +2993,7 @@ export const resumeAgentDoTurnAtomicInternal = internalMutation({
         nowMs,
       },
       args.ownerId,
-      { allowWaitingApprovalRun: true },
+      { connectedAppId: args.connectedAppId, allowWaitingApprovalRun: true },
     );
     const updatedLastEventSeq = Math.max(
       Math.max(0, Math.floor(run.lastEventSeq ?? 0)),

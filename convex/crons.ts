@@ -103,6 +103,8 @@ crons.interval("refresh discover activity stats", { minutes: 60 },
 // Prune expired Sign in with Polynet one-time OAuth authorization codes.
 crons.interval("prune expired connected app auth codes", { hours: 24 },
   (internal as any).connectedApps.pruneExpiredConnectedAppAuthCodesInternal, {});
+crons.interval("expire delegated Guide turns and credentials", { minutes: 1 },
+  internal.connectedAppMemberGuide.sweepGuideTurnsInternal, {});
 crons.interval("purge expired connected app call handoffs", { minutes: 5 },
   internal.communityCallRooms.purgeExpiredConnectedAppCallHandoffsInternal, {});
 crons.interval("purge expired connected app member sessions", { hours: 1 },

@@ -1,5 +1,5 @@
 export type ConnectedAppMemberScope = "member:read" | "member:write" | "guide:chat";
-export const LIVE_CONNECTED_APP_MEMBER_SCOPES = ["member:read", "member:write"] as const satisfies readonly ConnectedAppMemberScope[];
+export const LIVE_CONNECTED_APP_MEMBER_SCOPES = ["member:read", "member:write", "guide:chat"] as const satisfies readonly ConnectedAppMemberScope[];
 
 // Only an omitted scope is identity-only. Never silently discard a permission.
 export function parseConnectedAppScopes(scope?: string): ConnectedAppMemberScope[] | null {

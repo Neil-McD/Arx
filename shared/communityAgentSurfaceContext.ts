@@ -36,6 +36,9 @@ export type CommunityAgentSurfaceContextV1 =
       community_slug: string;
       /** Server-derived from the persisted thread; never accepted by normalization. */
       community_conversation?: true;
+      /** App coordinates only survive server-side visibility checks. */
+      app_location?: string;
+      app_object?: { kind: "channel" | "thread_id" | "course_id" | "lesson_id" | "pod_slug" | "event_id"; value: string };
       section: CommunityAgentCommunitySection;
     }
   | {

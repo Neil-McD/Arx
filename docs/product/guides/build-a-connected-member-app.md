@@ -28,7 +28,7 @@ Register your exact callback URL (e.g. `https://yourdomain.com/api/auth/callback
 |---|---|---|
 | `member:read` | Verified member identity, live access/grants, and visible channels, threads, replies, courses, lessons, and progress | Live |
 | `member:write` | Post threads and replies, set reactions, mark channels read, and update own lesson completion (`Idempotency-Key` required on every POST) | Live |
-| `guide:chat` | Authenticated app-scoped community Guide conversations and member-post cards | Planned (Slice 1D) |
+| `guide:chat` | Authenticated app-scoped community Guide conversations, `surface_context`, and member-post approval cards | Live |
 
 ## Member API Capabilities (`member(token)`)
 
@@ -50,6 +50,11 @@ Register your exact callback URL (e.g. `https://yourdomain.com/api/auth/callback
   - `member.events.list({ from?, to?, cursor?, limit? })` / `member.events.get(id, { occurrenceStartsAt })`
   - `member.events.callRoom(id, { occurrenceStartsAt })` → live participant join readiness (`can_join_now`, `blocked_reason`)
   - `member.events.joinCallRoom(id, { occurrence_starts_at }, { idempotencyKey })` → 60-second single-use participant-only PolyNet room handoff (`join_url`, `expires_at`, `role: "participant"`)
+- **Authenticated Community Guide (app-isolated history):**
+  - `member.guide.thread({ cursor?, limit? })` → app-scoped conversation messages + `active_turn_id`
+  - `member.guide.sendTurn({ text, surface_context? }, { idempotencyKey })` → `202 GuideTurn`
+  - `member.guide.getTurn(turnId)` / `member.guide.waitForTurn(turnId, options)` → polls until `completed`, `waiting_for_approval`, `failed`, or `cancelled`
+  - `member.guide.approvals({ cursor?, limit? })` / `member.guide.answerApproval(id, { answer: "yes" | "no" }, { idempotencyKey })`
 
 ## Minimal Cloudflare Worker Example
 

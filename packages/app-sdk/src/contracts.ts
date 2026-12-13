@@ -222,6 +222,67 @@ export type MemberRoomJoin = {
   role: "participant";
 };
 
+export type AppSurfaceContext = {
+  location: string;
+  channel?: string;
+  thread_id?: string;
+  course_id?: string;
+  lesson_id?: string;
+  pod_slug?: string;
+  event_id?: string;
+};
+
+export type GuideMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  created_at: string;
+};
+
+export type GuideThread = Page<GuideMessage> & {
+  active_turn_id: string | null;
+};
+
+export type GuideTurnStatus =
+  | "queued"
+  | "running"
+  | "waiting_for_approval"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type GuideTurn = {
+  id: string;
+  status: GuideTurnStatus;
+  message: GuideMessage | null;
+  approval_id: string | null;
+  error: { code: string; message: string } | null;
+  poll_after_ms: number | null;
+};
+
+export type GuideApproval = {
+  id: string;
+  turn_id: string;
+  kind: "post";
+  question: string;
+  text: string;
+  destination: string;
+  expires_at: string;
+};
+
+export type GuideAnswer = {
+  id: string;
+  turn_id: string;
+  status: "running" | "done" | "declined" | "failed";
+  line: string | null;
+};
+
+export type WaitForTurnOptions = RequestOptions & {
+  timeoutMs?: number;
+  pollIntervalsMs?: readonly number[];
+  onPoll?: (turn: GuideTurn) => void;
+};
+
 export type PolynetErrorPayload = {
   error?:
     | string

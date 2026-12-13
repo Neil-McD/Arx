@@ -1749,6 +1749,25 @@ export default defineSchema({
     .index("by_app_user", ["appId", "userId"])
     .index("by_community_user", ["communityId", "userId"])
     .index("by_expiresAt", ["expiresAt"]),
+  connectedAppGuideTurns: defineTable({
+    appId: v.string(), userId: v.id("users"), communityId: v.id("communities"),
+    sessionId: v.id("connectedAppMemberSessions"), threadId: v.id("threads"),
+    turnId: v.string(), runId: v.string(), text: v.string(),
+    surface: v.optional(v.string()),
+    status: v.union(v.literal("queued"), v.literal("running"), v.literal("waiting_for_approval"),
+      v.literal("completed"), v.literal("failed"), v.literal("cancelled")),
+    questionId: v.optional(v.id("communityGuideQuestions")),
+    assistantId: v.optional(v.id("cloudMessages")),
+    ticketHash: v.optional(v.string()), ticketExpiresAt: v.optional(v.number()),
+    executionHash: v.optional(v.string()), executionExpiresAt: v.optional(v.number()), executionReceiptKey: v.optional(v.string()),
+    errorCode: v.optional(v.string()), createdAt: v.number(), updatedAt: v.number(),
+  })
+    .index("by_execution_expiry", ["executionExpiresAt"])
+    .index("by_app_user_turn", ["appId", "userId", "turnId"])
+    .index("by_run", ["runId"])
+    .index("by_thread_createdAt", ["threadId", "createdAt"])
+    .index("by_status_updatedAt", ["status", "updatedAt"]),
+
   // Single-use participant links. Only a digest crosses the storage boundary.
   connectedAppCallHandoffs: defineTable({
     tokenHash: v.string(),
@@ -2610,6 +2629,7 @@ export default defineSchema({
   // private talk (shared/operationCatalog.ts, guideAskFor): the exact call,
   // held until they answer above the box where they type. Yes runs it as them.
   communityGuideQuestions: defineTable({
+    connectedAppId: v.optional(v.string()),
     communityId: v.id("communities"),
     userId: v.id("users"),
     kind: v.union(v.literal("post"), v.literal("remove"), v.literal("change"), v.literal("message")),
@@ -2645,6 +2665,7 @@ export default defineSchema({
     // Dropped because the person moved on to another turn, not answered.
     dropped: v.optional(v.boolean()),
   })
+    .index("by_app_member_status", ["connectedAppId", "communityId", "userId", "status", "createdAt"])
     .index("by_community_user_status_createdAt", ["communityId", "userId", "status", "createdAt"])
     .index("by_community_user_answeredAt", ["communityId", "userId", "answeredAt"]),
 
@@ -3866,6 +3887,7 @@ export default defineSchema({
     .index("by_thread", ["threadId"]),
 
   threads: defineTable({
+    connectedAppId: v.optional(v.string()),
     ownerId: v.id("users"),
     // Retired Nov 5 (agent no longer writes community notes): nothing writes
     // or reads it; dropped with the next table-drop release.
@@ -3922,11 +3944,13 @@ export default defineSchema({
     updatedAt: v.number(),
     archivedAt: v.optional(v.number()),
   })
+    .index("by_app_member", ["connectedAppId", "ownerId", "communityId"])
     .index("by_owner", ["ownerId"])
     .index("by_owner_updatedAt", ["ownerId", "updatedAt"])
     .index("by_owner_threadKey", ["ownerId", "threadKey"]),
 
   cloudMessages: defineTable({
+    connectedAppId: v.optional(v.string()),
     ownerId: v.id("users"),
     threadId: v.id("threads"),
     messageKey: v.string(),
@@ -3938,6 +3962,7 @@ export default defineSchema({
     runId: v.optional(v.string()),
     createdAt: v.number(),
   })
+    .index("by_app_thread_seq", ["connectedAppId", "threadId", "ownerId", "seq"])
     .index("by_thread", ["threadId"])
     .index("by_thread_seq", ["threadId", "seq"])
     .index("by_owner_messageKey", ["ownerId", "messageKey"]),
@@ -3977,6 +4002,7 @@ export default defineSchema({
     .index("by_thread", ["threadId"]),
 
   runtimeRuns: defineTable({
+    connectedAppId: v.optional(v.string()),
     ownerId: v.id("users"),
     threadId: v.id("threads"),
     runId: v.string(),
@@ -4028,6 +4054,7 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_app_owner_run", ["connectedAppId", "ownerId", "runId"])
     .index("by_owner_runId", ["ownerId", "runId"])
     .index("by_thread_status_startedAt", ["threadId", "status", "startedAt"])
     .index("by_thread_startedAt", ["threadId", "startedAt"])
