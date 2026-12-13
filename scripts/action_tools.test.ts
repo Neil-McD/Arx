@@ -147,7 +147,7 @@ describe("one named tool per action", () => {
     const careful = (tools: typeof ACTION_TOOLS) => tools.filter((tool) => actionToolDefinition(tool).annotations.destructiveHint).map((tool) => tool.name).sort();
     // Only adding or marking something for the person runs without care.
     expect(ACTION_TOOLS.filter((tool) => !actionToolDefinition(tool).annotations.destructiveHint).map((tool) => tool.name).sort()).toEqual([
-      "polynet_create_channel", "polynet_create_course", "polynet_mark_channel_read", "polynet_mark_lesson_done", "polynet_move_channel",
+      "polynet_create_channel", "polynet_create_course", "polynet_create_pod", "polynet_mark_channel_read", "polynet_mark_lesson_done", "polynet_move_channel",
       "polynet_post", "polynet_react", "polynet_remember", "polynet_reply", "polynet_request_join_pod", "polynet_update_soul",
     ]);
     // Everything that asks every time is among the careful ones.

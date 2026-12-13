@@ -8,7 +8,7 @@ import type { Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { getCommunityChannelCapabilities, resolveCommunityChannelActor } from "./communityChannelAccess";
-import { listAuthorizedCommunityChannelPage } from "./communityChannelCore";
+import { createActiveCommunityChannel, listAuthorizedCommunityChannelPage } from "./communityChannelCore";
 import { seatReasons, setChannelParticipantCore } from "./communityChannelParticipants";
 import { assertUnclaimedPublicImageStorageId, normalizeIdValue, requireCommunityChatAccess, requireCommunityManager, resolvePublicUserId } from "./communityCore";
 import { readCachedUserDisplayName as displayName } from "./profileCore";
@@ -864,8 +864,60 @@ export const applyPodOperationForTrustedManagerInternal = internalMutation({
     const { community } = await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
     const ownerIdStr = String(community.ownerId);
     const input = (args.input ?? {}) as Record<string, unknown>;
-    const channel = await resolveActivePodBySlug(ctx, args.communityId, input.pod);
     const nowMs = Date.now();
+
+    if (args.operation === "community.pod.create") {
+      const channel = await createActiveCommunityChannel({
+        ctx,
+        communityId: args.communityId,
+        createdByUserId: args.userId,
+        name: input.name,
+        accessMode: "restricted",
+        nowMs,
+      });
+      if (String(args.userId) !== ownerIdStr) {
+        await setChannelParticipantCore(ctx, {
+          communityId: args.communityId,
+          channelId: channel._id,
+          createdByUserId: args.userId,
+          active: true,
+          target: { kind: "member", userId: args.userId },
+        });
+      }
+      const purpose =
+        typeof input.purpose === "string"
+          ? input.purpose.replace(/\s+/g, " ").trim().slice(0, PURPOSE_MAX)
+          : "";
+      const aboutMd = typeof input.about === "string" ? cleanPodAbout(input.about) || undefined : undefined;
+      const whatYouGet = Array.isArray(input.what_you_get)
+        ? cleanWhatYouGet(input.what_you_get.map((item) => String(item ?? "")))
+        : undefined;
+      const visibility = input.pod_visibility === "hidden" ? ("hidden" as const) : ("listed" as const);
+      const seats =
+        typeof input.seats === "number" && Number.isFinite(input.seats) && input.seats > 0
+          ? Math.min(SEATS_MAX, Math.floor(input.seats))
+          : undefined;
+      await ctx.db.insert("communityPods", {
+        communityId: args.communityId,
+        channelId: channel._id,
+        purpose,
+        ...(aboutMd ? { aboutMd } : {}),
+        ...(whatYouGet?.length ? { whatYouGet } : {}),
+        visibility,
+        ...(seats !== undefined ? { seats } : {}),
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      } as any);
+      return {
+        pod: channel.slug,
+        name: channel.name,
+        pod_visibility: visibility,
+        ...(purpose ? { purpose } : {}),
+        ...(seats !== undefined ? { seats } : {}),
+      };
+    }
+
+    const channel = await resolveActivePodBySlug(ctx, args.communityId, input.pod);
 
     if (args.operation === "community.pod.update_details") {
       const patch: Record<string, unknown> = {};

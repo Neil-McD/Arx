@@ -61,7 +61,7 @@ Acting, if your role allows it in that community:
 - post, reply and react, and edit or delete your own posts
 - reply in your direct messages (it cannot start a new conversation)
 - mark lessons done and channels read
-- for hosts and moderators: create and change events, channels and courses, approve or decline join requests, save the handbook draft, and update the community's details
+- for hosts and moderators: create and change events (including built-in Polynet Rooms on paid plans), channels, pods and courses, approve or decline join requests, save the handbook draft, and update the community's details
 
 Everything it writes is posted under your name and marked as made through an AI. What it can do in a minute and in a day is limited, so it cannot flood a community.
 

@@ -140,6 +140,7 @@ const NOTE_DELETE_OPERATION = "community.note.delete";
 const NOTE_OPERATIONS = [NOTE_SAVE_OPERATION, NOTE_DELETE_OPERATION];
 // Pods (owners and admins; request_join for members).
 const POD_REQUEST_JOIN_OPERATION = "community.pod.request_join";
+const POD_CREATE_OPERATION = "community.pod.create";
 const POD_UPDATE_DETAILS_OPERATION = "community.pod.update_details";
 const POD_SET_HOST_OPERATION = "community.pod.set_host";
 const POD_ADD_MEMBERS_OPERATION = "community.pod.add_members";
@@ -149,6 +150,7 @@ const POD_SET_GUIDE_SEAT_OPERATION = "community.pod.set_guide_seat";
 const POD_MULTI_MEMBER_OPERATIONS = [POD_ADD_MEMBERS_OPERATION, POD_REMOVE_MEMBERS_OPERATION];
 const POD_SINGLE_MEMBER_OPERATIONS = [POD_SET_HOST_OPERATION, POD_DECIDE_REQUEST_OPERATION];
 const POD_BUILDER_OPERATIONS = [
+  POD_CREATE_OPERATION,
   POD_UPDATE_DETAILS_OPERATION,
   POD_SET_HOST_OPERATION,
   POD_ADD_MEMBERS_OPERATION,
@@ -164,6 +166,7 @@ const EVENT_OPERATIONS = [EVENT_CREATE_OPERATION, EVENT_UPDATE_OPERATION, EVENT_
 const ANNOUNCEMENT_POST_OPERATION = "community.announcement.post";
 // An event made through an AI is for members; making one public is the app's.
 const EVENT_FIELDS = ["title", "description_md", "starts_at", "ends_at", "timezone", "location_type", "location_label", "url",
+  "call_room_provider", "call_recording_enabled", "call_visibility",
   "recurrence_frequency", "recurrence_interval", "recurrence_until"];
 // Courses members see: published or unpublished, and deleted, on the person's yes.
 const COURSE_PUBLISH_OPERATION = "community.course.publish";
@@ -1074,6 +1077,9 @@ function capabilityDocument(args: {
       title: "what the event is called", starts_at: "when it starts, as an ISO time with its offset (2026-11-21T07:00:00-05:00)",
       ends_at: "when it ends (ISO), or null", timezone: "an IANA zone, such as America/New_York: the zone members read the time in",
       location_type: "online, physical or tbd", location_label: "the place, in words", url: "a link to join or read more (https)",
+      call_room_provider: "polynet (built-in Polynet Room on Guide/Chief of Staff plans) or external",
+      call_recording_enabled: "true (default) records the Polynet Room into Knowledge; false disables recording",
+      call_visibility: "members (default, saves replay to Knowledge for members) or hosts_only (owners/admins only)",
       description_md: "what to expect, in markdown",
       recurrence_frequency: "none, daily, weekly or monthly", recurrence_interval: "every how many (1 by default)", recurrence_until: "the last day it repeats (ISO), or null",
       result: "result: { event }, as the events listing shows it", effects: [args.operation === EVENT_CREATE_OPERATION ? "create_event_members_see" : "change_event"],
@@ -1122,6 +1128,14 @@ function capabilityDocument(args: {
       required: ["slug"], slug: "the note's slug from memory/",
       result: "the person is shown the note title with Yes and No, every time: waiting_for_person until they say. Then result: { action: deleted, slug, title }",
       effects: ["delete_community_note_after_the_persons_yes"] }
+    : args.operation === POD_CREATE_OPERATION ? {
+      required: ["name"], optional: ["purpose", "about", "what_you_get", "pod_visibility", "seats"],
+      name: "the pod's name (up to 40 characters); its slug is made from it",
+      purpose: "one line on what the pod is for (up to 280 characters)",
+      pod_visibility: "listed (default, shown to community members) or hidden",
+      seats: "optional seat cap (1 to 500)",
+      result: "result: { pod, name, pod_visibility, purpose?, seats? }", effects: ["create_pod"],
+      forbidden_effects: ["paid_pod_pricing"] }
     : args.operation === POD_UPDATE_DETAILS_OPERATION ? {
       required: ["pod"], optional: ["purpose", "about", "what_you_get", "pod_visibility", "seats"],
       pod: "the pod's slug from builder/pods.json",
@@ -4046,6 +4060,7 @@ const COMMUNITY_REFUSALS: Record<string, [string, string]> = {
   community_channel_limit: ["channel_limit", "This community has as many channels as it can hold."],
   community_general_channel_immutable: ["general_channel_fixed", "General can't be renamed or moved."],
   community_event_not_found: ["event_not_found", "No event with that id here. List events/ and use its parent_event_id."],
+  call_room_plan_required: ["call_room_plan_required", "Polynet Rooms require the Guide ($20/mo) or Chief of Staff ($100/mo) plan."],
   community_event_pod_call: ["event_is_pod_call", "That is a pod's call. It is changed in its pod, in the app."],
   community_event_occurrence_invalid: ["invalid_tool_args", "occurrence_starts_at must be an exact ISO start time from starts_at or next_starts_at in the events listing."],
   community_event_occurrence_not_found: ["event_occurrence_not_found", "That date isn't a scheduled occurrence of this event. List events/ and copy starts_at or next_starts_at."],
@@ -4153,8 +4168,14 @@ async function executeCommunityOperation(args: {
     : operation === JOIN_MODE_OPERATION ? only(["mode"]) && (rawInput.mode === "open" || rawInput.mode === "approval")
     : operation === AGENT_INSTRUCTIONS_OPERATION ? only(["text"]) && text("text", 40_000)
     : operation === EVENT_CREATE_OPERATION ? only(EVENT_FIELDS) && text("title", 200) && String(rawInput.title).trim().length > 0 &&
-      text("starts_at", 40) && text("timezone", 64)
-    : operation === EVENT_UPDATE_OPERATION ? only(["event", ...EVENT_FIELDS]) && text("event", 64) && EVENT_FIELDS.some(key => key in rawInput)
+      text("starts_at", 40) && text("timezone", 64) &&
+      (!("call_room_provider" in rawInput) || rawInput.call_room_provider === "external" || rawInput.call_room_provider === "polynet") &&
+      (!("call_recording_enabled" in rawInput) || typeof rawInput.call_recording_enabled === "boolean") &&
+      (!("call_visibility" in rawInput) || rawInput.call_visibility === "members" || rawInput.call_visibility === "hosts_only")
+    : operation === EVENT_UPDATE_OPERATION ? only(["event", ...EVENT_FIELDS]) && text("event", 64) && EVENT_FIELDS.some(key => key in rawInput) &&
+      (!("call_room_provider" in rawInput) || rawInput.call_room_provider === "external" || rawInput.call_room_provider === "polynet") &&
+      (!("call_recording_enabled" in rawInput) || typeof rawInput.call_recording_enabled === "boolean") &&
+      (!("call_visibility" in rawInput) || rawInput.call_visibility === "members" || rawInput.call_visibility === "hosts_only")
     : operation === EVENT_CANCEL_OPERATION
       ? only(["event", "scope", "occurrence_starts_at", "note"]) && text("event", 64) &&
         (rawInput.scope === undefined || rawInput.scope === "occurrence" || rawInput.scope === "series") &&
@@ -4176,6 +4197,14 @@ async function executeCommunityOperation(args: {
       text("title", 120) && String(rawInput.title).trim().length > 0 &&
       text("text", 4_000) && String(rawInput.text).trim().length > 0
     : operation === NOTE_DELETE_OPERATION ? only(["slug"]) && text("slug", 64) && String(rawInput.slug).trim().length > 0
+    : operation === POD_CREATE_OPERATION ? only(["name", "purpose", "about", "what_you_get", "pod_visibility", "seats"]) &&
+      text("name", 80) && String(rawInput.name).trim().length > 0 &&
+      (!("purpose" in rawInput) || text("purpose", 280)) &&
+      (!("about" in rawInput) || text("about", 1_500)) &&
+      (!("what_you_get" in rawInput) || (Array.isArray(rawInput.what_you_get) && rawInput.what_you_get.length <= 4 &&
+        rawInput.what_you_get.every((item) => typeof item === "string" && item.length <= 80))) &&
+      (!("pod_visibility" in rawInput) || rawInput.pod_visibility === "listed" || rawInput.pod_visibility === "hidden") &&
+      (!("seats" in rawInput) || (typeof rawInput.seats === "number" && Number.isInteger(rawInput.seats) && rawInput.seats >= 0 && rawInput.seats <= 500))
     : operation === POD_UPDATE_DETAILS_OPERATION ? only(["pod", "purpose", "about", "what_you_get", "pod_visibility", "seats"]) &&
       text("pod", 64) && String(rawInput.pod).trim().length > 0 &&
       ["purpose", "about", "what_you_get", "pod_visibility", "seats"].some((key) => key in rawInput) &&
@@ -4240,6 +4269,7 @@ async function executeCommunityOperation(args: {
       : operation === CHANNEL_SET_PINNED_POST_OPERATION ? "Give channel (its slug) and post (interaction:root:... to pin, or null to unpin)."
       : operation === NOTE_SAVE_OPERATION ? "Give title (up to 120 chars), text (up to 4,000 chars), and optional existing slug."
       : operation === NOTE_DELETE_OPERATION ? "Give slug of the community note from memory/."
+      : operation === POD_CREATE_OPERATION ? "Give name (up to 40 chars) and optional purpose, about, what_you_get, pod_visibility (listed or hidden), and seats."
       : operation === POD_UPDATE_DETAILS_OPERATION ? "Give pod (its slug from builder/pods.json) and at least one field to update."
       : operation === POD_SET_HOST_OPERATION ? "Give pod (its slug), member (handle or user:<id>), and host (true or false)."
       : operation === POD_ADD_MEMBERS_OPERATION ? `Give pod (its slug) and members (1 to ${SELECTION_MAX} handles or user:<id> refs).`

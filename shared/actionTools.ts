@@ -115,6 +115,9 @@ const EVENT_FIELDS: Record<string, PlatformOperationJsonSchema> = {
   location_type: { type: "string", enum: ["online", "physical", "tbd"], description: "online, physical or tbd." },
   location_label: { type: ["string", "null"], maxLength: 500, description: "The place, in words." },
   url: { type: ["string", "null"], maxLength: 2_000, description: "A link to join or read more (https)." },
+  call_room_provider: { type: "string", enum: ["external", "polynet"], description: "Use \"polynet\" for a built-in Polynet Room (Guide or Chief of Staff plan), or \"external\" for an external meeting URL." },
+  call_recording_enabled: { type: "boolean", description: "For Polynet Rooms: true (default) records the call and saves its replay into Knowledge; false disables recording." },
+  call_visibility: { type: "string", enum: ["members", "hosts_only"], description: "For recorded Polynet Rooms: \"members\" (default) shares the replay in Knowledge; \"hosts_only\" keeps it for owners/admins." },
   description_md: { type: ["string", "null"], maxLength: 10_000, description: "What to expect, in markdown." },
   recurrence_frequency: { type: "string", enum: ["none", "daily", "weekly", "monthly"], description: "How it repeats." },
   recurrence_interval: { type: "integer", minimum: 1, maximum: 52, description: "Every how many (1 by default)." },
@@ -327,6 +330,21 @@ export const ACTION_TOOLS: ActionTool[] = [
       slug: { type: "string", minLength: 1, maxLength: 64, description: "The note's slug from memory/." } },
     ["community", "slug"],
     (a) => call("community.note.delete", a, { slug: a.slug })),
+  tool("polynet_create_pod", "community.pod.create", "Create a pod",
+    "Create a new invite-only pod (restricted channel + pod profile) in this community. Paid pod pricing stays in Polynet Studio.",
+    { community: COMMUNITY,
+      name: TEXT("The pod's name (up to 40 characters); its slug is derived from it.", 80),
+      purpose: { type: "string", maxLength: 280, description: "One line on what the pod is for." },
+      about: { type: "string", maxLength: 1_500, description: "Longer description for the pod page." },
+      what_you_get: { type: "array", maxItems: 4, items: { type: "string", maxLength: 80 }, description: "Up to 4 short bullet points." },
+      visibility: { type: "string", enum: ["listed", "hidden"], description: "listed (default) shows the pod outside to members; hidden keeps it invite-only." },
+      seats: { type: "integer", minimum: 0, maximum: 500, description: "Optional seat cap (0 or omitted for no limit)." } },
+    ["community", "name"],
+    (a) => call("community.pod.create", a, {
+      name: a.name,
+      ...only(a, ["purpose", "about", "what_you_get", "seats"]),
+      ...(a.visibility !== undefined ? { pod_visibility: a.visibility } : {}),
+    })),
   tool("polynet_update_pod", "community.pod.update_details", "Update a pod",
     "Update a pod's purpose, about text, highlights, listing visibility, or seat limit. Read builder/pods.json first for pod slugs.",
     { community: COMMUNITY,
@@ -665,7 +683,7 @@ export const ACTION_TOOLS_THAT_EMAIL = new Set([
 // Tools that make something new each time they run: calling one twice makes
 // two (unless the AI names the action with idempotency_key).
 export const ACTION_TOOLS_THAT_ADD = new Set([
-  "polynet_post", "polynet_reply", "polynet_reply_message", "polynet_create_channel", "polynet_create_event", "polynet_announce",
+  "polynet_post", "polynet_reply", "polynet_reply_message", "polynet_create_channel", "polynet_create_pod", "polynet_create_event", "polynet_announce",
   "polynet_change_courses", "polynet_create_course", "polynet_add_lesson", "polynet_remember",
   "polynet_record_member_win", "polynet_save_community_note",
 ]);

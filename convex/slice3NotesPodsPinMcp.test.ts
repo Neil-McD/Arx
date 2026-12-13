@@ -84,6 +84,7 @@ async function seedWorld(t: ReturnType<typeof convexTest>, opts: { planTier?: "f
       communityId,
       slug: "general",
       name: "General",
+      normalizedName: "general",
       accessMode: "all_members",
       postingPolicy: "members",
       systemRole: "general",
@@ -99,6 +100,7 @@ async function seedWorld(t: ReturnType<typeof convexTest>, opts: { planTier?: "f
       communityId,
       slug: "founders-pod",
       name: "Founders Pod",
+      normalizedName: "founders pod",
       accessMode: "restricted",
       postingPolicy: "members",
       status: "active",
@@ -122,6 +124,7 @@ async function seedWorld(t: ReturnType<typeof convexTest>, opts: { planTier?: "f
       communityId,
       slug: "secret-pod",
       name: "Secret Pod",
+      normalizedName: "secret pod",
       accessMode: "restricted",
       postingPolicy: "members",
       status: "active",
@@ -144,6 +147,7 @@ async function seedWorld(t: ReturnType<typeof convexTest>, opts: { planTier?: "f
       communityId,
       slug: "vip-pod",
       name: "VIP Pod",
+      normalizedName: "vip pod",
       accessMode: "restricted",
       postingPolicy: "members",
       status: "active",
@@ -343,7 +347,7 @@ describe("Slice 3: Community Notes editing, Pods parity, Channel Pinning, and Da
         title: `House Guide ${doorKind}`,
         text: "Welcome to our shared community guide.",
       });
-      expect(created.ok).toBe(true);
+      expect(created.ok, JSON.stringify(created)).toBe(true);
       expect(created.value.result.action).toBe("created");
       const slug = created.value.result.slug;
 
@@ -605,5 +609,131 @@ describe("Slice 3: Community Notes editing, Pods parity, Channel Pinning, and Da
     const briefOff: any = await ownerOff("polynet_read", { path: `${ROOT}builder/brief.md` });
     expect(briefOff.ok).toBe(true);
     expect(briefOff.value.body).toContain("Daily Founder Briefs are currently paused because the community Guide is turned off.");
+  });
+
+  test("owners & admins create pods via polynet_create_pod; members & moderators fail closed", async () => {
+    const t = convexTest(schema, modules);
+    const w = await seedWorld(t);
+    const owner = makeDoor(t, w, "owner", "external_mcp");
+    const admin = makeDoor(t, w, "admin", "external_mcp");
+    const mod = makeDoor(t, w, "mod", "external_mcp");
+    const sam = makeDoor(t, w, "sam", "external_mcp");
+
+    // Members and moderators fail closed.
+    for (const nonBuilder of [mod, sam]) {
+      const denied: any = await nonBuilder("polynet_create_pod", {
+        name: "Unauthorized Pod",
+        purpose: "Should fail",
+      });
+      expect(denied.ok).toBe(false);
+    }
+
+    // Owner creates a listed pod with purpose, highlights, and seat cap.
+    const created: any = await owner("polynet_create_pod", {
+      name: "Worldbuilders",
+      purpose: "Crafting interactive community worlds.",
+      what_you_get: ["Weekly build critiques", "Shared shaders"],
+      visibility: "listed",
+      seats: 25,
+    });
+    expect(created.ok, JSON.stringify(created)).toBe(true);
+    expect(created.value.result).toMatchObject({
+      pod: "worldbuilders",
+      name: "Worldbuilders",
+      pod_visibility: "listed",
+      purpose: "Crafting interactive community worlds.",
+      seats: 25,
+    });
+
+    // Duplicate name fails closed.
+    const dup: any = await owner("polynet_create_pod", { name: "Worldbuilders" });
+    expect(dup.ok).toBe(false);
+    expect(dup.code).toBe("channel_name_taken");
+
+    // Admin creates a hidden pod and is automatically seated inside it.
+    const hidden: any = await admin("polynet_create_pod", {
+      name: "Core Council",
+      visibility: "hidden",
+    });
+    expect(hidden.ok).toBe(true);
+    expect(hidden.value.result).toMatchObject({
+      pod: "core-council",
+      pod_visibility: "hidden",
+    });
+
+    const podsJson: any = await owner("polynet_read", { path: `${ROOT}builder/pods.json` });
+    expect(podsJson.ok).toBe(true);
+    const parsed = JSON.parse(podsJson.value.body);
+    const worldbuilders = parsed.pods.find((p: any) => p.slug === "worldbuilders");
+    const council = parsed.pods.find((p: any) => p.slug === "core-council");
+    expect(worldbuilders).toMatchObject({ name: "Worldbuilders", visibility: "listed", seats: 25 });
+    expect(council).toMatchObject({ name: "Core Council", visibility: "hidden" });
+    expect(council.members.some((m: any) => m.handle === "ada")).toBe(true);
+  });
+
+  test("polynet_create_event & polynet_update_event support Polynet Call Rooms on paid plans and fail closed on Free", async () => {
+    const t = convexTest(schema, modules);
+    const w = await seedWorld(t, { planTier: "guide", agentEnabled: true });
+    const owner = makeDoor(t, w, "owner", "external_mcp");
+
+    // 1. Funded Guide community can create an event directly as a recorded Polynet Room.
+    const created: any = await owner("polynet_create_event", {
+      title: "Eon City Town Hall",
+      starts_at: "2026-12-18T17:00:00Z",
+      ends_at: "2026-12-18T18:00:00Z",
+      timezone: "UTC",
+      call_room_provider: "polynet",
+      call_recording_enabled: true,
+      call_visibility: "members",
+    });
+    expect(created.ok, JSON.stringify(created)).toBe(true);
+    expect(created.value.result.event).toMatchObject({
+      title: "Eon City Town Hall",
+      location_type: "online",
+      location_label: "Polynet Room",
+      call_room_provider: "polynet",
+      call_recording_enabled: true,
+      call_visibility: "members",
+      url: null,
+    });
+
+    // 2. Upgrading a TBD event to call_room_provider: "polynet" promotes location_type to "online" automatically.
+    const tbd: any = await owner("polynet_create_event", {
+      title: "Design Critique",
+      starts_at: "2026-12-19T17:00:00Z",
+      timezone: "UTC",
+      location_type: "tbd",
+    });
+    expect(tbd.ok).toBe(true);
+    const upgraded: any = await owner("polynet_update_event", {
+      event: tbd.value.result.event.parent_event_id,
+      call_room_provider: "polynet",
+      call_recording_enabled: false,
+      call_visibility: "hosts_only",
+    });
+    expect(upgraded.ok).toBe(true);
+    expect(upgraded.value.result.event).toMatchObject({
+      location_type: "online",
+      location_label: "Polynet Room",
+      call_room_provider: "polynet",
+      call_recording_enabled: false,
+      call_visibility: "hosts_only",
+    });
+
+    // 3. Unfunded Free community fails closed with call_room_plan_required.
+    await t.run(async (ctx) => {
+      const subs = await ctx.db.query("founderSubscriptions").collect();
+      for (const s of subs) await ctx.db.delete(s._id);
+      const ops = await ctx.db.query("operatorRoles").collect();
+      for (const o of ops) await ctx.db.delete(o._id);
+    });
+    const blocked: any = await owner("polynet_create_event", {
+      title: "Free Plan Room Attempt",
+      starts_at: "2026-12-20T17:00:00Z",
+      timezone: "UTC",
+      call_room_provider: "polynet",
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.code).toBe("call_room_plan_required");
   });
 });

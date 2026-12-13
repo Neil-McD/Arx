@@ -624,19 +624,16 @@ async function saveCommunityEventCore(ctx: any, userId: any, args: { eventId?: s
       if (recurrenceFrequency !== "none" && typeof recurrenceUntil === "number" && recurrenceUntil < startsAt) {
         throw new Error("community_event_recurrence_until_invalid");
       }
-      const nextLocationType = normalizeLocationType(
-        Object.prototype.hasOwnProperty.call(payload, "location_type")
-          ? payload.location_type
-          : existing.locationType,
-      );
+      const requestedCallRoomProvider = Object.prototype.hasOwnProperty.call(payload, "call_room_provider")
+        ? normalizeCallRoomProvider(payload.call_room_provider)
+        : normalizeCallRoomProvider(existing.callRoomProvider);
+      const hasExplicitLocationType = Object.prototype.hasOwnProperty.call(payload, "location_type");
+      const nextLocationType =
+        !hasExplicitLocationType && requestedCallRoomProvider === "polynet"
+          ? "online"
+          : normalizeLocationType(hasExplicitLocationType ? payload.location_type : existing.locationType);
       const nextCallRoomProvider =
-        nextLocationType === "online"
-          ? normalizeCallRoomProvider(
-              Object.prototype.hasOwnProperty.call(payload, "call_room_provider")
-                ? payload.call_room_provider
-                : existing.callRoomProvider,
-            )
-          : "external";
+        nextLocationType === "online" ? requestedCallRoomProvider : "external";
       if (nextCallRoomProvider === "polynet") {
         const admission = await resolveCommunityInferenceFundingAdmission(ctx, existing.communityId, nowMs);
         if (!admission.ok) {
@@ -791,6 +788,7 @@ async function saveCommunityEventCore(ctx: any, userId: any, args: { eventId?: s
 
 // What an AI may set on an event; everything else about it is the app's.
 export const EVENT_OPERATION_FIELDS = ["title", "description_md", "starts_at", "ends_at", "timezone", "location_type", "location_label", "url",
+  "call_room_provider", "call_recording_enabled", "call_visibility",
   "recurrence_frequency", "recurrence_interval", "recurrence_until"] as const;
 
 async function cancelCommunityEventCore(

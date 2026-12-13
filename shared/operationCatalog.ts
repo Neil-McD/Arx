@@ -118,6 +118,7 @@ export const CALL_OPERATIONS = {
   "community.note.save": entry("builder", "write", "builder_change"),
   "community.note.delete": entry("builder", "destroy", "builder_change", { ask: "every_time" }),
   // Pods (owners and admins; removing non-paying members and seating/unseating the AI ask Yes/No first).
+  "community.pod.create": entry("builder", "write", "builder_change"),
   "community.pod.update_details": entry("builder", "write", "builder_change"),
   "community.pod.set_host": entry("builder", "write", "builder_change"),
   "community.pod.add_members": entry("builder", "write", "builder_change"),
