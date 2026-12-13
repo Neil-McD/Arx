@@ -13,9 +13,10 @@ import { resolveMemberGrants } from "./communityTiers";
 import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 
+export const PUBLIC_MEMBER_SESSION_SECONDS = 4 * 60 * 60;
 export const MEMBER_SESSION_SECONDS = 8 * 60 * 60;
 export function memberSessionSeconds(kind?: "public" | "confidential") {
-  return kind === "public" ? 900 : MEMBER_SESSION_SECONDS;
+  return kind === "public" ? PUBLIC_MEMBER_SESSION_SECONDS : MEMBER_SESSION_SECONDS;
 }
 
 export function allowsBrowserOrigin(app: Doc<"connectedApps"> | null, origin: string) {

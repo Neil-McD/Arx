@@ -9,6 +9,7 @@ import {
   buildCommunityPlanCheckoutUrl,
   buildConnectedAppSetupPrompt,
   buildCustomLandingPagePrompt,
+  buildPublicBrowserAppPrompt,
   buildUnifiedGateAppPrompt,
 } from "../../../../shared/connectedAppSetupPrompt";
 import { fetchCloudCommunityTiers, type CloudCommunityTier } from "../../../../shared/cloudCommunityTiersGateway";
@@ -17,6 +18,7 @@ import type { JourneyStageDefinition } from "../../../../shared/communityMemberJ
 import {
   fetchCloudConnectedApps,
   registerCloudConnectedApp,
+  registerCloudPublicConnectedApp,
   revokeCloudConnectedApp,
   rotateCloudConnectedAppSecret,
   updateCloudConnectedApp,
@@ -35,7 +37,7 @@ function apiOrigin(): string {
 
 export function CommunityConnectedAppsSection(props: { communityId: string; communityName?: string; communitySlug?: string; communityOneLiner?: string | null; session: unknown; ensureSession: (session: any) => Promise<any | null> }) {
   const [apps, setApps] = useState<CloudConnectedApp[] | null>(null);
-  const [adding, setAdding] = useState<{ name: string; appUrl: string; webhookUrl: string } | null>(null);
+  const [adding, setAdding] = useState<{ mode: "public" | "confidential"; name: string; originUrl: string; appUrl: string; webhookUrl: string } | null>(null);
   // One address at a time: where members open the app, where webhooks go, or adding a Sign in with Polynet callback.
   const [editing, setEditing] = useState<{ appId: string; field: "appUrl" | "webhookUrl" | "addRedirect"; url: string } | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
@@ -72,6 +74,8 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
     catch (failure) {
       const code = String((failure as Error)?.message ?? "");
       setError(code.includes("webhook_url_invalid") ? "Use your app's public https address for webhooks."
+        : code.includes("origin_invalid") ? "Use a public https website address (or http://localhost:PORT for local dev)."
+        : code.includes("redirect_paths_invalid") ? "Callback paths must start with / and have no query or # fragment."
         : code.includes("redirect_url_invalid") ? "Use a public https callback URL (or http://localhost for local dev) with no # fragment."
         : code.includes("redirect_urls_full") ? "Each app can register up to five sign-in callback URLs."
         : code.includes("connected_app_url_invalid") ? "Use your app's public https address."
@@ -113,6 +117,19 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
         copyTimerRef.current = null;
       }, 2000);
     });
+  };
+  const copyPublicPrompt = (app: CloudConnectedApp) => {
+    if (!props.communitySlug) return;
+    const prompt = buildPublicBrowserAppPrompt({
+      communityName: props.communityName ?? "your community",
+      communitySlug: props.communitySlug,
+      appName: app.name,
+      origin: app.allowed_origins?.[0] ?? app.app_url ?? "https://your-app.com",
+      apiOrigin: origin,
+      redirectUrls: app.redirect_urls ?? [],
+      communityUrl,
+    });
+    copyText(`public:${app.app_id}`, prompt);
   };
   const copyPrompt = (app: CloudConnectedApp) => {
     const prompt = buildConnectedAppSetupPrompt({
@@ -201,13 +218,23 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
           </SettingsRow>
         </SettingsGroup>
       ) : null}
-      {apps.map((app) => (
+      {apps.map((app) => {
+        const isPublic = app.client_kind === "public";
+        return (
         <SettingsGroup key={app.app_id} label={app.name}>
-          <SettingsRow label="App ID" help={`Secret ends ${app.secret_hint}`}>
+          <SettingsRow
+            label={isPublic ? "Client ID" : "App ID"}
+            help={isPublic ? "Public browser app — zero secrets required." : `Server app · Secret ends ${app.secret_hint}`}
+          >
             <span className="settings-v1-value is-mono">{app.app_id}</span>
           </SettingsRow>
+          {isPublic && app.allowed_origins?.length ? (
+            <SettingsRow label="Allowed origin" help="Direct browser requests from this exact origin are authorized with PKCE.">
+              <span className="settings-v1-value is-mono">{app.allowed_origins.join(", ")}</span>
+            </SettingsRow>
+          ) : null}
           {addressRow(app, "appUrl")}
-          {addressRow(app, "webhookUrl")}
+          {isPublic ? null : addressRow(app, "webhookUrl")}
           <SettingsRow
             label="Sign-in callbacks"
             help={
@@ -247,7 +274,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
                     autoFocus
                     inputMode="url"
                     aria-label="Sign-in callback address"
-                    placeholder="https://your-app.com/api/auth/polynet/callback"
+                    placeholder={isPublic ? `${app.allowed_origins?.[0] ?? "https://your-app.com"}/` : "https://your-app.com/api/auth/polynet/callback"}
                     onChange={(event) => setEditing({ ...editing, url: event.target.value })}
                   />
                   <SettingsButton variant="quiet" onClick={() => setEditing(null)}>Cancel</SettingsButton>
@@ -279,12 +306,14 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
               ) : null}
             </div>
           </SettingsRow>
-          <SettingsRow label="Secret" help="Makes a new one. The old one stops working.">
-            <SettingsButton disabled={busy} onClick={() => void run(async () => {
-              const result = await withSession((session) => rotateCloudConnectedAppSecret({ session, communityId: props.communityId, appId: app.app_id }));
-              if (result) setShown({ appId: app.app_id, secret: result.secret });
-            })}>New secret</SettingsButton>
-          </SettingsRow>
+          {isPublic ? null : (
+            <SettingsRow label="Secret" help="Makes a new one. The old one stops working.">
+              <SettingsButton disabled={busy} onClick={() => void run(async () => {
+                const result = await withSession((session) => rotateCloudConnectedAppSecret({ session, communityId: props.communityId, appId: app.app_id }));
+                if (result) setShown({ appId: app.app_id, secret: result.secret });
+              })}>New secret</SettingsButton>
+            </SettingsRow>
+          )}
           <SettingsRow label="Disconnect" help="Members lose the link, and your app loses access.">
             {confirmRevoke === app.app_id ? (
               <>
@@ -299,34 +328,84 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
             )}
           </SettingsRow>
         </SettingsGroup>
-      ))}
+        );
+      })}
       {adding ? (
-        <SettingsGroup label="Connect an app">
+        <SettingsGroup label={adding.mode === "public" ? "Connect a web app or 3D world (zero secrets)" : "Connect a server app (advanced)"}>
+          <SettingsRow label="Connection type" help={adding.mode === "public" ? "Recommended for frontend apps, SPAs, and interactive worlds. Uses browser PKCE with no API keys or backend proxy." : "For apps that verify outside-Stripe sales, receive webhooks, or check access server-to-server."}>
+            <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
+              <SettingsButton
+                variant={adding.mode === "public" ? "primary" : "quiet"}
+                onClick={() => { setError(null); setAdding({ ...adding, mode: "public" }); }}
+              >
+                Web app (zero secrets)
+              </SettingsButton>
+              <SettingsButton
+                variant={adding.mode === "confidential" ? "primary" : "quiet"}
+                onClick={() => { setError(null); setAdding({ ...adding, mode: "confidential" }); }}
+              >
+                Server app (secret)
+              </SettingsButton>
+            </span>
+          </SettingsRow>
           <SettingsRow label="Name" htmlFor="app-name">
-            <input id="app-name" className="settings-v1-input" value={adding.name} maxLength={60} placeholder="e.g. Distribution Engineer" autoFocus
+            <input id="app-name" className="settings-v1-input" value={adding.name} maxLength={60} placeholder={adding.mode === "public" ? "e.g. Eon City" : "e.g. Distribution Engineer"} autoFocus
               onChange={(event) => setAdding({ ...adding, name: event.target.value })} />
           </SettingsRow>
-          <SettingsRow label="App address" htmlFor="app-url" help="Members get a link to it in your left column.">
-            <input id="app-url" className="settings-v1-input" value={adding.appUrl} placeholder="https://your-app.com" inputMode="url"
-              onChange={(event) => setAdding({ ...adding, appUrl: event.target.value })} />
-          </SettingsRow>
-          <SettingsRow label="Webhook" htmlFor="app-webhook" help="Optional. Where Polynet tells your app about changes.">
-            <input id="app-webhook" className="settings-v1-input" value={adding.webhookUrl} placeholder="https://your-app.com/polynet/webhook" inputMode="url"
-              onChange={(event) => setAdding({ ...adding, webhookUrl: event.target.value })} />
-          </SettingsRow>
+          {adding.mode === "public" ? (
+            <SettingsRow label="Website URL" htmlFor="app-origin" help="Your site's exact address (e.g. https://eoncity.io). No secrets or backend required.">
+              <input id="app-origin" className="settings-v1-input" value={adding.originUrl} placeholder="https://your-world.com" inputMode="url"
+                onChange={(event) => setAdding({ ...adding, originUrl: event.target.value })} />
+            </SettingsRow>
+          ) : (
+            <>
+              <SettingsRow label="App address" htmlFor="app-url" help="Members get a link to it in your left column.">
+                <input id="app-url" className="settings-v1-input" value={adding.appUrl} placeholder="https://your-app.com" inputMode="url"
+                  onChange={(event) => setAdding({ ...adding, appUrl: event.target.value })} />
+              </SettingsRow>
+              <SettingsRow label="Webhook" htmlFor="app-webhook" help="Optional. Where Polynet tells your app about changes.">
+                <input id="app-webhook" className="settings-v1-input" value={adding.webhookUrl} placeholder="https://your-app.com/polynet/webhook" inputMode="url"
+                  onChange={(event) => setAdding({ ...adding, webhookUrl: event.target.value })} />
+              </SettingsRow>
+            </>
+          )}
           <SettingsRow label="" help={error ? <span className="settings-v1-error" role="alert">{error}</span> : undefined}>
             <SettingsButton variant="quiet" onClick={() => { setAdding(null); setError(null); }}>Cancel</SettingsButton>
-            <SettingsButton variant="primary" disabled={busy || !adding.name.trim()} onClick={() => void run(async () => {
-              const result = await withSession((session) => registerCloudConnectedApp({ session, communityId: props.communityId, name: adding.name, appUrl: adding.appUrl.trim() || undefined, webhookUrl: adding.webhookUrl.trim() || undefined }));
-              if (result) { setShown({ appId: result.app_id, secret: result.secret, signingSecret: result.webhook_signing_secret }); setAdding(null); }
-            })}>{busy ? "Connecting…" : "Connect app"}</SettingsButton>
+            <SettingsButton
+              variant="primary"
+              disabled={busy || !adding.name.trim() || (adding.mode === "public" && !adding.originUrl.trim())}
+              onClick={() => void run(async () => {
+                if (adding.mode === "public") {
+                  let parsed: URL;
+                  try {
+                    parsed = new URL(adding.originUrl.trim());
+                  } catch {
+                    throw new Error("connected_app_origin_invalid");
+                  }
+                  const path = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "/";
+                  await withSession((session) => registerCloudPublicConnectedApp({
+                    session,
+                    communityId: props.communityId,
+                    name: adding.name.trim(),
+                    origin: parsed.origin,
+                    redirectPaths: path === "/" ? ["/"] : ["/", path],
+                  }));
+                  setAdding(null);
+                  return;
+                }
+                const result = await withSession((session) => registerCloudConnectedApp({ session, communityId: props.communityId, name: adding.name, appUrl: adding.appUrl.trim() || undefined, webhookUrl: adding.webhookUrl.trim() || undefined }));
+                if (result) { setShown({ appId: result.app_id, secret: result.secret, signingSecret: result.webhook_signing_secret }); setAdding(null); }
+              })}
+            >
+              {busy ? "Connecting…" : "Connect app"}
+            </SettingsButton>
           </SettingsRow>
         </SettingsGroup>
       ) : apps.length < 3 ? (
         <SettingsGroup>
           <SettingsRow label={apps.length ? "Connect another app" : "Connect your app or world"}
-            help="Build a custom app or interactive 3D world powered by your community's members, conversations, courses, and plans. Sales your app makes itself pay no Polynet fee.">
-            <SettingsButton variant={apps.length ? "secondary" : "primary"} onClick={() => { setError(null); setAdding({ name: "", appUrl: "", webhookUrl: "" }); }}>Connect an app</SettingsButton>
+            help="Build a custom website or 3D world powered by your community's members, conversations, courses, events, and Guide — zero API keys needed.">
+            <SettingsButton variant={apps.length ? "secondary" : "primary"} onClick={() => { setError(null); setAdding({ mode: "public", name: "", originUrl: "", appUrl: "", webhookUrl: "" }); }}>Connect an app</SettingsButton>
           </SettingsRow>
         </SettingsGroup>
       ) : null}
@@ -335,22 +414,37 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
         <SettingsGroup label="Set up with your AI">
           {apps.map((app) => (
             <Fragment key={app.app_id}>
-              {communityUrl ? (
-                <SettingsRow
-                  label={apps.length > 1 ? `Native to Polynet prompt (${app.name})` : "Native to Polynet (single sign-in & checkout)"}
-                  help="Building a new app or moving checkout to Polynet? Paste this into your AI to wire Sign in with Polynet, live grant checks, attribution pass-through, and direct checkout links (2.9% fee on all transactions)."
-                >
-                  <SettingsButton variant="primary" onClick={() => copyUnifiedGatePrompt(app)}>
-                    {copied === `unified:${app.app_id}` ? "Copied" : "Copy unified gate prompt"}
-                  </SettingsButton>
-                </SettingsRow>
-              ) : null}
-              <SettingsRow
-                label={apps.length > 1 ? `Native to your app prompt (${app.name})` : "Native to your app (keep your own login & Stripe)"}
-                help="Already have login and outside Stripe? Paste this into Claude Code, Cursor, or Codex to keep 0% fee on your own sales, route Polynet-originated upgrades through Polynet checkout (2.9%), and sync sales, attribution, revenue, and milestones."
-              >
-                <SettingsButton onClick={() => copyPrompt(app)}>{copied === app.app_id ? "Copied" : "Copy prompt"}</SettingsButton>
-              </SettingsRow>
+              {app.client_kind === "public" ? (
+                props.communitySlug ? (
+                  <SettingsRow
+                    label={apps.length > 1 ? `Zero-secret browser prompt (${app.name})` : "Connect in 1 prompt (zero secrets)"}
+                    help="Paste this into Claude Code, Cursor, or Codex to wire Sign in with Polynet, Forum, Academy, Pods, Events, Call Rooms, and Community Guide directly from the browser."
+                  >
+                    <SettingsButton variant="primary" onClick={() => copyPublicPrompt(app)}>
+                      {copied === `public:${app.app_id}` ? "Copied" : "Copy browser setup prompt"}
+                    </SettingsButton>
+                  </SettingsRow>
+                ) : null
+              ) : (
+                <>
+                  {communityUrl ? (
+                    <SettingsRow
+                      label={apps.length > 1 ? `Native to Polynet prompt (${app.name})` : "Native to Polynet (single sign-in & checkout)"}
+                      help="Building a new app or moving checkout to Polynet? Paste this into your AI to wire Sign in with Polynet, live grant checks, attribution pass-through, and direct checkout links (2.9% fee on all transactions)."
+                    >
+                      <SettingsButton variant="primary" onClick={() => copyUnifiedGatePrompt(app)}>
+                        {copied === `unified:${app.app_id}` ? "Copied" : "Copy unified gate prompt"}
+                      </SettingsButton>
+                    </SettingsRow>
+                  ) : null}
+                  <SettingsRow
+                    label={apps.length > 1 ? `Native to your app prompt (${app.name})` : "Native to your app (keep your own login & Stripe)"}
+                    help="Already have login and outside Stripe? Paste this into Claude Code, Cursor, or Codex to keep 0% fee on your own sales, route Polynet-originated upgrades through Polynet checkout (2.9%), and sync sales, attribution, revenue, and milestones."
+                  >
+                    <SettingsButton onClick={() => copyPrompt(app)}>{copied === app.app_id ? "Copied" : "Copy prompt"}</SettingsButton>
+                  </SettingsRow>
+                </>
+              )}
             </Fragment>
           ))}
           <SettingsRow label="API address"><span className="settings-v1-value is-mono">{origin}</span></SettingsRow>

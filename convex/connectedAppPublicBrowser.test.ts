@@ -102,12 +102,12 @@ test("discovery and all four preflights match exact active origins and never all
   await missing(local);
 });
 
-test("browser consent binds PKCE, client, redirect, origin and scopes and mints one hashed 15-minute credential without email", async () => {
+test("browser consent binds PKCE, client, redirect, origin and scopes and mints one hashed 4-hour credential without email", async () => {
   const { t, member, visitor, auth, authSite, approveSite, grant, oauth, request, registerSite } = await setup();
   const context = api.connectedApps.getConnectedAppAuthorizeContext;
   expect(await member.query(context, auth)).toMatchObject({ client_kind: "confidential", session_ttl_seconds: 28800 });
   expect(await member.query(context, { ...authSite, scope: full })).toMatchObject({
-    client_kind: "public", session_ttl_seconds: 900, scopes: full.split(" "),
+    client_kind: "public", session_ttl_seconds: 14400, scopes: full.split(" "), already_approved: false, can_join_inline: false,
   });
   expect(await member.query(context, authSite)).toEqual({ ok: false, error: "invalid_scope" });
   await expect(member.mutation(api.connectedApps.approveConnectedAppAuthorization, authSite)).rejects.toThrow("oauth_invalid_scope");
@@ -137,17 +137,17 @@ test("browser consent binds PKCE, client, redirect, origin and scopes and mints 
   expect(result).toEqual({
     user: { id: expect.stringMatching(/^pusr_[a-f0-9]{32}$/), name: "member", avatar_url: null },
     access: expect.objectContaining({ allowed: true }), scope: full, token_type: "PolynetMember",
-    member_token: expect.stringMatching(/^pmem_[a-f0-9]{64}$/), expires_in: 900,
+    member_token: expect.stringMatching(/^pmem_[a-f0-9]{64}$/), expires_in: 14400,
   });
   expect(await (await oauth(tokenPath, body)).json()).toEqual({ error: "invalid_grant" });
   const row = await t.run(ctx => ctx.db.query("connectedAppMemberSessions").unique());
   expect(row).toMatchObject({ tokenHash: await sha256Hex(result.member_token), clientKind: "public" });
-  expect(row!.expiresAt - row!.createdAt).toBe(900000);
+  expect(row!.expiresAt - row!.createdAt).toBe(14400000);
   expect(JSON.stringify(row)).not.toContain(result.member_token);
   const me = await request(result.member_token);
   cors(me);
   expect((await me.json()).user).toEqual(result.user);
-  await t.run(ctx => ctx.db.patch(row!._id, { createdAt: Date.now() - 900000 }));
+  await t.run(ctx => ctx.db.patch(row!._id, { createdAt: Date.now() - 14400000 }));
   const expired = await request(result.member_token);
   cors(expired);
   expect((await expired.json()).error.code).toBe("member_session_expired");
@@ -410,4 +410,71 @@ test("MCP rejects unsafe registrations and unknown fields before any durable eff
   expect(await t.run(ctx => ctx.db.query("communities").collect())).toHaveLength(1);
   const created = await rpc(first._id, { ...input, origin: "http://localhost:5173" });
   expect(created.structuredContent.app.redirect_urls).toEqual(["http://localhost:5173/"]);
+});
+
+test("1-click inline join works on Open communities and fails closed on Approval/Paid", async () => {
+  const { t, communityId, visitor, authSite, grant, oauth, request } = await setup();
+  const context = api.connectedApps.getConnectedAppAuthorizeContext;
+  const approve = api.connectedApps.approveConnectedAppAuthorization;
+
+  // Approval-required community cannot inline-join.
+  await t.run(ctx => ctx.db.patch(communityId, { entryPolicy: "approval" }));
+  expect(await visitor.query(context, { ...authSite, scope: full })).toMatchObject({
+    ok: true, can_join_inline: false, already_approved: false, access: { allowed: false },
+  });
+  await expect(visitor.mutation(approve, { ...authSite, scope: full, joinCommunity: true }))
+    .rejects.toThrow("oauth_member_access_denied");
+
+  // Paid community cannot inline-join.
+  await t.run(ctx => ctx.db.patch(communityId, { entryPolicy: "paid_subscription" }));
+  expect(await visitor.query(context, { ...authSite, scope: full })).toMatchObject({
+    ok: true, can_join_inline: false, access: { allowed: false },
+  });
+  await expect(visitor.mutation(approve, { ...authSite, scope: full, joinCommunity: true }))
+    .rejects.toThrow("oauth_member_access_denied");
+
+  // Open community allows 1-click join + authorize in one atomic step.
+  await t.run(ctx => ctx.db.patch(communityId, { entryPolicy: "open" }));
+  expect(await visitor.query(context, { ...authSite, scope: full })).toMatchObject({
+    ok: true, can_join_inline: true, already_approved: false, access: { allowed: false },
+  });
+  const approved = await visitor.mutation(approve, { ...authSite, scope: full, joinCommunity: true });
+  const exchanged = await oauth(tokenPath, grant(approved.code));
+  expect(exchanged.status).toBe(200);
+  const payload = await exchanged.json();
+  expect(payload.expires_in).toBe(14400);
+  expect((await request(payload.member_token)).status).toBe(200);
+
+  // Returning citizen on the exact same scopes gets remembered consent (0-click return).
+  expect(await visitor.query(context, { ...authSite, scope: full })).toMatchObject({
+    ok: true, already_approved: true, can_join_inline: false, access: { allowed: true },
+  });
+});
+
+test("remembered consent never widens scopes and resets on generation bump or user revocation", async () => {
+  const { t, member, authSite, approveSite, grant, oauth, clientId, communityId } = await setup();
+  const context = api.connectedApps.getConnectedAppAuthorizeContext;
+
+  // Approve only member:read first.
+  const code = (await approveSite(read)).code;
+  const exchanged = await oauth(tokenPath, grant(code));
+  expect(exchanged.status).toBe(200);
+
+  // Same scope is remembered; wider scopes are NOT remembered.
+  expect(await member.query(context, { ...authSite, scope: read })).toMatchObject({ ok: true, already_approved: true });
+  expect(await member.query(context, { ...authSite, scope: full })).toMatchObject({ ok: true, already_approved: false });
+
+  // Normal logout still remembers prior consent when user clicks Sign in again.
+  const payload = await exchanged.json();
+  await oauth(revokePath, { client_id: clientId, token: payload.member_token });
+  expect(await member.query(context, { ...authSite, scope: read })).toMatchObject({ ok: true, already_approved: true });
+
+  // Explicit user_revoked or app generation bump resets remembered consent.
+  await t.run(async ctx => {
+    const appRow = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", clientId)).unique();
+    expect(appRow?.appUrl).toBe(origin);
+    await ctx.db.patch(appRow!._id, { memberSessionGeneration: (appRow!.memberSessionGeneration ?? 0) + 1 });
+  });
+  expect(await member.query(context, { ...authSite, scope: read })).toMatchObject({ ok: true, already_approved: false });
+  expect(communityId).toBeTruthy();
 });

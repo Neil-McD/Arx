@@ -469,7 +469,7 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       if (!/^pmem_[a-f0-9]{64}$/.test(String(data.member_token ?? ""))) {
         return { status: "error", code: "invalid_grant", message: "Missing member token." };
       }
-      const ttlSeconds = typeof data.expires_in === "number" && data.expires_in > 0 ? data.expires_in : 900;
+      const ttlSeconds = typeof data.expires_in === "number" && data.expires_in > 0 ? data.expires_in : 14400;
       activeToken = data.member_token;
       activeClientId = tx.clientId;
       activeSession = {

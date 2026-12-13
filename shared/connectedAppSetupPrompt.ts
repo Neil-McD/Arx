@@ -276,3 +276,47 @@ Implement these 6 parts in this codebase following its conventions:
 Before writing code, inspect this repo's framework and routing structure, propose your exact file plan, and ask me if any details need adjusting. Add tests for PKCE state verification, token exchange error handling, and fail-closed grant checks, and add the env variable names to \`.env.example\`.
 `;
 }
+
+export function buildPublicBrowserAppPrompt(args: {
+  communityName: string;
+  communitySlug: string;
+  appName: string;
+  origin: string;
+  apiOrigin: string;
+  redirectUrls: string[];
+  communityUrl?: string | null;
+}): string {
+  const apiOrigin = args.apiOrigin.replace(/\/+$/, "");
+  const primaryRedirect = args.redirectUrls[0] || `${args.origin.replace(/\/+$/, "")}/`;
+  const callbacks = args.redirectUrls.length
+    ? args.redirectUrls.map((url) => `- ${url}`).join("\n")
+    : `- ${primaryRedirect}`;
+  return `Connect this frontend app or interactive world ("${args.appName}") directly to the "${args.communityName}" Polynet community using **zero-secret public browser PKCE** (no app secret, no backend auth proxy, no cookies).
+
+Values for this app:
+- Community slug: \`${args.communitySlug}\`
+- Allowed origin: \`${args.origin}\`
+- Polynet API origin: \`${apiOrigin}\`
+- Primary sign-in callback: \`${primaryRedirect}\`
+${args.communityUrl ? `- Community page: ${args.communityUrl}\n` : ""}
+Registered callback URLs:
+${callbacks}
+
+How it works (zero secrets):
+1. **Auto-discovery:** \`GET ${apiOrigin}/apps/v1/public/config?community=${args.communitySlug}\` (with \`credentials: "omit"\`) returns \`{ client_id, community, web_origin, scopes }\` for this exact browser origin — no hard-coded secrets or env vars needed.
+2. **Sign in with Polynet (OAuth 2.1 PKCE S256):**
+   - Generate a random \`code_verifier\` + S256 \`code_challenge\` and random \`state\`, save the transaction in \`sessionStorage\` (with >= 35 min TTL to cover signup/join), and redirect to \`\${web_origin}/oauth/authorize?response_type=code&client_id=\${client_id}&redirect_uri=\${encodeURIComponent(redirectUri)}&code_challenge=...&code_challenge_method=S256&state=...&scope=member:read%20member:write%20guide:chat\`.
+   - On callback, strip \`?code=\` and \`?state=\` via \`history.replaceState\`, verify \`state\` in constant time, and exchange directly via \`POST ${apiOrigin}/apps/v1/oauth/token\` with \`{ grant_type: "authorization_code", client_id, code, redirect_uri, code_verifier }\` (\`credentials: "omit"\`).
+   - Hold the returned 4-hour \`pmem_...\` token in memory (or tab-scoped \`sessionStorage\`, never \`localStorage\`) and clear it + call \`POST ${apiOrigin}/apps/v1/oauth/revoke\` with \`{ client_id, token }\` on sign-out.
+3. **Direct Member API calls (\`Authorization: Bearer pmem_...\`, \`credentials: "omit"\`, \`Idempotency-Key\` on POST):**
+   - Identity & access: \`GET /apps/v1/member/me\`
+   - Forum: \`GET /channels?section=shared\`, \`GET/POST /channels/:slug/threads\`, \`GET/POST /threads/:id/replies\`, \`POST /reactions\`, \`POST /channels/:slug/mark_read\`
+   - Academy: \`GET /courses\`, \`GET /courses/:id/lessons\`, \`GET /lessons/:id\`, \`POST /lessons/:id/progress\`
+   - Societies (Pods): \`GET /pods\`, \`POST /pods/:slug/request_join\`
+   - Gatherings & Live Calls: \`GET /events\`, \`GET /events/:id/call_room\`, \`POST /events/:id/call_room_join\` (opens 60s single-use room handoff URL)
+   - Community Guide: \`GET /guide/thread\`, \`POST /guide/turns\`, \`GET /guide/turns/:id\`, \`GET /guide/approvals\`, \`POST /guide/approvals/:id/answer\`
+4. **CSP:** If this app sends a Content-Security-Policy header, include \`${apiOrigin}\` in \`connect-src\`.
+
+Use this app's existing design system and navigation (keep it a single-page experience so signing in once keeps the member session active across all views). Never invent a server-side auth proxy or ask for a \`POLYNET_APP_SECRET\`.
+`;
+}

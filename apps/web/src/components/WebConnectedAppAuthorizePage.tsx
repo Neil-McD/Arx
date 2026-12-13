@@ -1,7 +1,7 @@
 // Sign in with Polynet (/oauth/authorize): OAuth 2.1 + PKCE S256 consent screen
 // for connected apps. Never redirects to an unverified redirect_uri; if signed
 // out, bounces through /login?returnTo=... so the user returns right here.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { bootstrapSessionDetailed, type AuthSession } from "../auth";
 import {
   approveConnectedAppAuthorization,
@@ -51,13 +51,24 @@ function errorMessageForCode(code: string): string {
   }
 }
 
+function formatSessionDuration(seconds: number): string {
+  if (seconds >= 3600 && seconds % 3600 === 0) {
+    const hours = seconds / 3600;
+    return hours === 1 ? "1 hour" : `${hours} hours`;
+  }
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
 export function WebConnectedAppAuthorizePage() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [context, setContext] = useState<ConnectedAppAuthorizeContext | null>(null);
   const [loadingContext, setLoadingContext] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [autoReturning, setAutoReturning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const autoApprovedRef = useRef(false);
 
   const query = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
@@ -70,6 +81,7 @@ export function WebConnectedAppAuthorizePage() {
       scope: params.get("scope") ?? undefined,
       duplicateScope: params.getAll("scope").length > 1,
       state: params.get("state"),
+      prompt: String(params.get("prompt") ?? "").trim().toLowerCase(),
       authError: params.get("error"),
       authErrorDescription: params.get("error_description"),
     };
@@ -156,8 +168,10 @@ export function WebConnectedAppAuthorizePage() {
     return () => { cancelled = true; };
   }, [session, paramError, query]);
 
-  const handleApprove = async () => {
-    if (!session || !context || !context.ok || busy || (query.scope !== undefined && !context.access.allowed)) return;
+  const handleApprove = async (options?: { joinCommunity?: boolean }) => {
+    if (!session || !context || !context.ok || busy) return;
+    const inlineJoin = Boolean(options?.joinCommunity && context.can_join_inline);
+    if (query.scope !== undefined && !context.access.allowed && !inlineJoin) return;
     setBusy(true);
     setError(null);
     try {
@@ -168,6 +182,7 @@ export function WebConnectedAppAuthorizePage() {
         codeChallenge: query.codeChallenge,
         codeChallengeMethod: query.codeChallengeMethod,
         scope: query.scope,
+        ...(inlineJoin ? { joinCommunity: true } : {}),
       });
       window.location.assign(
         buildOAuthRedirectUrl(approved.redirect_uri, {
@@ -190,9 +205,27 @@ export function WebConnectedAppAuthorizePage() {
                 ? "Too many sign-in attempts. Wait a minute and try again."
                 : "Couldn't finish signing in. Try again.",
       );
+      setAutoReturning(false);
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (
+      !session ||
+      !context ||
+      !context.ok ||
+      !context.already_approved ||
+      query.prompt === "consent" ||
+      autoApprovedRef.current
+    ) {
+      return;
+    }
+    autoApprovedRef.current = true;
+    setAutoReturning(true);
+    void handleApprove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, context, query.prompt]);
 
   const handleCancel = () => {
     if (!context || !context.ok || busy) return;
@@ -245,10 +278,24 @@ export function WebConnectedAppAuthorizePage() {
       );
     }
 
+    if (autoReturning && context && context.ok && !error) {
+      return (
+        <div className="cl-card">
+          <h1 className="cl-card-title"><span className="cl-spin" aria-hidden="true" />Returning to {context.app.name}…</h1>
+          <p className="cl-card-note">Completing your Polynet sign-in.</p>
+        </div>
+      );
+    }
+
     const { app, community, user, access } = context;
     const setupRequired = Boolean(user.setup_required);
     const delegated = query.scope !== undefined;
-    const cannotApprove = !user.email_verified || user.is_blocked || setupRequired || (delegated && !access.allowed);
+    const canJoinInline = Boolean(context.can_join_inline);
+    const cannotApprove =
+      !user.email_verified ||
+      user.is_blocked ||
+      setupRequired ||
+      (delegated && !access.allowed && !canJoinInline);
     const joinUrl = `/c/${encodeURIComponent(community.slug)}?app=${encodeURIComponent(app.app_id)}`;
     const currentAuthorizePath = sanitizeOAuthAuthorizeReturnPath(
       `${window.location.pathname}${window.location.search}`,
@@ -302,7 +349,7 @@ export function WebConnectedAppAuthorizePage() {
         {context.scopes?.includes("member:read") ? (
           <div className="cl-tile">
             <div className="cl-tile-label">
-              Allow {app.name} for {context.session_ttl_seconds === 900 ? "15 minutes" : "8 hours"}
+              Allow {app.name} for {formatSessionDuration(context.session_ttl_seconds)}
             </div>
             <p>Read your membership, plan, and visible community content in {community.name}.</p>
             {context.scopes.includes("member:write") ? (
@@ -341,6 +388,10 @@ export function WebConnectedAppAuthorizePage() {
           <p className="cl-card-note">
             Finish setting up your Polynet profile and terms before signing in to {app.name}.
           </p>
+        ) : delegated && !access.allowed && canJoinInline ? (
+          <p className="cl-fine">
+            You&apos;ll join <strong>{community.name}</strong> and sign in to {app.name} in one step.
+          </p>
         ) : delegated && !access.allowed ? (
           <p className="cl-fine">
             <a href={joinUrl} onClick={rememberAuthorizeForJoin}>Join {community.name}</a> before granting access to {app.name}.
@@ -366,9 +417,13 @@ export function WebConnectedAppAuthorizePage() {
             type="button"
             className="cl-primary"
             disabled={busy || cannotApprove}
-            onClick={() => void handleApprove()}
+            onClick={() => void handleApprove({ joinCommunity: canJoinInline && !access.allowed })}
           >
-            {busy ? `Signing in to ${app.name}…` : `Continue to ${app.name}`}
+            {busy
+              ? `Signing in to ${app.name}…`
+              : canJoinInline && !access.allowed
+                ? `Join ${community.name} & continue`
+                : `Continue to ${app.name}`}
           </button>
         )}
         <button

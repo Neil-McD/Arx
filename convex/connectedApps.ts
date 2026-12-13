@@ -21,7 +21,9 @@ import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { loadAccountSetupStatusForUserId, requireAccountSetupCompleteForUser } from "./accountSetupCore";
-import { normalizeSlug, getActiveCommunityBlock, requireCommunityChatAccess, requireCommunityManager } from "./communityCore";
+import { normalizeSlug, getActiveCommunityBlock, getUniqueCommunityMembershipByPair, requireCommunityChatAccess, requireCommunityManager, resolveCommunityEntryPolicy } from "./communityCore";
+import { joinPublicCommunityInternal } from "./communityPublic";
+import { communityMembershipRequiresManagerReapproval } from "./platformHomeCommunity";
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
 import { resolveMemberGrants } from "./communityTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
@@ -233,14 +235,25 @@ async function upsertPublicApp(ctx: MutationCtx, userId: Id<"users">, communityI
   if (!appName) throw new Error("connected_app_name_required");
   const redirectUrls = normalizeRedirectUrls([...(existing?.redirectUrls ?? []), ...redirects])!;
   const appId = existing?.appId ?? `app_${randomToken(10)}`;
+  const defaultAppUrl = webhookUrlIsAllowed(origin) ? origin : undefined;
   const now = Date.now();
   if (!existing) {
     await ctx.db.insert("connectedApps", {
       appId, communityId, name: appName, clientKind: "public", allowedOrigins: [origin], redirectUrls,
+      ...(defaultAppUrl ? { appUrl: defaultAppUrl } : {}),
       secretHint: "", createdByUserId: userId, createdAt: now, updatedAt: now,
     });
-  } else if (existing.name !== appName || existing.redirectUrls?.length !== redirectUrls.length) {
-    await ctx.db.patch(existing._id, { name: appName, redirectUrls, updatedAt: now });
+  } else if (
+    existing.name !== appName ||
+    existing.redirectUrls?.length !== redirectUrls.length ||
+    (!existing.appUrl && defaultAppUrl)
+  ) {
+    await ctx.db.patch(existing._id, {
+      name: appName,
+      redirectUrls,
+      ...(!existing.appUrl && defaultAppUrl ? { appUrl: defaultAppUrl } : {}),
+      updatedAt: now,
+    });
   }
   return { client_id: appId, name: appName, client_kind: "public" as const,
     allowed_origins: [origin], redirect_urls: redirectUrls };
@@ -461,6 +474,38 @@ async function resolveActiveAppForOAuth(ctx: QueryCtx, clientId: string, rawRedi
   return { ok: true as const, app, community, redirectUri: canonicalRedirect };
 }
 
+async function hasRememberedConnectedAppConsent(
+  ctx: QueryCtx,
+  app: Doc<"connectedApps">,
+  community: Doc<"communities">,
+  userId: Id<"users">,
+  scopes: readonly string[],
+  binding: {
+    memberGeneration: number;
+    communityLifecycleGeneration: number;
+    membershipActivationSequence?: number;
+  },
+): Promise<boolean> {
+  if (!scopes.length) return false;
+  const prior = await ctx.db
+    .query("connectedAppMemberSessions")
+    .withIndex("by_app_user", (q: any) => q.eq("appId", app.appId).eq("userId", userId))
+    .collect();
+  const appKind = app.clientKind ?? "confidential";
+  const appGen = app.memberSessionGeneration ?? 0;
+  return prior.some(
+    (row) =>
+      String(row.communityId) === String(community._id) &&
+      (row.clientKind ?? "confidential") === appKind &&
+      row.appGeneration === appGen &&
+      row.communityLifecycleGeneration === binding.communityLifecycleGeneration &&
+      row.memberGeneration === binding.memberGeneration &&
+      row.membershipActivationSequence === binding.membershipActivationSequence &&
+      (row.revokedReason === undefined || row.revokedReason === "logout") &&
+      scopes.every((scope) => row.scopes.includes(scope as any)),
+  );
+}
+
 export const getConnectedAppAuthorizeContext = query({
   args: {
     authSubject: v.optional(v.string()),
@@ -481,23 +526,43 @@ export const getConnectedAppAuthorizeContext = query({
     if (!resolved.ok) return resolved;
     const { app, community, redirectUri } = resolved;
     if (app.clientKind === "public" && !scopes.length) return { ok: false as const, error: "invalid_scope" as const };
-    const [user, profile, block, access, setup] = await Promise.all([
+    const [user, profile, block, currentBinding, fallbackGrants, setup, existingMembership] = await Promise.all([
       ctx.db.get(userId),
       resolveUserProfileDisplayProjection(ctx, userId),
       getActiveCommunityBlock({ ctx, communityId: community._id, userId }),
-      scopes.length
-        ? connectedMemberBinding(ctx, community, userId).then(current =>
-            current?.access ?? { allowed: false, tier: null, grants: [] })
-        : resolveMemberGrants(ctx, community._id, userId),
+      scopes.length ? connectedMemberBinding(ctx, community, userId) : Promise.resolve(null),
+      scopes.length ? Promise.resolve(null) : resolveMemberGrants(ctx, community._id, userId),
       loadAccountSetupStatusForUserId(ctx, userId),
+      getUniqueCommunityMembershipByPair({ ctx, communityId: community._id, userId }),
     ]);
+    const access = scopes.length
+      ? (currentBinding?.access ?? { allowed: false, tier: null, grants: [] })
+      : (fallbackGrants ?? { allowed: false, tier: null, grants: [] });
     const email = typeof (user as any)?.email === "string" ? (user as any).email.trim().toLowerCase() : null;
     const emailVerified = Boolean(email && (user as any)?.emailVerifiedAt);
+    const setupRequired = !setup.completed;
+    const entryPolicy = resolveCommunityEntryPolicy(community as any);
+    const canJoinInline =
+      emailVerified &&
+      !block &&
+      !setupRequired &&
+      !access.allowed &&
+      entryPolicy === "open" &&
+      !communityMembershipRequiresManagerReapproval(existingMembership);
+    const alreadyApproved =
+      emailVerified &&
+      !block &&
+      !setupRequired &&
+      Boolean(currentBinding && access.allowed) &&
+      scopes.length > 0 &&
+      (await hasRememberedConnectedAppConsent(ctx, app, community, userId, scopes, currentBinding!.binding));
     return {
       ok: true as const,
       redirect_uri: redirectUri,
       client_kind: app.clientKind ?? "confidential",
       session_ttl_seconds: memberSessionSeconds(app.clientKind),
+      can_join_inline: canJoinInline,
+      already_approved: alreadyApproved,
       ...(scopes.length ? { scopes } : {}),
       app: {
         app_id: app.appId as string,
@@ -513,7 +578,7 @@ export const getConnectedAppAuthorizeContext = query({
         email_verified: emailVerified,
         display_name: profile?.display_name ?? (String((user as any)?.displayName ?? "").trim() || null),
         is_blocked: Boolean(block),
-        setup_required: !setup.completed,
+        setup_required: setupRequired,
       },
       access,
     };
@@ -528,6 +593,7 @@ export const approveConnectedAppAuthorization = mutation({
     codeChallenge: v.string(),
     codeChallengeMethod: v.string(),
     scope: v.optional(v.string()),
+    joinCommunity: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
@@ -547,10 +613,25 @@ export const approveConnectedAppAuthorization = mutation({
     if (!setup.completed) throw new Error("oauth_account_setup_required");
     const block = await getActiveCommunityBlock({ ctx, communityId: community._id, userId });
     if (block) throw new Error("oauth_community_user_blocked");
-    const current = scopes.length ? await connectedMemberBinding(ctx, community, userId) : null;
+    const nowMs = Date.now();
+    let current = scopes.length ? await connectedMemberBinding(ctx, community, userId) : null;
+    if (args.joinCommunity === true && !current) {
+      if (resolveCommunityEntryPolicy(community as any) !== "open") {
+        throw new Error("oauth_member_access_denied");
+      }
+      const joined = await joinPublicCommunityInternal({
+        ctx,
+        community: community as any,
+        userId,
+        nowMs,
+      });
+      if (joined.outcome !== "joined") {
+        throw new Error("oauth_member_access_denied");
+      }
+      current = scopes.length ? await connectedMemberBinding(ctx, community, userId) : null;
+    }
     if (scopes.length && !current) throw new Error("oauth_member_access_denied");
 
-    const nowMs = Date.now();
     const recentCodes = await ctx.db
       .query("connectedAppAuthCodes")
       .withIndex("by_user_createdAt", (q: any) => q.eq("userId", userId).gte("createdAt", nowMs - AUTH_CODE_RATE_WINDOW_MS))

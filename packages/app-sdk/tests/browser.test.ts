@@ -78,7 +78,7 @@ describe("@polynet/app-sdk/browser", () => {
           access: { allowed: true, tier: { key: "member", name: "Member" }, grants: ["community"] },
           member_token: TEST_MEMBER_TOKEN,
           token_type: "PolynetMember",
-          expires_in: 900,
+          expires_in: 14400,
           scope: "member:read member:write guide:chat",
         });
       }

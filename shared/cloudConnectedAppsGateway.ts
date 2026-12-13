@@ -20,6 +20,8 @@ export type ConnectedAppAuthorizeContext =
       redirect_uri: string;
       client_kind: "public" | "confidential";
       session_ttl_seconds: number;
+      can_join_inline?: boolean;
+      already_approved?: boolean;
       scopes?: ConnectedAppMemberScope[];
       app: { app_id: string; name: string; app_url: string | null };
       community: { slug: string; name: string };
@@ -114,6 +116,7 @@ export async function approveConnectedAppAuthorization(params: {
   codeChallenge: string;
   codeChallengeMethod: string;
   scope?: string;
+  joinCommunity?: boolean;
 }): Promise<{ code: string; redirect_uri: string }> {
   const { client: convex, authSubject } = await client(params.session);
   return await convex.mutation("connectedApps:approveConnectedAppAuthorization" as any, {
@@ -123,5 +126,6 @@ export async function approveConnectedAppAuthorization(params: {
     codeChallenge: params.codeChallenge,
     codeChallengeMethod: params.codeChallengeMethod,
     ...(params.scope !== undefined ? { scope: params.scope } : {}),
+    ...(params.joinCommunity ? { joinCommunity: true } : {}),
   });
 }
