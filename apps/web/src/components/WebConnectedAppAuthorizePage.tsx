@@ -279,16 +279,31 @@ export function WebConnectedAppAuthorizePage() {
       window.location.assign("/onboarding?oauth=1");
     };
 
+    const isPublicBrowserApp = context.client_kind === "public";
+
     return (
       <div className="cl-card">
         <h1 className="cl-card-title">Sign in to {app.name}</h1>
         <p className="cl-card-note">
-          Connected to <strong>{community.name}</strong>. Continuing shares your Polynet account ID, verified email
-          {user.email ? ` (${user.email})` : ""}, display name, and membership access in {community.name}.
+          Connected to <strong>{community.name}</strong>.{" "}
+          {isPublicBrowserApp ? (
+            <>
+              Continuing shares your Polynet account ID, display name, and membership access in{" "}
+              {community.name}. Your email address is not shared.
+            </>
+          ) : (
+            <>
+              Continuing shares your Polynet account ID, verified email
+              {user.email ? ` (${user.email})` : ""}, display name, and membership access in{" "}
+              {community.name}.
+            </>
+          )}
         </p>
         {context.scopes?.includes("member:read") ? (
           <div className="cl-tile">
-            <div className="cl-tile-label">Allow {app.name} for 8 hours</div>
+            <div className="cl-tile-label">
+              Allow {app.name} for {context.session_ttl_seconds === 900 ? "15 minutes" : "8 hours"}
+            </div>
             <p>Read your membership, plan, and visible community content in {community.name}.</p>
             {context.scopes.includes("member:write") ? (
               <p>

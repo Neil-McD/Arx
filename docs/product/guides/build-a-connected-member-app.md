@@ -8,153 +8,82 @@ last_verified: 2026-12-12
 
 # Build a World or Custom App on PolyNet
 
-**Build a world for your community.** PolyNet powers the members, conversations, learning, events, and AI behind it. You control every pixel, interaction, and experience.
+**Build a world for your community.** PolyNet *is* the backend — powering members, conversations, courses, pods, live call rooms, and your community's AI Guide. You control every pixel, 3D scene, and interaction.
 
-Whether you are building a **Three.js / WebGL / WebGPU 3D world** (like Eon City's interactive waterfront), an interactive game-like community space, or a **custom web/SaaS app** on Cloudflare Workers, Vercel, or Node 22+, `@polynet/app-sdk` connects your frontend directly to PolyNet's default community primitives — **Channels, Threads, Replies, Reactions, Courses, Lessons, Progress, Pods, Events, and Guide** — while keeping 100% of your design and interaction layer in your hands.
+Works on pure static sites, Three.js / WebGL / WebGPU worlds, Vite, React, Next.js, or Cloudflare Workers — with **zero backend auth server and zero API secrets to copy-paste.**
 
-## Prerequisites (Zero Creator Database Required)
+## 1. Connect in One Step via PolyNet MCP (Zero Secrets)
 
-From **PolyNet → Manage → Your app**:
-- `POLYNET_APP_ID` (`app_...`)
-- `POLYNET_APP_SECRET` (`psk_...`, server-only — never expose in browser code)
-- `POLYNET_API_ORIGIN` (shown under Your app)
-- `SESSION_SECRET` (your own random 32+ character server secret for sealing AES-256-GCM HttpOnly cookies)
+In Claude, Codex, or Cursor with the official **PolyNet MCP** connected, ask your agent to connect your website or world:
 
-Register your exact callback URL (e.g. `https://yourdomain.com/api/auth/callback` or `http://127.0.0.1:8098/api/auth/callback` for local dev) under **Sign-in callbacks**.
-
-## Available Delegated Scopes
-
-| Scope | Grants | Availability |
-|---|---|---|
-| `member:read` | Verified member identity, live access/grants, and visible channels, threads, replies, courses, lessons, and progress | Live |
-| `member:write` | Post threads and replies, set reactions, mark channels read, and update own lesson completion (`Idempotency-Key` required on every POST) | Live |
-| `guide:chat` | Authenticated app-scoped community Guide conversations, `surface_context`, and member-post approval cards | Live |
-
-## Member API Capabilities (`member(token)`)
-
-- **Identity & access:** `member.me()` → `{ user, community, access: { allowed, tier, grants }, scopes, guide }`
-- **Channels & discussions:**
-  - `member.channels.list({ section?, cursor?, limit? })` → includes `unread` and `latest_activity_at_ms`
-  - `member.threads.list(slug, { cursor?, limit? })` → includes `preview`, `reply_count`, `can_reply`, `reactions`, `author`
-  - `member.threads.get(id)` / `member.threads.create(slug, { text }, { idempotencyKey })`
-  - `member.threads.replies(id, { cursor?, limit? })` / `member.threads.reply(id, { text }, { idempotencyKey })`
-  - `member.reactions.set({ target_type, target_id, emoji, on }, { idempotencyKey })`
-  - `member.channels.markRead(slug, { through_at_ms? }, { idempotencyKey })`
-- **Courses & progress:**
-  - `member.courses.list({ cursor?, limit? })` / `member.courses.get(id)` → includes `cover_url`, `lesson_count`, `completed_count`, `next_lesson_id`
-  - `member.courses.lessons(id, { cursor?, limit? })` / `member.courses.progress(id, { cursor?, limit? })`
-  - `member.lessons.get(id)` → includes `body_md`, `video_url`, `video_provider`, safe `links`, and `done`
-  - `member.lessons.setDone(id, { done }, { idempotencyKey })`
-- **Pods, events & live call rooms:**
-  - `member.pods.list({ cursor?, limit? })` / `member.pods.get(slug)` / `member.pods.requestJoin(slug, { idempotencyKey })`
-  - `member.events.list({ from?, to?, cursor?, limit? })` / `member.events.get(id, { occurrenceStartsAt })`
-  - `member.events.callRoom(id, { occurrenceStartsAt })` → live participant join readiness (`can_join_now`, `blocked_reason`)
-  - `member.events.joinCallRoom(id, { occurrence_starts_at }, { idempotencyKey })` → 60-second single-use participant-only PolyNet room handoff (`join_url`, `expires_at`, `role: "participant"`)
-- **Authenticated Community Guide (app-isolated history):**
-  - `member.guide.thread({ cursor?, limit? })` → app-scoped conversation messages + `active_turn_id`
-  - `member.guide.sendTurn({ text, surface_context? }, { idempotencyKey })` → `202 GuideTurn`
-  - `member.guide.getTurn(turnId)` / `member.guide.waitForTurn(turnId, options)` → polls until `completed`, `waiting_for_approval`, `failed`, or `cancelled`
-  - `member.guide.approvals({ cursor?, limit? })` / `member.guide.answerApproval(id, { answer: "yes" | "no" }, { idempotencyKey })`
-
-## Minimal Cloudflare Worker Example
-
-```ts
-import { createPolynetApp, PolynetError } from "@polynet/app-sdk";
-import { createPolynetWorkerAuth } from "@polynet/app-sdk/worker";
-
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    const app = createPolynetApp({
-      appId: env.POLYNET_APP_ID,
-      appSecret: env.POLYNET_APP_SECRET,
-      apiOrigin: env.POLYNET_API_ORIGIN,
-    });
-    const auth = createPolynetWorkerAuth({
-      app,
-      origin: env.PUBLIC_ORIGIN,
-      callbackPath: "/api/auth/callback",
-      sessionSecret: env.SESSION_SECRET,
-      scopes: ["member:read", "member:write"],
-    });
-
-    if (url.pathname === "/api/auth/login" && request.method === "GET") return auth.login(request);
-    if (url.pathname === "/api/auth/callback" && request.method === "GET") return auth.callback(request);
-    if (url.pathname === "/api/auth/logout" && request.method === "POST") return auth.logout(request);
-
-    if (url.pathname === "/api/auth/session" && request.method === "GET") {
-      const session = await auth.session(request);
-      if (!session) return Response.json({ signed_in: false }, { headers: { "cache-control": "private, no-store" } });
-      try {
-        const { member } = await auth.requireMember(request);
-        const me = await member.me();
-        return Response.json(
-          { signed_in: true, csrf_token: session.csrfToken, me },
-          { headers: { "cache-control": "private, no-store" } },
-        );
-      } catch (err) {
-        if (err instanceof PolynetError && (err.status === 401 || err.status === 403)) {
-          return Response.json(
-            { signed_in: false },
-            { headers: { "cache-control": "private, no-store", "set-cookie": auth.clearSessionCookieHeader() } },
-          );
-        }
-        return Response.json({ error: "polynet_unavailable" }, { status: 503 });
-      }
-    }
-
-    if (url.pathname === "/api/member/channels" && request.method === "GET") {
-      const { member } = await auth.requireMember(request);
-      return Response.json(await member.channels.list({ section: "shared" }), {
-        headers: { "cache-control": "private, no-store" },
-      });
-    }
-
-    if (url.pathname === "/api/member/threads" && request.method === "POST") {
-      const { member } = await auth.requireMember(request);
-      await auth.requireCsrf(request);
-      const { channelSlug, text } = (await request.json()) as { channelSlug: string; text: string };
-      const idempotencyKey = request.headers.get("idempotency-key") || crypto.randomUUID();
-      const created = await member.threads.create(channelSlug, { text }, { idempotencyKey });
-      return Response.json(created, { status: 201, headers: { "cache-control": "private, no-store" } });
-    }
-
-    return new Response("Not found", { status: 404 });
-  },
-};
+```json
+polynet_connect_app({
+  "community": "eon-city",
+  "create_if_missing": true,
+  "name": "Eon City",
+  "origin": "https://eoncity.io",
+  "redirect_paths": ["/", "/explore"]
+})
 ```
 
-## Three.js / WebGL World Recipe
+PolyNet creates or selects your community, registers your exact website origin as a **Public Browser App** (no `app_secret`, no `SESSION_SECRET`, no server proxy), and returns public config only.
 
-When building an interactive 3D world (Three.js, React Three Fiber, WebGPU, or WebGL canvas) backed by PolyNet:
-
-1. **Map world landmarks to PolyNet primitives in your app config** (never hardcode world names into PolyNet): e.g. `forumChannelSlug = "general"`, `academyCourseId = "..."`.
-2. **Fetch on entry, window focus, and user actions — never inside `requestAnimationFrame`.**
-3. **Drive 3D visual state from live PolyNet signals:**
-   - Use `channel.unread` and `channel.latest_activity_at_ms` to pulse a landmark beacon when new discussion arrives.
-   - Open a clean HTML overlay when a user clicks a 3D landmark (`GET /api/member/channels/:slug/threads` or `GET /api/member/courses`).
-   - Use `me.access.grants` and `course.completed_count === course.lesson_count` to unlock visual world states (harbor lights, badges, or private landmarks).
+## 2. Connect Your Frontend in 3 Lines (`@polynet/app-sdk/browser`)
 
 ```ts
-// Hydrate scene landmarks once on entry and window focus (never in the render loop).
-async function syncWorldBeacons(scene: { setBeacon: (landmark: string, lit: boolean) => void }) {
-  const session = await fetch("/api/auth/session", { credentials: "same-origin" }).then((r) => r.json());
-  if (!session.signed_in) return;
+import { connect } from "@polynet/app-sdk/browser";
 
-  const [channels, courses] = await Promise.all([
-    fetch("/api/member/channels?section=shared", { credentials: "same-origin" }).then((r) => r.json()),
-    fetch("/api/member/courses", { credentials: "same-origin" }).then((r) => r.json()),
-  ]);
+const city = connect({ community: "eon-city" });
 
-  const forum = channels.items.find((c: { slug: string }) => c.slug === "general");
-  scene.setBeacon("forum", Boolean(forum?.unread));
-  const completedAll =
-    courses.items.length > 0 &&
-    courses.items.every((c: { completed_count: number; lesson_count: number }) => c.lesson_count > 0 && c.completed_count >= c.lesson_count);
-  scene.setBeacon("harbor-festival", completedAll);
+// On page load, handle OAuth PKCE callback if returning from PolyNet:
+await city.handleCallback();
+
+// Sign in when the user clicks "Sign in with PolyNet":
+// await city.signIn();
+
+if (city.isSignedIn()) {
+  const me = await city.me();
+  const channels = await city.channels.list({ section: "shared" });
+  const courses = await city.courses.list();
+  const turn = await city.guide.sendTurn({
+    text: "What should I explore next?",
+    surface_context: { location: "promenade" },
+  });
+  const reply = await city.guide.waitForTurn(turn.id);
 }
 ```
 
+### Browser Security Guarantees
+- **OAuth 2.1 PKCE S256** + random `state` + exact registered redirect URL.
+- **15-minute memory-only token** — never written to `localStorage` or cookies; renewed via top-level PolyNet sign-in.
+- **Exact registered-origin CORS** (`credentials: "omit"`, never `*`).
+- **No email disclosure** on public browser sign-in (pairwise `user.id`, `name`, `avatar_url`, and live `access` only).
+- **Strict member ceiling** — even community owners stay strictly member-scoped (`isManager: false`) inside connected worlds.
+- If your site sets a `Content-Security-Policy`, allow PolyNet's exact API origin in `connect-src` (e.g. `connect-src 'self' https://wry-hawk-715.convex.site`). Keep `script-src 'self'`.
+
+## 3. Available Member API Capabilities (All 27 Operations)
+
+All three delegated scopes (`member:read`, `member:write`, `guide:chat`) are live:
+
+- **Identity & access:** `me()` → `{ user, community, access: { allowed, tier, grants }, scopes, guide }`
+- **Channels & discussions:** `channels.list`, `channels.markRead`, `threads.list`, `threads.get`, `threads.create`, `threads.replies`, `threads.reply`, `reactions.set`
+- **Courses & progress:** `courses.list`, `courses.get`, `courses.lessons`, `courses.progress`, `lessons.get`, `lessons.setDone`
+- **Pods, events & live call rooms:** `pods.list`, `pods.get`, `pods.requestJoin`, `events.list`, `events.get`, `events.callRoom`, `events.joinCallRoom` (60s single-use participant-only PolyNet room handoff)
+- **Authenticated Community Guide (app-isolated history):** `guide.thread`, `guide.sendTurn` (with `surface_context`), `guide.getTurn`, `guide.waitForTurn`, `guide.approvals`, `guide.answerApproval`
+
+## 4. Three.js / WebGL World Recipe
+
+1. **Map world landmarks to PolyNet primitives in your app config** (e.g. Forum → `#general`, Academy → Courses, Societies → Pods, Amphitheatre → Live Events, Guide → Eon).
+2. **Fetch on entry, window focus, and user actions — never inside `requestAnimationFrame`.**
+3. **Drive 3D visual state from live PolyNet signals:**
+   - Pulse a landmark beacon when `channel.unread` is true.
+   - Open a clean HTML overlay on landmark click.
+   - Unlock visual world states (lights, badges, private zones) from `me.access.grants` and `course.completed_count === course.lesson_count`.
+
+## 5. Advanced: Confidential Server Mode (Custom Billing / Webhooks)
+
+Only needed if your product runs its **own checkout or Stripe webhooks** (`POST /apps/v1/sales`, `GET /apps/v1/access?email=`, `POST /apps/v1/milestones`). For those server-to-server flows, register a confidential app under **Manage → Your app** and use `@polynet/app-sdk` + `@polynet/app-sdk/worker` with stateless AES-256-GCM sealed HttpOnly cookies (8-hour sessions). Confidential apps never downgrade to public browser mode.
+
 ## Copyable Prompt for Coding Agents (Codex / Claude)
 
-> Connect this website or Three.js world to my PolyNet community using `@polynet/app-sdk` and `@polynet/app-sdk/worker`. Keep `POLYNET_APP_SECRET` and `SESSION_SECRET` strictly server-side; never expose PolyNet credentials to the browser. Implement `/api/auth/login`, `/api/auth/callback`, `/api/auth/session`, `/api/auth/logout`, and a strict allowlisted `/api/member/*` proxy with stateless AES-256-GCM sealed HttpOnly cookies, exact-origin checks, CSRF tokens, and `Idempotency-Key` headers on writes. Map my custom UI/landmarks to PolyNet's default primitives (channels, threads, replies, reactions, courses, lessons, progress) via config, fetch only on entry/focus/user actions (never in animation loops), preserve the signed-out visual experience, and include tests for auth, CSRF, error handling, and writes.
+> Use the PolyNet MCP tool `polynet_connect_app` to connect this website or Three.js world to my PolyNet community (creating the community if needed) for my exact origin. Then integrate `@polynet/app-sdk/browser` (`connect({ community })`) with zero backend auth proxy and zero API secrets. Handle `handleCallback()` on load, wire Sign in / Sign out, map my custom UI or 3D landmarks to PolyNet's default primitives (channels, courses, pods, events, Guide), fetch only on entry/focus/user actions (never in animation loops), preserve the signed-out experience, and allow PolyNet's exact API origin in CSP `connect-src`.

@@ -7,21 +7,27 @@
 // "access.changed" webhook and the app asks again. Grants never ride in a
 // token, so nothing goes stale.
 //
-// Secrets: the app's secret is stored only as its SHA-256; the webhook signing
+// Public browser clients never have either secret. For confidential clients,
+// the app secret is stored only as its SHA-256. The webhook signing
 // secret is stored as Polynet must sign with it (as Stripe does). Both are
 // shown to the builder once.
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { createCommunityForOwner } from "./communityLifecycle";
+import { takeAccessBudgets } from "./accessBudgets";
+import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
-import { loadAccountSetupStatusForUserId } from "./accountSetupCore";
-import { getActiveCommunityBlock, requireCommunityChatAccess, requireCommunityManager } from "./communityCore";
+import { loadAccountSetupStatusForUserId, requireAccountSetupCompleteForUser } from "./accountSetupCore";
+import { normalizeSlug, getActiveCommunityBlock, requireCommunityChatAccess, requireCommunityManager } from "./communityCore";
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
 import { resolveMemberGrants } from "./communityTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
-import { pairwiseMemberId, connectedMemberBinding, connectedMemberMe, MEMBER_SESSION_SECONDS } from "./connectedAppMemberAccess";
+import { pairwiseMemberId, connectedMemberBinding, connectedMemberMe, memberSessionSeconds, memberCredentialArgs, allowsBrowserOrigin } from "./connectedAppMemberAccess";
 import { connectedMemberContent } from "./connectedAppMemberContent";
-import { parseConnectedAppScopes } from "../shared/connectedAppMemberScopes";
+import { LIVE_CONNECTED_APP_MEMBER_SCOPES, parseConnectedAppScopes } from "../shared/connectedAppMemberScopes";
 import { communityIsActive } from "../shared/communityLifecycle";
 
 const APPS_MAX = 3;
@@ -145,15 +151,16 @@ async function manager(ctx: any, args: { authSubject?: string; communityId: any 
   return userId;
 }
 
-async function appsOf(ctx: any, communityId: any) {
-  return (await ctx.db.query("connectedApps").withIndex("by_community", (q: any) => q.eq("communityId", communityId)).collect())
-    .filter((row: any) => !row.revokedAt);
+async function appsOf(ctx: QueryCtx, communityId: Id<"communities">) {
+  return ctx.db.query("connectedApps").withIndex("by_community_active", q =>
+    q.eq("communityId", communityId).eq("revokedAt", undefined)).take(APPS_MAX);
 }
 
-function appView(row: any) {
+function appView(row: Doc<"connectedApps">) {
   return {
     app_id: row.appId, name: row.name, webhook_url: row.webhookUrl ?? null, app_url: row.appUrl ?? null,
     redirect_urls: Array.isArray(row.redirectUrls) ? row.redirectUrls : [],
+    client_kind: row.clientKind ?? "confidential", allowed_origins: row.allowedOrigins ?? [],
     secret_hint: row.secretHint, created_at: new Date(row.createdAt).toISOString(),
   };
 }
@@ -198,6 +205,131 @@ export const registerConnectedApp = mutation({
   },
 });
 
+// A public client belongs to one exact origin. This keeps its pairwise ids,
+// redirect list and sessions isolated even from the same builder's other sites.
+function publicRedirects(origin: string, paths = ["/"]) {
+  if (!redirectUrlIsAllowed(origin) || new URL(origin).origin !== origin || origin.includes("*") ||
+      (origin.startsWith("http:") && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin))) {
+    throw new Error("connected_app_origin_invalid");
+  }
+  if (!paths.length || paths.length > REDIRECT_URLS_MAX) throw new Error("connected_app_redirect_paths_invalid");
+  const urls = paths.map(path => {
+    if (!path.startsWith("/") || path.startsWith("//") || /[\\?#\u0000-\u001f\u007f]/.test(path) ||
+        path.trim() !== path || new URL(origin + path).pathname.startsWith("//")) {
+      throw new Error("connected_app_redirect_paths_invalid");
+    }
+    return origin + path;
+  });
+  return normalizeRedirectUrls(urls)!;
+}
+
+async function upsertPublicApp(ctx: MutationCtx, userId: Id<"users">, communityId: Id<"communities">,
+  origin: string, redirects: string[], name?: string) {
+  const { community } = await requireCommunityManager({ ctx, communityId, userId });
+  const apps = await appsOf(ctx, communityId);
+  const existing = apps.find(app => allowsBrowserOrigin(app, origin));
+  if (!existing && apps.length >= APPS_MAX) throw new Error("connected_apps_full");
+  const appName = (name ?? existing?.name ?? community.name).replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
+  if (!appName) throw new Error("connected_app_name_required");
+  const redirectUrls = normalizeRedirectUrls([...(existing?.redirectUrls ?? []), ...redirects])!;
+  const appId = existing?.appId ?? `app_${randomToken(10)}`;
+  const now = Date.now();
+  if (!existing) {
+    await ctx.db.insert("connectedApps", {
+      appId, communityId, name: appName, clientKind: "public", allowedOrigins: [origin], redirectUrls,
+      secretHint: "", createdByUserId: userId, createdAt: now, updatedAt: now,
+    });
+  } else if (existing.name !== appName || existing.redirectUrls?.length !== redirectUrls.length) {
+    await ctx.db.patch(existing._id, { name: appName, redirectUrls, updatedAt: now });
+  }
+  return { client_id: appId, name: appName, client_kind: "public" as const,
+    allowed_origins: [origin], redirect_urls: redirectUrls };
+}
+
+export const registerPublicConnectedApp = mutation({
+  args: {
+    authSubject: v.optional(v.string()), communityId: v.id("communities"), name: v.optional(v.string()),
+    origin: v.string(), redirectPaths: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
+    return upsertPublicApp(ctx, userId, args.communityId, args.origin, publicRedirects(args.origin, args.redirectPaths), args.name);
+  },
+});
+
+function readPublicAppBaseUrl() {
+  try { return readCanonicalPublicAppOrigin(); } catch { return "https://www.polynet.ai"; }
+}
+
+export const connectPublicAppInternal = internalMutation({
+  args: {
+    userId: v.id("users"), community: v.string(), create_if_missing: v.optional(v.boolean()),
+    origin: v.string(), name: v.optional(v.string()), redirect_paths: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    try {
+      const user = await ctx.db.get(args.userId);
+      if (!user?.email?.trim() || !user.emailVerifiedAt) throw new Error("verified_email_required");
+      const slug = normalizeSlug(args.community);
+      const redirects = publicRedirects(args.origin, args.redirect_paths);
+      const existing = await ctx.db.query("communities").withIndex("by_slug", q => q.eq("slug", slug)).unique();
+      if (!existing && !args.create_if_missing) throw new Error("community_not_found");
+      if (existing) await requireAccountSetupCompleteForUser(ctx, user._id);
+      const community = existing ?? await createCommunityForOwner(ctx, user._id, { slug, name: args.name ?? slug });
+      const budget = await takeAccessBudgets(ctx, {
+        userId: user._id, takes: [{ budget: "builder_change", scope: slug }],
+        key: JSON.stringify(["polynet_connect_app", args.origin, redirects, args.name]),
+      });
+      if (!budget.ok) throw new ConvexError({ code: "rate_limited", retry_after_ms: budget.retryAfterMs });
+      const app = await upsertPublicApp(ctx, user._id, community._id, args.origin, redirects, args.name);
+      const apiOrigin = process.env.CONVEX_SITE_URL || "https://wry-hawk-715.convex.site";
+      const options = { community: slug, apiOrigin, redirectUri: redirects[0] };
+      return {
+        community: { slug, name: community.name, created: !existing }, app,
+        api_origin: apiOrigin, web_origin: readPublicAppBaseUrl(),
+        snippet: `import { connect } from "@polynet/app-sdk/browser";\nconst app = connect(${JSON.stringify(options)});\nawait app.handleCallback();`,
+      };
+    } catch (error) {
+      // Throw through the mutation boundary so a failed registration rolls
+      // back creation, scheduled work and budget debits together.
+      if (error instanceof Error && /^(community_|connected_app|account_setup_|verified_email_)[a-z_]+$/.test(error.message)) {
+        throw new ConvexError({ code: error.message });
+      }
+      throw error;
+    }
+  },
+});
+
+export const resolvePublicAppInternal = internalQuery({
+  args: { origin: v.string(), slug: v.optional(v.string()), clientId: v.optional(v.string()), tokenHash: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const { origin, slug, tokenHash } = args;
+    if (slug !== undefined) {
+      const community = await ctx.db.query("communities").withIndex("by_slug", q => q.eq("slug", slug)).unique();
+      if (!community || !communityIsActive(community)) return null;
+      const app = (await appsOf(ctx, community._id)).find(app => allowsBrowserOrigin(app, origin));
+      return app ? { client_id: app.appId, community: { slug, name: community.name },
+        web_origin: readPublicAppBaseUrl(), scopes: LIVE_CONNECTED_APP_MEMBER_SCOPES } : null;
+    }
+    const session = tokenHash ? await ctx.db.query("connectedAppMemberSessions")
+      .withIndex("by_tokenHash", q => q.eq("tokenHash", tokenHash)).unique() : null;
+    if (session && session.clientKind !== "public") return null;
+    const clientId = session?.appId ?? args.clientId;
+    // Preflight carries no credentials. The array index is an exact match
+    // because every registration owns exactly one origin.
+    const candidates = clientId !== undefined
+      ? ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", clientId))
+      : ctx.db.query("connectedApps").withIndex("by_public_origin", q =>
+          q.eq("clientKind", "public").eq("revokedAt", undefined).eq("allowedOrigins", [origin]));
+    for await (const app of candidates) {
+      if (!allowsBrowserOrigin(app, origin)) continue;
+      const community = await ctx.db.get(app.communityId);
+      if (community && communityIsActive(community)) return { appId: app.appId, communityId: app.communityId };
+    }
+    return null;
+  },
+});
+
 async function ownApp(ctx: any, communityId: any, appId: string) {
   const row = await ctx.db.query("connectedApps").withIndex("by_appId", (q: any) => q.eq("appId", appId)).first();
   if (!row || row.revokedAt || String(row.communityId) !== String(communityId)) throw new Error("connected_app_not_found");
@@ -217,6 +349,7 @@ export const updateConnectedApp = mutation({
   handler: async (ctx, args) => {
     await manager(ctx, args);
     const row = await ownApp(ctx, args.communityId, args.appId);
+    if (row.clientKind === "public" && args.webhookUrl) throw new Error("connected_app_public_no_webhook");
     const patch: Record<string, unknown> = { updatedAt: Date.now() };
     if (args.name !== undefined) {
       const name = args.name.replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
@@ -227,6 +360,10 @@ export const updateConnectedApp = mutation({
     if (args.appUrl !== undefined) patch.appUrl = normalizeAppUrl(args.appUrl);
     if (args.redirectUrls !== undefined) {
       const urls = normalizeRedirectUrls(args.redirectUrls);
+      if (row.clientKind === "public" && urls?.some(url => {
+        const parsed = new URL(url);
+        return !allowsBrowserOrigin(row, parsed.origin) || url.includes("?") || parsed.pathname.startsWith("//");
+      })) throw new Error("connected_app_redirect_url_invalid");
       patch.redirectUrls = urls;
       // Re-adding a removed redirect must not resurrect existing credentials.
       if (row.redirectUrls?.some((url: string) => !urls?.includes(url))) {
@@ -244,6 +381,7 @@ export const rotateConnectedAppSecret = mutation({
   handler: async (ctx, args) => {
     await manager(ctx, args);
     const row = await ownApp(ctx, args.communityId, args.appId);
+    if (row.clientKind === "public") throw new Error("connected_app_public_no_secret");
     const secret = newAppSecret();
     await ctx.db.patch(row._id, {
       secretHash: await sha256Hex(secret), secretHint: secret.slice(-4), updatedAt: Date.now(),
@@ -281,7 +419,7 @@ export const resolveConnectedAppBySecretInternal = internalQuery({
   args: { secretHash: v.string() },
   handler: async (ctx, args) => {
     const row = await ctx.db.query("connectedApps").withIndex("by_secretHash", (q: any) => q.eq("secretHash", args.secretHash)).unique();
-    if (!row || row.revokedAt !== undefined) return null;
+    if (!row || row.clientKind === "public" || row.revokedAt !== undefined) return null;
     const community = await ctx.db.get(row.communityId) as any;
     if (!community || (community.lifecycleStatus && community.lifecycleStatus !== "active")) return null;
     return { appId: row.appId, communityId: row.communityId };
@@ -303,10 +441,10 @@ export const accessForEmailInternal = internalQuery({
 
 // ---- Sign in with Polynet (OAuth 2.1 + PKCE S256, per connected app)
 
-async function resolveActiveAppForOAuth(ctx: any, clientId: string, rawRedirectUri: string) {
-  const app = await ctx.db.query("connectedApps").withIndex("by_appId", (q: any) => q.eq("appId", clientId)).unique();
+async function resolveActiveAppForOAuth(ctx: QueryCtx, clientId: string, rawRedirectUri: string) {
+  const app = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", clientId)).unique();
   if (!app || app.revokedAt !== undefined) return { ok: false as const, error: "invalid_client" as const };
-  const community = await ctx.db.get(app.communityId) as any;
+  const community = await ctx.db.get(app.communityId);
   if (!community || !communityIsActive(community)) return { ok: false as const, error: "invalid_client" as const };
   const registered: string[] = Array.isArray(app.redirectUrls) ? app.redirectUrls : [];
   let canonicalRedirect = "";
@@ -315,7 +453,9 @@ async function resolveActiveAppForOAuth(ctx: any, clientId: string, rawRedirectU
   } catch {
     canonicalRedirect = "";
   }
-  if (!canonicalRedirect || !registered.includes(canonicalRedirect)) {
+  if (!canonicalRedirect || !registered.includes(canonicalRedirect) ||
+      (app.clientKind === "public" && (rawRedirectUri !== canonicalRedirect ||
+        !allowsBrowserOrigin(app, new URL(canonicalRedirect).origin)))) {
     return { ok: false as const, error: "invalid_redirect_uri" as const };
   }
   return { ok: true as const, app, community, redirectUri: canonicalRedirect };
@@ -340,6 +480,7 @@ export const getConnectedAppAuthorizeContext = query({
     const resolved = await resolveActiveAppForOAuth(ctx, args.clientId.trim(), args.redirectUri);
     if (!resolved.ok) return resolved;
     const { app, community, redirectUri } = resolved;
+    if (app.clientKind === "public" && !scopes.length) return { ok: false as const, error: "invalid_scope" as const };
     const [user, profile, block, access, setup] = await Promise.all([
       ctx.db.get(userId),
       resolveUserProfileDisplayProjection(ctx, userId),
@@ -355,6 +496,8 @@ export const getConnectedAppAuthorizeContext = query({
     return {
       ok: true as const,
       redirect_uri: redirectUri,
+      client_kind: app.clientKind ?? "confidential",
+      session_ttl_seconds: memberSessionSeconds(app.clientKind),
       ...(scopes.length ? { scopes } : {}),
       app: {
         app_id: app.appId as string,
@@ -396,6 +539,7 @@ export const approveConnectedAppAuthorization = mutation({
     const resolved = await resolveActiveAppForOAuth(ctx, args.clientId.trim(), args.redirectUri);
     if (!resolved.ok) throw new Error(`oauth_${resolved.error}`);
     const { app, community, redirectUri } = resolved;
+    if (app.clientKind === "public" && !scopes.length) throw new Error("oauth_invalid_scope");
     const user: any = await ctx.db.get(userId);
     const email = typeof user?.email === "string" ? user.email.trim().toLowerCase() : "";
     if (!email || !user?.emailVerifiedAt) throw new Error("oauth_verified_email_required");
@@ -446,6 +590,7 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     codeVerifier: v.string(),
     memberTokenHash: v.optional(v.string()),
     appSecretHash: v.optional(v.string()),
+    origin: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db
@@ -477,17 +622,20 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     if (!constantTimeEqual(computedChallenge, row.codeChallenge)) {
       return { ok: false as const, error: "invalid_grant" as const };
     }
-    // Atomically mark used before returning so concurrent replays always fail closed.
-    await ctx.db.patch(row._id, { usedAt: nowMs });
-
     const app = await ctx.db
       .query("connectedApps")
       .withIndex("by_appId", (q: any) => q.eq("appId", row.appId))
       .unique();
     if (!app || app.revokedAt !== undefined || app.communityId !== row.communityId ||
-        (args.appSecretHash !== undefined && app.secretHash !== args.appSecretHash)) {
+        (app.clientKind === "public"
+          ? (!row.scopes?.length || args.appSecretHash !== undefined || !args.origin ||
+             args.redirectUri !== canonicalRedirect || !allowsBrowserOrigin(app, args.origin) ||
+             new URL(canonicalRedirect).origin !== args.origin)
+          : (args.origin !== undefined || !args.appSecretHash || app.secretHash !== args.appSecretHash))) {
       return { ok: false as const, error: "invalid_grant" as const };
     }
+    // Only the matching client can consume this single-use code.
+    await ctx.db.patch(row._id, { usedAt: nowMs });
     // Fail closed if the founder removed this callback URL after code issuance.
     const registeredRedirects = Array.isArray(app.redirectUrls) ? app.redirectUrls : [];
     if (!registeredRedirects.includes(row.redirectUri)) {
@@ -514,7 +662,6 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     if (row.scopes?.length && (
       !current || !parseConnectedAppScopes(row.scopes.join(" ")) ||
       !args.memberTokenHash || !/^[a-f0-9]{64}$/.test(args.memberTokenHash) ||
-      args.appSecretHash !== app.secretHash ||
       row.appGeneration !== (app.memberSessionGeneration ?? 0) ||
       row.memberGeneration !== current.binding.memberGeneration ||
       row.communityLifecycleGeneration !== current.binding.communityLifecycleGeneration
@@ -548,21 +695,21 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
         updatedAt: nowMs,
       });
     }
+    const ttl = memberSessionSeconds(app.clientKind);
     if (current && row.scopes && args.memberTokenHash) {
       await ctx.db.insert("connectedAppMemberSessions", {
         appId: row.appId, communityId: row.communityId, userId: row.userId, pairwiseUserId,
-        tokenHash: args.memberTokenHash, scopes: row.scopes, redirectUri: row.redirectUri,
+        clientKind: app.clientKind ?? "confidential", tokenHash: args.memberTokenHash, scopes: row.scopes, redirectUri: row.redirectUri,
         appGeneration: app.memberSessionGeneration ?? 0, ...current.binding,
-        createdAt: nowMs, expiresAt: nowMs + MEMBER_SESSION_SECONDS * 1000,
+        createdAt: nowMs, expiresAt: nowMs + ttl * 1000,
       });
     }
     return {
       ok: true as const,
-      ...(current && row.scopes ? { scope: row.scopes.join(" ") } : {}),
+      ...(current && row.scopes ? { scope: row.scopes.join(" "), expires_in: ttl } : {}),
       user: {
         id: pairwiseUserId,
-        email,
-        email_verified: true as const,
+        ...(app.clientKind === "public" ? {} : { email, email_verified: true as const }),
         name: profile?.display_name ?? (String(user.displayName ?? "").trim() || null),
         avatar_url: profile?.avatar_url ?? null,
       },
@@ -573,26 +720,32 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
 
 export const connectedAppMemberContentInternal = internalMutation({
   args: {
-    appSecretHash: v.string(), memberTokenHash: v.string(), method: v.union(v.literal("GET"), v.literal("POST")),
+    ...memberCredentialArgs, method: v.union(v.literal("GET"), v.literal("POST")),
     path: v.string(), search: v.string(), body: v.string(), key: v.string(), handoffHash: v.optional(v.string()),
   },
   handler: connectedMemberContent,
 });
 
 export const connectedAppMemberMeInternal = internalMutation({
-  args: { appSecretHash: v.string(), memberTokenHash: v.string() },
+  args: memberCredentialArgs,
   handler: connectedMemberMe,
 });
 
 export const revokeConnectedAppMemberSessionInternal = internalMutation({
-  args: { appId: v.string(), appSecretHash: v.string(), tokenHash: v.string() },
+  args: { appId: v.string(), appSecretHash: v.optional(v.string()), origin: v.optional(v.string()), tokenHash: v.string() },
   handler: async (ctx, args) => {
     const app = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", args.appId)).unique();
-    if (!app || app.revokedAt !== undefined || app.secretHash !== args.appSecretHash) return {};
+    if (!app || app.revokedAt !== undefined) return null;
+    if (app.clientKind === "public") {
+      if (args.appSecretHash !== undefined || !args.origin || !allowsBrowserOrigin(app, args.origin)) return null;
+      const community = await ctx.db.get(app.communityId);
+      if (!community || !communityIsActive(community)) return null;
+    } else if (args.origin !== undefined || !args.appSecretHash || app.secretHash !== args.appSecretHash) return null;
     const session = await ctx.db.query("connectedAppMemberSessions")
       .withIndex("by_tokenHash", q => q.eq("tokenHash", args.tokenHash)).unique();
     const now = Date.now();
     if (session && session.appId === app.appId && session.communityId === app.communityId &&
+        (session.clientKind ?? "confidential") === (app.clientKind ?? "confidential") &&
         session.revokedAt === undefined && session.expiresAt > now) {
       await ctx.db.patch(session._id, { revokedAt: now, revokedReason: "logout" });
     }
@@ -619,7 +772,7 @@ export const getDeliveryInternal = internalQuery({
     const delivery = await ctx.db.get(args.deliveryId);
     if (!delivery || delivery.status !== "pending") return null;
     const app = await ctx.db.query("connectedApps").withIndex("by_appId", (q: any) => q.eq("appId", delivery.appId)).first();
-    if (!app || app.revokedAt || !app.webhookUrl || String(app.communityId) !== String(delivery.communityId)) {
+    if (!app || app.revokedAt || !app.webhookUrl || !app.signingSecret || app.clientKind === "public" || String(app.communityId) !== String(delivery.communityId)) {
       return { delivery, app: null };
     }
     return { delivery, app: { webhookUrl: app.webhookUrl as string, signingSecret: app.signingSecret as string } };

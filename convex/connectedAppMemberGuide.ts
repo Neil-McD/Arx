@@ -15,7 +15,7 @@ import { resolveAuthorizedCommunityChannel } from "./communityChannelCore";
 import { buildCommunityTurnContract, summarizeCommunityTurnContract } from "../shared/communityTurnContract";
 import { createCommunityInteractionComposerMessageCore } from "./communityInteractions";
 import { eventViewer } from "./communityEventAudience";
-import { resolveConnectedMemberActor, resolveConnectedMemberSession, type ConnectedMemberActor } from "./connectedAppMemberAccess";
+import { memberCredentialArgs, resolveConnectedMemberActor, resolveConnectedMemberSession, type ConnectedMemberActor } from "./connectedAppMemberAccess";
 import { memberLearning } from "./connectedAppMemberLearning";
 import { memberPods } from "./connectedAppMemberCommunity";
 import { memberPage } from "./connectedAppMemberPages";
@@ -132,7 +132,7 @@ async function expire(ctx: MutationCtx, turn: Turn, code: string) {
 }
 
 export const memberGuideInternal = internalMutation({
-  args: { appSecretHash: v.string(), memberTokenHash: v.string(), method: v.union(v.literal("GET"), v.literal("POST")),
+  args: { ...memberCredentialArgs, method: v.union(v.literal("GET"), v.literal("POST")),
     path: v.string(), search: v.string(), body: v.string(), key: v.string(), ticketHash: v.optional(v.string()) },
   handler: async (ctx, input) => {
     const auth = await resolveConnectedMemberActor(ctx, input, required);

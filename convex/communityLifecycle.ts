@@ -1,7 +1,9 @@
 import { internal } from "./_generated/api";
+import type { MutationCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { requireCommunitySlugShape } from "./communitySites";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { recordCriticalAuditEvent } from "./criticalAudit";
 import { syncCommunityMemberSearchEntry } from "./communityMemberSearch";
 import { markCommunityMemberViewCountsStale } from "./communityMemberRecords";
@@ -580,8 +582,7 @@ async function upsertCommunitySettingsPricePoints(args: {
   });
 }
 
-export const createCommunity = mutation({
-  args: {
+const createCommunityArgs = v.object({
     ownerId: v.optional(v.id("users")),
     authSubject: v.optional(v.string()),
     name: v.string(),
@@ -600,13 +601,25 @@ export const createCommunity = mutation({
     bannerZoom: v.optional(v.number()),
     entryPolicy: v.optional(v.string()),
     founderSubscriptionId: v.optional(v.id("founderSubscriptions")),
-  },
+});
+
+export const createCommunity = mutation({
+  args: createCommunityArgs,
   handler: async (ctx, args) => {
     const ownerId = await resolveUserIdForAuthenticatedRequest({
       ctx,
       userId: args.ownerId,
       authSubject: args.authSubject ?? null,
     });
+    const created = await createCommunityForOwner(ctx, ownerId, args);
+    return await mapCommunityRecord(ctx, created);
+  },
+});
+
+// Both adapters authenticate their owner before entering this transaction.
+export async function createCommunityForOwner(
+  ctx: MutationCtx, ownerId: Id<"users">, args: Infer<typeof createCommunityArgs>,
+) {
     await requireAccountSetupCompleteForUser(ctx, ownerId);
     const nowMs = Date.now();
     const operatorComped = await hasPlatformOwnerComplimentaryAccess(ctx, ownerId);
@@ -776,11 +789,10 @@ export const createCommunity = mutation({
         founderBootstrap: true,
       },
     );
-    const created = (await ctx.db.get(communityId)) as CommunityLike | null;
+    const created = await ctx.db.get(communityId);
     if (!created) throw new Error("community_create_failed");
-    return await mapCommunityRecord(ctx, created);
-  },
-});
+    return created;
+}
 
 export const generateCommunityBrandingUploadUrl = mutation({
   args: {

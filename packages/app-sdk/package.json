@@ -11,6 +11,10 @@
     "./worker": {
       "types": "./src/worker.ts",
       "default": "./src/worker.ts"
+    },
+    "./browser": {
+      "types": "./src/browser.ts",
+      "default": "./src/browser.ts"
     }
   },
   "files": [

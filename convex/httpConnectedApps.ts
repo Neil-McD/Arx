@@ -1,13 +1,12 @@
-// One door: the routes a builder's own app calls, server to server, with the
-// secret Polynet gave it ("Authorization: Bearer psk_..."). No browser calls
-// these: no CORS, and nothing here takes a Polynet session.
+// Server secrets and public PKCE sessions are separate credentials. Only
+// explicitly registered browser origins receive CORS responses.
 import { ConvexError } from "convex/values";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
-import { MEMBER_SESSION_SECONDS } from "./connectedAppMemberAccess";
 import { internal } from "./_generated/api";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { normalizeCommunityAcquisitionAttribution } from "./distributionAttributionCore";
 
+const publicConfigPath = "/apps/v1/public/config";
 export const CONNECTED_APP_ACCESS_PATH = "/apps/v1/access";
 export const CONNECTED_APP_SALES_PATH = "/apps/v1/sales";
 export const CONNECTED_APP_OAUTH_TOKEN_PATH = "/apps/v1/oauth/token";
@@ -86,10 +85,28 @@ const memberPrefix = "/apps/v1/member/";
 
 async function memberRequest(ctx: any, req: Request) {
   const secret = appSecret(req);
-  if (!secret) return memberError(req.headers.has("authorization") ? "app_secret_invalid" : "app_secret_required");
-  const token = req.headers.get("x-polynet-member-token");
-  if (!token) return memberError("member_token_required");
-  if (!/^pmem_[a-f0-9]{64}$/.test(token)) return memberError("member_session_invalid");
+  if (secret) {
+    const token = req.headers.get("x-polynet-member-token");
+    if (!token) return memberError("member_token_required");
+    if (!/^pmem_[a-f0-9]{64}$/.test(token)) return memberError("member_session_invalid");
+    return memberOperation(ctx, req, { appSecretHash: await sha256Hex(secret), memberTokenHash: await sha256Hex(token) });
+  }
+  const origin = req.headers.get("origin");
+  const bearer = /^Bearer\s+(pmem_\S*)$/i.exec(req.headers.get("authorization") ?? "");
+  if (!origin || !bearer) return memberError(req.headers.has("authorization") ? "app_secret_invalid" : "app_secret_required");
+  const tokenHash = /^pmem_[a-f0-9]{64}$/.test(bearer[1]) ? await sha256Hex(bearer[1]) : undefined;
+  const response = tokenHash
+    ? await memberOperation(ctx, req, { origin, memberTokenHash: tokenHash })
+    : memberError("member_session_invalid");
+  // Success has already verified the origin inside the operation. Errors
+  // may precede authentication, or follow expiry and cleanup of the token.
+  if (response.ok || await ctx.runQuery(internal.connectedApps.resolvePublicAppInternal, { origin, tokenHash })) {
+    return withOrigin(response, origin);
+  }
+  return response;
+}
+
+async function memberOperation(ctx: any, req: Request, credentials: { memberTokenHash: string; origin?: string; appSecretHash?: string }) {
   const url = new URL(req.url);
   const me = req.method === "GET" && url.pathname === CONNECTED_APP_MEMBER_ME_PATH;
   if (me && url.search) return memberError("invalid_request");
@@ -104,7 +121,6 @@ async function memberRequest(ctx: any, req: Request) {
     if (body.length > 50_000) return memberError("payload_too_large");
   }
   try {
-    const credentials = { appSecretHash: await sha256Hex(secret), memberTokenHash: await sha256Hex(token) };
     if (url.pathname.startsWith(memberPrefix + "guide/")) {
       const secret = process.env.ARX_AUTH_BRIDGE_SECRET?.trim();
       let origin = "";
@@ -150,6 +166,92 @@ async function memberRequest(ctx: any, req: Request) {
         error.data === "invalid_request" || error.data === "participation_denied" || error.data === "invalid_cursor")) return memberError(error.data);
     return memberError("service_unavailable");
   }
+}
+
+function withOrigin(response: Response, origin: string) {
+  response.headers.set("Access-Control-Allow-Origin", origin);
+  response.headers.set("Vary", "Origin");
+  return response;
+}
+
+async function preflight(ctx: any, req: Request) {
+  const origin = req.headers.get("origin");
+  if (!origin || !await ctx.runQuery(internal.connectedApps.resolvePublicAppInternal, { origin })) {
+    return new Response(null, { status: 403 });
+  }
+  return withOrigin(new Response(null, { status: 204, headers: {
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Idempotency-Key, X-Polynet-Member-Token",
+    "Access-Control-Max-Age": "600",
+  } }), origin);
+}
+
+async function publicConfig(ctx: any, req: Request) {
+  const origin = req.headers.get("origin");
+  const slug = new URL(req.url).searchParams.get("community");
+  const config = origin && slug && await ctx.runQuery(internal.connectedApps.resolvePublicAppInternal, { origin, slug });
+  if (!config || !origin) return json(404, { error: { code: "resource_not_found", message: "Not found." } });
+  const response = withOrigin(json(200, config), origin);
+  response.headers.set("Cache-Control", "public, max-age=60");
+  return response;
+}
+
+// Only an absent Authorization header selects public OAuth. Never retry a
+// malformed or invalid secret as a public client.
+async function oauthRequest(ctx: any, req: Request, revoke: boolean) {
+  const server = req.headers.has("authorization") ? await requireApp(ctx, req) : null;
+  if (server instanceof Response) return server;
+  const origin = server ? null : req.headers.get("origin");
+  if (!server && !origin) return json(401, { error: "app_secret_required" });
+  const raw = await req.text();
+  const invalid = (status = 400) => server && revoke ? json(200, {}) : json(status, { error: "invalid_request" });
+  if (raw.length > 4000) return invalid(413);
+  const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  let body: Record<string, unknown>;
+  if (server && !revoke && contentType === "application/x-www-form-urlencoded") {
+    const params = new URLSearchParams(raw);
+    body = Object.fromEntries(["grant_type", "redirect_uri", "code", "code_verifier"].map(key => [key, params.get(key)]));
+  } else {
+    if (!server && contentType !== "application/json") return invalid();
+    try { body = JSON.parse(raw); } catch { return invalid(); }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return invalid();
+  }
+  const app = server ?? (typeof body.client_id === "string" && body.client_id &&
+    await ctx.runQuery(internal.connectedApps.resolvePublicAppInternal, { origin, clientId: body.client_id }));
+  if (!app) return json(401, { error: "invalid_client" });
+  const reply = (status: number, payload: unknown) => origin ? withOrigin(json(status, payload), origin) : json(status, payload);
+  const auth = server ? { appSecretHash: app.appSecretHash } : { origin };
+  if (revoke) {
+    if (typeof body.token !== "string" || !/^pmem_[a-f0-9]{64}$/.test(body.token)) {
+      return server ? json(200, {}) : reply(400, { error: "invalid_request" });
+    }
+    const result = await ctx.runMutation(internal.connectedApps.revokeConnectedAppMemberSessionInternal, {
+      ...auth, appId: app.appId, tokenHash: await sha256Hex(body.token),
+    });
+    return !server && !result ? json(401, { error: "invalid_client" }) : reply(200, {});
+  }
+  const field = (value: unknown) => typeof value === "string" ? (server ? value.trim() : value) : "";
+  const grantType = field(body.grant_type);
+  const code = field(body.code);
+  const redirectUri = field(body.redirect_uri);
+  const codeVerifier = field(body.code_verifier);
+  if (grantType && grantType !== "authorization_code") return reply(400, { error: "unsupported_grant_type" });
+  if (!grantType || !/^pcode_[a-f0-9]{48}$/.test(code) || !redirectUri || !codeVerifier) {
+    return reply(400, { error: "invalid_request" });
+  }
+  const memberToken = opaqueToken("pmem_");
+  const exchanged = await ctx.runMutation(internal.connectedApps.exchangeConnectedAppAuthCodeInternal, {
+    ...auth, appId: app.appId, communityId: app.communityId, codeHash: await sha256Hex(code),
+    memberTokenHash: await sha256Hex(memberToken), redirectUri, codeVerifier,
+  });
+  if (!exchanged.ok) return reply(400, { error: exchanged.error });
+  return reply(200, {
+    user: exchanged.user, access: exchanged.access,
+    ...(exchanged.scope ? {
+      member_token: memberToken, token_type: "PolynetMember",
+      expires_in: exchanged.expires_in, scope: exchanged.scope,
+    } : {}),
+  });
 }
 
 export function registerConnectedAppRoutes(args: { http: any; httpAction: any }) {
@@ -286,89 +388,16 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
     }),
   });
 
-  // Sign in with Polynet: exchange a one-time OAuth 2.1 + PKCE authorization
-  // code for verified user identity + live server-evaluated community access.
-  args.http.route({
-    path: CONNECTED_APP_OAUTH_TOKEN_PATH,
-    method: "POST",
-    handler: args.httpAction(async (ctx: any, req: Request) => {
-      const app = await requireApp(ctx, req);
-      if (app instanceof Response) return app;
-      const raw = await req.text();
-      if (raw.length > 4_000) return json(413, { error: "invalid_request" });
-      const contentType = String(req.headers.get("content-type") ?? "").toLowerCase();
-      let grantType = "";
-      let code = "";
-      let redirectUri = "";
-      let codeVerifier = "";
-      if (contentType.includes("application/x-www-form-urlencoded")) {
-        const params = new URLSearchParams(raw);
-        grantType = String(params.get("grant_type") ?? "").trim();
-        code = String(params.get("code") ?? "").trim();
-        redirectUri = String(params.get("redirect_uri") ?? "").trim();
-        codeVerifier = String(params.get("code_verifier") ?? "").trim();
-      } else {
-        let body: any = null;
-        try { body = JSON.parse(raw); } catch { body = null; }
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-          return json(400, { error: "invalid_request" });
-        }
-        grantType = typeof body.grant_type === "string" ? body.grant_type.trim() : "";
-        code = typeof body.code === "string" ? body.code.trim() : "";
-        redirectUri = typeof body.redirect_uri === "string" ? body.redirect_uri.trim() : "";
-        codeVerifier = typeof body.code_verifier === "string" ? body.code_verifier.trim() : "";
-      }
-      if (!grantType) {
-        return json(400, { error: "invalid_request" });
-      }
-      if (grantType !== "authorization_code") {
-        return json(400, { error: "unsupported_grant_type" });
-      }
-      if (!/^pcode_[a-f0-9]{48}$/.test(code) || !redirectUri || !codeVerifier) {
-        return json(400, { error: "invalid_request" });
-      }
-      // Only the hash enters Convex. A scope-less exchange discards this candidate.
-      const memberToken = opaqueToken("pmem_");
-      const exchanged = await ctx.runMutation(internal.connectedApps.exchangeConnectedAppAuthCodeInternal, {
-        appId: app.appId,
-        communityId: app.communityId,
-        codeHash: await sha256Hex(code),
-        appSecretHash: app.appSecretHash,
-        memberTokenHash: await sha256Hex(memberToken),
-        redirectUri,
-        codeVerifier,
-      });
-      if (!exchanged.ok) {
-        return json(400, { error: exchanged.error });
-      }
-      return json(200, {
-        user: exchanged.user, access: exchanged.access,
-        ...(exchanged.scope ? {
-          member_token: memberToken, token_type: "PolynetMember",
-          expires_in: MEMBER_SESSION_SECONDS, scope: exchanged.scope,
-        } : {}),
-      });
-    }),
-  });
-
-  args.http.route({
-    path: CONNECTED_APP_OAUTH_REVOKE_PATH,
-    method: "POST",
-    handler: args.httpAction(async (ctx: any, req: Request) => {
-      const app = await requireApp(ctx, req);
-      if (app instanceof Response) return app;
-      const raw = await req.text();
-      if (raw.length > 4000) return json(200, {});
-      let token: unknown;
-      try { token = JSON.parse(raw)?.token; } catch { return json(200, {}); }
-      if (typeof token === "string" && /^pmem_[a-f0-9]{64}$/.test(token)) {
-        await ctx.runMutation(internal.connectedApps.revokeConnectedAppMemberSessionInternal, {
-          appId: app.appId, appSecretHash: app.appSecretHash, tokenHash: await sha256Hex(token),
-        });
-      }
-      return json(200, {});
-    }),
-  });
+  args.http.route({ path: publicConfigPath, method: "GET", handler: args.httpAction(publicConfig) });
+  const options = args.httpAction(preflight);
+  for (const path of [publicConfigPath, CONNECTED_APP_OAUTH_TOKEN_PATH, CONNECTED_APP_OAUTH_REVOKE_PATH]) {
+    args.http.route({ path, method: "OPTIONS", handler: options });
+  }
+  args.http.route({ pathPrefix: memberPrefix, method: "OPTIONS", handler: options });
+  for (const path of [CONNECTED_APP_OAUTH_TOKEN_PATH, CONNECTED_APP_OAUTH_REVOKE_PATH]) {
+    args.http.route({ path, method: "POST", handler: args.httpAction((ctx: any, req: Request) =>
+      oauthRequest(ctx, req, path === CONNECTED_APP_OAUTH_REVOKE_PATH)) });
+  }
 
   for (const method of ["GET", "POST"]) {
     args.http.route({

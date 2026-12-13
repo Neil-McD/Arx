@@ -8,6 +8,8 @@ export type CloudConnectedApp = {
   webhook_url: string | null;
   app_url: string | null;
   redirect_urls: string[];
+  client_kind?: "public" | "confidential";
+  allowed_origins?: string[];
   secret_hint: string;
   created_at: string;
 };
@@ -16,6 +18,8 @@ export type ConnectedAppAuthorizeContext =
   | {
       ok: true;
       redirect_uri: string;
+      client_kind: "public" | "confidential";
+      session_ttl_seconds: number;
       scopes?: ConnectedAppMemberScope[];
       app: { app_id: string; name: string; app_url: string | null };
       community: { slug: string; name: string };
@@ -43,6 +47,17 @@ export async function registerCloudConnectedApp(params: AppsCall & { name: strin
     ...(params.webhookUrl ? { webhookUrl: params.webhookUrl } : {}),
     ...(params.appUrl ? { appUrl: params.appUrl } : {}),
     ...(params.redirectUrls?.length ? { redirectUrls: params.redirectUrls } : {}),
+  });
+}
+
+export async function registerCloudPublicConnectedApp(params: AppsCall & {
+  origin: string; name?: string; redirectPaths?: string[];
+}): Promise<{ client_id: string; name: string; client_kind: "public"; allowed_origins: string[]; redirect_urls: string[] }> {
+  const { client: convex, authSubject } = await client(params.session);
+  return await convex.mutation("connectedApps:registerPublicConnectedApp" as any, {
+    authSubject, communityId: params.communityId, origin: params.origin,
+    ...(params.name !== undefined ? { name: params.name } : {}),
+    ...(params.redirectPaths !== undefined ? { redirectPaths: params.redirectPaths } : {}),
   });
 }
 

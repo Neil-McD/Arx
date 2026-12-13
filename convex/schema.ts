@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { communityWeeklyDigestSnapshotValidator } from "./communityWeeklyDigestValidators";
 import { channelAccessModeValidator, channelPostingPolicyValidator, channelReplyPolicyValidator } from "./communityChannelValidators";
 
+const connectedAppClientKind = v.optional(v.union(v.literal("confidential"), v.literal("public")));
 const connectedAppMemberScope = v.union(
   v.literal("member:read"), v.literal("member:write"), v.literal("guide:chat"),
 );
@@ -1679,15 +1680,17 @@ export default defineSchema({
   // Connected apps (one door, connectedApps.ts): a builder's own app,
   // registered with their community. Its secret is kept only as a hash.
   connectedApps: defineTable({
+    clientKind: connectedAppClientKind,
+    allowedOrigins: v.optional(v.array(v.string())),
     memberCursorKey: v.optional(v.string()),
     memberSessionGeneration: v.optional(v.number()),
     communityId: v.id("communities"),
     appId: v.string(),
     name: v.string(),
-    secretHash: v.string(),
+    secretHash: v.optional(v.string()),
     secretHint: v.string(),
     // Signs access.changed webhooks (Standard Webhooks); Polynet signs with it.
-    signingSecret: v.string(),
+    signingSecret: v.optional(v.string()),
     webhookUrl: v.optional(v.string()),
     // Where members open the app: shown in the community's left column.
     appUrl: v.optional(v.string()),
@@ -1700,6 +1703,8 @@ export default defineSchema({
   })
     .index("by_community", ["communityId"])
     .index("by_appId", ["appId"])
+    .index("by_community_active", ["communityId", "revokedAt"])
+    .index("by_public_origin", ["clientKind", "revokedAt", "allowedOrigins"])
     .index("by_secretHash", ["secretHash"])
     .index("by_revokedAt", ["revokedAt"]),
   // Short-lived one-time OAuth 2.1 + PKCE authorization codes for connected apps
@@ -1724,6 +1729,7 @@ export default defineSchema({
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_expiresAt", ["expiresAt"]),
   connectedAppMemberSessions: defineTable({
+    clientKind: connectedAppClientKind,
     appId: v.string(),
     communityId: v.id("communities"),
     userId: v.id("users"),

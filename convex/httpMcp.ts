@@ -1,3 +1,4 @@
+import { ConvexError } from "convex/values";
 import { MCP_SERVER_INSTRUCTIONS } from "../shared/aiPostingRules";
 import type { PublicHttpAction } from "convex/server";
 import {
@@ -428,6 +429,25 @@ export function forOutsideAi(value: unknown): unknown {
   return { ...rest, ...(deduped ? { already_done: true } : {}) };
 }
 
+// A first community has no role yet. Offer this account-level tool to
+// everyone and check management of an existing community in the mutation.
+const connectAppTool = {
+  name: "polynet_connect_app",
+  title: "Connect a browser app",
+  description: "Register an exact website origin for member sign-in and return a browser SDK snippet. Requires owner or admin access. Only create a missing community when requested.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object", additionalProperties: false, required: ["community", "origin"],
+    properties: {
+      community: { type: "string", description: "Community slug", minLength: 3, maxLength: 64 },
+      create_if_missing: { type: "boolean", default: false },
+      name: { type: "string", minLength: 1, maxLength: 120, description: "App name, also used when creating the community" },
+      origin: { type: "string", maxLength: 512, description: "Exact HTTPS origin or local HTTP origin with port, without a trailing slash" },
+      redirect_paths: { type: "array", items: { type: "string", maxLength: 512 }, minItems: 1, maxItems: 5, default: ["/"] },
+    },
+  },
+};
+
 // Runs one tool for the person the door verified; tools/call has already
 // checked the tool is offered and its arguments fit.
 export async function handleToolCall(args: {
@@ -444,6 +464,18 @@ export async function handleToolCall(args: {
   | { ok: false; type: "tool"; message: string; code?: string; details?: Record<string, unknown> }
   | { ok: false; type: "protocol"; message: string }> {
   const { ctx, authSubject, actor, toolName, toolArgs } = args;
+  if (toolName === connectAppTool.name) {
+    try {
+      const structuredContent = await ctx.runMutation(internal.connectedApps.connectPublicAppInternal,
+        { ...toolArgs, userId: actor.dbUserId });
+      return { ok: true, result: { content: buildToolTextContent(structuredContent), structuredContent, isError: false } };
+    } catch (error) {
+      const details = error instanceof ConvexError ? error.data : null;
+      const code = typeof details?.code === "string" ? details.code : "connect_app_failed";
+      return { ok: false, type: "tool", code, message: code,
+        ...(details?.retry_after_ms ? { details: { retry_after_ms: details.retry_after_ms } } : {}) };
+    }
+  }
 
   if (
     (POLYNET_CANONICAL_TOOL_NAMES as readonly string[]).includes(toolName)
@@ -630,6 +662,7 @@ export async function handleMcpPost(args: {
       tools: [
         ...getPolynetMcpToolDefinitions().filter((tool) => tool.annotations.readOnlyHint === true),
         ...actionToolsFor(role, "own_ai").map(actionToolDefinition),
+        connectAppTool,
       ],
     });
   }
@@ -652,7 +685,7 @@ export async function handleMcpPost(args: {
     // through its own named tool, its description and its labels.
     const named = actionTool(toolName)?.door === "guide" ? null : actionTool(toolName);
     const reading = getPolynetMcpToolDefinition(toolName);
-    const definition = named ? actionToolDefinition(named) : reading?.annotations?.readOnlyHint === true ? reading : null;
+    const definition = toolName === connectAppTool.name ? connectAppTool : named ? actionToolDefinition(named) : reading?.annotations?.readOnlyHint === true ? reading : null;
     if (!definition) {
       return jsonRpcErrorResponse(req, jsonResponse, id, -32601, "Tool not found.");
     }

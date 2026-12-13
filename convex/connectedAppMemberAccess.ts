@@ -1,3 +1,4 @@
+import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
@@ -13,6 +14,14 @@ import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCor
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 
 export const MEMBER_SESSION_SECONDS = 8 * 60 * 60;
+export function memberSessionSeconds(kind?: "public" | "confidential") {
+  return kind === "public" ? 900 : MEMBER_SESSION_SECONDS;
+}
+
+export function allowsBrowserOrigin(app: Doc<"connectedApps"> | null, origin: string) {
+  return !!origin && origin !== "*" && origin !== "null" && app?.clientKind === "public" &&
+    app.revokedAt === undefined && app.allowedOrigins?.includes(origin) === true;
+}
 
 export type ConnectedMemberActor = {
   appId: string;
@@ -30,7 +39,10 @@ export async function pairwiseMemberId(appId: string, userId: string) {
   return "pusr_" + (await sha256Hex(`${appId}:${userId}`)).slice(0, 32);
 }
 
-export type Credentials = { appSecretHash: string; memberTokenHash: string };
+export const memberCredentialArgs = {
+  memberTokenHash: v.string(), appSecretHash: v.optional(v.string()), origin: v.optional(v.string()),
+};
+export type Credentials = { appSecretHash?: string; origin?: string; memberTokenHash: string };
 
 // Shared by consent, redemption and every authenticated operation. Ownership
 // permits entry without inventing a seat or inheriting administrative grants.
@@ -64,11 +76,18 @@ export async function connectedMemberBinding(
 export async function resolveConnectedMemberActor(
   ctx: QueryCtx, credentials: Credentials, required: readonly ConnectedAppMemberScope[],
 ) {
-  const app = await ctx.db.query("connectedApps")
-    .withIndex("by_secretHash", q => q.eq("secretHash", credentials.appSecretHash)).unique();
-  if (!app || app.revokedAt !== undefined) return { error: "app_secret_invalid" } as const;
   const session = await ctx.db.query("connectedAppMemberSessions")
     .withIndex("by_tokenHash", q => q.eq("tokenHash", credentials.memberTokenHash)).unique();
+  const { origin, appSecretHash } = credentials;
+  if (origin !== undefined) {
+    if (appSecretHash !== undefined || session?.clientKind !== "public") return { error: "member_session_invalid" } as const;
+    const app = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", session.appId)).unique();
+    if (!allowsBrowserOrigin(app, origin)) return { error: "member_session_invalid" } as const;
+    return resolveConnectedMemberSession(ctx, app, session, required);
+  }
+  const app = appSecretHash ? await ctx.db.query("connectedApps")
+    .withIndex("by_secretHash", q => q.eq("secretHash", appSecretHash)).unique() : null;
+  if (!app || app.clientKind === "public" || app.revokedAt !== undefined) return { error: "app_secret_invalid" } as const;
   return resolveConnectedMemberSession(ctx, app, session, required);
 }
 
@@ -79,12 +98,14 @@ export async function resolveConnectedMemberSession(
   required: readonly ConnectedAppMemberScope[],
 ) {
   if (!app || app.revokedAt !== undefined || !session || session.appId !== app.appId || session.communityId !== app.communityId ||
+      (session.clientKind ?? "confidential") !== (app.clientKind ?? "confidential") ||
+      (app.clientKind === "public" && !allowsBrowserOrigin(app, new URL(session.redirectUri).origin)) ||
       session.revokedAt !== undefined || session.appGeneration !== (app.memberSessionGeneration ?? 0) ||
       !app.redirectUrls?.includes(session.redirectUri)) {
     return { error: "member_session_invalid" } as const;
   }
   const now = Date.now();
-  if (session.expiresAt <= now || session.createdAt + MEMBER_SESSION_SECONDS * 1000 <= now) {
+  if (session.expiresAt <= now || session.createdAt + memberSessionSeconds(session.clientKind) * 1000 <= now) {
     return { error: "member_session_expired" } as const;
   }
   if (!parseConnectedAppScopes(session.scopes.join(" ")) || required.some(scope => !session.scopes.includes(scope))) {

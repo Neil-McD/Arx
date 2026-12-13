@@ -477,14 +477,26 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   communities with active webhook-configured connected apps). Tables:
   `connectedApps`, `connectedAppDeliveries`.
 - **Sign in with Polynet** uses PKCE at `/oauth/authorize` and
-  `POST /apps/v1/oauth/token`. Omitting scope keeps identity-only sign-in.
+  `POST /apps/v1/oauth/token`. Confidential apps can omit scope for identity-only sign-in.
   Delegation requires `member:read`. Both optional grants, `member:write` and
   `guide:chat`, require read access.
   Approval binds `connectedAppAuthCodes` to current
   app, community and member generations. Exchange creates a pairwise identity
-  in `connectedAppUserIdentities` and, for delegated consent, an eight-hour
+  in `connectedAppUserIdentities` and, for delegated consent, a
   `connectedAppMemberSessions` record storing only the token hash.
-  `GET /apps/v1/member/me` requires both the app secret and member token.
+  Confidential apps (including legacy rows without a client kind) require
+  the server secret and a separate member token for eight-hour sessions.
+  Only confidential apps can use access, sales, milestones and webhooks.
+- **Public browser apps** use `GET /apps/v1/public/config?community=<slug>`
+  from a registered origin. Discovery varies by origin and caches for 60 seconds.
+  Each public client owns one exact HTTPS origin or local HTTP loopback port.
+  Preflight checks registration without credentials. Exchange requires delegated
+  consent, the public client ID, S256 and a registered same-origin redirect.
+  The browser receives a 15-minute bearer token and a pairwise profile without
+  email. Public clients have no app secret. The member routes check the stored
+  client kind and origin at use, including on writes. CORS is restricted to
+  public clients and never enables cookies. Both client kinds share the same
+  live member checks and revocation path.
   `connectedAppMemberAccess` checks current entitlement, callback, block and
   generations and charges the shared per-user read budget (120/min, 5,000/day).
   Owners need no membership row and apps receive no manager privileges.
@@ -492,7 +504,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   sessions and pending delegated codes, including after a callback is re-added.
   `POST /apps/v1/oauth/revoke` idempotently ends the caller app’s session.
   Expiry is enforced on every request and an hourly job purges expired rows.
-- **Connected app Member API** under `/apps/v1/member` is server-to-server.
+- **Connected app Member API** under `/apps/v1/member` supports both client kinds.
   `httpConnectedApps` checks headers and returns private, uncached JSON.
   `connectedApps.connectedAppMemberContentInternal` runs each request in a
   single mutation. `connectedAppMemberRequest` validates 14 content GETs
@@ -599,6 +611,14 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `communityOperations`
   (a change to the community itself and its receipt in one transaction),
   `polynetCanonicalReceipts`; Cloudflare edge `workers/polynet-edge/src/mcpProxy.ts` (OAuth metadata, proxy).
+- **Browser app setup** via `polynet_connect_app` is available before a
+  person owns a community. `connectedApps.connectPublicAppInternal` requires
+  verified email and account setup. Existing communities require current
+  owner or admin access. With `create_if_missing`, the same transaction calls
+  `communityLifecycle.createCommunityForOwner` with Studio’s defaults and
+  limit of ten live unfunded communities. Funded and archived communities
+  do not consume a free slot. Retries reuse the client ID for that community
+  and origin and merge up to five redirects. Studio registration uses the same public app helper.
 - **Reached by:** `/runtime/mcp`, `/.well-known/oauth-*`.
 - **Tables:** `polynetCanonicalOperationReceipts`, `accessBudgetCounters`
   (`accessBudgets`: what a person's own AI reads and writes, a minute and a

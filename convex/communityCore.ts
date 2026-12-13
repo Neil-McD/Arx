@@ -5,6 +5,7 @@ import {
 } from "./communitySubscriptionLifecycle";
 export { communitySubscriptionStatusGrantsAccess, normalizeCommunitySubscriptionStatus };
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
+import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
 import {
   buildCommunityResourceDirectoryFields,
   buildCommunityResourceModuleDirectoryFields,
@@ -1290,18 +1291,14 @@ export async function resolveCommunityMembershipEntitlementState(args: {
   };
 }
 
-// Live communities an owner may have before the next one needs its own Agent
-// plan: one (Neil, Nov 17 2026; it was ten). Callers exempt the platform
-// owner and a community with its own plan. Communities someone already has
-// are never taken away: the rule only stops the next free one.
-export const FREE_COMMUNITIES_PER_OWNER = 1;
+// Studio and MCP share this guard for new free communities. Active
+// founder plans fund their own community without consuming a free slot.
+export const FREE_COMMUNITIES_PER_OWNER = 10;
 
-// Counts every live community the owner has (archived ones don't count), never
-// a truncated page of their history; stops at the limit.
 export async function requireOwnerBelowFreeCommunityLimit(ctx: any, ownerId: any): Promise<void> {
   let live = 0;
   for await (const row of ctx.db.query("communities").withIndex("by_owner", (q: any) => q.eq("ownerId", ownerId))) {
-    if (!communityIsActive(row as any)) continue;
+    if (!communityIsActive(row) || (await resolveCommunityInferenceFundingAdmission(ctx, row._id)).ok) continue;
     live += 1;
     if (live >= FREE_COMMUNITIES_PER_OWNER) throw new Error("community_owner_limit_reached");
   }
