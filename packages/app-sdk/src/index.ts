@@ -8,6 +8,7 @@ export {
   type GuideAnswer,
   type GuideApproval,
   type GuideMessage,
+  type GuideStreamEvent,
   type GuideThread,
   type GuideTurn,
   type GuideTurnStatus,
@@ -36,22 +37,25 @@ export {
   type Page,
   type PodJoinResult,
   type PolynetErrorPayload,
+  type PublicAppAdmission,
+  type PublicAppAdmissionPlan,
   type ReactionResult,
   type RequestOptions,
+  type StreamTurnOptions,
   type WaitForTurnOptions,
   type WriteOptions,
-} from "./contracts.ts";
-export { PolynetError, parsePolynetError, redactPolynetSecrets } from "./errors.ts";
+} from "./contracts.js";
+export { PolynetError, parsePolynetError, redactPolynetSecrets } from "./errors.js";
 export {
   buildAuthorizeUrl,
   createPkcePair,
   isMemberGrant,
   randomBase64Url,
   type AuthorizeUrlInput,
-} from "./oauth.ts";
+} from "./oauth.js";
 export {
   createPolynetApp,
   type AppConfig,
   type MemberClient,
   type PolynetApp,
-} from "./client.ts";
+} from "./client.js";

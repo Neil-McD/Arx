@@ -1,7 +1,7 @@
-import type { MemberScope } from "./contracts.ts";
-import type { MemberClient, PolynetApp } from "./client.ts";
-import { PolynetError } from "./errors.ts";
-import { createPkcePair, isMemberGrant, randomBase64Url } from "./oauth.ts";
+import type { MemberScope } from "./contracts.js";
+import type { MemberClient, PolynetApp } from "./client.js";
+import { PolynetError } from "./errors.js";
+import { createPkcePair, isMemberGrant, randomBase64Url } from "./oauth.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

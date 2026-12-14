@@ -31,13 +31,13 @@ import type {
   RequestOptions,
   WaitForTurnOptions,
   WriteOptions,
-} from "./contracts.ts";
-import { parsePolynetError, PolynetError } from "./errors.ts";
+} from "./contracts.js";
+import { parsePolynetError, PolynetError } from "./errors.js";
 import {
   buildAuthorizeUrl,
   exchangeAuthorizationCode,
   revokeMemberToken,
-} from "./oauth.ts";
+} from "./oauth.js";
 
 export type AppConfig = {
   appId: string;

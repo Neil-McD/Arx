@@ -297,12 +297,13 @@ export const connectPublicAppInternal = internalMutation({
       });
       if (!budget.ok) throw new ConvexError({ code: "rate_limited", retry_after_ms: budget.retryAfterMs });
       const app = await upsertPublicApp(ctx, user._id, community._id, args.origin, redirects, args.name);
-      const apiOrigin = process.env.CONVEX_SITE_URL || "https://wry-hawk-715.convex.site";
+      const webOrigin = readPublicAppBaseUrl();
+      const apiOrigin = webOrigin;
       const options = { community: slug, apiOrigin, redirectUri: redirects[0] };
       return {
         community: { slug, name: community.name, created: !existing }, app,
-        api_origin: apiOrigin, web_origin: readPublicAppBaseUrl(),
-        snippet: `import { connect } from "@polynet/app-sdk/browser";\nconst app = connect(${JSON.stringify(options)});\nawait app.handleCallback();`,
+        api_origin: apiOrigin, web_origin: webOrigin,
+        snippet: `import { connect } from "@polynet/app-sdk/browser";\nconst app = connect(${JSON.stringify(options)});\nconst state = await app.ready();`,
       };
     } catch (error) {
       // Throw through the mutation boundary so a failed registration rolls

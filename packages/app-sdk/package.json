@@ -1,27 +1,39 @@
 {
   "name": "@polynet/app-sdk",
-  "version": "0.1.0",
-  "description": "Zero-dependency TypeScript SDK for creator-hosted PolyNet community experiences.",
+  "version": "0.2.0",
+  "description": "Zero-dependency TypeScript SDK for custom web apps and interactive worlds powered by PolyNet.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Neil-McD/Arx.git",
+    "directory": "packages/app-sdk"
+  },
+  "homepage": "https://www.polynet.ai",
   "type": "module",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     },
     "./worker": {
-      "types": "./src/worker.ts",
-      "default": "./src/worker.ts"
+      "types": "./dist/worker.d.ts",
+      "default": "./dist/worker.js"
     },
     "./browser": {
-      "types": "./src/browser.ts",
-      "default": "./src/browser.ts"
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
     }
   },
   "files": [
-    "src",
+    "dist",
     "README.md"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

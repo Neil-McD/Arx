@@ -4,8 +4,8 @@ import {
   createPolynetApp,
   PolynetError,
   redactPolynetSecrets,
-} from "../src/index.ts";
-import { createPolynetWorkerAuth, sanitizeReturnPath } from "../src/worker.ts";
+} from "../src/index.js";
+import { createPolynetWorkerAuth, sanitizeReturnPath } from "../src/worker.js";
 
 const TEST_APP_ID = "app_test123";
 const TEST_APP_SECRET = `psk_${"a".repeat(48)}`;

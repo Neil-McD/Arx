@@ -1,4 +1,4 @@
-import type { PolynetErrorPayload } from "./contracts.ts";
+import type { PolynetErrorPayload } from "./contracts.js";
 
 const SECRET_PATTERNS = [
   /psk_[a-f0-9]{16,}/gi,

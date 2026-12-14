@@ -492,7 +492,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   Each public client owns one exact HTTPS origin or local HTTP loopback port.
   Preflight checks registration without credentials. Exchange requires delegated
   consent, the public client ID, S256 and a registered same-origin redirect.
-  The browser receives a 15-minute bearer token and a pairwise profile without
+  The browser receives a 4-hour bearer token and a pairwise profile without
   email. Public clients have no app secret. The member routes check the stored
   client kind and origin at use, including on writes. CORS is restricted to
   public clients and never enables cookies. Both client kinds share the same

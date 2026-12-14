@@ -239,15 +239,19 @@ export type MemberRoomJoin = {
   role: "participant";
 };
 
-export type AppSurfaceContext = {
-  location: string;
-  channel?: string;
-  thread_id?: string;
-  course_id?: string;
-  lesson_id?: string;
-  pod_slug?: string;
-  event_id?: string;
-};
+/**
+ * Surface context sent to the Guide. Pass `location` plus at most ONE
+ * member-visible resource target (`channel`, `thread_id`, `course_id`,
+ * `lesson_id`, `pod_slug`, or `event_id`).
+ */
+export type AppSurfaceContext =
+  | { location: string }
+  | { location: string; channel: string }
+  | { location: string; thread_id: string }
+  | { location: string; course_id: string }
+  | { location: string; lesson_id: string }
+  | { location: string; pod_slug: string }
+  | { location: string; event_id: string };
 
 export type GuideMessage = {
   id: string;
@@ -298,6 +302,19 @@ export type WaitForTurnOptions = RequestOptions & {
   timeoutMs?: number;
   pollIntervalsMs?: readonly number[];
   onPoll?: (turn: GuideTurn) => void;
+};
+
+export type GuideStreamEvent =
+  | { event: "status"; id: string | null; data: { turn_id: string; status: string } }
+  | { event: "delta"; id: string | null; data: { turn_id: string; delta: string } }
+  | { event: "approval_required"; id: string | null; data: { turn_id: string; approval_id: string | null } }
+  | { event: "done"; id: string | null; data: { turn_id: string } }
+  | { event: "error"; id: string | null; data: { turn_id: string; code: string; message: string } };
+
+export type StreamTurnOptions = WaitForTurnOptions & {
+  onDelta?: (delta: string, fullText: string) => void;
+  onEvent?: (event: GuideStreamEvent) => void;
+  onApprovalRequired?: (approvalId: string | null) => void;
 };
 
 export type PolynetErrorPayload = {

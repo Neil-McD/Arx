@@ -3,7 +3,7 @@ id: product.guide.build_connected_member_app
 title: Build a World or Custom App on PolyNet
 audience: builder, llm
 status: alpha-current
-last_verified: 2026-12-12
+last_verified: 2026-12-14
 ---
 
 # Build a World or Custom App on PolyNet
@@ -26,50 +26,57 @@ polynet_connect_app({
 })
 ```
 
-PolyNet creates or selects your community, registers your exact website origin as a **Public Browser App** (no `app_secret`, no `SESSION_SECRET`, no server proxy), and returns public config only.
+PolyNet creates or selects your community, registers your exact website origin as a **Public Browser App** (no `app_secret`, no `SESSION_SECRET`, no server proxy), and returns public config pointing at `https://www.polynet.ai`.
 
-## 2. Connect Your Frontend in 3 Lines (`@polynet/app-sdk/browser`)
+## 2. Connect Your Frontend (`@polynet/app-sdk/browser`)
 
 ```ts
 import { connect } from "@polynet/app-sdk/browser";
 
 const city = connect({ community: "eon-city" });
 
-// On page load, handle OAuth PKCE callback if returning from PolyNet:
-await city.handleCallback();
+// On page load: discovers config + admission offer, handles OAuth callback,
+// restores any tab session, and revalidates live access via /member/me.
+const state = await city.ready();
 
-// Sign in when the user clicks "Sign in with PolyNet":
-// await city.signIn();
+if (state.status === "guest") {
+  // Show your guest experience and wire your button to signIn():
+  // await city.signIn({ continuation: { draft: "Optional state across sign-in" } });
+}
 
-if (city.isSignedIn()) {
-  const me = await city.me();
+if (state.status === "member") {
   const channels = await city.channels.list({ section: "shared" });
   const courses = await city.courses.list();
-  const turn = await city.guide.sendTurn({
-    text: "What should I explore next?",
-    surface_context: { location: "promenade" },
-  });
-  const reply = await city.guide.waitForTurn(turn.id);
+  if (state.me.guide.available) {
+    const turn = await city.guide.sendTurn({
+      text: "What should I explore next?",
+      surface_context: { location: "promenade" },
+    });
+    const reply = await city.guide.streamTurn(turn.id, {
+      onDelta: (_delta, fullText) => renderGuideStream(fullText),
+    });
+  }
 }
 ```
 
 ### Browser Security Guarantees
-- **OAuth 2.1 PKCE S256** + random `state` + exact registered redirect URL.
-- **15-minute memory-only token** — never written to `localStorage` or cookies; renewed via top-level PolyNet sign-in.
+- **OAuth 2.1 PKCE S256** + random `state` (35-minute sign-in transaction) + exact registered redirect URL.
+- **4-hour `pmem_` bearer token** — held in memory or tab-scoped `sessionStorage` by default (never `localStorage` or cookies; pass `persistSession: false` for memory-only), and live-revalidated via `GET /apps/v1/member/me`.
 - **Exact registered-origin CORS** (`credentials: "omit"`, never `*`).
 - **No email disclosure** on public browser sign-in (pairwise `user.id`, `name`, `avatar_url`, and live `access` only).
 - **Strict member ceiling** — even community owners stay strictly member-scoped (`isManager: false`) inside connected worlds.
-- If your site sets a `Content-Security-Policy`, allow PolyNet's exact API origin in `connect-src` (e.g. `connect-src 'self' https://wry-hawk-715.convex.site`). Keep `script-src 'self'`.
+- **Pure-query edge reads & fetch-SSE** — requests to `https://www.polynet.ai/apps/v1/*` run GET reads as pure Convex queries with Cloudflare edge rate limiting and stream Guide turns over `fetch`-SSE (`Authorization` header, never query strings).
+- If your site sets a `Content-Security-Policy`, allow PolyNet's exact API origin in `connect-src` (e.g. `connect-src 'self' https://www.polynet.ai`). Keep `script-src 'self'`.
 
-## 3. Available Member API Capabilities (All 27 Operations)
+## 3. Available Member API Capabilities (All 27 Operations + Live Guide SSE)
 
 All three delegated scopes (`member:read`, `member:write`, `guide:chat`) are live:
 
-- **Identity & access:** `me()` → `{ user, community, access: { allowed, tier, grants }, scopes, guide }`
-- **Channels & discussions:** `channels.list`, `channels.markRead`, `threads.list`, `threads.get`, `threads.create`, `threads.replies`, `threads.reply`, `reactions.set`
+- **Identity, admission & access:** `discover()` → `{ client_id, community, web_origin, scopes, admission }`; `me()` → `{ user, community, access: { allowed, tier, grants }, scopes, guide }`
+- **Channels & discussions:** `channels.list` (includes fail-closed `pinned_root_id`), `channels.markRead`, `threads.list`, `threads.get`, `threads.create`, `threads.replies`, `threads.reply` (roots/replies include `via_ai`), `reactions.set`
 - **Courses & progress:** `courses.list`, `courses.get`, `courses.lessons`, `courses.progress`, `lessons.get`, `lessons.setDone`
 - **Pods, events & live call rooms:** `pods.list`, `pods.get`, `pods.requestJoin`, `events.list`, `events.get`, `events.callRoom`, `events.joinCallRoom` (60s single-use participant-only PolyNet room handoff)
-- **Authenticated Community Guide (app-isolated history):** `guide.thread`, `guide.sendTurn` (with `surface_context`), `guide.getTurn`, `guide.waitForTurn`, `guide.approvals`, `guide.answerApproval`
+- **Authenticated Community Guide (app-isolated history):** `guide.thread`, `guide.sendTurn` (with `surface_context`: `location` plus at most one resource target), `guide.getTurn`, `guide.streamTurn` (live `fetch`-SSE with `Last-Event-ID` reconnect & polling fallback), `guide.waitForTurn`, `guide.approvals`, `guide.answerApproval`
 
 ## 4. Three.js / WebGL World Recipe
 
@@ -82,8 +89,8 @@ All three delegated scopes (`member:read`, `member:write`, `guide:chat`) are liv
 
 ## 5. Advanced: Confidential Server Mode (Custom Billing / Webhooks)
 
-Only needed if your product runs its **own checkout or Stripe webhooks** (`POST /apps/v1/sales`, `GET /apps/v1/access?email=`, `POST /apps/v1/milestones`). For those server-to-server flows, register a confidential app under **Manage → Your app** and use `@polynet/app-sdk` + `@polynet/app-sdk/worker` with stateless AES-256-GCM sealed HttpOnly cookies (8-hour sessions). Confidential apps never downgrade to public browser mode.
+Only needed if your product runs its **own checkout or Stripe webhooks**. Register a confidential app under **Manage → Your app** and use `@polynet/app-sdk` + `@polynet/app-sdk/worker` for OAuth, access checks (`GET /apps/v1/access?email=`), and member operations with stateless AES-256-GCM sealed HttpOnly cookies (8-hour sessions). Server-only reporting endpoints (`POST /apps/v1/sales`, `POST /apps/v1/milestones`) and incoming `access.changed` webhooks are called directly over HTTP with your app secret / webhook signing secret. Confidential apps never downgrade to public browser mode.
 
 ## Copyable Prompt for Coding Agents (Codex / Claude)
 
-> Use the PolyNet MCP tool `polynet_connect_app` to connect this website or Three.js world to my PolyNet community (creating the community if needed) for my exact origin. Then integrate `@polynet/app-sdk/browser` (`connect({ community })`) with zero backend auth proxy and zero API secrets. Handle `handleCallback()` on load, wire Sign in / Sign out, map my custom UI or 3D landmarks to PolyNet's default primitives (channels, courses, pods, events, Guide), fetch only on entry/focus/user actions (never in animation loops), preserve the signed-out experience, and allow PolyNet's exact API origin in CSP `connect-src`.
+> Use the PolyNet MCP tool `polynet_connect_app` to connect this website or Three.js world to my PolyNet community (creating the community if needed) for my exact origin. Then integrate `@polynet/app-sdk/browser` (`connect({ community })`) with zero backend auth proxy and zero API secrets. Call `await app.ready()` on load, wire Sign in (with optional `continuation`) / Sign out, check `state.me.guide.available` before sending Guide turns with `guide.streamTurn()`, map my custom UI or 3D landmarks to PolyNet's default primitives (channels, courses, pods, events, Guide), fetch only on entry/focus/user actions (never in animation loops), preserve the signed-out experience, and allow `https://www.polynet.ai` in CSP `connect-src`.

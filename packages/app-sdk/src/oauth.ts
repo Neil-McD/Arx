@@ -1,5 +1,5 @@
-import type { IdentityGrant, MemberGrant, MemberScope } from "./contracts.ts";
-import { parsePolynetError, PolynetError } from "./errors.ts";
+import type { IdentityGrant, MemberGrant, MemberScope } from "./contracts.js";
+import { parsePolynetError, PolynetError } from "./errors.js";
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
