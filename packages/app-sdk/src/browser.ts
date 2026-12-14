@@ -1096,6 +1096,14 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
           } else {
             removeStoredSession();
           }
+          if (cb.status === "signed_in") {
+            return {
+              status: "error",
+              config: pub,
+              code: err.code,
+              message: err.message,
+            };
+          }
           return { status: "guest", config: pub };
         }
         return {

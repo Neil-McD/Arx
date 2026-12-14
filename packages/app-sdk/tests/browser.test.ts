@@ -553,6 +553,12 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
         return Response.json({});
       }
       if (url.endsWith("/apps/v1/member/me")) {
+        if (meStatus === 403) {
+          return Response.json(
+            { error: { code: "member_access_denied", message: "Membership required." } },
+            { status: 403 },
+          );
+        }
         if (meStatus !== 200) {
           return Response.json(
             { error: { code: "service_unavailable", message: "Temporarily unavailable." } },
@@ -632,6 +638,27 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
     expect(failedMe.status).toBe("error");
     expect(city.isSignedIn()).toBe(false);
     expect(city.getSession()).toBeNull();
+    expect(authEvents).toEqual([]);
+
+    // 3b. 403 member_access_denied on /me right after fresh OAuth callback surfaces typed error (not silent guest).
+    meStatus = 403;
+    const authUrl3 = await city.signIn();
+    const state3 = authUrl3.searchParams.get("state")!;
+    browser.setUrl(`https://eoncity.io/?code=pcode_${"c".repeat(48)}&state=${encodeURIComponent(state3)}`);
+    const pendingReady3 = city.ready();
+    await vi.waitFor(() => expect(resolveTokenExchange).toBeDefined());
+    resolveTokenExchange(
+      Response.json({
+        user: { id: "pusr_1", name: "Ada", avatar_url: null },
+        access: { allowed: false, tier: null, grants: [] },
+        member_token: TEST_MEMBER_TOKEN,
+        expires_in: 14400,
+        scope: "member:read member:write",
+      }),
+    );
+    const deniedMe = await pendingReady3;
+    expect(deniedMe).toMatchObject({ status: "error", code: "member_access_denied" });
+    expect(city.isSignedIn()).toBe(false);
     expect(authEvents).toEqual([]);
 
     // 4. Blocked sessionStorage during callback still scrubs OAuth URL params and returns typed error.
