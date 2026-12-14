@@ -37,6 +37,11 @@ import {
   splitAdmittedTranscript,
   stripProviderPrefix,
 } from "./piAdapter";
+import {
+  formatDelegatedSseChunk,
+  isTerminalDelegatedEvent,
+  mapAgentEventToDelegatedSse,
+} from "./delegatedStreamStore";
 import { handleAgentWorkerFetch } from "./router";
 import {
   executeAdmittedTurn,
@@ -2116,5 +2121,128 @@ describe("delegated Guide Worker transport", () => {
     expect(ids[0]).toBeTruthy();
     expect(ids[3]).not.toBe(ids[0]);
     expect(ids).toEqual([ids[0], ids[0], ids[0], ids[3], ids[3]]);
+  });
+
+  test("delegated SSE event allowlist drops tool/reasoning details and strips message text from done", () => {
+    expect(
+      mapAgentEventToDelegatedSse(
+        {
+          event: "tool_start",
+          data: { run_id: "ag_1", call_id: "c1", tool_name: "polynet_read", status: "running" },
+        },
+        "gt_1",
+      ),
+    ).toBeNull();
+    expect(
+      mapAgentEventToDelegatedSse(
+        {
+          event: "tool_finish",
+          data: { run_id: "ag_1", call_id: "c1", tool_name: "polynet_read", status: "ok" },
+        },
+        "gt_1",
+      ),
+    ).toBeNull();
+    expect(
+      mapAgentEventToDelegatedSse(
+        {
+          event: "delta",
+          data: { run_id: "ag_1", delta: "Hello", full_content: "Hello", stage: "streaming" },
+        },
+        "gt_1",
+      ),
+    ).toEqual({ event: "delta", data: { turn_id: "gt_1", delta: "Hello" } });
+    const done = mapAgentEventToDelegatedSse(
+      {
+        event: "done",
+        data: {
+          run_id: "ag_1",
+          content: "Private text",
+          full_content: "Private text",
+          status: "ok",
+          replay: false,
+          engine_id: "cloudflare_pi_do",
+          assistant_message_id: "m1",
+          assistant_message_key: "k1",
+          assistant_message_seq: 1,
+          prompt_tokens: 10,
+          completion_tokens: 5,
+        },
+      },
+      "gt_1",
+    );
+    expect(done).toEqual({ event: "done", data: { turn_id: "gt_1" } });
+    expect(isTerminalDelegatedEvent("done")).toBe(true);
+    expect(isTerminalDelegatedEvent("delta")).toBe(false);
+    expect(
+      formatDelegatedSseChunk({
+        run_id: "ag_1",
+        seq: 4,
+        event_type: "done",
+        payload_json: JSON.stringify({ turn_id: "gt_1" }),
+        created_at_ms: 1,
+      }),
+    ).toBe('id: 4\nevent: done\ndata: {"turn_id":"gt_1"}\n\n');
+  });
+
+  test("router /api/internal/guide/events enforces bridge auth, rejects browser credentials, and routes to delegated DO", async () => {
+    const routedNames: string[] = [];
+    const env = {
+      ARX_AUTH_BRIDGE_SECRET: TEST_SECRET,
+      CONVEX_SITE_URL: "https://convex.test",
+      OPENAI_API_KEY: "test",
+      COMMUNITY_AGENT: {
+        idFromName(name: string) {
+          routedNames.push(name);
+          return name as unknown as DurableObjectId;
+        },
+        get() {
+          return {
+            fetch: async () =>
+              new Response("event: done\ndata: {\"turn_id\":\"gt_1\"}\n\n", {
+                status: 200,
+                headers: { "content-type": "text/event-stream; charset=utf-8" },
+              }),
+          } as unknown as DurableObjectStub;
+        },
+      } as unknown as DurableObjectNamespace,
+    };
+
+    const scopeHeaders = {
+      "x-arx-auth-bridge-secret": TEST_SECRET,
+      "x-polynet-app-id": "app_1",
+      "x-polynet-user-id": "user_1",
+      "x-polynet-community-id": "comm_1",
+      "x-polynet-thread-id": "thread_1",
+      "x-polynet-run-id": "ag_1",
+      "x-polynet-turn-id": "gt_1",
+    };
+
+    // Missing bridge secret -> 401
+    expect(
+      (await handleAgentWorkerFetch(new Request("https://polynet-agent.internal/api/internal/guide/events"), env))
+        .status,
+    ).toBe(401);
+
+    // Browser authorization header present -> 401
+    expect(
+      (
+        await handleAgentWorkerFetch(
+          new Request("https://polynet-agent.internal/api/internal/guide/events", {
+            headers: { ...scopeHeaders, authorization: "Bearer pmem_bad" },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(401);
+
+    // Valid internal request routes to delegated DO
+    const okRes = await handleAgentWorkerFetch(
+      new Request("https://polynet-agent.internal/api/internal/guide/events", {
+        headers: scopeHeaders,
+      }),
+      env,
+    );
+    expect(okRes.status).toBe(200);
+    expect(routedNames).toEqual(["delegated:app_1:user_1:comm_1:thread_1"]);
   });
 });

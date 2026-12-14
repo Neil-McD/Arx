@@ -83,7 +83,7 @@ test("discovery and all four preflights match exact active origins and never all
       expect(preflight.status).toBe(204);
       expect(preflight.headers.get("access-control-allow-origin")).toBe(site);
       expect(preflight.headers.get("access-control-allow-methods")).toBe("GET, POST, OPTIONS");
-      expect(preflight.headers.get("access-control-allow-headers")).toBe("Authorization, Content-Type, Idempotency-Key, X-Polynet-Member-Token");
+      expect(preflight.headers.get("access-control-allow-headers")).toBe("Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Polynet-Member-Token");
       expect(preflight.headers.get("access-control-max-age")).toBe("600");
       expect(preflight.headers.get("vary")).toBe("Origin");
       expect(preflight.headers.has("access-control-allow-credentials")).toBe(false);

@@ -1,6 +1,8 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { fixture, denied } from "../tests/connectedAppMemberTestHelper";
 import { BUDGET_LIMITS } from "../shared/operationCatalog";
+
+afterEach(() => vi.unstubAllEnvs());
 
 const write = "member:read member:write";
 const posts = "/channels/general/threads";
@@ -358,6 +360,53 @@ test("channels expose only live readable pinned_root_id and messages preserve vi
   expect((await ok(get("/channels"))).items[0].pinned_root_id).toBeNull();
   await t.run(ctx => ctx.db.patch(root.id, { status: "deleted" }));
   expect((await ok(get("/channels"))).items[0].pinned_root_id).toBeNull();
+});
+
+test("edge-attested GET reads execute as pure queries with zero budget writes, self-heal legacy cursor keys, and still enforce live authority", async () => {
+  vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", "edge-secret-123");
+  const { t, app, membershipId, member, mint } = await setup();
+  const token = await mint(member, app, write);
+  const edgeGet = (path: string, bridge = "edge-secret-123") =>
+    t.fetch("/apps/v1/member" + path, {
+      headers: {
+        authorization: "Bearer " + app.secret,
+        "x-polynet-member-token": token,
+        ...(bridge ? { "x-arx-auth-bridge-secret": bridge } : {}),
+      },
+    });
+
+  // Simulate a legacy connected app row created before memberCursorKey existed.
+  await t.run(async ctx => {
+    const row = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", app.app_id)).unique();
+    expect(row?.memberCursorKey).toBeTruthy();
+    await ctx.db.patch(row!._id, { memberCursorKey: undefined });
+  });
+
+  const meRes = await edgeGet("/me");
+  expect(meRes.status).toBe(200);
+  expect(meRes.headers.get("x-polynet-app-id")).toBe(app.app_id);
+
+  // First paginated read heals memberCursorKey once; subsequent reads perform zero writes.
+  const chRes = await edgeGet("/channels");
+  expect(chRes.status).toBe(200);
+  expect(chRes.headers.get("x-polynet-app-id")).toBe(app.app_id);
+  const healedRow = await t.run(ctx => ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", app.app_id)).unique());
+  expect(healedRow?.memberCursorKey).toBeTruthy();
+
+  // Zero accessBudgetCounters or connectedAppBudgetCounters rows written by edge-attested GETs.
+  expect(await t.run(ctx => ctx.db.query("accessBudgetCounters").collect())).toHaveLength(0);
+  expect(await t.run(ctx => ctx.db.query("connectedAppBudgetCounters").collect())).toHaveLength(0);
+
+  // Unattested GET (wrong bridge secret) must NOT skip per-user read budgets or expose X-Polynet-App-Id.
+  const unattested = await edgeGet("/me", "wrong-secret");
+  expect(unattested.status).toBe(200);
+  expect(unattested.headers.has("x-polynet-app-id")).toBe(false);
+  expect(await t.run(ctx => ctx.db.query("accessBudgetCounters").collect())).toHaveLength(1);
+
+  // Live authority is still re-derived on every edge-attested pure query.
+  await t.run(ctx => ctx.db.patch(membershipId, { state: "removed" }));
+  await denied(await edgeGet("/me"), "member_access_denied", 403);
+  await denied(await edgeGet("/channels"), "member_access_denied", 403);
 });
 
 test("hidden parent activity cannot move the delegated read cursor, and removed members cannot replay", async () => {

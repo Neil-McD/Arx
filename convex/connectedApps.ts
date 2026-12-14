@@ -28,8 +28,8 @@ import { communityMembershipRequiresManagerReapproval } from "./platformHomeComm
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
 import { resolveMemberGrants } from "./communityTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
-import { pairwiseMemberId, connectedMemberBinding, connectedMemberMe, memberSessionSeconds, memberCredentialArgs, allowsBrowserOrigin } from "./connectedAppMemberAccess";
-import { connectedMemberContent } from "./connectedAppMemberContent";
+import { pairwiseMemberId, connectedMemberBinding, connectedMemberMe, connectedMemberMeRead, memberSessionSeconds, memberCredentialArgs, allowsBrowserOrigin } from "./connectedAppMemberAccess";
+import { connectedMemberContent, connectedMemberContentRead } from "./connectedAppMemberContent";
 import { LIVE_CONNECTED_APP_MEMBER_SCOPES, parseConnectedAppScopes } from "../shared/connectedAppMemberScopes";
 import { communityIsActive } from "../shared/communityLifecycle";
 
@@ -200,7 +200,7 @@ export const registerConnectedApp = mutation({
     const nowMs = Date.now();
     await ctx.db.insert("connectedApps", {
       communityId: args.communityId, appId, name, secretHash: await sha256Hex(secret), secretHint: secret.slice(-4),
-      signingSecret, ...(webhookUrl ? { webhookUrl } : {}), ...(appUrl ? { appUrl } : {}),
+      signingSecret, memberCursorKey: crypto.randomUUID(), ...(webhookUrl ? { webhookUrl } : {}), ...(appUrl ? { appUrl } : {}),
       ...(redirectUrls?.length ? { redirectUrls } : {}),
       createdByUserId: userId, createdAt: nowMs, updatedAt: nowMs,
     });
@@ -241,6 +241,7 @@ async function upsertPublicApp(ctx: MutationCtx, userId: Id<"users">, communityI
   if (!existing) {
     await ctx.db.insert("connectedApps", {
       appId, communityId, name: appName, clientKind: "public", allowedOrigins: [origin], redirectUrls,
+      memberCursorKey: crypto.randomUUID(),
       ...(defaultAppUrl ? { appUrl: defaultAppUrl } : {}),
       secretHint: "", createdByUserId: userId, createdAt: now, updatedAt: now,
     });
@@ -822,6 +823,15 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
   },
 });
 
+export const connectedAppMemberContentReadInternal = internalQuery({
+  args: {
+    ...memberCredentialArgs,
+    path: v.string(),
+    search: v.string(),
+  },
+  handler: connectedMemberContentRead,
+});
+
 export const connectedAppMemberContentInternal = internalMutation({
   args: {
     ...memberCredentialArgs, method: v.union(v.literal("GET"), v.literal("POST")),
@@ -830,9 +840,24 @@ export const connectedAppMemberContentInternal = internalMutation({
   handler: connectedMemberContent,
 });
 
+export const connectedAppMemberMeReadInternal = internalQuery({
+  args: memberCredentialArgs,
+  handler: connectedMemberMeRead,
+});
+
 export const connectedAppMemberMeInternal = internalMutation({
   args: memberCredentialArgs,
   handler: connectedMemberMe,
+});
+
+export const ensureConnectedAppCursorKeyInternal = internalMutation({
+  args: { appDocId: v.id("connectedApps") },
+  handler: async (ctx, args) => {
+    const app = await ctx.db.get(args.appDocId);
+    if (!app || app.memberCursorKey) return { ok: true };
+    await ctx.db.patch(app._id, { memberCursorKey: crypto.randomUUID() });
+    return { ok: true };
+  },
 });
 
 export const revokeConnectedAppMemberSessionInternal = internalMutation({

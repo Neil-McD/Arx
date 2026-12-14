@@ -2,7 +2,7 @@
 // enter the Studio prompt assembler, personal memory or builder executor.
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx } from "./_generated/server";
+import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { CommunityAgentSurfaceContextV1 } from "../shared/communityAgentSurfaceContext";
 import { GUIDE_QUESTION_WAIT_MS, WAITING_FOR_PERSON, answerLineForGuide, postResultLine } from "../shared/guideQuestions";
@@ -91,7 +91,7 @@ async function validateSurface(ctx: MutationCtx, auth: Auth, raw: unknown): Prom
   } catch { return null; }
 }
 
-function history(ctx: MutationCtx, actor: ConnectedMemberActor, threadId: Id<"threads">, before = Number.MAX_SAFE_INTEGER) {
+function history(ctx: QueryCtx, actor: ConnectedMemberActor, threadId: Id<"threads">, before = Number.MAX_SAFE_INTEGER) {
   return ctx.db.query("cloudMessages").withIndex("by_app_thread_seq", q => q.eq("connectedAppId", actor.appId)
     .eq("threadId", threadId).eq("ownerId", actor.userId).lt("seq", before))
     .filter(q => q.or(q.eq(q.field("role"), "assistant"), q.eq(q.field("role"), "user"))).order("desc");
@@ -99,7 +99,11 @@ function history(ctx: MutationCtx, actor: ConnectedMemberActor, threadId: Id<"th
 function message(row: Doc<"cloudMessages">) {
   return { id: row._id, role: row.role, text: String(row.contentJson?.text ?? ""), created_at: new Date(row.createdAt).toISOString() };
 }
-async function turnDto(ctx: MutationCtx, turn: Turn) {
+async function turnDto(ctx: QueryCtx, turn: Turn, expiredApproval = false) {
+  if (expiredApproval) {
+    return { id: turn.turnId, status: "failed" as const, message: null, approval_id: null,
+      error: { code: "approval_expired", message: "The Guide could not finish this turn." }, poll_after_ms: null };
+  }
   const row = turn.assistantId && await ctx.db.get(turn.assistantId);
   return { id: turn.turnId, status: turn.status,
     message: row && row.connectedAppId === turn.appId && row.threadId === turn.threadId && row.runId === turn.runId &&
@@ -107,6 +111,12 @@ async function turnDto(ctx: MutationCtx, turn: Turn) {
     approval_id: turn.status === "waiting_for_approval" ? turn.questionId ?? null : null,
     error: turn.errorCode ? { code: turn.errorCode, message: "The Guide could not finish this turn." } : null,
     poll_after_ms: turn.status === "queued" || turn.status === "running" ? 3000 : null };
+}
+
+async function isApprovalExpiredReadView(ctx: QueryCtx, actor: ConnectedMemberActor, turn: Turn, now: number) {
+  if (turn.status !== "waiting_for_approval" || !turn.questionId) return false;
+  const card = await ctx.db.get(turn.questionId);
+  return !owns(actor, card) || card.createdAt + GUIDE_QUESTION_WAIT_MS <= now;
 }
 
 async function postDestination(ctx: MutationCtx, actor: ConnectedMemberActor, slug: string) {
@@ -130,6 +140,76 @@ async function expire(ctx: MutationCtx, turn: Turn, code: string) {
     await ctx.db.patch(run._id, { status: "cancelled", updatedAt: now, finishedAt: now, reason: code });
   }
 }
+
+// Pure query read path for edge-attested GET /apps/v1/member/guide/* requests.
+// Computes approval expiry as a read-time view so reads never mutate Convex.
+export const memberGuideReadInternal = internalQuery({
+  args: {
+    ...memberCredentialArgs,
+    path: v.string(),
+    search: v.string(),
+    includeStreamScope: v.optional(v.boolean()),
+  },
+  handler: async (ctx, input) => {
+    const auth = await resolveConnectedMemberActor(ctx, input, required);
+    if (auth.error) return auth;
+    const req = parseGuideRequest({ method: "GET", path: input.path, search: input.search, body: "", key: "" });
+    if (!req || (req.route !== "guide/turn" && !("cursor" in req))) return { error: "invalid_request" };
+    const { actor, app } = auth;
+    const { appId, userId, communityId } = actor;
+    const now = Date.now();
+    const thread = await ctx.db.query("threads").withIndex("by_app_member", q => q.eq("connectedAppId", appId)
+      .eq("ownerId", userId).eq("communityId", communityId)).unique();
+    const latest = thread && await ctx.db.query("connectedAppGuideTurns").withIndex("by_thread_createdAt",
+      q => q.eq("threadId", thread._id)).order("desc").first();
+    let current = latest && latest.appId === appId && latest.userId === userId && latest.communityId === communityId &&
+      active(latest) ? latest : null;
+    if (current && await isApprovalExpiredReadView(ctx, actor, current, now)) {
+      current = null;
+    }
+    if (req.route === "guide/turn") {
+      const turn = await ctx.db.query("connectedAppGuideTurns").withIndex("by_app_user_turn",
+        q => q.eq("appId", appId).eq("userId", userId).eq("turnId", req.target)).unique();
+      if (!turn || turn.communityId !== communityId || turn.threadId !== thread?._id) {
+        return { error: "guide_turn_not_found" };
+      }
+      const expired = await isApprovalExpiredReadView(ctx, actor, turn, now);
+      return {
+        data: await turnDto(ctx, turn, expired),
+        appId,
+        ...(input.includeStreamScope
+          ? {
+              streamScope: {
+                appId,
+                userId: String(userId),
+                communityId: String(communityId),
+                threadId: String(turn.threadId),
+                runId: turn.runId,
+                turnId: turn.turnId,
+              },
+            }
+          : {}),
+      };
+    }
+    if (!app.memberCursorKey) {
+      return { needsCursorKey: true as const, appDocId: app._id };
+    }
+    const page = await memberPage(actor, req, app.memberCursorKey);
+    if (req.route === "guide/thread") {
+      const rows = thread ? await history(ctx, actor, thread._id, page.position ? Number(page.position) : undefined).take(req.limit + 1) : [];
+      const next = rows.length > req.limit ? String(rows[req.limit - 1].seq) : null;
+      return { data: { ...await page.page(rows.slice(0, req.limit).reverse().map(message), next),
+        active_turn_id: current?.turnId ?? null }, appId };
+    }
+    const card = current?.status === "waiting_for_approval" && current.questionId && await ctx.db.get(current.questionId);
+    const items = current && card && owns(actor, card) && card.status === "waiting" && card.runId === current.runId &&
+      card.createdAt + GUIDE_QUESTION_WAIT_MS > now ? [{
+      id: card._id, turn_id: current.turnId, kind: "post", question: card.question, text: card.text ?? "",
+      destination: card.place ?? "", expires_at: new Date(card.createdAt + GUIDE_QUESTION_WAIT_MS).toISOString(),
+    }] : [];
+    return { data: await page.page(items, null), appId };
+  },
+});
 
 export const memberGuideInternal = internalMutation({
   args: { ...memberCredentialArgs, method: v.union(v.literal("GET"), v.literal("POST")),
@@ -217,12 +297,13 @@ export const memberGuideInternal = internalMutation({
       const threadId = thread?._id ?? await ctx.db.insert("threads", { ownerId: userId, communityId, connectedAppId: appId,
         threadKey: "app-guide:" + crypto.randomUUID(), titleSource: "auto", lastSeq: 0, createdAt: now, updatedAt: now });
       const runId = "ag_" + crypto.randomUUID();
+      const turnId = "gt_" + crypto.randomUUID();
       const id = await ctx.db.insert("connectedAppGuideTurns", { appId, userId, communityId, sessionId, threadId,
-        turnId: "gt_" + crypto.randomUUID(), runId, text: req.text, surface: surface && JSON.stringify(surface),
+        turnId, runId, text: req.text, surface: surface && JSON.stringify(surface),
         status: "queued", createdAt: now, updatedAt: now, ...ticket });
       const data = await turnDto(ctx, (await ctx.db.get(id))!);
       await save(runId, data);
-      return { status: 202, data, dispatch: { appId, userId, communityId, threadId, runId } };
+      return { status: 202, data, dispatch: { appId, userId, communityId, threadId, runId, turnId } };
     }
     const id = ctx.db.normalizeId("communityGuideQuestions", req.target);
     const card = id && await ctx.db.get(id);
@@ -253,7 +334,7 @@ export const memberGuideInternal = internalMutation({
     await ctx.db.patch(current._id, { ...cleared, ...ticket, sessionId, status: "queued", updatedAt: now });
     await save(current.runId, data);
     return { status: 202, data, dispatch: { appId, userId, communityId, threadId: current.threadId,
-      runId: current.runId, questionId: card._id } };
+      runId: current.runId, turnId: current.turnId, questionId: card._id } };
   },
 });
 

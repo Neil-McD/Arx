@@ -1,4 +1,5 @@
 import { dispatchMemberGuide, handleAgentProxyRequest } from "./agentProxy";
+import { handleConnectedAppsEdgeRequest } from "./connectedAppsProxy";
 import {
   handleAuthLogout,
   handleAuthRefresh,
@@ -74,6 +75,19 @@ export async function handleEdgeRequest(request: Request, env: EdgeEnv): Promise
   const { pathname } = url;
 
   if (pathname === "/api/internal/guide/dispatch") return dispatchMemberGuide(request, env);
+
+  // Connected Apps API front door (`/apps/v1/*`): exact-route proxy, edge rate limiting,
+  // pure-query GET attestation, and direct CommunityAgentDO SSE streaming.
+  if (pathname.startsWith("/apps/v1/")) {
+    const response = await handleConnectedAppsEdgeRequest(request, env);
+    const headers = new Headers(response.headers);
+    headers.set("Strict-Transport-Security", STRICT_TRANSPORT_SECURITY);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
 
   // 0. Canonical apex redirect: polynet.ai -> https://www.polynet.ai (preserves path & query).
   if (url.hostname.toLowerCase() === "polynet.ai") {

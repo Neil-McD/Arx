@@ -4,7 +4,7 @@
 // Keyed deterministically by: community:${communityId}:thread:${threadKey}.
 // Convex remains canonical for users, memberships, role lenses, founder funding,
 // tool authorization, stored messages, and memory.
-import { guideDoName, type GuideDispatch } from "./router";
+import { guideDoName, readGuideEventsScope, type GuideDispatch } from "./router";
 import { Agent, type Connection, type ConnectionContext, type WSMessage } from "agents";
 import { PiHarness } from "agents/harness/pi";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -33,6 +33,14 @@ import {
   createConvexBridgeClient,
   type ConvexBridgeClient,
 } from "./bridgeClient";
+import {
+  SqliteDelegatedStreamStore,
+  formatDelegatedSseChunk,
+  isTerminalDelegatedEvent,
+  mapAgentEventToDelegatedSse,
+  type DelegatedStreamChunk,
+  type DelegatedStreamStore,
+} from "./delegatedStreamStore";
 import {
   SqliteParkedTurnStore,
   type ParkedTurnRecord,
@@ -83,6 +91,8 @@ interface LiveTurnSnapshot {
 export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   private readonly registry: Registry<ToolRegistration> = createRegistry();
   private readonly parkedTurns: ParkedTurnStore;
+  private readonly delegatedStreams: DelegatedStreamStore;
+  private readonly delegatedSubscribers = new Map<string, Set<(chunk: DelegatedStreamChunk) => void>>();
   private currentModels: Models | null = null;
   private readonly pi: PiHarness;
 
@@ -107,6 +117,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   constructor(ctx: DurableObjectState, env: AgentWorkerEnv) {
     super(ctx, env);
     this.parkedTurns = new SqliteParkedTurnStore(ctx.storage.sql);
+    this.delegatedStreams = new SqliteDelegatedStreamStore(ctx.storage.sql);
     // Cold-start fallback for unattended alarm expiry (e.g. 18-hour approval timeout):
     // ensures expired parked tools terminate cleanly with zero OpenAI calls if no user
     // resume request is active. Replaced synchronously on live /api/agent/resume.
@@ -721,6 +732,173 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
   }
 
+  private publishDelegatedChunk(
+    runId: string,
+    eventType: DelegatedStreamChunk["event_type"],
+    payload: Record<string, unknown>,
+  ): void {
+    let chunk: DelegatedStreamChunk;
+    try {
+      chunk = this.delegatedStreams.append(runId, eventType, payload);
+    } catch {
+      return;
+    }
+    const listeners = this.delegatedSubscribers.get(runId);
+    if (!listeners) return;
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener(chunk);
+      } catch {
+        // Ignore individual closed stream subscribers.
+      }
+    }
+  }
+
+  private createDelegatedStreamSink(runId: string, turnId: string): (event: AgentStreamEvent) => void {
+    return (event: AgentStreamEvent) => {
+      const mapped = mapAgentEventToDelegatedSse(event, turnId);
+      if (!mapped) return;
+      this.publishDelegatedChunk(runId, mapped.event, mapped.data);
+    };
+  }
+
+  private streamDelegatedGuideEvents(request: Request): Response {
+    if (request.method !== "GET" || request.headers.has("authorization") ||
+        request.headers.has("cookie") || request.headers.has("x-polynet-member-token")) {
+      return jsonResponse(401, { ok: false, code: "guide_credential_invalid" });
+    }
+    const scope = readGuideEventsScope(request);
+    if (!scope || guideDoName(scope) !== this.name) {
+      return jsonResponse(403, { ok: false, code: "guide_scope_mismatch" });
+    }
+    const { runId, turnId } = scope;
+    const rawLastEventId = String(request.headers.get("last-event-id") ?? "").trim();
+    const afterSeq = /^\d+$/.test(rawLastEventId) ? Number(rawLastEventId) : 0;
+    const encoder = new TextEncoder();
+    const MAX_STREAM_MS = 5 * 60_000;
+    const KEEPALIVE_MS = 20_000;
+
+    let unsubscribe: (() => void) | null = null;
+    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+    let maxTimer: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (keepaliveTimer !== null) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = null;
+      }
+      if (maxTimer !== null) {
+        clearTimeout(maxTimer);
+        maxTimer = null;
+      }
+      unsubscribe?.();
+      unsubscribe = null;
+    };
+
+    const stream = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        let lastSentSeq = afterSeq;
+        let sawTerminal = false;
+
+        const sendChunk = (chunk: DelegatedStreamChunk) => {
+          if (closed || chunk.seq <= lastSentSeq) return;
+          lastSentSeq = chunk.seq;
+          try {
+            controller.enqueue(encoder.encode(formatDelegatedSseChunk(chunk)));
+          } catch {
+            cleanup();
+            return;
+          }
+          if (isTerminalDelegatedEvent(chunk.event_type)) {
+            sawTerminal = true;
+            cleanup();
+            try {
+              controller.close();
+            } catch {
+              // Already closed.
+            }
+          }
+        };
+
+        // 1. Register live subscriber BEFORE reading SQLite so zero chunks are missed between replay and live fanout.
+        let listeners = this.delegatedSubscribers.get(runId);
+        if (!listeners) {
+          listeners = new Set();
+          this.delegatedSubscribers.set(runId, listeners);
+        }
+        listeners.add(sendChunk);
+        unsubscribe = () => {
+          const set = this.delegatedSubscribers.get(runId);
+          if (!set) return;
+          set.delete(sendChunk);
+          if (set.size === 0) this.delegatedSubscribers.delete(runId);
+        };
+
+        // 2. Replay stored chunks after Last-Event-ID.
+        const backlog = this.delegatedStreams.listAfter(runId, afterSeq);
+        for (const chunk of backlog) {
+          sendChunk(chunk);
+          if (closed) return;
+        }
+
+        // 3. If the turn already settled (or isn't active in this DO), emit terminal hint and close immediately.
+        if (!sawTerminal && (!this.activeTurnInFlight || this.activeTurnRunId !== runId)) {
+          if (!this.delegatedStreams.hasTerminal(runId)) {
+            try {
+              controller.enqueue(
+                encoder.encode(`event: done\ndata: ${JSON.stringify({ turn_id: turnId })}\n\n`),
+              );
+            } catch {
+              // Ignore closed stream.
+            }
+          }
+          cleanup();
+          try {
+            controller.close();
+          } catch {
+            // Already closed.
+          }
+          return;
+        }
+
+        // 4. Keepalive + 5-minute hard cap so long-lived streams never leak DO memory.
+        keepaliveTimer = setInterval(() => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(": keepalive\n\n"));
+          } catch {
+            cleanup();
+          }
+        }, KEEPALIVE_MS);
+
+        maxTimer = setTimeout(() => {
+          if (closed) return;
+          cleanup();
+          try {
+            controller.close();
+          } catch {
+            // Already closed.
+          }
+        }, MAX_STREAM_MS);
+      },
+      cancel: () => {
+        cleanup();
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store",
+        "x-accel-buffering": "no",
+      },
+    });
+  }
+
   private async dispatchGuide(request: Request): Promise<Response> {
     const ticket = request.headers.get("x-polynet-guide-ticket");
     const scope = await request.json<GuideDispatch>().catch(() => null);
@@ -733,27 +911,47 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     }
     if (this.activeTurnInFlight) return jsonResponse(409, { ok: false, code: "guide_turn_active" });
     const { appId, userId, runId, threadId, communityId, questionId } = scope;
+    const turnId = scope.turnId ?? runId;
     this.activeTurnInFlight = true;
+    this.activeTurnRunId = runId;
+    try {
+      this.delegatedStreams.pruneOlderThan(Date.now() - 5 * 60_000);
+      this.delegatedStreams.deleteRun(runId);
+    } catch {
+      // Best-effort stream log cleanup.
+    }
     try {
       const bridge = createConvexBridgeClient({ convexSiteUrl: this.env.CONVEX_SITE_URL,
         bridgeSecret: this.env.ARX_AUTH_BRIDGE_SECRET, delegated: { appId, userId, ticket } });
-      const common = { bridge, actorId: userId, actorBearerToken: "" };
+      const extraSink = this.createDelegatedStreamSink(runId, turnId);
+      const common = { bridge, actorId: userId, actorBearerToken: "", extraSink };
       const identity = { run_id: runId, thread_id: threadId, community_id: communityId };
+      let workPromise: Promise<void>;
       if (questionId) {
         const row = this.parkedTurns.getByQuestionId(questionId);
         if (!row || row.run_id !== runId || row.actor_id !== userId || row.thread_id !== threadId || row.community_id !== communityId)
           throw new Error("guide_park_missing");
         const resumed = await bridge.resumeTurn({ ...identity, thread_key: row.thread_key, question_id: questionId });
-        this.delegatedWork = this.executeLockedResumedTurn({ ...common, parkedRow: row, resumed });
+        workPromise = this.executeLockedResumedTurn({ ...common, parkedRow: row, resumed });
       } else {
         const admitRequest = { ...identity, idempotency_key: runId };
         const preAdmitted = await bridge.admitTurn(admitRequest);
-        this.delegatedWork = this.executeLockedTurn({ ...common, admitRequest, preAdmitted });
+        workPromise = this.executeLockedTurn({ ...common, admitRequest, preAdmitted });
       }
+      this.delegatedWork = workPromise.finally(() => {
+        try {
+          if (!this.delegatedStreams.hasTerminal(runId)) {
+            this.publishDelegatedChunk(runId, "done", { turn_id: turnId });
+          }
+        } catch {
+          // Ignore stream finalization errors.
+        }
+      });
       this.ctx.waitUntil(this.delegatedWork);
       return jsonResponse(202, { ok: true, run_id: runId });
     } catch (error) {
       this.activeTurnInFlight = false;
+      this.activeTurnRunId = null;
       return error instanceof ConvexBridgeError ? jsonResponse(error.status, { ok: false, code: error.code })
         : jsonResponse(503, { ok: false, code: "guide_unavailable" });
     }
@@ -769,7 +967,9 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         message: "Auth bridge authorization is required.",
       });
     }
-    if (new URL(request.url).pathname === "/api/internal/guide/dispatch") return this.dispatchGuide(request);
+    const reqPathname = new URL(request.url).pathname;
+    if (reqPathname === "/api/internal/guide/dispatch") return this.dispatchGuide(request);
+    if (reqPathname === "/api/internal/guide/events") return this.streamDelegatedGuideEvents(request);
     const actorToken = extractBearerToken(request);
     if (!actorToken) {
       return jsonResponse(401, {

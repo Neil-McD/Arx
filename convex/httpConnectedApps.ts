@@ -106,8 +106,32 @@ async function memberRequest(ctx: any, req: Request) {
   return response;
 }
 
+function hasVerifiedEdgeAttestation(req: Request): boolean {
+  const expected = process.env.ARX_AUTH_BRIDGE_SECRET?.trim() ?? "";
+  const provided = req.headers.get("x-arx-auth-bridge-secret") ?? "";
+  if (!expected || provided.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ provided.charCodeAt(i);
+  return diff === 0;
+}
+
+function withAppHeader(response: Response, appId: string | undefined, edgeAttested: boolean): Response {
+  if (edgeAttested && appId) response.headers.set("X-Polynet-App-Id", appId);
+  return response;
+}
+
+async function runQueryWithCursorHeal(ctx: any, run: () => Promise<any>) {
+  const first = await run();
+  if (first && typeof first === "object" && first.needsCursorKey && first.appDocId) {
+    await ctx.runMutation(internal.connectedApps.ensureConnectedAppCursorKeyInternal, { appDocId: first.appDocId });
+    return await run();
+  }
+  return first;
+}
+
 async function memberOperation(ctx: any, req: Request, credentials: { memberTokenHash: string; origin?: string; appSecretHash?: string }) {
   const url = new URL(req.url);
+  const edgeAttested = hasVerifiedEdgeAttestation(req);
   const me = req.method === "GET" && url.pathname === CONNECTED_APP_MEMBER_ME_PATH;
   if (me && url.search) return memberError("invalid_request");
   const key = req.headers.get("idempotency-key") ?? "";
@@ -122,6 +146,22 @@ async function memberOperation(ctx: any, req: Request, credentials: { memberToke
   }
   try {
     if (url.pathname.startsWith(memberPrefix + "guide/")) {
+      if (req.method === "GET" && edgeAttested) {
+        const includeStreamScope = req.headers.get("x-polynet-include-stream-scope") === "1";
+        const result = await runQueryWithCursorHeal(ctx, () =>
+          ctx.runQuery(internal.connectedAppMemberGuide.memberGuideReadInternal, {
+            ...credentials,
+            path: url.pathname.slice(memberPrefix.length),
+            search: url.search,
+            ...(includeStreamScope ? { includeStreamScope: true } : {}),
+          }),
+        );
+        if (result.error) return memberError(result.error, result.retryAfterMs);
+        const payload = includeStreamScope && result.streamScope
+          ? { ...result.data, _stream_scope: result.streamScope }
+          : result.data;
+        return withAppHeader(json(200, payload), result.appId, edgeAttested);
+      }
       const secret = process.env.ARX_AUTH_BRIDGE_SECRET?.trim();
       let origin = "";
       try { origin = readCanonicalPublicAppOrigin(); } catch { /* unavailable */ }
@@ -150,6 +190,17 @@ async function memberOperation(ctx: any, req: Request, credentials: { memberToke
       }
       return json(result.status ?? 200, result.data);
     }
+    if (req.method === "GET" && edgeAttested) {
+      const result = me
+        ? await ctx.runQuery(internal.connectedApps.connectedAppMemberMeReadInternal, credentials)
+        : await runQueryWithCursorHeal(ctx, () =>
+            ctx.runQuery(internal.connectedApps.connectedAppMemberContentReadInternal, {
+              ...credentials, path: url.pathname.slice(memberPrefix.length), search: url.search,
+            }),
+          );
+      if (result.error) return memberError(result.error, result.retryAfterMs, result);
+      return withAppHeader(json(200, result.data), result.appId, edgeAttested);
+    }
     const handoff = req.method === "POST" && url.pathname.endsWith("/call_room_join") ? opaqueToken("pch_") : null;
     const result = me
       ? await ctx.runMutation(internal.connectedApps.connectedAppMemberMeInternal, credentials)
@@ -159,8 +210,8 @@ async function memberOperation(ctx: any, req: Request, credentials: { memberToke
         });
     if (result.error) return memberError(result.error, result.retryAfterMs, result);
     // Only the HTTP response ever contains the handoff fragment.
-    if (handoff) return json(200, { ...result.data, join_url: result.data.join_url + "#handoff=" + handoff });
-    return json(result.status ?? 200, result.data);
+    if (handoff) return withAppHeader(json(200, { ...result.data, join_url: result.data.join_url + "#handoff=" + handoff }), result.appId, edgeAttested);
+    return withAppHeader(json(result.status ?? 200, result.data), result.appId, edgeAttested);
   } catch (error) {
     if (error instanceof ConvexError && (error.data === "resource_not_found" ||
         error.data === "invalid_request" || error.data === "participation_denied" || error.data === "invalid_cursor")) return memberError(error.data);
@@ -181,7 +232,7 @@ async function preflight(ctx: any, req: Request) {
   }
   return withOrigin(new Response(null, { status: 204, headers: {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, Idempotency-Key, X-Polynet-Member-Token",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Polynet-Member-Token",
     "Access-Control-Max-Age": "600",
   } }), origin);
 }

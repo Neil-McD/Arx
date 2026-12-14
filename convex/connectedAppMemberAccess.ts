@@ -141,15 +141,11 @@ export async function resolveConnectedMemberSession(
   return { actor, community, user, access, app };
 }
 
-export async function connectedMemberMe(ctx: MutationCtx, credentials: Credentials) {
-  const resolved = await resolveConnectedMemberActor(ctx, credentials, ["member:read"]);
-  if (resolved.error) return resolved;
+async function projectConnectedMemberMe(
+  ctx: QueryCtx,
+  resolved: Extract<Awaited<ReturnType<typeof resolveConnectedMemberActor>>, { actor: unknown }>,
+) {
   const { actor, community, user, access } = resolved;
-  const budget = await takeAccessBudgets(ctx, {
-    userId: actor.userId, connectedAppId: actor.appId,
-    takes: budgetTakesFor({ ownAi: false, connectedApp: true, toolName: "polynet_read" }),
-  });
-  if (!budget.ok) return { error: "rate_limited", retryAfterMs: budget.retryAfterMs } as const;
   const [profile, guide, funding] = await Promise.all([
     resolveUserProfileDisplayProjection(ctx, actor.userId),
     readCanonicalCommunityAgentContext(ctx, actor.communityId),
@@ -164,5 +160,23 @@ export async function connectedMemberMe(ctx: MutationCtx, credentials: Credentia
     community: { slug: community.slug, name: community.name },
     access, scopes: actor.scopes,
     guide: { available: Boolean(guide?.agentEnabled && funding.ok), name: guide?.agentDisplayName ?? "Guide" },
-  } };
+  }, appId: actor.appId };
+}
+
+export async function connectedMemberMeRead(ctx: QueryCtx, credentials: Credentials) {
+  const resolved = await resolveConnectedMemberActor(ctx, credentials, ["member:read"]);
+  if (resolved.error) return resolved;
+  return projectConnectedMemberMe(ctx, resolved);
+}
+
+export async function connectedMemberMe(ctx: MutationCtx, credentials: Credentials) {
+  const resolved = await resolveConnectedMemberActor(ctx, credentials, ["member:read"]);
+  if (resolved.error) return resolved;
+  const { actor } = resolved;
+  const budget = await takeAccessBudgets(ctx, {
+    userId: actor.userId, connectedAppId: actor.appId,
+    takes: budgetTakesFor({ ownAi: false, connectedApp: true, toolName: "polynet_read" }),
+  });
+  if (!budget.ok) return { error: "rate_limited", retryAfterMs: budget.retryAfterMs } as const;
+  return projectConnectedMemberMe(ctx, resolved);
 }

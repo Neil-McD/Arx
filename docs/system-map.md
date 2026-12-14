@@ -541,10 +541,18 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   root per channel per minute, 30 reactions or progress changes per minute and
   500 per day, and 60 read acknowledgements per minute and 2,000 per day.
   Single-row per-app `connectedAppBudgetCounters` writes were retired in
-  Phase 1 Slice 1.1 (table retained for two-release cleanup); app-wide read
-  ceilings move to the Cloudflare edge in Slice 1.2. Channel projections
-  include fail-closed `pinned_root_id`, thread/reply projections include
-  `via_ai`, and `/apps/v1/public/config` includes canonical `admission`
+  Phase 1 Slice 1.1 (table retained for two-release cleanup). In Slice 1.2,
+  `polynet-web` (`workers/polynet-edge/src/connectedAppsProxy.ts`) fronts
+  `/apps/v1/*` with an exact route allowlist, Cloudflare Workers Rate Limiting
+  (`CONNECTED_APP_IP_LIMITER`, `CONNECTED_APP_TOKEN_LIMITER`,
+  `CONNECTED_APP_APP_LIMITER`), and bridge attestation so Convex serves
+  edge-attested `GET` member reads as pure queries (`internalQuery`) with zero
+  write contention. `GET /apps/v1/member/guide/turns/:id/events` authorizes
+  live via Convex once and streams allowlisted SSE events (`delta`, `status`,
+  `approval_required`, `done`, `error`) directly from `CommunityAgentDO` with
+  SQLite `Last-Event-ID` replay (`delegatedStreamStore.ts`). Channel
+  projections include fail-closed `pinned_root_id`, thread/reply projections
+  include `via_ai`, and `/apps/v1/public/config` includes canonical `admission`
   (`entry`, `selling`, `plans`, `join_url`).
 - **Delegated Guide** under `/apps/v1/member/guide` requires `member:read`
   and `guide:chat`. Read `thread`, `turns/:id` and `approvals`. POST `turns`

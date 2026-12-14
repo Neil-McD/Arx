@@ -1,14 +1,14 @@
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { takeAccessBudgets } from "./accessBudgets";
 import { findReceipt, receiptScope } from "./polynetCanonicalReceipts";
 import { pairwiseMemberId, resolveConnectedMemberActor, type Credentials } from "./connectedAppMemberAccess";
-import { parseMemberRequest, type MemberWrite } from "./connectedAppMemberRequest";
-import { issueCallHandoff, memberEvents, memberPods, memberRoomStatus } from "./connectedAppMemberCommunity";
+import { parseMemberRequest, type MemberRead, type MemberWrite } from "./connectedAppMemberRequest";
+import { issueCallHandoff, memberEvents, memberPods, memberPodsRead, memberRoomStatus } from "./connectedAppMemberCommunity";
 import { memberPage } from "./connectedAppMemberPages";
-import { memberLearning, safeMemberUrl } from "./connectedAppMemberLearning";
+import { memberLearning, memberLearningRead, safeMemberUrl } from "./connectedAppMemberLearning";
 import { getCommunityChannelCapabilities, resolveCommunityChannelActor } from "./communityChannelAccess";
 import {
   type CommunityChannelLike, interactionBelongsToChannel, listAuthorizedCommunityChannelPage,
@@ -47,7 +47,7 @@ function writeBudgets(request: MemberWrite, communitySlug: string) {
 
 function notFound(): never { throw new ConvexError("resource_not_found"); }
 
-export async function readMemberThread(ctx: MutationCtx, communityId: Doc<"communities">["_id"],
+export async function readMemberThread(ctx: QueryCtx, communityId: Doc<"communities">["_id"],
   actor: Awaited<ReturnType<typeof resolveCommunityChannelActor>>, raw: string) {
   const id = ctx.db.normalizeId("communityInteractionRoots", raw);
   const root = id && await ctx.db.get(id);
@@ -59,41 +59,11 @@ export async function readMemberThread(ctx: MutationCtx, communityId: Doc<"commu
   return { root, channel };
 }
 
-// One transaction for current authority, receipt lookup, all budget debits,
-// canonical domain effects and the completed response. Throwing rolls back
-// *all* changes, including budgets, on a failed domain operation.
-export async function connectedMemberContent(ctx: MutationCtx, input: Input) {
-  const auth = await resolveConnectedMemberActor(ctx, input, input.method === "GET"
-    ? ["member:read"] : ["member:read", "member:write"]);
-  if (auth.error) return auth;
-  const request = parseMemberRequest(input);
-  if (!request) return { error: "invalid_request" };
-  return executeMemberContent(ctx, auth, request, input);
-}
+type ResolvedMemberAuth = Extract<Awaited<ReturnType<typeof resolveConnectedMemberActor>>, { actor: unknown }>;
 
-// Delegated Guide reads use these same projections, channel gates and budgets.
-export async function executeMemberContent(ctx: MutationCtx,
-  auth: Extract<Awaited<ReturnType<typeof resolveConnectedMemberActor>>, { actor: unknown }>,
-  request: NonNullable<ReturnType<typeof parseMemberRequest>>, input: Pick<Input, "key" | "handoffHash">) {
-  const { actor, community, app } = auth;
+async function makeMemberContentReader(ctx: QueryCtx, auth: ResolvedMemberAuth) {
+  const { actor } = auth;
   const { communityId, userId, appId } = actor;
-  const read = "cursor" in request;
-  const scope = read ? null : await receiptScope({
-    connectedAppId: appId, communityId, userId, principalKind: actor.principalKind,
-    toolName: "polynet_write" as const, idempotencyKey: input.key,
-    requestFingerprint: await sha256Hex(JSON.stringify(request)),
-  });
-  const receipt = scope && await findReceipt(ctx, scope);
-  if (receipt && receipt.requestFingerprint !== scope?.requestFingerprint) return { error: "idempotency_key_conflict" };
-  if (receipt && (receipt.status !== "completed" || !receipt.result?.data)) return { error: "operation_in_progress" };
-  const replay = receipt?.result;
-  if (!replay) {
-    const budget = await takeAccessBudgets(ctx, {
-      userId, connectedAppId: appId,
-      takes: read ? [{ budget: "read", scope: "" }] : writeBudgets(request, community.slug),
-    });
-    if (!budget.ok) return { error: "rate_limited", retryAfterMs: budget.retryAfterMs };
-  }
   const channelActor = await resolveCommunityChannelActor({ ctx, communityId, userId, kind: actor.principalKind });
   const access = { ctx, communityId, actor: channelActor };
   const writable = actor.scopes.includes("member:write");
@@ -153,19 +123,16 @@ export async function executeMemberContent(ctx: MutationCtx,
   }
   const replyDto = async (row: Reply) => ({ ...await message(row), thread_id: row.rootId });
 
-  if (read) {
-    // A server-only signing key distinct from the credentials and webhook key known to the app.
-    const secret = app.memberCursorKey ?? crypto.randomUUID();
-    if (!app.memberCursorKey) await ctx.db.patch(app._id, { memberCursorKey: secret });
+  async function read(request: MemberRead, secret: string) {
     const pagination = await memberPage(actor, request, secret);
     const { route, target, limit, section } = request;
     const window = { ...access, after: pagination.after, limit: limit + 1 };
     if (route === "pods" || route === "pod") {
-      const pods = memberPods(ctx, actor, channelActor);
-      return { data: route === "pods" ? await pods.list(pagination) : (await pods.bySlug(target)).pod };
+      const pods = memberPodsRead(ctx, actor, channelActor);
+      return route === "pods" ? await pods.list(pagination) : (await pods.bySlug(target)).pod;
     }
-    if (route === "events" || route === "event") return { data: await memberEvents(ctx, actor, request, pagination) };
-    if (route === "room") return { data: await memberRoomStatus(ctx, actor, target, request.occurrence!) };
+    if (route === "events" || route === "event") return await memberEvents(ctx, actor, request, pagination);
+    if (route === "room") return await memberRoomStatus(ctx, actor, target, request.occurrence!);
     if (route === "channels") {
       const result = await listAuthorizedCommunityChannelPage({
         ...access, section, paginationOpts: { numItems: limit, cursor: pagination.position },
@@ -189,20 +156,84 @@ export async function executeMemberContent(ctx: MutationCtx,
           pinned_root_id: pinnedRootId, unread: (activity.latestFromOthersAt ?? 0) > state.chatSeenThroughAt,
           latest_activity_at_ms: activity.latestAt };
       }));
-      return { data: await pagination.page(items, result.isDone ? null : result.continueCursor) };
+      return await pagination.page(items, result.isDone ? null : result.continueCursor);
     }
     if (route === "threads") {
       const channel = await channelFor({ channelSlug: target });
       const roots = await listChannelRootWindow({ ...window, channel });
-      return { data: await pagination.messages(roots, row => threadDto(row, channel)) };
+      return await pagination.messages(roots, row => threadDto(row, channel));
     }
     if (route === "thread" || route === "replies") {
       const { root, channel } = await thread(target);
-      if (route === "thread") return { data: await threadDto(root, channel) };
+      if (route === "thread") return await threadDto(root, channel);
       const replies = await listChannelReplyWindow({ ...window, root, channel });
-      return { data: await pagination.messages(replies, replyDto) };
+      return await pagination.messages(replies, replyDto);
     }
-    return { data: await (await memberLearning(ctx, actor)).read(request, pagination) };
+    return await (await memberLearningRead(ctx, actor)).read(request, pagination);
+  }
+
+  return { channelActor, access, writable, capabilities, channelFor, thread, reply, reactions, threadDto, replyDto, read };
+}
+
+// Pure query read path used by edge-attested GET requests (zero Convex writes).
+export async function connectedMemberContentRead(
+  ctx: QueryCtx,
+  input: Credentials & { path: string; search: string },
+) {
+  const auth = await resolveConnectedMemberActor(ctx, input, ["member:read"]);
+  if (auth.error) return auth;
+  const request = parseMemberRequest({ method: "GET", path: input.path, search: input.search, body: "", key: "" });
+  if (!request || !("cursor" in request)) return { error: "invalid_request" } as const;
+  if (!auth.app.memberCursorKey) {
+    return { needsCursorKey: true as const, appDocId: auth.app._id };
+  }
+  const reader = await makeMemberContentReader(ctx, auth);
+  return { data: await reader.read(request, auth.app.memberCursorKey), appId: auth.actor.appId };
+}
+
+// One transaction for current authority, receipt lookup, all budget debits,
+// canonical domain effects and the completed response. Throwing rolls back
+// *all* changes, including budgets, on a failed domain operation.
+export async function connectedMemberContent(ctx: MutationCtx, input: Input) {
+  const auth = await resolveConnectedMemberActor(ctx, input, input.method === "GET"
+    ? ["member:read"] : ["member:read", "member:write"]);
+  if (auth.error) return auth;
+  const request = parseMemberRequest(input);
+  if (!request) return { error: "invalid_request" };
+  return executeMemberContent(ctx, auth, request, input);
+}
+
+// Delegated Guide reads use these same projections, channel gates and budgets.
+export async function executeMemberContent(ctx: MutationCtx,
+  auth: ResolvedMemberAuth,
+  request: NonNullable<ReturnType<typeof parseMemberRequest>>, input: Pick<Input, "key" | "handoffHash">) {
+  const { actor, community, app } = auth;
+  const { communityId, userId, appId } = actor;
+  const read = "cursor" in request;
+  const scope = read ? null : await receiptScope({
+    connectedAppId: appId, communityId, userId, principalKind: actor.principalKind,
+    toolName: "polynet_write" as const, idempotencyKey: input.key,
+    requestFingerprint: await sha256Hex(JSON.stringify(request)),
+  });
+  const receipt = scope && await findReceipt(ctx, scope);
+  if (receipt && receipt.requestFingerprint !== scope?.requestFingerprint) return { error: "idempotency_key_conflict" };
+  if (receipt && (receipt.status !== "completed" || !receipt.result?.data)) return { error: "operation_in_progress" };
+  const replay = receipt?.result;
+  if (!replay) {
+    const budget = await takeAccessBudgets(ctx, {
+      userId, connectedAppId: appId,
+      takes: read ? [{ budget: "read", scope: "" }] : writeBudgets(request, community.slug),
+    });
+    if (!budget.ok) return { error: "rate_limited", retryAfterMs: budget.retryAfterMs };
+  }
+  const reader = await makeMemberContentReader(ctx, auth);
+  const { channelActor, access, capabilities, channelFor, thread, reply, reactions, threadDto, replyDto } = reader;
+
+  if (read) {
+    // A server-only signing key distinct from the credentials and webhook key known to the app.
+    const secret = app.memberCursorKey ?? crypto.randomUUID();
+    if (!app.memberCursorKey) await ctx.db.patch(app._id, { memberCursorKey: secret });
+    return { data: await reader.read(request, secret), appId };
   }
 
   if (!scope) throw new Error("missing_member_receipt_scope");

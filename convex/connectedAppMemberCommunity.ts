@@ -3,7 +3,7 @@ import { MAX_PRIVATE_COMMUNITY_CHANNELS } from "../shared/communityChannelCapaci
 import { normalizeCommunityEventTimeZone } from "../shared/communityEventTime";
 import { normalizeCallRoomProvider } from "../shared/polynetCallRoom";
 import type { Doc } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { connectedMemberRoom } from "./communityCallRooms";
 import { getCommunityChannelCapabilities, type ChannelActor } from "./communityChannelAccess";
 import { eventViewer } from "./communityEventAudience";
@@ -25,7 +25,7 @@ function communityUrl(slug: string) {
   return origin + "/c/" + encodeURIComponent(slug);
 }
 
-export function memberPods(ctx: MutationCtx, actor: ConnectedMemberActor, channelActor: ChannelActor) {
+export function memberPodsRead(ctx: QueryCtx, actor: ConnectedMemberActor, channelActor: ChannelActor) {
   const { communityId, userId } = actor;
   async function visible(channel: Doc<"communityChannels">) {
     if (channel.communityId !== communityId || channel.status !== "active" || channel.accessMode !== "restricted") return null;
@@ -61,8 +61,16 @@ export function memberPods(ctx: MutationCtx, actor: ConnectedMemberActor, channe
       const rows = (await Promise.all(channels.map(visible))).filter(row => row !== null);
       return page.directory(rows, async row => row.pod);
     },
+  };
+}
+
+export function memberPods(ctx: MutationCtx, actor: ConnectedMemberActor, channelActor: ChannelActor) {
+  const { communityId, userId } = actor;
+  const reader = memberPodsRead(ctx, actor, channelActor);
+  return {
+    ...reader,
     async join(slug: string, communitySlug: string, replay?: { channelId?: string; data: unknown }) {
-      const { _id: channelId, pod, seats } = await bySlug(slug);
+      const { _id: channelId, pod, seats } = await reader.bySlug(slug);
       if (replay && replay.channelId !== channelId) return notFound();
       if (pod.admission === "paid") return {
         error: "pod_payment_required", admission_url: communityUrl(communitySlug) + "/pods/" + encodeURIComponent(pod.slug),
@@ -75,7 +83,7 @@ export function memberPods(ctx: MutationCtx, actor: ConnectedMemberActor, channe
   };
 }
 
-export async function memberEvents(ctx: MutationCtx, actor: ConnectedMemberActor, request: MemberRead, page: MemberPage) {
+export async function memberEvents(ctx: QueryCtx, actor: ConnectedMemberActor, request: MemberRead, page: MemberPage) {
   const { communityId, userId } = actor;
   const visible = eventViewer(ctx, communityId, userId, undefined, actor.principalKind);
   type Event = Parameters<typeof communityEventOccurrenceStarts>[0];
@@ -122,7 +130,7 @@ export async function memberEvents(ctx: MutationCtx, actor: ConnectedMemberActor
   return page.page(await Promise.all(matches.slice(0, page.limit).map(item => occurrence(item.row, item.at))), next);
 }
 
-export async function memberRoomStatus(ctx: MutationCtx, actor: ConnectedMemberActor, target: string, at: number) {
+export async function memberRoomStatus(ctx: QueryCtx, actor: ConnectedMemberActor, target: string, at: number) {
   try {
     const { status } = await connectedMemberRoom(ctx, actor, target, at);
     return {

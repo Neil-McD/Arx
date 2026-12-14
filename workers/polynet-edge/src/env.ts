@@ -2,9 +2,16 @@ export interface AssetsFetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
+export interface RateLimitBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
 export interface EdgeEnv {
   ASSETS?: AssetsFetcher;
   AGENT_WORKER?: AssetsFetcher;
+  CONNECTED_APP_IP_LIMITER?: RateLimitBinding;
+  CONNECTED_APP_TOKEN_LIMITER?: RateLimitBinding;
+  CONNECTED_APP_APP_LIMITER?: RateLimitBinding;
   CLOUDFLARE_ENV?: string;
   VITE_CONVEX_URL?: string;
   VITE_PUBLIC_CONVEX_URL?: string;

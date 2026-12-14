@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 import { lessonVideoProvider } from "../shared/videoEmbed";
 import type { Doc } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { communityResourceModuleIsLive, mapCommunityResourceModuleRow, normalizeLessonLinks } from "./communityCore";
 import { hydrateCommunityResourceBody } from "./communityResourceContent";
 import { COMMUNITY_RESOURCE_DIRECTORY_TOOL_SCAN_LIMIT } from "./communityResourceConstants";
@@ -36,7 +36,7 @@ function lessonVideo(row: Lesson) {
 
 // No management or draft-preview branch here. Both reads and replays derive
 // the complete progress totals from the same ordered, visible lesson set.
-export async function memberLearning(ctx: MutationCtx, actor: ConnectedMemberActor) {
+export async function memberLearningRead(ctx: QueryCtx, actor: ConnectedMemberActor) {
   const { communityId, userId } = actor;
   const completed = await ctx.db.query("communityLessonProgress")
     .withIndex("by_community_user", q => q.eq("communityId", communityId).eq("userId", userId))
@@ -76,7 +76,7 @@ export async function memberLearning(ctx: MutationCtx, actor: ConnectedMemberAct
     return { row, rows, index, course };
   }
   return {
-    courseById, visibleLesson,
+    courseById, visibleLesson, done, totals,
     async read(request: MemberRead, pagination: MemberPage) {
       if (request.route === "courses") {
         return pagination.directory(await visibleCommunityCourses(ctx, communityId), courseDto);
@@ -96,8 +96,16 @@ export async function memberLearning(ctx: MutationCtx, actor: ConnectedMemberAct
       }));
       return request.route === "progress" ? { ...page, ...totals(rows) } : page;
     },
+  };
+}
+
+export async function memberLearning(ctx: MutationCtx, actor: ConnectedMemberActor) {
+  const { communityId, userId } = actor;
+  const reader = await memberLearningRead(ctx, actor);
+  return {
+    ...reader,
     async setDone(raw: string, value: boolean, replay?: { course_id: string; next_lesson_id: string | null }) {
-      const { row, rows, course } = await visibleLesson(raw);
+      const { row, rows, course } = await reader.visibleLesson(raw);
       if (replay) {
         if (course._id !== replay.course_id ||
             (replay.next_lesson_id && !rows.some(item => item._id === replay.next_lesson_id))) {
@@ -106,9 +114,9 @@ export async function memberLearning(ctx: MutationCtx, actor: ConnectedMemberAct
         return replay;
       }
       await setMemberLessonDone(ctx, { communityId, userId, done: value }, row._id, course._id);
-      if (value) done.add(row._id);
-      else done.delete(row._id);
-      return { lesson_id: row._id, course_id: course._id, done: value, ...totals(rows) };
+      if (value) reader.done.add(row._id);
+      else reader.done.delete(row._id);
+      return { lesson_id: row._id, course_id: course._id, done: value, ...reader.totals(rows) };
     },
   };
 }

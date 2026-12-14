@@ -307,3 +307,45 @@ test("the dispatch acknowledgement is reconciled against actual Convex admission
   expect(admitted.messages[0].content).not.toContain("Unpublished draft");
   expect((await ok(get("turns/" + queued.id))).status).toBe("running");
 });
+
+test("edge-attested Guide GETs run as pure queries with read-time approval expiry and gated _stream_scope", async () => {
+  const { t, app, token, park, sent } = await setup();
+  const { queued, id } = await park();
+  const edgeGet = (path: string, extra: Record<string, string> = {}) =>
+    t.fetch("/apps/v1/member/guide/" + path, {
+      headers: {
+        authorization: "Bearer " + app.secret,
+        "x-polynet-member-token": token,
+        ...extra,
+      },
+    });
+
+  // Unattested caller asking for stream scope NEVER receives _stream_scope.
+  const unattested = await ok(edgeGet("turns/" + queued.id, { "x-polynet-include-stream-scope": "1" }));
+  expect(unattested._stream_scope).toBeUndefined();
+
+  // Edge-attested caller receives _stream_scope and executes zero budget writes.
+  const beforeCounters = await t.run(ctx => ctx.db.query("accessBudgetCounters").collect());
+  const attested = await ok(edgeGet("turns/" + queued.id, {
+    "x-arx-auth-bridge-secret": bridgeSecret,
+    "x-polynet-include-stream-scope": "1",
+  }));
+  expect(attested._stream_scope).toMatchObject({
+    appId: sent[0].scope.appId,
+    userId: sent[0].scope.userId,
+    communityId: sent[0].scope.communityId,
+    threadId: sent[0].scope.threadId,
+    runId: sent[0].scope.runId,
+    turnId: queued.id,
+  });
+  expect(await t.run(ctx => ctx.db.query("accessBudgetCounters").collect())).toEqual(beforeCounters);
+
+  // Expired approval is computed as a read-time view without mutating the DB row.
+  await t.run(ctx => ctx.db.patch(id, { createdAt: Date.now() - GUIDE_QUESTION_WAIT_MS - 1_000 }));
+  const expiredTurn = await ok(edgeGet("turns/" + queued.id, { "x-arx-auth-bridge-secret": bridgeSecret }));
+  expect(expiredTurn).toMatchObject({ status: "failed", approval_id: null, error: { code: "approval_expired" } });
+  const expiredApprovals = await ok(edgeGet("approvals", { "x-arx-auth-bridge-secret": bridgeSecret }));
+  expect(expiredApprovals.items).toEqual([]);
+  const rawTurn = await t.run(ctx => ctx.db.query("connectedAppGuideTurns").unique());
+  expect(rawTurn?.status).toBe("waiting_for_approval");
+});

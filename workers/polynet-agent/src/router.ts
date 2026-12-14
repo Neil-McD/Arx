@@ -8,14 +8,26 @@ import {
 import type { AgentWorkerEnv } from "./types";
 
 export type GuideDispatch = {
-  appId: string; userId: string; communityId: string; threadId: string; runId: string; questionId?: string;
+  appId: string; userId: string; communityId: string; threadId: string; runId: string; turnId?: string; questionId?: string;
 };
 
 export function guideDoName(scope: GuideDispatch): string | null {
   if (!scope || ![scope.appId, scope.userId, scope.communityId, scope.threadId, scope.runId,
+    ...(scope.turnId !== undefined ? [scope.turnId] : []),
     ...(scope.questionId !== undefined ? [scope.questionId] : [])].every(value =>
       typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value))) return null;
   return `delegated:${scope.appId}:${scope.userId}:${scope.communityId}:${scope.threadId}`;
+}
+
+export function readGuideEventsScope(request: Request): (GuideDispatch & { turnId: string }) | null {
+  const appId = String(request.headers.get("x-polynet-app-id") ?? "").trim();
+  const userId = String(request.headers.get("x-polynet-user-id") ?? "").trim();
+  const communityId = String(request.headers.get("x-polynet-community-id") ?? "").trim();
+  const threadId = String(request.headers.get("x-polynet-thread-id") ?? "").trim();
+  const runId = String(request.headers.get("x-polynet-run-id") ?? "").trim();
+  const turnId = String(request.headers.get("x-polynet-turn-id") ?? "").trim();
+  const scope = { appId, userId, communityId, threadId, runId, turnId };
+  return guideDoName(scope) ? scope : null;
 }
 
 function jsonResponse(status: number, payload: unknown): Response {
@@ -56,6 +68,18 @@ export async function handleAgentWorkerFetch(
       return jsonResponse(401, { ok: false, code: "guide_credential_invalid" });
     }
     const scope = await request.clone().json<GuideDispatch>().catch(() => null);
+    const name = scope && guideDoName(scope);
+    if (!name) return jsonResponse(400, { ok: false, code: "guide_scope_required" });
+    return env.COMMUNITY_AGENT.get(env.COMMUNITY_AGENT.idFromName(name)).fetch(request);
+  }
+
+  if (url.pathname === "/api/internal/guide/events") {
+    if (request.method !== "GET" || !hasValidBridgeSecret(request, env.ARX_AUTH_BRIDGE_SECRET) ||
+        request.headers.has("authorization") || request.headers.has("cookie") ||
+        request.headers.has("x-polynet-member-token")) {
+      return jsonResponse(401, { ok: false, code: "guide_credential_invalid" });
+    }
+    const scope = readGuideEventsScope(request);
     const name = scope && guideDoName(scope);
     if (!name) return jsonResponse(400, { ok: false, code: "guide_scope_required" });
     return env.COMMUNITY_AGENT.get(env.COMMUNITY_AGENT.idFromName(name)).fetch(request);
