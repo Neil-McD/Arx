@@ -25,6 +25,7 @@ import type {
   MemberThread,
   Page,
   PodJoinResult,
+  PublicAppAdmission,
   ReactionResult,
   RequestOptions,
   WaitForTurnOptions,
@@ -38,6 +39,7 @@ export type PublicAppConfig = {
   community: { slug: string; name: string };
   web_origin: string;
   scopes: MemberScope[];
+  admission: PublicAppAdmission;
 };
 
 export type PublicBrowserUser = {

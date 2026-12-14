@@ -1,5 +1,5 @@
 import { ConvexError } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { takeAccessBudgets } from "./accessBudgets";
@@ -142,7 +142,8 @@ export async function executeMemberContent(ctx: MutationCtx,
     ]);
     const text = blocks.filter(block => block.communityId === communityId && block.blockType === "markdown_text" &&
       (isReply ? !block.rootId : !block.replyId)).map(block => block.text).join("\n").trim() || row.contentSummary;
-    return { id: row._id, author: by, text, created_at_ms: row.createdAt, updated_at_ms: row.updatedAt ?? null, reactions: summary };
+    return { id: row._id, author: by, text, created_at_ms: row.createdAt, updated_at_ms: row.updatedAt ?? null,
+      via_ai: row.viaAi === true, reactions: summary };
   }
   async function threadDto(root: Root, channel: CommunityChannelLike) {
     const base = await message(root);
@@ -169,14 +170,24 @@ export async function executeMemberContent(ctx: MutationCtx,
       const result = await listAuthorizedCommunityChannelPage({
         ...access, section, paginationOpts: { numItems: limit, cursor: pagination.position },
       });
+      const livePinnedRootId = async (channel: CommunityChannelLike): Promise<string | null> => {
+        if (!channel.pinnedRootId) return null;
+        const row = await ctx.db.get(channel.pinnedRootId as Id<"communityInteractionRoots">);
+        if (!row || row.communityId !== communityId || row.status !== "live" ||
+            !interactionVisibilityIsCommunityReadable(row.visibilityScope) ||
+            !interactionBelongsToChannel(row, channel)) return null;
+        return row._id;
+      };
       const items = await Promise.all(result.page.map(async channel => {
-        const [caps, state, activity] = await Promise.all([
+        const [caps, state, activity, pinnedRootId] = await Promise.all([
           capabilities(channel), readCommunityChannelReadState(ctx, communityId, userId, channel),
           getCommunityChannelActivityMarkers(ctx, communityId, channel, channelActor, userId),
+          livePinnedRootId(channel),
         ]);
         return { id: channel._id, slug: channel.slug, name: channel.name, description: channel.description ?? null,
           section, pod_slug: section === "private" ? channel.slug : null, can_post: writable && caps.canPost,
-          unread: (activity.latestFromOthersAt ?? 0) > state.chatSeenThroughAt, latest_activity_at_ms: activity.latestAt };
+          pinned_root_id: pinnedRootId, unread: (activity.latestFromOthersAt ?? 0) > state.chatSeenThroughAt,
+          latest_activity_at_ms: activity.latestAt };
       }));
       return { data: await pagination.page(items, result.isDone ? null : result.continueCursor) };
     }

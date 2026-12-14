@@ -112,7 +112,7 @@ test("Guide requires consent and validates text, keys, paging and live surface v
     { location: "a", channel: "general", event_id: live }, { location: "a", channel: "private" },
     { location: "a", pod_slug: "private" }, { location: "a", event_id: secretEvent }, { location: "a", lesson_id: "missing" }])
     await denied(await post("turns", { text: "hi", surface_context }), "invalid_surface_context", 400);
-  expect(await ok(post("turns", { text: "hi", surface_context: { location: "agenda", event_id: live } }), 202)).toMatchObject({ status: "queued" });
+  expect(await ok(post("turns", { text: "hi", surface_context: { location: "agenda", event_id: live } }), 202)).toMatchObject({ status: "queued", poll_after_ms: 3000 });
 });
 
 test("free, disabled, unconfigured, exhausted and failed dispatch stay closed", async () => {
@@ -164,10 +164,10 @@ test("single-use admission, read-only member lens, isolated prompt, pagination, 
     expect((await b.tool(admit, name, {})).status).toBe(403);
   expect((await b.tool(admit, "polynet_read", { path: "/messages" })).status).toBe(403);
   expect((await ok(b.tool(admit, "polynet_read", { path: "channels" }))).tool_result.outputText).toContain("General");
-  expect((await ok(get("turns/" + queued.id))).status).toBe("running");
+  expect(await ok(get("turns/" + queued.id))).toMatchObject({ status: "running", poll_after_ms: 3000 });
   expect(await ok(b.finish(admit))).toMatchObject({ status: "ok" });
   expect(await ok(b.finish(admit))).toMatchObject({ already_settled: true });
-  expect(await ok(get("turns/" + queued.id))).toMatchObject({ status: "completed", message: { role: "assistant", text: "Private answer" } });
+  expect(await ok(get("turns/" + queued.id))).toMatchObject({ status: "completed", poll_after_ms: null, message: { role: "assistant", text: "Private answer" } });
   const first = await ok(get("thread?limit=1"));
   expect(first.items[0].text).toBe("Private answer");
   expect((await ok(get("thread?cursor=" + first.next_cursor))).items).toHaveLength(1);

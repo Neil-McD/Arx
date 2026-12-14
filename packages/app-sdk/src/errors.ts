@@ -20,6 +20,8 @@ export class PolynetError extends Error {
   readonly code: string;
   readonly requestId: string | null;
   readonly retryAfterMs: number | null;
+  readonly admissionUrl: string | null;
+  readonly blockedReason: string | null;
 
   constructor(params: {
     status: number;
@@ -27,6 +29,8 @@ export class PolynetError extends Error {
     message: string;
     requestId?: string | null;
     retryAfterMs?: number | null;
+    admissionUrl?: string | null;
+    blockedReason?: string | null;
   }) {
     super(redactPolynetSecrets(params.message));
     this.name = "PolynetError";
@@ -36,6 +40,14 @@ export class PolynetError extends Error {
     this.retryAfterMs =
       typeof params.retryAfterMs === "number" && Number.isFinite(params.retryAfterMs)
         ? Math.max(0, Math.floor(params.retryAfterMs))
+        : null;
+    this.admissionUrl =
+      typeof params.admissionUrl === "string" && params.admissionUrl.trim()
+        ? params.admissionUrl.trim()
+        : null;
+    this.blockedReason =
+      typeof params.blockedReason === "string" && params.blockedReason.trim()
+        ? params.blockedReason.trim()
         : null;
   }
 }
@@ -67,6 +79,10 @@ export async function parsePolynetError(response: Response): Promise<PolynetErro
         typeof payload.error.retry_after_ms === "number"
           ? payload.error.retry_after_ms
           : headerRetryMs,
+      admissionUrl:
+        typeof payload.error.admission_url === "string" ? payload.error.admission_url : null,
+      blockedReason:
+        typeof payload.error.blocked_reason === "string" ? payload.error.blocked_reason : null,
     });
   }
 

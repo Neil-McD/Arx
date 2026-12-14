@@ -589,6 +589,7 @@ type Channel = {
   access: "shared" | "private"
   can_post: boolean
   can_reply: boolean
+  pinned_root_id: string | null
   seen_through_at_ms: number | null
 }
 
@@ -612,6 +613,7 @@ type Post = {
   text: string
   created_at: string
   edited_at: string | null
+  via_ai: boolean
   reply_count: number
   reactions: Reaction[]
 }
@@ -893,7 +895,7 @@ Idempotency-Key: 1091451e-...
   "message": null,
   "approval_id": null,
   "error": null,
-  "poll_after_ms": 1500
+  "poll_after_ms": 3000
 }
 ```
 

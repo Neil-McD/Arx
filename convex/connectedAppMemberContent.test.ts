@@ -65,18 +65,18 @@ test("member HTTP discussion reads, replies, reactions, receipts and read acknow
   const channels = await ok(get("/channels"));
   expect(channels.items).toHaveLength(2);
   expect(channels.items[0]).toEqual({ id: general, slug: "general", name: "General", description: null, section: "shared",
-    pod_slug: null, can_post: true, unread: false, latest_activity_at_ms: null });
+    pod_slug: null, can_post: true, pinned_root_id: null, unread: false, latest_activity_at_ms: null });
   const author = { id: expect.stringMatching(/^pusr_[a-f0-9]{32}$/), name: "member", avatar_url: null, is_self: true, kind: "member" };
   const text = "  **Hello** [world](https://example.com)  ";
   const root = await ok(post(posts, { text }, "create"), 201);
   expect(root).toMatchObject({ author, channel_id: general, channel_slug: "general", text: text.trim(), preview: "Hello world",
-    locked: false, can_reply: true, reply_count: 0, reactions: [] });
+    via_ai: false, locked: false, can_reply: true, reply_count: 0, reactions: [] });
   expect(root.author.id).toBe((await ok(get("/me"))).user.id);
   expect(await ok(get("/threads/" + root.id))).toEqual(root);
   expect(await ok(get(posts))).toEqual({ items: [root], next_cursor: null, has_more: false });
   const replies = "/threads/" + root.id + "/replies";
   const reply = await ok(post(replies, { text: "Hi" }, "reply"), 201);
-  expect(reply).toMatchObject({ author, thread_id: root.id, text: "Hi", reactions: [] });
+  expect(reply).toMatchObject({ author, thread_id: root.id, text: "Hi", via_ai: false, reactions: [] });
   expect((await ok(get(replies))).items).toEqual([reply]);
   const other = client(await mint(owner, app, write));
   const seen = await ok(other.get(posts));
@@ -289,7 +289,7 @@ test("foreign communities, hidden scopes, locked discussions and mismatched repl
   await denied(await post("/reactions", { target_type: "root", target_id: root, emoji: "👍", on: true }, "x"), "resource_not_found", 404);
 });
 
-test("atomic budgets span apps per user and span users per app without charging retries or rejected writes", async () => {
+test("atomic per-user budgets span apps without writing a shared app_total hotspot or charging retries/rejected writes", async () => {
   const { post, t, mint, owner, app, register, member, client, first, get } = await setup();
   const second = await register();
   const otherApp = client(await mint(member, second, write), second.secret);
@@ -299,8 +299,7 @@ test("atomic budgets span apps per user and span users per app without charging 
   const reaction = await ok(post("/reactions", action, "react"));
   await ok(post("/channels/general/mark_read", {}, "ack"));
   const counters = () => t.run(ctx => ctx.db.query("accessBudgetCounters").collect());
-  const appCounter = await t.run(ctx => ctx.db.query("connectedAppBudgetCounters").unique());
-  expect(appCounter?.minuteCount).toBe(3);
+  expect(await t.run(ctx => ctx.db.query("connectedAppBudgetCounters").collect())).toHaveLength(0);
   const initial = await counters();
   expect(initial.map(row => row.budget).sort()).toEqual(["app_ack", "light", "post", "post_channel"]);
   const limited = async (res: Response) => {
@@ -323,14 +322,42 @@ test("atomic budgets span apps per user and span users per app without charging 
       await limited(await otherApp.post(path, data, "new"));
     }
   }
-  await t.run(ctx => ctx.db.patch(appCounter!._id, { minuteCount: BUDGET_LIMITS.app_total.perMinute }));
-  await limited(await otherUser.get("/channels"));
+  await ok(get("/me"));
+  const readRow = (await counters()).find(item => item.budget === "read")!;
+  await t.run(ctx => ctx.db.patch(readRow._id, { minuteCount: BUDGET_LIMITS.read.perMinute }));
   await limited(await get("/me"));
+  // Per-user read limit never blocks another member on the same app.
+  await ok(otherUser.get("/channels"));
   expect(await ok(post("/reactions", action, "react"))).toEqual(reaction);
   expect(await t.run(ctx => ctx.db.query("polynetCanonicalOperationReceipts").collect())).toHaveLength(3);
   expect(await t.run(ctx => ctx.db.query("communityInteractionReplies").collect())).toHaveLength(0);
   expect(await t.run(ctx => ctx.db.query("communityLessonProgress").collect())).toHaveLength(0);
-  await ok(otherApp.get("/channels"));
+  expect(await t.run(ctx => ctx.db.query("connectedAppBudgetCounters").collect())).toHaveLength(0);
+});
+
+test("channels expose only live readable pinned_root_id and messages preserve via_ai provenance", async () => {
+  const { get, post, general, t } = await setup();
+  const root = await ok(post(posts, { text: "Welcome thread" }, "pin-root"), 201);
+  const replies = "/threads/" + root.id + "/replies";
+  const reply = await ok(post(replies, { text: "AI assisted reply" }, "pin-reply"), 201);
+  expect(root.via_ai).toBe(false);
+  expect(reply.via_ai).toBe(false);
+
+  await t.run(async ctx => {
+    await ctx.db.patch(general, { pinnedRootId: root.id });
+    await ctx.db.patch(root.id, { viaAi: true });
+    await ctx.db.patch(reply.id, { viaAi: true });
+  });
+
+  expect((await ok(get("/channels"))).items[0].pinned_root_id).toBe(root.id);
+  expect((await ok(get("/threads/" + root.id))).via_ai).toBe(true);
+  expect((await ok(get(replies))).items[0].via_ai).toBe(true);
+
+  // Fail closed when the pinned root becomes hidden or deleted.
+  await t.run(ctx => ctx.db.patch(root.id, { status: "hidden" }));
+  expect((await ok(get("/channels"))).items[0].pinned_root_id).toBeNull();
+  await t.run(ctx => ctx.db.patch(root.id, { status: "deleted" }));
+  expect((await ok(get("/channels"))).items[0].pinned_root_id).toBeNull();
 });
 
 test("hidden parent activity cannot move the delegated read cursor, and removed members cannot replay", async () => {

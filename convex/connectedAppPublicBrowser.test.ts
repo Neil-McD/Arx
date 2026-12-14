@@ -66,8 +66,18 @@ test("discovery and all four preflights match exact active origins and never all
     const res = await t.fetch(config, { headers: { origin: site } });
     expect(res.status).toBe(200);
     cors(res, "public, max-age=60", site);
-    expect(await res.json()).toEqual({ client_id: id, community: { slug: "club", name: "Test Club" },
-      web_origin: "https://www.polynet.ai", scopes: full.split(" ") });
+    expect(await res.json()).toEqual({
+      client_id: id,
+      community: { slug: "club", name: "Test Club" },
+      web_origin: "https://www.polynet.ai",
+      scopes: full.split(" "),
+      admission: {
+        entry: "open",
+        selling: false,
+        plans: [],
+        join_url: "https://www.polynet.ai/c/club",
+      },
+    });
     for (const path of [config, tokenPath, revokePath, memberPath + "guide/turns"]) {
       const preflight = await t.fetch(path, { method: "OPTIONS", headers: { origin: site } });
       expect(preflight.status).toBe(204);
@@ -477,4 +487,73 @@ test("remembered consent never widens scopes and resets on generation bump or us
   });
   expect(await member.query(context, { ...authSite, scope: read })).toMatchObject({ ok: true, already_approved: false });
   expect(communityId).toBeTruthy();
+});
+
+test("public config exposes canonical admission policy and sellable paid plans only when Connect is active", async () => {
+  vi.stubEnv("ARX_PUBLIC_APP_URL", "https://www.polynet.ai/");
+  const { t, communityId, ownerId } = await setup();
+
+  await t.run(ctx => ctx.db.patch(communityId, { entryPolicy: "approval" }));
+  const approvalRes = await t.fetch(config, { headers: { origin } });
+  expect(approvalRes.status).toBe(200);
+  expect((await approvalRes.json()).admission).toEqual({
+    entry: "approval",
+    selling: false,
+    plans: [],
+    join_url: "https://www.polynet.ai/c/club",
+  });
+
+  // Paid without active Stripe Connect is not selling yet.
+  await t.run(async ctx => {
+    await ctx.db.patch(communityId, { entryPolicy: "paid_subscription" });
+    await ctx.db.insert("communityPricePoints", {
+      communityId,
+      billingPeriod: "monthly",
+      name: "Citizenship",
+      amountBaseUnits: 2900,
+      currency: "USD",
+      currencyDecimals: 2,
+      isCurrent: true,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+  });
+  const notSellingRes = await t.fetch(config, { headers: { origin } });
+  expect(notSellingRes.status).toBe(200);
+  expect((await notSellingRes.json()).admission).toEqual({
+    entry: "paid",
+    selling: false,
+    plans: [],
+    join_url: "https://www.polynet.ai/c/club",
+  });
+
+  // Once owner Connect can receive charges, paid admission exposes the sellable plan allowlist.
+  await t.run(ctx => ctx.db.insert("userStripeConnectAccounts", {
+    userId: ownerId,
+    stripeAccountId: "acct_test_123",
+    accountType: "express",
+    status: "ready",
+    detailsSubmitted: true,
+    chargesEnabled: true,
+    payoutsEnabled: true,
+    requirementsCurrentlyDue: [],
+    requirementsEventuallyDue: [],
+    createdAt: 1,
+    updatedAt: 1,
+  }));
+  const paidRes = await t.fetch(config, { headers: { origin } });
+  expect(paidRes.status).toBe(200);
+  expect((await paidRes.json()).admission).toEqual({
+    entry: "paid",
+    selling: true,
+    plans: [
+      {
+        name: "Citizenship",
+        price: "$29",
+        billing_period: "monthly",
+        label: "Join $29/month",
+      },
+    ],
+    join_url: "https://www.polynet.ai/c/club",
+  });
 });

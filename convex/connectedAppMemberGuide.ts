@@ -106,7 +106,7 @@ async function turnDto(ctx: MutationCtx, turn: Turn) {
       row.ownerId === turn.userId && row.role === "assistant" ? message(row) : null,
     approval_id: turn.status === "waiting_for_approval" ? turn.questionId ?? null : null,
     error: turn.errorCode ? { code: turn.errorCode, message: "The Guide could not finish this turn." } : null,
-    poll_after_ms: turn.status === "queued" || turn.status === "running" ? 1000 : null };
+    poll_after_ms: turn.status === "queued" || turn.status === "running" ? 3000 : null };
 }
 
 async function postDestination(ctx: MutationCtx, actor: ConnectedMemberActor, slug: string) {

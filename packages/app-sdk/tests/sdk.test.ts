@@ -451,4 +451,64 @@ describe("@polynet/app-sdk", () => {
       "k-apr-1",
     ]);
   });
+
+  test("parsePolynetError preserves admissionUrl and blockedReason on structured 409 errors", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/pods/founders/request_join")) {
+        return Response.json(
+          {
+            error: {
+              code: "pod_payment_required",
+              message: "Join this paid pod on Polynet.",
+              request_id: "req_pod_1",
+              admission_url: "https://www.polynet.ai/c/eon-city",
+            },
+          },
+          { status: 409 },
+        );
+      }
+      return Response.json(
+        {
+          error: {
+            code: "call_room_unavailable",
+            message: "This room cannot be joined now.",
+            request_id: "req_room_1",
+            blocked_reason: "too_early",
+          },
+        },
+        { status: 409 },
+      );
+    });
+
+    const app = createPolynetApp({
+      appId: TEST_APP_ID,
+      appSecret: TEST_APP_SECRET,
+      apiOrigin: "https://api.polynet.test",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const member = app.member(TEST_MEMBER_TOKEN);
+
+    await expect(member.pods.requestJoin("founders", { idempotencyKey: "k-pod-1" })).rejects.toMatchObject({
+      name: "PolynetError",
+      status: 409,
+      code: "pod_payment_required",
+      admissionUrl: "https://www.polynet.ai/c/eon-city",
+      blockedReason: null,
+    });
+
+    await expect(
+      member.events.joinCallRoom(
+        "ev_1",
+        { occurrence_starts_at: "2026-12-18T17:00:00Z" },
+        { idempotencyKey: "k-room-1" },
+      ),
+    ).rejects.toMatchObject({
+      name: "PolynetError",
+      status: 409,
+      code: "call_room_unavailable",
+      admissionUrl: null,
+      blockedReason: "too_early",
+    });
+  });
 });

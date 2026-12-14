@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import {
@@ -22,6 +22,13 @@ const DAY_MS = 24 * HOUR_MS;
 const NOW = Date.UTC(2026, 10, 24, 15, 0, 0);
 
 describe("Monthly AI allowance guardrails & founder alerts (Slice 1)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   test("pure threshold helpers enforce exact 90% background reserve, 80%/100% milestones, reset dates, and email template rendering", () => {
     const allowance = 20_000_000; // $20.00
     expect(shouldPauseBackgroundAiForAllowance({ settledMicros: 17_999_999, allowanceMicros: allowance })).toBe(false);

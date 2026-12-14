@@ -79,6 +79,20 @@ export type MemberReaction = {
   reacted: boolean;
 };
 
+export type PublicAppAdmissionPlan = {
+  name: string;
+  price: string;
+  billing_period: string | null;
+  label: string;
+};
+
+export type PublicAppAdmission = {
+  entry: "open" | "approval" | "paid";
+  selling: boolean;
+  plans: PublicAppAdmissionPlan[];
+  join_url: string;
+};
+
 export type MemberChannel = {
   id: string;
   slug: string;
@@ -87,6 +101,7 @@ export type MemberChannel = {
   section: "shared" | "private";
   pod_slug: string | null;
   can_post: boolean;
+  pinned_root_id: string | null;
   unread: boolean;
   latest_activity_at_ms: number | null;
 };
@@ -100,6 +115,7 @@ export type MemberThread = {
   preview: string;
   created_at_ms: number;
   updated_at_ms: number | null;
+  via_ai: boolean;
   reply_count: number;
   can_reply: boolean;
   locked: boolean;
@@ -113,6 +129,7 @@ export type MemberReply = {
   text: string;
   created_at_ms: number;
   updated_at_ms: number | null;
+  via_ai: boolean;
   reactions: MemberReaction[];
 };
 
@@ -291,6 +308,8 @@ export type PolynetErrorPayload = {
         message?: string;
         request_id?: string;
         retry_after_ms?: number;
+        admission_url?: string;
+        blocked_reason?: string;
       };
 };
 

@@ -536,11 +536,16 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   session, seat, occurrence, plan, capacity and participant window and
   consumes the link before RealtimeKit provisioning. Provider credentials
   go only to the first-party caller.
-  `accessBudgetCounters` limits each user across apps to 10 posts or replies
-  per minute and 100 per day, one new root per channel per minute, 30 reactions
-  or progress changes per minute and 500 per day, and 60 read acknowledgements
-  per minute and 2,000 per day. `connectedAppBudgetCounters` also caps each
-  app at 1,200 requests per minute and 50,000 per day, including `/me`.
+  `accessBudgetCounters` limits each user across apps to 120 reads per minute
+  and 5,000 per day, 10 posts or replies per minute and 100 per day, one new
+  root per channel per minute, 30 reactions or progress changes per minute and
+  500 per day, and 60 read acknowledgements per minute and 2,000 per day.
+  Single-row per-app `connectedAppBudgetCounters` writes were retired in
+  Phase 1 Slice 1.1 (table retained for two-release cleanup); app-wide read
+  ceilings move to the Cloudflare edge in Slice 1.2. Channel projections
+  include fail-closed `pinned_root_id`, thread/reply projections include
+  `via_ai`, and `/apps/v1/public/config` includes canonical `admission`
+  (`entry`, `selling`, `plans`, `join_url`).
 - **Delegated Guide** under `/apps/v1/member/guide` requires `member:read`
   and `guide:chat`. Read `thread`, `turns/:id` and `approvals`. POST `turns`
   and `approvals/:id/answer` require the same idempotency header as content

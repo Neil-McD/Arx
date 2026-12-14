@@ -22,6 +22,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { loadAccountSetupStatusForUserId, requireAccountSetupCompleteForUser } from "./accountSetupCore";
 import { normalizeSlug, getActiveCommunityBlock, getUniqueCommunityMembershipByPair, requireCommunityChatAccess, requireCommunityManager, resolveCommunityEntryPolicy } from "./communityCore";
+import { communityAppJoinProjection } from "./communityAppJoin";
 import { joinPublicCommunityInternal } from "./communityPublic";
 import { communityMembershipRequiresManagerReapproval } from "./platformHomeCommunity";
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
@@ -321,8 +322,30 @@ export const resolvePublicAppInternal = internalQuery({
       const community = await ctx.db.query("communities").withIndex("by_slug", q => q.eq("slug", slug)).unique();
       if (!community || !communityIsActive(community)) return null;
       const app = (await appsOf(ctx, community._id)).find(app => allowsBrowserOrigin(app, origin));
-      return app ? { client_id: app.appId, community: { slug, name: community.name },
-        web_origin: readPublicAppBaseUrl(), scopes: LIVE_CONNECTED_APP_MEMBER_SCOPES } : null;
+      if (!app) return null;
+      const webOrigin = readPublicAppBaseUrl();
+      const join = await communityAppJoinProjection(ctx, community, null);
+      const entry = join.gate === "join" ? "open" : join.gate === "checkout" ? "paid" : "approval";
+      const plans = join.gate === "checkout"
+        ? join.plans.map(plan => ({
+            name: plan.name,
+            price: plan.price,
+            billing_period: plan.billing_period,
+            label: plan.label,
+          }))
+        : [];
+      return {
+        client_id: app.appId,
+        community: { slug, name: community.name },
+        web_origin: webOrigin,
+        scopes: LIVE_CONNECTED_APP_MEMBER_SCOPES,
+        admission: {
+          entry,
+          selling: join.gate === "checkout" && plans.length > 0,
+          plans,
+          join_url: `${webOrigin}/c/${encodeURIComponent(slug)}`,
+        },
+      };
     }
     const session = tokenHash ? await ctx.db.query("connectedAppMemberSessions")
       .withIndex("by_tokenHash", q => q.eq("tokenHash", tokenHash)).unique() : null;

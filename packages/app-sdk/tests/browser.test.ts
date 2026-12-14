@@ -68,6 +68,12 @@ describe("@polynet/app-sdk/browser", () => {
           community: { slug: "eon-city", name: "Eon City" },
           web_origin: "https://www.polynet.ai",
           scopes: ["member:read", "member:write", "guide:chat"],
+          admission: {
+            entry: "open",
+            selling: false,
+            plans: [],
+            join_url: "https://www.polynet.ai/c/eon-city",
+          },
         });
       }
       if (url.endsWith("/apps/v1/oauth/token")) {
