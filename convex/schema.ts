@@ -3175,6 +3175,43 @@ export default defineSchema({
     createdAt: v.number(),
   }).index("by_user_community_fingerprint", ["userId", "communityId", "fingerprint"]),
 
+  // Append-only invalidation hint feed for connected-app member clients
+  // (`GET /apps/v1/member/changes?cursor=`). Rows are hints to refetch
+  // canonical objects, pruned after 7 days by cron (Phase 1 Slice 1.4).
+  communityChanges: defineTable({
+    communityId: v.id("communities"),
+    at: v.number(),
+    kind: v.union(
+      v.literal("thread.created"),
+      v.literal("thread.updated"),
+      v.literal("thread.deleted"),
+      v.literal("reply.created"),
+      v.literal("reply.updated"),
+      v.literal("reply.deleted"),
+      v.literal("reaction.changed"),
+      v.literal("channel.pinned"),
+      v.literal("event.changed"),
+      v.literal("pod.changed"),
+      v.literal("course.changed"),
+    ),
+    objectType: v.union(
+      v.literal("thread"),
+      v.literal("reply"),
+      v.literal("channel"),
+      v.literal("event"),
+      v.literal("pod"),
+      v.literal("course"),
+    ),
+    objectId: v.string(),
+    parentId: v.optional(v.string()),
+    channelId: v.optional(v.id("communityChannels")),
+    audience: v.union(v.literal("community"), v.literal("channel"), v.literal("user")),
+    userId: v.optional(v.id("users")),
+  })
+    .index("by_community_at", ["communityId", "at"])
+    .index("by_user_at", ["communityId", "userId", "at"])
+    .index("by_at", ["at"]),
+
   // What a person does through their own AI (the MCP) or a community's site:
   // one row per person, budget and place, counted per minute and per day
   // (convex/accessBudgets.ts; the budgets are in shared/operationCatalog.ts).

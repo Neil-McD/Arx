@@ -28,6 +28,8 @@ describe("polynet-edge /apps/v1/* front door & Guide SSE", () => {
   test("exact route matcher allows canonical connected-app routes and rejects unknown paths/methods", () => {
     expect(matchConnectedAppRoute("GET", "/apps/v1/public/config")).toBe("allowed");
     expect(matchConnectedAppRoute("GET", "/apps/v1/member/me")).toBe("allowed");
+    expect(matchConnectedAppRoute("GET", "/apps/v1/member/changes")).toBe("allowed");
+    expect(matchConnectedAppRoute("OPTIONS", "/apps/v1/member/changes")).toBe("allowed");
     expect(matchConnectedAppRoute("GET", "/apps/v1/member/guide/turns/gt_123/events")).toBe("allowed");
     expect(matchConnectedAppRoute("OPTIONS", "/apps/v1/member/guide/turns/gt_123/events")).toBe("allowed");
     expect(matchConnectedAppRoute("DELETE", "/apps/v1/member/me")).toBe("method_not_allowed");

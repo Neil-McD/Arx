@@ -2,7 +2,7 @@ import { parseCommunityEventDateTimeInputValue } from "../shared/communityEventT
 import { MAX_INTERACTION_TEXT_CHARS } from "./communityInteractionBundlesCore";
 import { textContainsEverybodyMentionToken } from "./communityMentionBroadcasts";
 
-type ReadRoute = "channels" | "threads" | "thread" | "replies" | "courses" | "course" | "lessons" | "lesson" | "progress" | "pods" | "pod" | "events" | "event" | "room";
+type ReadRoute = "changes" | "channels" | "threads" | "thread" | "replies" | "courses" | "course" | "lessons" | "lesson" | "progress" | "pods" | "pod" | "events" | "event" | "room";
 export type MemberRead = {
   route: ReadRoute;
   target: string;
@@ -23,7 +23,7 @@ export type MemberWrite =
 
 const paths = {
   GET: {
-    pods: "pods", "pods/:": "pod", events: "events", "events/:": "event", "events/:/call_room": "room",
+    changes: "changes", pods: "pods", "pods/:": "pod", events: "events", "events/:": "event", "events/:/call_room": "room",
     channels: "channels", "channels/:/threads": "threads", "threads/:": "thread", "threads/:/replies": "replies",
     courses: "courses", "courses/:": "course", "courses/:/lessons": "lessons", "lessons/:": "lesson",
     "courses/:/progress": "progress",

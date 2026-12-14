@@ -552,8 +552,11 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `approval_required`, `done`, `error`) directly from `CommunityAgentDO` with
   SQLite `Last-Event-ID` replay (`delegatedStreamStore.ts`). Channel
   projections include fail-closed `pinned_root_id`, thread/reply projections
-  include `via_ai`, and `/apps/v1/public/config` includes canonical `admission`
-  (`entry`, `selling`, `plans`, `join_url`).
+  include `via_ai`, `/apps/v1/public/config` includes canonical `admission`
+  (`entry`, `selling`, `plans`, `join_url`), and `GET /apps/v1/member/changes`
+  serves a signed, cross-device invalidation hint feed backed by
+  `communityChanges` (10s commit-order overlap, live audience filtering,
+  7-day retention purged hourly by `purgeExpiredCommunityChangesInternal`).
 - **Delegated Guide** under `/apps/v1/member/guide` requires `member:read`
   and `guide:chat`. Read `thread`, `turns/:id` and `approvals`. POST `turns`
   and `approvals/:id/answer` require the same idempotency header as content

@@ -12,6 +12,7 @@ import type {
   ListOptions,
   MarkReadResult,
   MemberAccess,
+  MemberChangesPage,
   MemberChannel,
   MemberCourse,
   MemberEventOccurrence,
@@ -51,6 +52,10 @@ export type {
   ListOptions,
   MarkReadResult,
   MemberAccess,
+  MemberChange,
+  MemberChangeKind,
+  MemberChangeObjectType,
+  MemberChangesPage,
   MemberChannel,
   MemberCourse,
   MemberEventOccurrence,
@@ -158,6 +163,9 @@ export interface PolynetBrowserClient {
   onAuthChange(listener: (session: PublicBrowserSession | null) => void): () => void;
   onSessionExpired(listener: () => void): () => void;
   me(options?: RequestOptions): Promise<MemberMe>;
+  changes: {
+    list(options?: ListOptions): Promise<MemberChangesPage>;
+  };
   channels: {
     list(options?: ChannelListOptions): Promise<Page<MemberChannel>>;
     markRead(
@@ -921,6 +929,9 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       return () => expiryListeners.delete(listener);
     },
     me: (options) => memberGet<MemberMe>("/me", options?.signal),
+    changes: {
+      list: (options) => memberGet<MemberChangesPage>(`/changes${buildQuery(options)}`, options?.signal),
+    },
     channels: {
       list: (options) => memberGet<Page<MemberChannel>>(`/channels${buildQuery(options)}`, options?.signal),
       markRead: (slug, input, options) =>
@@ -1084,6 +1095,9 @@ export function createMockBrowserClient(options: MockBrowserClientOptions = {}):
         scopes: [...DEFAULT_SCOPES],
         guide: { available: true, name: "Guide" },
       });
+    }
+    if (url.includes("/apps/v1/member/changes")) {
+      return Response.json({ items: [], next_cursor: "mock_cursor_1", has_more: false, reset_required: false });
     }
     if (url.includes("/apps/v1/member/channels")) {
       return Response.json({ items: channels, next_cursor: null, has_more: false });

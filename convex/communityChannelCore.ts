@@ -1,5 +1,6 @@
 import type { QueryCtx } from "./_generated/server";
 import { type StoredInteractionActorType } from "../shared/communityAgentIdentity";
+import { recordCommunityChange } from "./communityChanges";
 import { syncCommunitySearchDoc } from "./communitySearchDocs";
 import { normalizeIdValue } from "./communityCore";
 import { getCommunityChannelCapabilities, requireCommunityChannelCapability, type ChannelActor, type ChannelCapabilities } from "./communityChannelAccess";
@@ -715,6 +716,16 @@ export async function setActiveCommunityChannelPinnedRoot(args: {
   await args.ctx.db.patch(channel._id, {
     pinnedRootId: args.rootId ?? undefined,
     updatedAt: nowMs,
+  });
+  await recordCommunityChange(args.ctx, {
+    communityId: args.communityId,
+    kind: "channel.pinned",
+    objectType: "channel",
+    objectId: String(channel._id),
+    ...(args.rootId ? { parentId: String(args.rootId) } : {}),
+    channelId: channel._id,
+    audience: "channel",
+    at: nowMs,
   });
   if (previousRootId) {
     await insertChannelPinModerationEvent({

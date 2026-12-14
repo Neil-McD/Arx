@@ -109,6 +109,8 @@ crons.interval("purge expired connected app call handoffs", { minutes: 5 },
   internal.communityCallRooms.purgeExpiredConnectedAppCallHandoffsInternal, {});
 crons.interval("purge expired connected app member sessions", { hours: 1 },
   internal.connectedApps.purgeExpiredConnectedAppMemberSessionsInternal, {});
+crons.interval("purge expired community changes", { hours: 1 },
+  (internal as any).communityChanges.purgeExpiredCommunityChangesInternal, {});
 // Emit deduplicated member retention (30d/90d), activation, and Chief of Staff save
 // outcomes to connected apps that configured a webhook.
 crons.interval("emit connected app member retention and save outcomes", { hours: 6 },

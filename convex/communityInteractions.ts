@@ -1,3 +1,4 @@
+import { recordCommunityChange } from "./communityChanges";
 import { markCommunityMemoryReviewDue } from "./communityMemory";
 import { markCommunityBriefDue } from "./communityBriefs";
 import { markReplyDraftDue } from "./communityReplyDrafts";
@@ -272,6 +273,15 @@ export async function createCommunityInteractionComposerMessageCore(
           blocks: contentBlocks,
           nowMs,
         });
+        await recordCommunityChange(ctx, {
+          communityId: args.communityId,
+          kind: "thread.created",
+          objectType: "thread",
+          objectId: String(rootId),
+          channelId: requestedChannel._id,
+          audience: "channel",
+          at: nowMs,
+        });
         if (actorType === "human") {
           await wakePausedCommunityHeartbeatIfNeeded(ctx, args.communityId, nowMs);
           await maybeAutoAdvanceMemberOnActivity(ctx, { communityId: args.communityId, userId, nowMs }).catch(() => {});
@@ -422,6 +432,16 @@ export async function createCommunityInteractionComposerMessageCore(
         visibilityScope,
         blocks: contentBlocks,
         nowMs,
+      });
+      await recordCommunityChange(ctx, {
+        communityId: root.communityId,
+        kind: "reply.created",
+        objectType: "reply",
+        objectId: String(replyId),
+        parentId: String(root._id),
+        channelId: rootChannel._id,
+        audience: "channel",
+        at: nowMs,
       });
       if (actorType === "human") {
         await wakePausedCommunityHeartbeatIfNeeded(ctx, root.communityId, nowMs);
@@ -737,6 +757,15 @@ export const createCommunityAgentCanonicalInteractionInternal = internalMutation
           visibilityScope: "community",
           blocks: contentBlocks,
           nowMs,
+        });
+        await recordCommunityChange(ctx, {
+          communityId: args.communityId,
+          kind: "thread.created",
+          objectType: "thread",
+          objectId: String(rootId),
+          channelId: requestedChannel._id,
+          audience: "channel",
+          at: nowMs,
         });
         await insertCommunityInteractionMentionRows({
           ctx,
@@ -1337,6 +1366,18 @@ export async function setCommunityInteractionReactionCore(ctx: any, args: {
   }
   const summary = applyReactionSummaryDelta(target.reactionSummary, emoji, reacted ? 1 : -1);
   await ctx.db.patch(target._id, { reactionSummary: summary, updatedAt: nowMs });
+  if (target.channelId) {
+    await recordCommunityChange(ctx, {
+      communityId,
+      kind: "reaction.changed",
+      objectType: args.targetType === "root" ? "thread" : "reply",
+      objectId: String(target._id),
+      ...(args.targetType === "reply" && "rootId" in target && target.rootId ? { parentId: String(target.rootId) } : {}),
+      channelId: target.channelId,
+      audience: "channel",
+      at: nowMs,
+    });
+  }
   return { reacted, reaction_summary: summary };
 }
 
@@ -1547,6 +1588,7 @@ async function editCommunityInteractionMessageCore(ctx: any, args: {
   }
   if (target.status !== "live") throw new Error("interaction_not_editable");
 
+  const editNowMs = Date.now();
   await editCommunityInteractionTargetCore({
     ctx,
     targetType: args.targetType,
@@ -1554,8 +1596,20 @@ async function editCommunityInteractionMessageCore(ctx: any, args: {
     communityId,
     text,
     actorUserId: userId,
-    nowMs: Date.now(),
+    nowMs: editNowMs,
   });
+  if (target.channelId) {
+    await recordCommunityChange(ctx, {
+      communityId,
+      kind: args.targetType === "root" ? "thread.updated" : "reply.updated",
+      objectType: args.targetType === "root" ? "thread" : "reply",
+      objectId: String(target._id),
+      ...(args.targetType === "reply" && "rootId" in target && target.rootId ? { parentId: String(target.rootId) } : {}),
+      channelId: target.channelId,
+      audience: "channel",
+      at: editNowMs,
+    });
+  }
   return { ok: true };
 }
 
@@ -1603,14 +1657,27 @@ async function deleteCommunityInteractionMessageCore(ctx: any, args: {
     }
     if (!isModerator) throw new Error("interaction_delete_forbidden");
   }
+  const deleteNowMs = Date.now();
   await tombstoneCommunityInteractionTargetCore({
     ctx,
     targetType: args.targetType,
     target,
     communityId,
     actorUserId: userId,
-    nowMs: Date.now(),
+    nowMs: deleteNowMs,
   });
+  if (target.channelId) {
+    await recordCommunityChange(ctx, {
+      communityId,
+      kind: args.targetType === "root" ? "thread.deleted" : "reply.deleted",
+      objectType: args.targetType === "root" ? "thread" : "reply",
+      objectId: String(target._id),
+      ...(args.targetType === "reply" && "rootId" in target && target.rootId ? { parentId: String(target.rootId) } : {}),
+      channelId: target.channelId,
+      audience: "channel",
+      at: deleteNowMs,
+    });
+  }
   return { ok: true };
 }
 

@@ -354,6 +354,8 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
     expect(state.status).toBe("member");
     const channels = await mock.channels.list();
     expect(channels.items[0]?.slug).toBe("general");
+    const changes = await mock.changes.list();
+    expect(changes).toMatchObject({ items: [], has_more: false, reset_required: false });
     const turn = await mock.guide.sendTurn({ text: "Hello", surface_context: { location: "promenade" } });
     const deltas: string[] = [];
     const done = await mock.guide.streamTurn(turn.id, { onDelta: (d) => deltas.push(d) });

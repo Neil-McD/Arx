@@ -65,6 +65,41 @@ export type Page<T> = {
   has_more: boolean;
 };
 
+export type MemberChangeKind =
+  | "thread.created"
+  | "thread.updated"
+  | "thread.deleted"
+  | "reply.created"
+  | "reply.updated"
+  | "reply.deleted"
+  | "reaction.changed"
+  | "channel.pinned"
+  | "event.changed"
+  | "pod.changed"
+  | "course.changed";
+
+export type MemberChangeObjectType =
+  | "thread"
+  | "reply"
+  | "channel"
+  | "event"
+  | "pod"
+  | "course";
+
+export type MemberChange = {
+  id: string;
+  at_ms: number;
+  kind: MemberChangeKind;
+  object_type: MemberChangeObjectType;
+  object_id: string;
+  parent_id: string | null;
+  channel_id: string | null;
+};
+
+export type MemberChangesPage = Page<MemberChange> & {
+  reset_required: boolean;
+};
+
 export type MemberAuthor = {
   id: string;
   name: string;

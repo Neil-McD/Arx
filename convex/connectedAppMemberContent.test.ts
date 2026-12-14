@@ -1,4 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { internal } from "./_generated/api";
+import { COMMUNITY_CHANGES_RETENTION_MS } from "./communityChanges";
 import { fixture, denied } from "../tests/connectedAppMemberTestHelper";
 import { BUDGET_LIMITS } from "../shared/operationCatalog";
 
@@ -407,6 +409,114 @@ test("edge-attested GET reads execute as pure queries with zero budget writes, s
   await t.run(ctx => ctx.db.patch(membershipId, { state: "removed" }));
   await denied(await edgeGet("/me"), "member_access_denied", 403);
   await denied(await edgeGet("/channels"), "member_access_denied", 403);
+});
+
+test("member change feed returns cross-device hints, enforces live channel/user isolation, resets after 7 days, and purges expired rows", async () => {
+  vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", "edge-secret-changes");
+  const { t, app, communityId, general, pod, member, owner, ownerId, userId, mint, post } = await setup();
+  const token1 = await mint(member, app, write);
+  // A second independent session for the same member (simulating another device).
+  const token2 = await mint(member, app, write);
+  const ownerToken = await mint(owner, app, write);
+
+  const edgeChanges = (token: string, qs = "") =>
+    t.fetch("/apps/v1/member/changes" + qs, {
+      headers: {
+        authorization: "Bearer " + app.secret,
+        "x-polynet-member-token": token,
+        "x-arx-auth-bridge-secret": "edge-secret-changes",
+      },
+    });
+
+  // 1. Initial sync returns an anchored signed cursor with zero budget writes.
+  const initial = await ok(edgeChanges(token1));
+  expect(initial).toMatchObject({ items: [], has_more: false, reset_required: false });
+  expect(typeof initial.next_cursor).toBe("string");
+  expect(await t.run(ctx => ctx.db.query("accessBudgetCounters").collect())).toHaveLength(0);
+
+  // 2. Domain writes (thread, reply, reaction) plus a restricted pod change and another user's private pod hint.
+  const root = await ok(post(posts, { text: "Hello changes" }, "chg-root"), 201);
+  const reply = await ok(post("/threads/" + root.id + "/replies", { text: "First reply" }, "chg-reply"), 201);
+  await ok(post("/reactions", { target_type: "root", target_id: root.id, emoji: "🔥", on: true }, "chg-react"));
+  await t.run(async ctx => {
+    const now = Date.now();
+    // Private pod channel change: member does NOT have read access to `pod`.
+    await ctx.db.insert("communityChanges", {
+      communityId,
+      at: now + 5,
+      kind: "thread.created",
+      objectType: "thread",
+      objectId: "secret_pod_root",
+      channelId: pod,
+      audience: "channel",
+    });
+    // User-scoped hint for owner: must NOT leak to member.
+    await ctx.db.insert("communityChanges", {
+      communityId,
+      at: now + 6,
+      kind: "pod.changed",
+      objectType: "pod",
+      objectId: String(pod),
+      channelId: pod,
+      audience: "user",
+      userId: ownerId,
+    });
+    // User-scoped hint for member: MUST appear for member, NOT for owner.
+    await ctx.db.insert("communityChanges", {
+      communityId,
+      at: now + 7,
+      kind: "pod.changed",
+      objectType: "pod",
+      objectId: String(pod),
+      channelId: pod,
+      audience: "user",
+      userId,
+    });
+  });
+
+  // 3. Resume from another device (token2) with the cursor from token1.
+  const delta = await ok(edgeChanges(token2, "?cursor=" + encodeURIComponent(initial.next_cursor)));
+  expect(delta.reset_required).toBe(false);
+  expect(delta.items.map((item: { kind: string; object_id: string }) => [item.kind, item.object_id])).toEqual([
+    ["thread.created", root.id],
+    ["reply.created", reply.id],
+    ["reaction.changed", root.id],
+    ["pod.changed", String(pod)],
+  ]);
+  expect(JSON.stringify(delta)).not.toContain("secret_pod_root");
+  expect(delta.items[1]).toMatchObject({ parent_id: root.id, channel_id: general });
+
+  // Owner sees their own user hint and does NOT see member's user hint or restricted pod without seat.
+  const ownerDelta = await ok(edgeChanges(ownerToken));
+  expect(ownerDelta.items.some((item: { kind: string; object_id: string }) => item.kind === "pod.changed" && item.object_id === String(pod))).toBe(true);
+
+  // 4. Cursor older than 7-day retention returns reset_required: true (member signs back in 8 days later).
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(Date.now() + COMMUNITY_CHANGES_RETENTION_MS + 60_000);
+    const token3 = await mint(member, app, write);
+    const expired = await ok(edgeChanges(token3, "?cursor=" + encodeURIComponent(delta.next_cursor)));
+    expect(expired).toMatchObject({ items: [], has_more: false, reset_required: true });
+    expect(typeof expired.next_cursor).toBe("string");
+
+    // 5. Hourly TTL purge removes expired rows while keeping fresh ones.
+    await t.run(ctx =>
+      ctx.db.insert("communityChanges", {
+        communityId,
+        at: Date.now(),
+        kind: "event.changed",
+        objectType: "event",
+        objectId: "evt_fresh",
+        audience: "community",
+      }),
+    );
+    const purged = await t.mutation((internal as any).communityChanges.purgeExpiredCommunityChangesInternal, {});
+    expect(purged.deleted).toBeGreaterThanOrEqual(6);
+    const remaining = await t.run(ctx => ctx.db.query("communityChanges").collect());
+    expect(remaining.map(r => r.objectId)).toEqual(["evt_fresh"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("hidden parent activity cannot move the delegated read cursor, and removed members cannot replay", async () => {

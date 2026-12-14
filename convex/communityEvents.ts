@@ -1,4 +1,5 @@
 import { internal } from "./_generated/api";
+import { recordCommunityChange } from "./communityChanges";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { eventViewer, requirePodEventManager, visibleEvents } from "./communityEventAudience";
 import { readCallRecapForOccurrence } from "./communityCallMemory";
@@ -705,6 +706,15 @@ async function saveCommunityEventCore(ctx: any, userId: any, args: { eventId?: s
       });
       const updated = (await ctx.db.get(existing._id as any)) as CommunityEventLike | null;
       if (!updated) throw new Error("community_event_not_found");
+      await recordCommunityChange(ctx, {
+        communityId: existing.communityId,
+        kind: "event.changed",
+        objectType: "event",
+        objectId: String(existing._id),
+        ...(updated.podChannelId ? { channelId: updated.podChannelId } : {}),
+        audience: updated.podChannelId ? "channel" : "community",
+        at: nowMs,
+      });
       return mapCommunityEventRow(updated);
     }
 
@@ -782,6 +792,15 @@ async function saveCommunityEventCore(ctx: any, userId: any, args: { eventId?: s
     });
     const created = (await ctx.db.get(id as any)) as CommunityEventLike | null;
     if (!created) throw new Error("community_event_create_failed");
+    await recordCommunityChange(ctx, {
+      communityId: community._id,
+      kind: "event.changed",
+      objectType: "event",
+      objectId: String(id),
+      ...(podChannelId ? { channelId: podChannelId } : {}),
+      audience: podChannelId ? "channel" : "community",
+      at: nowMs,
+    });
     return mapCommunityEventRow(created);
   }
 }
@@ -905,6 +924,15 @@ async function cancelCommunityEventCore(
     cancellationNote: normalizedNote,
     cancelledAt: nowMs,
     updatedAt: nowMs,
+  });
+  await recordCommunityChange(ctx, {
+    communityId: event.communityId,
+    kind: "event.changed",
+    objectType: "event",
+    objectId: String(event._id),
+    ...(event.podChannelId ? { channelId: event.podChannelId } : {}),
+    audience: event.podChannelId ? "channel" : "community",
+    at: nowMs,
   });
   if (!event.podChannelId && typeof emailStartsAt === "number" && typeof emailEndsAt === "number" && emailEndsAt > nowMs) {
     await ctx.scheduler.runAfter(

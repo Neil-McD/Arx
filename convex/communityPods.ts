@@ -6,6 +6,7 @@
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { recordCommunityChange } from "./communityChanges";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { getCommunityChannelCapabilities, resolveCommunityChannelActor } from "./communityChannelAccess";
 import { createActiveCommunityChannel, listAuthorizedCommunityChannelPage } from "./communityChannelCore";
@@ -499,6 +500,16 @@ export async function queuePodRequest(
   if (existing && (existing.status === "pending" || existing.status === "waitlist")) return existing.status;
   if (existing) await ctx.db.patch(existing._id, { status, decidedByUserId: undefined, updatedAt: nowMs });
   else await ctx.db.insert("communityPodRequests", { communityId, channelId, userId, status, createdAt: nowMs, updatedAt: nowMs });
+  await recordCommunityChange(ctx, {
+    communityId,
+    kind: "pod.changed",
+    objectType: "pod",
+    objectId: String(channelId),
+    channelId,
+    audience: "user",
+    userId,
+    at: nowMs,
+  });
   return status;
 }
 
@@ -529,7 +540,18 @@ export const decidePodRequest = mutation({
     if (args.approve) {
       await setChannelParticipantCore(ctx, { communityId: args.communityId, channelId: args.channelId, createdByUserId: deciderId, active: true, target: { kind: "member", userId: args.userId } });
     }
-    await ctx.db.patch(request._id, { status: args.approve ? "approved" : "declined", decidedByUserId: deciderId, updatedAt: Date.now() });
+    const decidedAt = Date.now();
+    await ctx.db.patch(request._id, { status: args.approve ? "approved" : "declined", decidedByUserId: deciderId, updatedAt: decidedAt });
+    await recordCommunityChange(ctx, {
+      communityId: args.communityId,
+      kind: "pod.changed",
+      objectType: "pod",
+      objectId: String(args.channelId),
+      channelId: args.channelId,
+      audience: "user",
+      userId: args.userId,
+      at: decidedAt,
+    });
     return null;
   },
 });

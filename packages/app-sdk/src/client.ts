@@ -12,6 +12,7 @@ import type {
   ListOptions,
   MarkReadResult,
   MemberAccess,
+  MemberChangesPage,
   MemberChannel,
   MemberCourse,
   MemberEventOccurrence,
@@ -49,6 +50,9 @@ export type AppConfig = {
 
 export interface MemberClient {
   me(options?: RequestOptions): Promise<MemberMe>;
+  changes: {
+    list(options?: ListOptions): Promise<MemberChangesPage>;
+  };
   channels: {
     list(options?: ChannelListOptions): Promise<Page<MemberChannel>>;
     markRead(
@@ -412,6 +416,14 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
       return {
         async me(options) {
           return await get<MemberMe>("/me", options?.signal);
+        },
+        changes: {
+          async list(options) {
+            return await get<MemberChangesPage>(
+              `/changes${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
         },
         channels: {
           async list(options) {
