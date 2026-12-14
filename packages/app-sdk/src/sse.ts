@@ -4,6 +4,21 @@ export type RawSseMessage = {
   data: string;
 };
 
+export type ParseSseStreamOptions = {
+  signal?: AbortSignal;
+  onEventId?: (id: string) => void;
+  shouldStop?: () => boolean;
+};
+
+export class SseCallbackError extends Error {
+  readonly cause: unknown;
+  constructor(cause: unknown) {
+    super("SSE message callback threw.");
+    this.name = "SseCallbackError";
+    this.cause = cause;
+  }
+}
+
 /**
  * Zero-dependency Server-Sent Events parser over `fetch()` ReadableStream.
  * Avoids native `EventSource` so bearer member tokens stay strictly in the
@@ -12,14 +27,29 @@ export type RawSseMessage = {
 export async function parseSseStream(
   body: ReadableStream<Uint8Array>,
   onMessage: (message: RawSseMessage) => void | Promise<void>,
+  options?: ParseSseStreamOptions,
 ): Promise<{ lastEventId: string | null }> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
+  const signal = options?.signal;
   let buffer = "";
   let eventName = "message";
   let eventId: string | null = null;
   let lastEventId: string | null = null;
   let dataLines: string[] = [];
+  let stopped = false;
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      reader.releaseLock();
+      throw signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   const flush = async () => {
     if (dataLines.length === 0) {
@@ -28,7 +58,6 @@ export async function parseSseStream(
       return;
     }
     const id = eventId;
-    if (id !== null) lastEventId = id;
     const message: RawSseMessage = {
       id,
       event: eventName || "message",
@@ -37,16 +66,34 @@ export async function parseSseStream(
     eventName = "message";
     eventId = null;
     dataLines = [];
-    await onMessage(message);
+    try {
+      await onMessage(message);
+    } catch (err) {
+      throw new SseCallbackError(err);
+    }
+    if (id !== null) {
+      lastEventId = id;
+      options?.onEventId?.(id);
+    }
+    if (options?.shouldStop?.()) {
+      stopped = true;
+      await reader.cancel().catch(() => {});
+    }
   };
 
   try {
-    while (true) {
+    while (!stopped) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+      }
       const { value, done } = await reader.read();
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+      }
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       let newlineIdx: number;
-      while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
+      while (!stopped && (newlineIdx = buffer.indexOf("\n")) !== -1) {
         let line = buffer.slice(0, newlineIdx);
         buffer = buffer.slice(newlineIdx + 1);
         if (line.endsWith("\r")) line = line.slice(0, -1);
@@ -68,17 +115,15 @@ export async function parseSseStream(
         }
       }
     }
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      const trailing = buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer;
-      if (trailing.startsWith("data:")) {
-        let val = trailing.slice(5);
-        if (val.startsWith(" ")) val = val.slice(1);
-        dataLines.push(val);
-      }
-    }
-    await flush();
+    // Per SSE specification, any unterminated trailing frame without a blank-line
+    // boundary is discarded so truncated/broken streams never dispatch partial data.
   } finally {
+    if (signal) {
+      signal.removeEventListener("abort", onAbort);
+    }
+    if (stopped) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
   return { lastEventId };

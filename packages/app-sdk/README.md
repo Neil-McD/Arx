@@ -20,14 +20,17 @@ if (state.status === "guest") {
 
 if (state.status === "member") {
   const channels = await city.channels.list({ section: "shared" });
-  if (state.me.guide.available) {
+  // Only start Guide turns from an explicit user action (e.g. form submit):
+  async function askGuide(text: string) {
+    if (!state.me.guide.available) return;
     const turn = await city.guide.sendTurn({
-      text: "What should I explore next?",
+      text,
       surface_context: { location: "promenade" },
     });
     const reply = await city.guide.streamTurn(turn.id, {
       onDelta: (_delta, fullText) => console.log(fullText),
     });
+    return reply;
   }
 }
 ```

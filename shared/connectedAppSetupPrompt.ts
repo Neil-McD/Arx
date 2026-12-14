@@ -318,9 +318,11 @@ if (state.status === "guest") {
 }
 if (state.status === "member") {
   const channels = await app.channels.list({ section: "shared" });
-  if (state.me.guide.available) {
-    const turn = await app.guide.sendTurn({ text: "Hi!", surface_context: { location: "home" } });
-    const reply = await app.guide.streamTurn(turn.id, { onDelta: (_d, full) => render(full) });
+  // Trigger Guide turns only from an explicit user action (never on initial page load):
+  async function askGuide(text: string) {
+    if (!state.me.guide.available) return;
+    const turn = await app.guide.sendTurn({ text, surface_context: { location: "home" } });
+    return app.guide.streamTurn(turn.id, { onDelta: (_d, full) => render(full) });
   }
 }
 \`\`\`

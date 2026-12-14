@@ -916,7 +916,24 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
     this.activeTurnRunId = runId;
     try {
       this.delegatedStreams.pruneOlderThan(Date.now() - 5 * 60_000);
-      this.delegatedStreams.deleteRun(runId);
+      if (questionId) {
+        const chunk = this.delegatedStreams.resetForResume(runId, {
+          turn_id: turnId,
+          status: "resumed",
+        });
+        const listeners = this.delegatedSubscribers.get(runId);
+        if (listeners) {
+          for (const listener of Array.from(listeners)) {
+            try {
+              listener(chunk);
+            } catch {
+              // Ignore broken subscriber.
+            }
+          }
+        }
+      } else {
+        this.delegatedStreams.deleteRun(runId);
+      }
     } catch {
       // Best-effort stream log cleanup.
     }

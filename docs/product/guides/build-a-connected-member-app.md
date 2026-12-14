@@ -47,12 +47,14 @@ if (state.status === "guest") {
 if (state.status === "member") {
   const channels = await city.channels.list({ section: "shared" });
   const courses = await city.courses.list();
-  if (state.me.guide.available) {
+  // Start Guide turns only from an explicit user action (never automatically on mount):
+  async function askGuide(text: string) {
+    if (!state.me.guide.available) return;
     const turn = await city.guide.sendTurn({
-      text: "What should I explore next?",
+      text,
       surface_context: { location: "promenade" },
     });
-    const reply = await city.guide.streamTurn(turn.id, {
+    return city.guide.streamTurn(turn.id, {
       onDelta: (_delta, fullText) => renderGuideStream(fullText),
     });
   }
@@ -73,7 +75,7 @@ if (state.status === "member") {
 All three delegated scopes (`member:read`, `member:write`, `guide:chat`) are live:
 
 - **Identity, admission & access:** `discover()` → `{ client_id, community, web_origin, scopes, admission }`; `me()` → `{ user, community, access: { allowed, tier, grants }, scopes, guide }`
-- **Cross-device change feed:** `changes.list({ cursor, limit })` → `{ items, next_cursor, has_more, reset_required }` (resumable 7-day invalidation hints for threads, replies, reactions, pins, events, and pod updates)
+- **Cross-device change feed:** `changes.list({ cursor, limit })` → `{ items, next_cursor, has_more, reset_required }` (resumable 7-day invalidation hints for threads, replies, reactions, pins, events, and pod updates). Consumers should retain `next_cursor` even when `has_more` is `false`, deduplicate hints by `change.id`, and perform a full authorized refresh when `reset_required` is `true`.
 - **Channels & discussions:** `channels.list` (includes fail-closed `pinned_root_id`), `channels.markRead`, `threads.list`, `threads.get`, `threads.create`, `threads.replies`, `threads.reply` (roots/replies include `via_ai`), `reactions.set`
 - **Courses & progress:** `courses.list`, `courses.get`, `courses.lessons`, `courses.progress`, `lessons.get`, `lessons.setDone`
 - **Pods, events & live call rooms:** `pods.list`, `pods.get`, `pods.requestJoin`, `events.list`, `events.get`, `events.callRoom`, `events.joinCallRoom` (60s single-use participant-only PolyNet room handoff)

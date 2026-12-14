@@ -41,6 +41,7 @@ import {
   formatDelegatedSseChunk,
   isTerminalDelegatedEvent,
   mapAgentEventToDelegatedSse,
+  SqliteDelegatedStreamStore,
 } from "./delegatedStreamStore";
 import { handleAgentWorkerFetch } from "./router";
 import {
@@ -2244,5 +2245,98 @@ describe("delegated Guide Worker transport", () => {
     );
     expect(okRes.status).toBe(200);
     expect(routedNames).toEqual(["delegated:app_1:user_1:comm_1:thread_1"]);
+  });
+
+  test("SqliteDelegatedStreamStore.resetForResume preserves monotonic seq across approval resume and clears prior approval_required", () => {
+    const rows: Array<{
+      run_id: string;
+      seq: number;
+      event_type: string;
+      payload_json: string;
+      created_at_ms: number;
+    }> = [];
+    const fakeSql = {
+      exec(query: string, ...bindings: unknown[]) {
+        const q = query.trim();
+        if (q.startsWith("CREATE TABLE")) {
+          return { toArray: () => [] };
+        }
+        if (q.includes("COALESCE(MAX(seq), 0)")) {
+          const runId = String(bindings[0]);
+          const maxSeq = rows
+            .filter((r) => r.run_id === runId)
+            .reduce((acc, r) => Math.max(acc, r.seq), 0);
+          return { toArray: () => [{ max_seq: maxSeq }] };
+        }
+        if (q.startsWith("INSERT INTO")) {
+          rows.push({
+            run_id: String(bindings[0]),
+            seq: Number(bindings[1]),
+            event_type: String(bindings[2]),
+            payload_json: String(bindings[3]),
+            created_at_ms: Number(bindings[4]),
+          });
+          return { toArray: () => [] };
+        }
+        if (q.startsWith("DELETE FROM") && q.includes("WHERE run_id = ?")) {
+          const runId = String(bindings[0]);
+          for (let i = rows.length - 1; i >= 0; i -= 1) {
+            if (rows[i].run_id === runId) rows.splice(i, 1);
+          }
+          return { toArray: () => [] };
+        }
+        if (q.includes("WHERE run_id = ? AND seq > ?")) {
+          const runId = String(bindings[0]);
+          const afterSeq = Number(bindings[1]);
+          return {
+            toArray: () =>
+              rows
+                .filter((r) => r.run_id === runId && r.seq > afterSeq)
+                .sort((a, b) => a.seq - b.seq),
+          };
+        }
+        if (q.includes("event_type IN ('done', 'error', 'approval_required')")) {
+          const runId = String(bindings[0]);
+          const found = rows.some(
+            (r) =>
+              r.run_id === runId &&
+              (r.event_type === "done" ||
+                r.event_type === "error" ||
+                r.event_type === "approval_required"),
+          );
+          return { toArray: () => (found ? [{ found: 1 }] : []) };
+        }
+        return { toArray: () => [] };
+      },
+    };
+
+    const store = new SqliteDelegatedStreamStore(fakeSql);
+    const c1 = store.append("run_1", "status", { turn_id: "gt_1", status: "running" });
+    const c2 = store.append("run_1", "delta", { turn_id: "gt_1", delta: "Drafting..." });
+    const c3 = store.append("run_1", "approval_required", { turn_id: "gt_1", approval_id: "ap_1" });
+    expect([c1.seq, c2.seq, c3.seq]).toEqual([1, 2, 3]);
+    expect(store.hasTerminal("run_1")).toBe(true);
+
+    // Resuming after approval keeps monotonic seq (4, 5, 6) and drops old approval_required.
+    const c4 = store.resetForResume("run_1", { turn_id: "gt_1", status: "resumed" });
+    expect(c4.seq).toBe(4);
+    expect(store.hasTerminal("run_1")).toBe(false);
+    const c5 = store.append("run_1", "delta", { turn_id: "gt_1", delta: "Posted!" });
+    const c6 = store.append("run_1", "done", { turn_id: "gt_1" });
+    expect([c5.seq, c6.seq]).toEqual([5, 6]);
+    expect(store.hasTerminal("run_1")).toBe(true);
+
+    // A client resuming with its pre-approval Last-Event-ID: 3 sees 4, 5, 6 with zero drops.
+    expect(store.listAfter("run_1", 3).map((c) => [c.seq, c.event_type])).toEqual([
+      [4, "status"],
+      [5, "delta"],
+      [6, "done"],
+    ]);
+    // A fresh client starting at 0 after resume never trips on the old approval_required frame.
+    expect(store.listAfter("run_1", 0).map((c) => [c.seq, c.event_type])).toEqual([
+      [4, "status"],
+      [5, "delta"],
+      [6, "done"],
+    ]);
   });
 });

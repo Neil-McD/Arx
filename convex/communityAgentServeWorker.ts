@@ -43,6 +43,7 @@ import {
   normalizeCommunityAgentImageName,
 } from "../shared/communityAgentAttachments";
 import { readCanonicalCommunityAgentContext } from "./communityAgentContext";
+import { recordCommunityChange } from "./communityChanges";
 import { scheduleCommunityInteractionEvidenceSync } from "./communityInteractionEvidence";
 import {
   ensureReplyChannelMatchesRoot,
@@ -1730,6 +1731,18 @@ export const finalizeCommunityAgentServeReplyInternal = internalMutation({
       createdAt: nowMs,
       updatedAt: nowMs,
     });
+    if (rootChannel) {
+      await recordCommunityChange(ctx, {
+        communityId: request.communityId,
+        kind: "reply.created",
+        objectType: "reply",
+        objectId: String(replyId),
+        parentId: String(root._id),
+        channelId: rootChannel._id,
+        audience: "channel",
+        at: nowMs,
+      });
+    }
     await ctx.db.patch(root._id as any, {
       replyCount: Math.max(seq, Math.floor(Number(root.replyCount ?? 0))),
       lastReplyAt: nowMs,

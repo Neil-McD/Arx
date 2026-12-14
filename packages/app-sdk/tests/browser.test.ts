@@ -192,7 +192,7 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
     }
     expect(browser.replaced.at(-1)).toBe("/promenade?view=sky#waterfront");
 
-    // 4. A sibling client instance in the same tab restores the persisted session and revalidates live.
+    // 4. A sibling client instance in the same tab restores the persisted session only after live /me revalidation.
     const sibling = connect({
       community: "eon-city",
       fetch: fetchMock as unknown as typeof fetch,
@@ -200,9 +200,12 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
       location: browser.location,
       history: browser.history,
     });
-    expect(sibling.isSignedIn()).toBe(true);
+    // Never exposes unvalidated storage session before ready() verifies live /me.
+    expect(sibling.isSignedIn()).toBe(false);
+    expect(sibling.getSession()).toBeNull();
     const restored = await sibling.ready();
     expect(restored.status).toBe("member");
+    expect(sibling.isSignedIn()).toBe(true);
     if (restored.status === "member") {
       expect(restored.fromCallback).toBe(false);
       expect(restored.continuation).toBeNull();
@@ -280,8 +283,26 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
       const url = String(input);
       const headers = new Headers(init?.headers);
       expect(url).not.toContain(TEST_MEMBER_TOKEN);
-      expect(headers.get("authorization")).toBe(`Bearer ${TEST_MEMBER_TOKEN}`);
 
+      if (url === "https://www.polynet.ai/apps/v1/public/config?community=eon-city") {
+        return Response.json({
+          client_id: "app_public_eon",
+          community: { slug: "eon-city", name: "Eon City" },
+          web_origin: "https://www.polynet.ai",
+          scopes: ["member:read", "guide:chat"],
+          admission: { entry: "open", selling: false, plans: [], join_url: "https://www.polynet.ai/c/eon-city" },
+        });
+      }
+      expect(headers.get("authorization")).toBe(`Bearer ${TEST_MEMBER_TOKEN}`);
+      if (url === "https://www.polynet.ai/apps/v1/member/me") {
+        return Response.json({
+          user: { id: "pusr_1", name: "Ada", avatar_url: null },
+          community: { slug: "eon-city", name: "Eon City" },
+          access: { allowed: true, tier: null, grants: ["community"] },
+          scopes: ["member:read", "guide:chat"],
+          guide: { available: true, name: "Eon" },
+        });
+      }
       if (url.endsWith("/guide/turns/gt_stream/events")) {
         sseAttempts += 1;
         seenLastEventIds.push(headers.get("last-event-id"));
@@ -328,6 +349,7 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
       fetch: fetchMock as unknown as typeof fetch,
       storage,
     });
+    expect((await city.ready()).status).toBe("member");
 
     const deltas: string[] = [];
     let finalFull = "";
@@ -361,5 +383,276 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
     const done = await mock.guide.streamTurn(turn.id, { onDelta: (d) => deltas.push(d) });
     expect(deltas).toEqual(["Welcome to Eon City."]);
     expect(done.message?.text).toBe("Welcome to Eon City.");
+    // Unsupported mock routes fail explicitly with 404 instead of silently returning empty pages.
+    await expect(mock.threads.list("general")).rejects.toMatchObject({
+      status: 404,
+      code: "mock_route_unsupported",
+    });
+  });
+
+  test("streamTurn checkpoints Last-Event-ID across broken streams, deduplicates replayed IDs, enforces shared timeoutMs, and rethrows callback errors", async () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      "polynet.member.session.v1:https://www.polynet.ai:eon-city",
+      JSON.stringify({
+        token: TEST_MEMBER_TOKEN,
+        clientId: "app_public_eon",
+        session: {
+          user: { id: "pusr_1", name: "Ada", avatar_url: null },
+          access: { allowed: true, tier: null, grants: ["community"] },
+          scopes: ["member:read", "guide:chat"],
+          expiresAt: Date.now() + 60_000,
+        },
+      }),
+    );
+
+    const seenLastEventIds: Array<string | null> = [];
+    let brokenAttempts = 0;
+    const encoder = new TextEncoder();
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      if (url.includes("/apps/v1/public/config")) {
+        return Response.json({
+          client_id: "app_public_eon",
+          community: { slug: "eon-city", name: "Eon City" },
+          web_origin: "https://www.polynet.ai",
+          scopes: ["member:read", "guide:chat"],
+          admission: { entry: "open", selling: false, plans: [], join_url: "https://www.polynet.ai/c/eon-city" },
+        });
+      }
+      if (url.endsWith("/apps/v1/member/me")) {
+        return Response.json({
+          user: { id: "pusr_1", name: "Ada", avatar_url: null },
+          community: { slug: "eon-city", name: "Eon City" },
+          access: { allowed: true, tier: null, grants: ["community"] },
+          scopes: ["member:read", "guide:chat"],
+          guide: { available: true, name: "Eon" },
+        });
+      }
+      if (url.endsWith("/guide/turns/gt_broken/events")) {
+        brokenAttempts += 1;
+        seenLastEventIds.push(headers.get("last-event-id"));
+        if (brokenAttempts === 1) {
+          // Deliver id:1 + an unterminated frame on first pull, then fail the transport on second pull.
+          let pulls = 0;
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulls += 1;
+              if (pulls === 1) {
+                controller.enqueue(
+                  encoder.encode(
+                    `id: 1\nevent: delta\ndata: {"turn_id":"gt_broken","delta":"Hi"}\n\nid: 2\nevent: delta\ndata: {"turn_id":"gt_broken","delta":"TRUNC`,
+                  ),
+                );
+              } else {
+                controller.error(new TypeError("network reset"));
+              }
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/event-stream; charset=utf-8" },
+          });
+        }
+        // Even if server replays id:1 alongside id:2, SDK deduplicates id:1 -> renders "Hi!" not "HiHi!".
+        return new Response(
+          `id: 1\nevent: delta\ndata: {"turn_id":"gt_broken","delta":"Hi"}\n\nid: 2\nevent: delta\ndata: {"turn_id":"gt_broken","delta":"!"}\n\nid: 3\nevent: done\ndata: {"turn_id":"gt_broken"}\n\n`,
+          { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8" } },
+        );
+      }
+      if (url.endsWith("/guide/turns/gt_broken")) {
+        return Response.json({
+          id: "gt_broken",
+          status: "completed",
+          message: { id: "m_b", role: "assistant", text: "Hi!", created_at: "2026-12-14T00:00:00Z" },
+          approval_id: null,
+          error: null,
+          poll_after_ms: null,
+        });
+      }
+      if (url.endsWith("/guide/turns/gt_hung/events")) {
+        const stream = new ReadableStream<Uint8Array>({
+          start() {
+            // Never emits or closes; must be cancelled by shared timeoutMs deadline.
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        });
+      }
+      if (url.endsWith("/guide/turns/gt_cb_err/events")) {
+        return new Response(
+          `id: 1\nevent: delta\ndata: {"turn_id":"gt_cb_err","delta":"Boom"}\n\n`,
+          { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const city = connect({ community: "eon-city", fetch: fetchMock as unknown as typeof fetch, storage });
+    expect((await city.ready()).status).toBe("member");
+
+    // 1. Broken stream preserves Last-Event-ID: "1", discards unterminated frame, and deduplicates replayed id:1.
+    let rendered = "";
+    const result = await city.guide.streamTurn("gt_broken", {
+      onDelta: (_d, full) => {
+        rendered = full;
+      },
+    });
+    expect(seenLastEventIds).toEqual([null, "1"]);
+    expect(rendered).toBe("Hi!");
+    expect(result.message?.text).toBe("Hi!");
+
+    // 2. Hung SSE stream honors timeoutMs cleanly without needing an external AbortController.
+    const started = Date.now();
+    await expect(city.guide.streamTurn("gt_hung", { timeoutMs: 25 })).rejects.toMatchObject({
+      status: 504,
+      code: "guide_turn_timeout",
+    });
+    expect(Date.now() - started).toBeLessThan(1_000);
+
+    // 3. Callback exception propagates directly without reconnect or poll fallback.
+    await expect(
+      city.guide.streamTurn("gt_cb_err", {
+        onDelta: () => {
+          throw new Error("ui_render_crash");
+        },
+      }),
+    ).rejects.toThrow("ui_render_crash");
+  });
+
+  test("signOut() during pending OAuth exchange prevents login, 503 /me never leaks unvalidated session, blocked storage scrubs URL, and continuation checks UTF-8 bytes", async () => {
+    const storage = createMemoryStorage();
+    const browser = makeFakeBrowser("https://eoncity.io/");
+    let resolveTokenExchange!: (res: Response) => void;
+    const revokedTokens: string[] = [];
+    let meStatus = 200;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/apps/v1/public/config")) {
+        return Response.json({
+          client_id: "app_public_eon",
+          community: { slug: "eon-city", name: "Eon City" },
+          web_origin: "https://www.polynet.ai",
+          scopes: ["member:read", "member:write"],
+          admission: { entry: "open", selling: false, plans: [], join_url: "https://www.polynet.ai/c/eon-city" },
+        });
+      }
+      if (url.endsWith("/apps/v1/oauth/token")) {
+        return new Promise<Response>((resolve) => {
+          resolveTokenExchange = resolve;
+        });
+      }
+      if (url.endsWith("/apps/v1/oauth/revoke")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.token) revokedTokens.push(body.token);
+        return Response.json({});
+      }
+      if (url.endsWith("/apps/v1/member/me")) {
+        if (meStatus !== 200) {
+          return Response.json(
+            { error: { code: "service_unavailable", message: "Temporarily unavailable." } },
+            { status: meStatus },
+          );
+        }
+        return Response.json({
+          user: { id: "pusr_1", name: "Ada", avatar_url: null },
+          community: { slug: "eon-city", name: "Eon City" },
+          access: { allowed: true, tier: null, grants: ["community"] },
+          scopes: ["member:read", "member:write"],
+          guide: { available: true, name: "Eon" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const city = connect({
+      community: "eon-city",
+      fetch: fetchMock as unknown as typeof fetch,
+      storage,
+      location: browser.location,
+      history: browser.history,
+    });
+
+    // 1. Continuation payload measures UTF-8 bytes (multi-byte emoji string > 32 KiB bytes with < 32768 chars).
+    const multiBytePayload = { draft: "🌊".repeat(10_000) }; // 20,000 UTF-16 code units, 40,000+ UTF-8 bytes
+    expect(JSON.stringify(multiBytePayload).length).toBeLessThanOrEqual(32 * 1024);
+    await expect(city.signIn({ continuation: multiBytePayload })).rejects.toMatchObject({
+      code: "payload_too_large",
+    });
+
+    // 2. signOut() while OAuth exchange is in flight prevents login and best-effort revokes minted token.
+    const authUrl = await city.signIn();
+    const state1 = authUrl.searchParams.get("state")!;
+    browser.setUrl(`https://eoncity.io/?code=pcode_${"a".repeat(48)}&state=${encodeURIComponent(state1)}`);
+    const authEvents: Array<boolean> = [];
+    city.onAuthChange((s) => authEvents.push(s !== null));
+
+    const pendingReady = city.ready();
+    await vi.waitFor(() => expect(resolveTokenExchange).toBeDefined());
+    await city.signOut();
+    resolveTokenExchange(
+      Response.json({
+        user: { id: "pusr_1", name: "Ada", avatar_url: null },
+        access: { allowed: true, tier: null, grants: ["community"] },
+        member_token: TEST_MEMBER_TOKEN,
+        expires_in: 14400,
+        scope: "member:read member:write",
+      }),
+    );
+
+    const raced = await pendingReady;
+    expect(raced.status).toBe("guest");
+    expect(city.isSignedIn()).toBe(false);
+    expect(city.getSession()).toBeNull();
+    expect(authEvents).toEqual([]);
+    await vi.waitFor(() => expect(revokedTokens).toEqual([TEST_MEMBER_TOKEN]));
+
+    // 3. 503 on /me during ready() after OAuth exchange never publishes unvalidated session.
+    meStatus = 503;
+    const authUrl2 = await city.signIn();
+    const state2 = authUrl2.searchParams.get("state")!;
+    browser.setUrl(`https://eoncity.io/?code=pcode_${"b".repeat(48)}&state=${encodeURIComponent(state2)}`);
+    const pendingReady2 = city.ready();
+    await vi.waitFor(() => expect(resolveTokenExchange).toBeDefined());
+    resolveTokenExchange(
+      Response.json({
+        user: { id: "pusr_1", name: "Ada", avatar_url: null },
+        access: { allowed: true, tier: null, grants: ["community"] },
+        member_token: TEST_MEMBER_TOKEN,
+        expires_in: 14400,
+        scope: "member:read member:write",
+      }),
+    );
+    const failedMe = await pendingReady2;
+    expect(failedMe.status).toBe("error");
+    expect(city.isSignedIn()).toBe(false);
+    expect(city.getSession()).toBeNull();
+    expect(authEvents).toEqual([]);
+
+    // 4. Blocked sessionStorage during callback still scrubs OAuth URL params and returns typed error.
+    const throwingStorage = {
+      get length() { return 0; },
+      clear() { throw new Error("blocked"); },
+      getItem() { throw new Error("blocked"); },
+      key() { return null; },
+      removeItem() { throw new Error("blocked"); },
+      setItem() { throw new Error("blocked"); },
+    } as unknown as Storage;
+    const browserBlocked = makeFakeBrowser("https://eoncity.io/explore?view=sky&code=pcode_123&state=abc");
+    const blockedClient = connect({
+      community: "eon-city",
+      fetch: fetchMock as unknown as typeof fetch,
+      storage: throwingStorage,
+      location: browserBlocked.location,
+      history: browserBlocked.history,
+    });
+    const blockedRes = await blockedClient.ready();
+    expect(blockedRes).toMatchObject({ status: "error", code: "storage_unavailable" });
+    expect(browserBlocked.replaced.at(-1)).toBe("/explore?view=sky");
   });
 });

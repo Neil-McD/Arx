@@ -906,6 +906,16 @@ export const createCommunityAgentCanonicalInteractionInternal = internalMutation
         actorUserId: sponsorUserId,
         nowMs,
       });
+      await recordCommunityChange(ctx, {
+        communityId: args.communityId,
+        kind: "reply.created",
+        objectType: "reply",
+        objectId: String(replyId),
+        parentId: String(root._id),
+        channelId: rootChannel._id,
+        audience: "channel",
+        at: nowMs,
+      });
       const priorRecentActors = Array.isArray(root.recentReplyActorUserIds)
         ? root.recentReplyActorUserIds
         : Math.max(0, Math.floor(root.replyCount ?? 0)) > 0

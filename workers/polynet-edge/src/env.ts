@@ -11,7 +11,6 @@ export interface EdgeEnv {
   AGENT_WORKER?: AssetsFetcher;
   CONNECTED_APP_IP_LIMITER?: RateLimitBinding;
   CONNECTED_APP_TOKEN_LIMITER?: RateLimitBinding;
-  CONNECTED_APP_APP_LIMITER?: RateLimitBinding;
   CLOUDFLARE_ENV?: string;
   VITE_CONVEX_URL?: string;
   VITE_PUBLIC_CONVEX_URL?: string;

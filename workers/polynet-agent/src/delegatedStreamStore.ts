@@ -29,6 +29,10 @@ export interface DelegatedStreamStore {
   ): DelegatedStreamChunk;
   listAfter(runId: string, afterSeq: number): DelegatedStreamChunk[];
   hasTerminal(runId: string): boolean;
+  resetForResume(
+    runId: string,
+    payload: Record<string, unknown>,
+  ): DelegatedStreamChunk;
   deleteRun(runId: string): void;
   pruneOlderThan(cutoffMs: number): void;
 }
@@ -178,6 +182,42 @@ export class SqliteDelegatedStreamStore implements DelegatedStreamStore {
       )
       .toArray();
     return rows.length > 0;
+  }
+
+  resetForResume(
+    runId: string,
+    payload: Record<string, unknown>,
+  ): DelegatedStreamChunk {
+    this.ensureTable();
+    const maxRows = this.sql
+      .exec(
+        `SELECT COALESCE(MAX(seq), 0) AS max_seq FROM polynet_delegated_stream_events WHERE run_id = ?`,
+        runId,
+      )
+      .toArray();
+    const nextSeq = (Number(maxRows[0]?.max_seq) || 0) + 1;
+    this.sql.exec(
+      `DELETE FROM polynet_delegated_stream_events WHERE run_id = ?`,
+      runId,
+    );
+    const payloadJson = JSON.stringify(payload);
+    const createdAtMs = Date.now();
+    this.sql.exec(
+      `INSERT INTO polynet_delegated_stream_events (run_id, seq, event_type, payload_json, created_at_ms)
+       VALUES (?, ?, ?, ?, ?)`,
+      runId,
+      nextSeq,
+      "status",
+      payloadJson,
+      createdAtMs,
+    );
+    return {
+      run_id: runId,
+      seq: nextSeq,
+      event_type: "status",
+      payload_json: payloadJson,
+      created_at_ms: createdAtMs,
+    };
   }
 
   deleteRun(runId: string): void {

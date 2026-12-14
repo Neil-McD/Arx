@@ -36,7 +36,7 @@ import type {
 } from "./contracts.js";
 import { parsePolynetError, PolynetError } from "./errors.js";
 import { buildAuthorizeUrl, createPkcePair, randomBase64Url } from "./oauth.js";
-import { parseSseStream } from "./sse.js";
+import { parseSseStream, SseCallbackError } from "./sse.js";
 
 export type {
   AppSurfaceContext,
@@ -358,12 +358,32 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
   const sessionKey = `polynet.member.session.v1:${apiOrigin}:${community}`;
 
   let discovered: PublicAppConfig | null = null;
+  let discoveredAtMs = 0;
+  const DISCOVERY_CACHE_TTL_MS = 60_000;
   let activeToken: string | null = null;
   let activeClientId: string | null = null;
   let activeSession: PublicBrowserSession | null = null;
   let sessionEpoch = 0;
   const expiryListeners = new Set<() => void>();
   const authListeners = new Set<(session: PublicBrowserSession | null) => void>();
+
+  function safeRemoveTx() {
+    try {
+      getStorage()?.removeItem(txKey);
+    } catch {
+      // Ignore blocked storage errors.
+    }
+  }
+
+  function revokeTokenBestEffort(clientId: string, token: string, signal?: AbortSignal) {
+    return fetchImpl(`${apiOrigin}/apps/v1/oauth/revoke`, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ client_id: clientId, token }),
+      ...(signal ? { signal } : {}),
+    }).catch(() => undefined);
+  }
 
   function emitAuth(session: PublicBrowserSession | null) {
     for (const listener of authListeners) {
@@ -434,6 +454,7 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     activeToken = null;
     activeSession = null;
     removeStoredSession();
+    safeRemoveTx();
     if (notifyAuth && hadSession) emitAuth(null);
     if (notifyExpired && hadSession) {
       for (const listener of expiryListeners) {
@@ -444,16 +465,6 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
         }
       }
     }
-  }
-
-  // Hydrate any valid tab-scoped session immediately so sibling client instances
-  // in the same tab see the active session right away (ready() still revalidates
-  // live via GET /apps/v1/member/me).
-  const initialStored = loadStoredSession();
-  if (initialStored) {
-    activeToken = initialStored.token;
-    activeClientId = initialStored.clientId;
-    activeSession = initialStored.session;
   }
 
   function requireToken(): { token: string; epoch: number } {
@@ -468,6 +479,16 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     return { token: activeToken, epoch: sessionEpoch };
   }
 
+  function assertSessionEpoch(epoch: number) {
+    if (epoch !== sessionEpoch || !activeToken || !activeSession) {
+      throw new PolynetError({
+        status: 401,
+        code: "member_session_expired",
+        message: "Sign in with PolyNet to continue.",
+      });
+    }
+  }
+
   async function handleFailedMemberResponse(res: Response, requestEpoch: number): Promise<never> {
     const err = await parsePolynetError(res);
     if (
@@ -480,7 +501,9 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
   }
 
   async function discover(options?: RequestOptions): Promise<PublicAppConfig> {
-    if (discovered) return discovered;
+    if (discovered && Date.now() - discoveredAtMs < DISCOVERY_CACHE_TTL_MS) {
+      return discovered;
+    }
     const res = await fetchImpl(
       `${apiOrigin}/apps/v1/public/config?community=${encodeURIComponent(community)}`,
       {
@@ -492,9 +515,42 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     );
     if (!res.ok) throw await parsePolynetError(res);
     const data = (await res.json()) as PublicAppConfig;
+    if (
+      !data ||
+      typeof data.client_id !== "string" ||
+      !data.client_id.trim() ||
+      !data.community ||
+      typeof data.community.slug !== "string" ||
+      data.community.slug.trim().toLowerCase() !== community
+    ) {
+      throw new PolynetError({
+        status: 502,
+        code: "invalid_config",
+        message: "PolyNet returned an invalid community configuration.",
+      });
+    }
     discovered = data;
+    discoveredAtMs = Date.now();
     activeClientId = data.client_id;
     return data;
+  }
+
+  async function fetchMemberWithToken<T>(
+    token: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const res = await fetchImpl(`${apiOrigin}/apps/v1/member${path}`, {
+      method: "GET",
+      credentials: "omit",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/json",
+      },
+      ...(signal ? { signal } : {}),
+    });
+    if (!res.ok) throw await parsePolynetError(res);
+    return (await res.json()) as T;
   }
 
   async function memberGet<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -509,7 +565,9 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       ...(signal ? { signal } : {}),
     });
     if (!res.ok) return handleFailedMemberResponse(res, epoch);
-    return (await res.json()) as T;
+    const data = (await res.json()) as T;
+    assertSessionEpoch(epoch);
+    return data;
   }
 
   async function memberPost<T>(
@@ -532,7 +590,9 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       ...(options?.signal ? { signal: options.signal } : {}),
     });
     if (!res.ok) return handleFailedMemberResponse(res, epoch);
-    return (await res.json()) as T;
+    const data = (await res.json()) as T;
+    assertSessionEpoch(epoch);
+    return data;
   }
 
   function defaultRedirectUri(): string {
@@ -548,7 +608,23 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     return `${loc.origin}${loc.pathname}`;
   }
 
-  async function handleCallback(options?: RequestOptions): Promise<BrowserCallbackResult> {
+  type InternalCallbackResult =
+    | { status: "none" }
+    | { status: "denied" }
+    | { status: "error"; code: string; message: string }
+    | {
+        status: "signed_in";
+        token: string;
+        clientId: string;
+        session: PublicBrowserSession;
+        returnTo: string | null;
+        continuation: unknown;
+      };
+
+  async function handleCallbackInternal(
+    options: RequestOptions | undefined,
+    deferPublish: boolean,
+  ): Promise<InternalCallbackResult> {
     const loc = getLocation();
     if (!loc) return { status: "none" };
     const params = new URLSearchParams(loc.search);
@@ -557,9 +633,16 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     const oauthError = params.get("error")?.trim() || "";
     if (!code && !oauthError) return { status: "none" };
 
-    const storage = getStorage();
-    const rawTx = storage?.getItem(txKey) ?? null;
-    storage?.removeItem(txKey);
+    const callbackEpoch = sessionEpoch;
+    let rawTx: string | null = null;
+    let storageFailed = false;
+    try {
+      const storage = getStorage();
+      rawTx = storage?.getItem(txKey) ?? null;
+      storage?.removeItem(txKey);
+    } catch {
+      storageFailed = true;
+    }
 
     let tx: StoredPkceTx | null = null;
     if (rawTx) {
@@ -570,18 +653,31 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       }
     }
 
-    // Immediately scrub OAuth parameters from the browser address bar while keeping other query params.
+    // Immediately scrub OAuth parameters from the browser address bar while keeping other query params,
+    // even if browser storage threw.
     const cleanTarget = cleanReturnToFromLocation(loc);
     const targetUrl =
       tx?.returnTo && tx.returnTo.startsWith("/") && !tx.returnTo.startsWith("//")
         ? tx.returnTo
         : cleanTarget;
-    getHistory()?.replaceState(null, "", targetUrl);
+    try {
+      getHistory()?.replaceState(null, "", targetUrl);
+    } catch {
+      // Ignore history API restrictions.
+    }
 
     if (oauthError) {
       return oauthError === "access_denied"
         ? { status: "denied" }
         : { status: "error", code: oauthError, message: "PolyNet sign-in failed." };
+    }
+
+    if (storageFailed) {
+      return {
+        status: "error",
+        code: "storage_unavailable",
+        message: "Browser session storage is unavailable.",
+      };
     }
 
     if (!tx || !state || tx.expiresAt <= Date.now() || !timingSafeEqual(tx.state, state)) {
@@ -615,6 +711,14 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     if (!TOKEN_RE.test(String(data.member_token ?? ""))) {
       return { status: "error", code: "invalid_grant", message: "Missing member token." };
     }
+
+    // If signOut() or another session change occurred while the exchange was in flight,
+    // discard and best-effort revoke the minted token instead of undoing logout.
+    if (callbackEpoch !== sessionEpoch) {
+      void revokeTokenBestEffort(tx.clientId, data.member_token);
+      return { status: "none" };
+    }
+
     const ttlSeconds = typeof data.expires_in === "number" && data.expires_in > 0 ? data.expires_in : 14400;
     const session: PublicBrowserSession = {
       user: data.user,
@@ -624,12 +728,62 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
         .filter(Boolean) as MemberScope[],
       expiresAt: Date.now() + ttlSeconds * 1000,
     };
-    setActiveSession(data.member_token, tx.clientId, session, true);
+    if (!deferPublish) {
+      setActiveSession(data.member_token, tx.clientId, session, true);
+    }
     return {
       status: "signed_in",
+      token: data.member_token,
+      clientId: tx.clientId,
       session,
       returnTo: tx.returnTo,
       continuation: tx.continuation ?? null,
+    };
+  }
+
+  async function handleCallback(options?: RequestOptions): Promise<BrowserCallbackResult> {
+    const result = await handleCallbackInternal(options, false);
+    if (result.status !== "signed_in") return result;
+    return {
+      status: "signed_in",
+      session: result.session,
+      returnTo: result.returnTo,
+      continuation: result.continuation,
+    };
+  }
+
+  function createDeadlineSignal(timeoutMs: number, externalSignal?: AbortSignal): {
+    signal: AbortSignal;
+    timedOut: () => boolean;
+    cleanup: () => void;
+  } {
+    const controller = new AbortController();
+    let didTimeout = false;
+    const onExternalAbort = () => {
+      controller.abort(externalSignal?.reason);
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort(externalSignal.reason);
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => {
+      didTimeout = true;
+      controller.abort(
+        new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." }),
+      );
+    }, Math.max(1, timeoutMs));
+    return {
+      signal: controller.signal,
+      timedOut: () => didTimeout && !externalSignal?.aborted,
+      cleanup: () => {
+        clearTimeout(timer);
+        if (externalSignal) {
+          externalSignal.removeEventListener("abort", onExternalAbort);
+        }
+      },
     };
   }
 
@@ -638,141 +792,224 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     const intervals = options?.pollIntervalsMs ?? [1_500, 2_000, 3_000, 5_000];
     const timeoutMs = options?.timeoutMs ?? 90_000;
     const deadline = Date.now() + timeoutMs;
+    const bound = createDeadlineSignal(timeoutMs, options?.signal);
     let idx = 0;
-    while (true) {
-      const turn = await memberGet<GuideTurn>(`/guide/turns/${safeId}`, options?.signal);
-      options?.onPoll?.(turn);
-      if (turn.status !== "queued" && turn.status !== "running") return turn;
-      if (Date.now() >= deadline) {
-        throw new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." });
+    try {
+      while (true) {
+        let turn: GuideTurn;
+        try {
+          turn = await memberGet<GuideTurn>(`/guide/turns/${safeId}`, bound.signal);
+        } catch (err) {
+          if (bound.timedOut()) {
+            throw new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." });
+          }
+          throw err;
+        }
+        options?.onPoll?.(turn);
+        if (turn.status !== "queued" && turn.status !== "running") return turn;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." });
+        }
+        const fallback = intervals[Math.min(idx, intervals.length - 1)] ?? 5_000;
+        const waitMs = Math.max(
+          1,
+          Math.min(
+            typeof turn.poll_after_ms === "number" && turn.poll_after_ms > 0 ? turn.poll_after_ms : fallback,
+            remaining,
+          ),
+        );
+        idx += 1;
+        try {
+          await sleep(waitMs, bound.signal);
+        } catch (err) {
+          if (bound.timedOut()) {
+            throw new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." });
+          }
+          throw err;
+        }
       }
-      const fallback = intervals[Math.min(idx, intervals.length - 1)] ?? 5_000;
-      const waitMs = Math.max(
-        100,
-        Math.min(
-          typeof turn.poll_after_ms === "number" && turn.poll_after_ms > 0 ? turn.poll_after_ms : fallback,
-          Math.max(100, deadline - Date.now()),
-        ),
-      );
-      idx += 1;
-      await sleep(waitMs, options?.signal);
+    } finally {
+      bound.cleanup();
     }
   }
 
   async function streamTurn(turnId: string, options?: StreamTurnOptions): Promise<GuideTurn> {
     const safeId = encodeSegment(turnId, "turnId");
+    const timeoutMs = options?.timeoutMs ?? 90_000;
+    const deadline = Date.now() + timeoutMs;
+    const bound = createDeadlineSignal(timeoutMs, options?.signal);
+    const seenEventIds = new Set<string>();
     let fullText = "";
     let lastEventId: string | null = null;
     let sawTerminal = false;
 
-    for (let attempt = 0; attempt < 2 && !sawTerminal; attempt += 1) {
-      const { token, epoch } = requireToken();
-      let res: Response;
-      try {
-        res = await fetchImpl(`${apiOrigin}/apps/v1/member/guide/turns/${safeId}/events`, {
-          method: "GET",
-          credentials: "omit",
-          headers: {
-            authorization: `Bearer ${token}`,
-            accept: "text/event-stream",
-            ...(lastEventId ? { "last-event-id": lastEventId } : {}),
-          },
-          ...(options?.signal ? { signal: options.signal } : {}),
-        });
-      } catch (err) {
-        if (options?.signal?.aborted) throw err;
-        break;
+    const throwIfTimedOut = () => {
+      if (bound.timedOut() || Date.now() >= deadline) {
+        throw new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." });
+      }
+    };
+
+    try {
+      for (let attempt = 0; attempt < 2 && !sawTerminal; attempt += 1) {
+        if (options?.signal?.aborted) {
+          throw options.signal.reason instanceof Error
+            ? options.signal.reason
+            : new DOMException("Aborted", "AbortError");
+        }
+        throwIfTimedOut();
+
+        const { token, epoch } = requireToken();
+        const streamHeaders: Record<string, string> = {
+          authorization: `Bearer ${token}`,
+          accept: "text/event-stream",
+        };
+        if (lastEventId) streamHeaders["last-event-id"] = lastEventId;
+        let res: Response;
+        try {
+          res = await fetchImpl(`${apiOrigin}/apps/v1/member/guide/turns/${safeId}/events`, {
+            method: "GET",
+            credentials: "omit",
+            headers: streamHeaders,
+            signal: bound.signal,
+          });
+        } catch (err) {
+          if (options?.signal?.aborted) throw err;
+          if (bound.timedOut()) {
+            throw new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." });
+          }
+          break;
+        }
+
+        if (res.status === 401 || res.status === 403) {
+          await handleFailedMemberResponse(res, epoch);
+        }
+        assertSessionEpoch(epoch);
+        // Legacy direct Convex origins or transient 5xx fall back cleanly to polling.
+        if (!res.ok || !res.body) {
+          if (res.status === 404 || res.status === 405 || res.status >= 500) break;
+          throw await parsePolynetError(res);
+        }
+
+        try {
+          await parseSseStream(
+            res.body,
+            (raw) => {
+              assertSessionEpoch(epoch);
+              if (raw.id !== null) {
+                if (seenEventIds.has(raw.id)) return;
+                seenEventIds.add(raw.id);
+              }
+              let parsedData: Record<string, unknown>;
+              try {
+                parsedData = JSON.parse(raw.data) as Record<string, unknown>;
+              } catch {
+                return;
+              }
+              if (raw.event === "delta" && typeof parsedData.delta === "string") {
+                fullText += parsedData.delta;
+                const ev: GuideStreamEvent = {
+                  event: "delta",
+                  id: raw.id,
+                  data: { turn_id: String(parsedData.turn_id ?? turnId), delta: parsedData.delta },
+                };
+                options?.onEvent?.(ev);
+                options?.onDelta?.(parsedData.delta, fullText);
+                return;
+              }
+              if (raw.event === "status") {
+                const ev: GuideStreamEvent = {
+                  event: "status",
+                  id: raw.id,
+                  data: {
+                    turn_id: String(parsedData.turn_id ?? turnId),
+                    status: String(parsedData.status ?? "running"),
+                  },
+                };
+                options?.onEvent?.(ev);
+                return;
+              }
+              if (raw.event === "approval_required") {
+                sawTerminal = true;
+                const approvalId =
+                  typeof parsedData.approval_id === "string" ? parsedData.approval_id : null;
+                const ev: GuideStreamEvent = {
+                  event: "approval_required",
+                  id: raw.id,
+                  data: { turn_id: String(parsedData.turn_id ?? turnId), approval_id: approvalId },
+                };
+                options?.onEvent?.(ev);
+                options?.onApprovalRequired?.(approvalId);
+                return;
+              }
+              if (raw.event === "done") {
+                sawTerminal = true;
+                options?.onEvent?.({
+                  event: "done",
+                  id: raw.id,
+                  data: { turn_id: String(parsedData.turn_id ?? turnId) },
+                });
+                return;
+              }
+              if (raw.event === "error") {
+                sawTerminal = true;
+                options?.onEvent?.({
+                  event: "error",
+                  id: raw.id,
+                  data: {
+                    turn_id: String(parsedData.turn_id ?? turnId),
+                    code: String(parsedData.code ?? "guide_unavailable"),
+                    message: String(parsedData.message ?? "The Guide could not finish this turn."),
+                  },
+                });
+              }
+            },
+            {
+              signal: bound.signal,
+              onEventId: (id) => {
+                lastEventId = id;
+              },
+              shouldStop: () => sawTerminal,
+            },
+          );
+        } catch (err) {
+          if (err instanceof SseCallbackError) {
+            throw err.cause;
+          }
+          if (options?.signal?.aborted) throw err;
+          if (bound.timedOut()) {
+            throw new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." });
+          }
+          // One reconnect attempt with checkpointed Last-Event-ID, then fallback to polling.
+        }
       }
 
-      if (res.status === 401 || res.status === 403) {
-        await handleFailedMemberResponse(res, epoch);
+      if (sawTerminal) {
+        throwIfTimedOut();
+        try {
+          const canonical = await memberGet<GuideTurn>(`/guide/turns/${safeId}`, bound.signal);
+          if (canonical.status !== "queued" && canonical.status !== "running") {
+            return canonical;
+          }
+        } catch (err) {
+          if (bound.timedOut()) {
+            throw new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." });
+          }
+          throw err;
+        }
       }
-      // Legacy direct Convex origins or transient 5xx fall back cleanly to polling.
-      if (!res.ok || !res.body) {
-        if (res.status === 404 || res.status === 405 || res.status >= 500) break;
-        throw await parsePolynetError(res);
-      }
-
-      try {
-        const result = await parseSseStream(res.body, (raw) => {
-          let parsedData: Record<string, unknown>;
-          try {
-            parsedData = JSON.parse(raw.data) as Record<string, unknown>;
-          } catch {
-            return;
-          }
-          if (raw.event === "delta" && typeof parsedData.delta === "string") {
-            fullText += parsedData.delta;
-            const ev: GuideStreamEvent = {
-              event: "delta",
-              id: raw.id,
-              data: { turn_id: String(parsedData.turn_id ?? turnId), delta: parsedData.delta },
-            };
-            options?.onEvent?.(ev);
-            options?.onDelta?.(parsedData.delta, fullText);
-            return;
-          }
-          if (raw.event === "status") {
-            const ev: GuideStreamEvent = {
-              event: "status",
-              id: raw.id,
-              data: {
-                turn_id: String(parsedData.turn_id ?? turnId),
-                status: String(parsedData.status ?? "running"),
-              },
-            };
-            options?.onEvent?.(ev);
-            return;
-          }
-          if (raw.event === "approval_required") {
-            sawTerminal = true;
-            const approvalId =
-              typeof parsedData.approval_id === "string" ? parsedData.approval_id : null;
-            const ev: GuideStreamEvent = {
-              event: "approval_required",
-              id: raw.id,
-              data: { turn_id: String(parsedData.turn_id ?? turnId), approval_id: approvalId },
-            };
-            options?.onEvent?.(ev);
-            options?.onApprovalRequired?.(approvalId);
-            return;
-          }
-          if (raw.event === "done") {
-            sawTerminal = true;
-            options?.onEvent?.({
-              event: "done",
-              id: raw.id,
-              data: { turn_id: String(parsedData.turn_id ?? turnId) },
-            });
-            return;
-          }
-          if (raw.event === "error") {
-            sawTerminal = true;
-            options?.onEvent?.({
-              event: "error",
-              id: raw.id,
-              data: {
-                turn_id: String(parsedData.turn_id ?? turnId),
-                code: String(parsedData.code ?? "guide_unavailable"),
-                message: String(parsedData.message ?? "The Guide could not finish this turn."),
-              },
-            });
-          }
-        });
-        if (result.lastEventId) lastEventId = result.lastEventId;
-      } catch (err) {
-        if (options?.signal?.aborted) throw err;
-        // One reconnect attempt with Last-Event-ID, then fallback to polling.
-      }
+    } finally {
+      bound.cleanup();
     }
 
-    if (sawTerminal) {
-      const canonical = await memberGet<GuideTurn>(`/guide/turns/${safeId}`, options?.signal);
-      if (canonical.status !== "queued" && canonical.status !== "running") {
-        return canonical;
-      }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new PolynetError({ status: 504, code: "guide_turn_timeout", message: "Guide turn timed out." });
     }
-    return waitForTurn(turnId, options);
+    return waitForTurn(turnId, {
+      ...options,
+      timeoutMs: remainingMs,
+    });
   }
 
   return {
@@ -795,38 +1032,51 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
         };
       }
 
-      const cb = await handleCallback(options);
+      const cb = await handleCallbackInternal(options, true);
       if (cb.status === "denied") return { status: "denied", config: pub };
       if (cb.status === "error") {
         return { status: "error", config: pub, code: cb.code, message: cb.message };
       }
 
-      if (!activeToken || !activeSession || activeSession.expiresAt <= Date.now()) {
+      let candidateToken: string | null = null;
+      let candidateExpiresAt = 0;
+      let fromActive = false;
+
+      if (cb.status === "signed_in") {
+        candidateToken = cb.token;
+        candidateExpiresAt = cb.session.expiresAt;
+      } else if (activeToken && activeSession && activeSession.expiresAt > Date.now()) {
+        candidateToken = activeToken;
+        candidateExpiresAt = activeSession.expiresAt;
+        fromActive = true;
+      } else {
         const stored = loadStoredSession();
         if (stored && stored.clientId === pub.client_id) {
-          activeToken = stored.token;
-          activeClientId = stored.clientId;
-          activeSession = stored.session;
+          candidateToken = stored.token;
+          candidateExpiresAt = stored.session.expiresAt;
         } else {
           return { status: "guest", config: pub };
         }
       }
 
-      // Live authority revalidation: never trust cached membership/grants alone.
+      // Live authority revalidation: publish verified member state ONLY after /me succeeds
+      // and the session epoch has not changed (e.g. concurrent signOut()).
       const checkEpoch = sessionEpoch;
       try {
-        const liveMe = await memberGet<MemberMe>("/me", options?.signal);
-        if (checkEpoch !== sessionEpoch || !activeToken || !activeSession) {
+        const liveMe = await fetchMemberWithToken<MemberMe>(candidateToken, "/me", options?.signal);
+        if (checkEpoch !== sessionEpoch) {
+          if (cb.status === "signed_in") {
+            void revokeTokenBestEffort(pub.client_id, candidateToken);
+          }
           return { status: "guest", config: pub };
         }
         const refreshed: PublicBrowserSession = {
           user: liveMe.user,
           access: liveMe.access,
           scopes: liveMe.scopes,
-          expiresAt: activeSession.expiresAt,
+          expiresAt: candidateExpiresAt,
         };
-        activeSession = refreshed;
-        saveStoredSession(activeToken, pub.client_id, refreshed);
+        setActiveSession(candidateToken, pub.client_id, refreshed, !fromActive);
         return {
           status: "member",
           config: pub,
@@ -837,7 +1087,15 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
           fromCallback: cb.status === "signed_in",
         };
       } catch (err) {
+        if (checkEpoch !== sessionEpoch) {
+          return { status: "guest", config: pub };
+        }
         if (err instanceof PolynetError && (err.status === 401 || err.code === "member_access_denied")) {
+          if (fromActive) {
+            clearSession(true, true);
+          } else {
+            removeStoredSession();
+          }
           return { status: "guest", config: pub };
         }
         return {
@@ -861,7 +1119,8 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       let continuation: unknown = undefined;
       if (options?.continuation !== undefined) {
         const serialized = JSON.stringify(options.continuation);
-        if (serialized && serialized.length > MAX_CONTINUATION_BYTES) {
+        const byteLen = serialized ? new TextEncoder().encode(serialized).byteLength : 0;
+        if (byteLen > MAX_CONTINUATION_BYTES) {
           throw new PolynetError({
             status: 400,
             code: "payload_too_large",
@@ -901,17 +1160,7 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       const clientId = activeClientId ?? discovered?.client_id ?? null;
       clearSession(false, true);
       if (!token || !clientId) return;
-      try {
-        await fetchImpl(`${apiOrigin}/apps/v1/oauth/revoke`, {
-          method: "POST",
-          credentials: "omit",
-          headers: { "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ client_id: clientId, token }),
-          ...(options?.signal ? { signal: options.signal } : {}),
-        });
-      } catch {
-        // Session is already cleared locally.
-      }
+      await revokeTokenBestEffort(clientId, token, options?.signal);
     },
     isSignedIn() {
       return Boolean(activeToken && activeSession && activeSession.expiresAt > Date.now());
@@ -1072,8 +1321,8 @@ export function createMockBrowserClient(options: MockBrowserClientOptions = {}):
   }
   const replyText = options.guideReply ?? "Welcome to the mock PolyNet world.";
   const mockFetch: typeof fetch = async (input) => {
-    const url = String(input);
-    if (url.includes("/apps/v1/public/config")) {
+    const pathname = new URL(String(input)).pathname;
+    if (pathname === "/apps/v1/public/config") {
       return Response.json({
         client_id: `app_mock_${community}`,
         community: { slug: community, name: community },
@@ -1087,7 +1336,7 @@ export function createMockBrowserClient(options: MockBrowserClientOptions = {}):
         },
       });
     }
-    if (url.endsWith("/apps/v1/member/me")) {
+    if (pathname === "/apps/v1/member/me") {
       return Response.json({
         user,
         community: { slug: community, name: community },
@@ -1096,25 +1345,25 @@ export function createMockBrowserClient(options: MockBrowserClientOptions = {}):
         guide: { available: true, name: "Guide" },
       });
     }
-    if (url.includes("/apps/v1/member/changes")) {
+    if (pathname === "/apps/v1/member/changes") {
       return Response.json({ items: [], next_cursor: "mock_cursor_1", has_more: false, reset_required: false });
     }
-    if (url.includes("/apps/v1/member/channels")) {
+    if (pathname === "/apps/v1/member/channels") {
       return Response.json({ items: channels, next_cursor: null, has_more: false });
     }
-    if (url.endsWith("/apps/v1/member/guide/turns")) {
+    if (pathname === "/apps/v1/member/guide/turns") {
       return Response.json(
         { id: "gt_mock_1", status: "queued", message: null, approval_id: null, error: null, poll_after_ms: 100 },
         { status: 202 },
       );
     }
-    if (url.endsWith("/apps/v1/member/guide/turns/gt_mock_1/events")) {
+    if (pathname === "/apps/v1/member/guide/turns/gt_mock_1/events") {
       return new Response(
         `id: 1\nevent: delta\ndata: ${JSON.stringify({ turn_id: "gt_mock_1", delta: replyText })}\n\nid: 2\nevent: done\ndata: ${JSON.stringify({ turn_id: "gt_mock_1" })}\n\n`,
         { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8" } },
       );
     }
-    if (url.endsWith("/apps/v1/member/guide/turns/gt_mock_1")) {
+    if (pathname === "/apps/v1/member/guide/turns/gt_mock_1") {
       return Response.json({
         id: "gt_mock_1",
         status: "completed",
@@ -1124,10 +1373,13 @@ export function createMockBrowserClient(options: MockBrowserClientOptions = {}):
         poll_after_ms: null,
       });
     }
-    if (url.endsWith("/apps/v1/oauth/revoke")) {
+    if (pathname === "/apps/v1/oauth/revoke") {
       return Response.json({});
     }
-    return Response.json({ items: [], next_cursor: null, has_more: false });
+    return Response.json(
+      { error: { code: "mock_route_unsupported", message: `Unsupported mock route: ${pathname}` } },
+      { status: 404 },
+    );
   };
   return connect({
     community,

@@ -9,7 +9,8 @@
 //   across concurrent mutations are never skipped without a shared sequence row.
 // - Live audience checks (community / channel / user) run at read time.
 // - Retained for 7 days; older cursors return `reset_required: true`.
-import { ConvexError } from "convex/values";
+import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type QueryCtx } from "./_generated/server";
 import { getCommunityChannelCapabilities, type ChannelActor } from "./communityChannelAccess";
@@ -21,6 +22,7 @@ export const COMMUNITY_CHANGES_OVERLAP_MS = 10_000;
 export const COMMUNITY_CHANGES_SCAN_LIMIT = 200;
 export const COMMUNITY_CHANGES_USER_SCAN_LIMIT = 50;
 export const COMMUNITY_CHANGES_PURGE_BATCH = 200;
+export const COMMUNITY_CHANGES_PURGE_MAX_CHAIN = 20;
 
 export type CommunityChangeKind = Doc<"communityChanges">["kind"];
 export type CommunityChangeObjectType = Doc<"communityChanges">["objectType"];
@@ -58,19 +60,134 @@ export async function recordCommunityChange(
   });
 }
 
-type ChangesCursorState = { at: number };
+type ChangesCursorState =
+  | { mode: "tail"; at: number }
+  | {
+      mode: "page";
+      at: number;
+      after_at: number;
+      after_ct: number;
+      after_id: string;
+    };
 
 function parseChangesCursor(position: string | null): ChangesCursorState | null {
   if (position === null) return null;
   try {
-    const parsed = JSON.parse(position) as Partial<ChangesCursorState>;
+    const parsed = JSON.parse(position) as Record<string, unknown>;
     if (typeof parsed.at !== "number" || !Number.isFinite(parsed.at) || parsed.at < 0) {
       throw new Error("bad_cursor");
     }
-    return { at: Math.floor(parsed.at) };
+    const at = Math.floor(parsed.at);
+    if (parsed.mode === "page") {
+      if (
+        typeof parsed.after_at !== "number" ||
+        !Number.isFinite(parsed.after_at) ||
+        parsed.after_at < 0 ||
+        typeof parsed.after_ct !== "number" ||
+        !Number.isFinite(parsed.after_ct) ||
+        parsed.after_ct < 0 ||
+        typeof parsed.after_id !== "string" ||
+        !parsed.after_id
+      ) {
+        throw new Error("bad_cursor");
+      }
+      return {
+        mode: "page",
+        at,
+        after_at: Math.floor(parsed.after_at),
+        after_ct: parsed.after_ct,
+        after_id: parsed.after_id,
+      };
+    }
+    if (parsed.mode !== undefined && parsed.mode !== "tail") {
+      throw new Error("bad_cursor");
+    }
+    return { mode: "tail", at };
   } catch {
     throw new ConvexError("invalid_cursor");
   }
+}
+
+function compareChangeRows(a: Doc<"communityChanges">, b: Doc<"communityChanges">): number {
+  if (a.at !== b.at) return a.at - b.at;
+  if (a._creationTime !== b._creationTime) return a._creationTime - b._creationTime;
+  const aId = String(a._id);
+  const bId = String(b._id);
+  return aId < bId ? -1 : aId > bId ? 1 : 0;
+}
+
+function isRowAfterBoundary(
+  row: Doc<"communityChanges">,
+  afterAt: number,
+  afterCt: number,
+  afterId: string,
+): boolean {
+  if (row.at !== afterAt) return row.at > afterAt;
+  if (row._creationTime !== afterCt) return row._creationTime > afterCt;
+  return String(row._id) > afterId;
+}
+
+async function queryCommunityAfter(
+  ctx: QueryCtx,
+  communityId: Id<"communities">,
+  afterAt: number,
+  afterCt: number,
+  afterId: string,
+  limit: number,
+): Promise<Doc<"communityChanges">[]> {
+  // Include `_creationTime >= afterCt` at `afterAt` so even synthetic same-`_creationTime`
+  // ties in tests still advance cleanly by `_id`.
+  const sameAtRaw = await ctx.db
+    .query("communityChanges")
+    .withIndex("by_community_at", (q) =>
+      q.eq("communityId", communityId).eq("at", afterAt).gte("_creationTime", afterCt),
+    )
+    .order("asc")
+    .take(limit + 1);
+  const sameAt = sameAtRaw
+    .filter((row) => isRowAfterBoundary(row, afterAt, afterCt, afterId))
+    .slice(0, limit);
+  if (sameAt.length >= limit) return sameAt;
+  const laterAt = await ctx.db
+    .query("communityChanges")
+    .withIndex("by_community_at", (q) => q.eq("communityId", communityId).gt("at", afterAt))
+    .order("asc")
+    .take(limit - sameAt.length);
+  return [...sameAt, ...laterAt];
+}
+
+async function queryUserAfter(
+  ctx: QueryCtx,
+  communityId: Id<"communities">,
+  userId: Id<"users">,
+  afterAt: number,
+  afterCt: number,
+  afterId: string,
+  limit: number,
+): Promise<Doc<"communityChanges">[]> {
+  const sameAtRaw = await ctx.db
+    .query("communityChanges")
+    .withIndex("by_user_at", (q) =>
+      q
+        .eq("communityId", communityId)
+        .eq("userId", userId)
+        .eq("at", afterAt)
+        .gte("_creationTime", afterCt),
+    )
+    .order("asc")
+    .take(limit + 1);
+  const sameAt = sameAtRaw
+    .filter((row) => isRowAfterBoundary(row, afterAt, afterCt, afterId))
+    .slice(0, limit);
+  if (sameAt.length >= limit) return sameAt;
+  const laterAt = await ctx.db
+    .query("communityChanges")
+    .withIndex("by_user_at", (q) =>
+      q.eq("communityId", communityId).eq("userId", userId).gt("at", afterAt),
+    )
+    .order("asc")
+    .take(limit - sameAt.length);
+  return [...sameAt, ...laterAt];
 }
 
 export type MemberChangeDto = {
@@ -100,7 +217,10 @@ export async function readMemberChanges(
 
   // Cursor older than 7-day retention window -> tell client to do a clean resync.
   if (cursorState && nowMs - cursorState.at > COMMUNITY_CHANGES_RETENTION_MS) {
-    const resetPage = await page.page<MemberChangeDto>([], JSON.stringify({ at: nowMs }));
+    const resetPage = await page.page<MemberChangeDto>(
+      [],
+      JSON.stringify({ mode: "tail", at: nowMs }),
+    );
     return {
       items: [],
       next_cursor: resetPage.next_cursor,
@@ -165,9 +285,7 @@ export async function readMemberChanges(
     for (const row of [...communityRows, ...userRows]) {
       merged.set(String(row._id), row);
     }
-    const newestFirst = Array.from(merged.values()).sort(
-      (a, b) => b.at - a.at || (a._id < b._id ? 1 : a._id > b._id ? -1 : 0),
-    );
+    const newestFirst = Array.from(merged.values()).sort((a, b) => compareChangeRows(b, a));
     const visible: Doc<"communityChanges">[] = [];
     for (const row of newestFirst) {
       if (await isVisible(row)) {
@@ -177,7 +295,10 @@ export async function readMemberChanges(
     }
     visible.reverse();
     const anchorAt = Math.max(nowMs, visible.length > 0 ? visible[visible.length - 1].at : nowMs);
-    const wrapped = await page.page(visible.map(toDto), JSON.stringify({ at: anchorAt }));
+    const wrapped = await page.page(
+      visible.map(toDto),
+      JSON.stringify({ mode: "tail", at: anchorAt }),
+    );
     return {
       items: wrapped.items,
       next_cursor: wrapped.next_cursor,
@@ -186,31 +307,73 @@ export async function readMemberChanges(
     };
   }
 
-  // Incremental poll with signed cursor: rescan with 10s overlap so out-of-order
-  // commits across concurrent Convex transactions are never dropped.
-  const scanFrom = Math.max(0, cursorState.at - COMMUNITY_CHANGES_OVERLAP_MS);
-  const [communityRows, userRows] = await Promise.all([
-    ctx.db
-      .query("communityChanges")
-      .withIndex("by_community_at", (q) => q.eq("communityId", communityId).gte("at", scanFrom))
-      .order("asc")
-      .take(COMMUNITY_CHANGES_SCAN_LIMIT),
-    ctx.db
-      .query("communityChanges")
-      .withIndex("by_user_at", (q) =>
-        q.eq("communityId", communityId).eq("userId", userId).gte("at", scanFrom),
-      )
-      .order("asc")
-      .take(COMMUNITY_CHANGES_USER_SCAN_LIMIT),
-  ]);
+  // Incremental poll with signed cursor:
+  // - `tail` mode rescans with a 10s overlap so out-of-order commits across
+  //   concurrent mutations are never skipped.
+  // - `page` mode drains strictly past `(after_at, after_ct, after_id)` with
+  //   no overlap rescan so bursts, equal timestamps, or `limit: 1` never stall.
+  const [communityRows, userRows] =
+    cursorState.mode === "page"
+      ? await Promise.all([
+          queryCommunityAfter(
+            ctx,
+            communityId,
+            cursorState.after_at,
+            cursorState.after_ct,
+            cursorState.after_id,
+            COMMUNITY_CHANGES_SCAN_LIMIT,
+          ),
+          queryUserAfter(
+            ctx,
+            communityId,
+            userId,
+            cursorState.after_at,
+            cursorState.after_ct,
+            cursorState.after_id,
+            COMMUNITY_CHANGES_USER_SCAN_LIMIT,
+          ),
+        ])
+      : await Promise.all([
+          ctx.db
+            .query("communityChanges")
+            .withIndex("by_community_at", (q) =>
+              q
+                .eq("communityId", communityId)
+                .gte("at", Math.max(0, cursorState.at - COMMUNITY_CHANGES_OVERLAP_MS)),
+            )
+            .order("asc")
+            .take(COMMUNITY_CHANGES_SCAN_LIMIT),
+          ctx.db
+            .query("communityChanges")
+            .withIndex("by_user_at", (q) =>
+              q
+                .eq("communityId", communityId)
+                .eq("userId", userId)
+                .gte("at", Math.max(0, cursorState.at - COMMUNITY_CHANGES_OVERLAP_MS)),
+            )
+            .order("asc")
+            .take(COMMUNITY_CHANGES_USER_SCAN_LIMIT),
+        ]);
+
+  // If either bounded scan saturated, clamp the merged view at the earlier
+  // saturated row so the other index never advances the cursor past unread rows.
+  let scanCutoff: Doc<"communityChanges"> | null = null;
+  if (communityRows.length >= COMMUNITY_CHANGES_SCAN_LIMIT) {
+    scanCutoff = communityRows[communityRows.length - 1];
+  }
+  if (userRows.length >= COMMUNITY_CHANGES_USER_SCAN_LIMIT) {
+    const userLast = userRows[userRows.length - 1];
+    if (!scanCutoff || compareChangeRows(userLast, scanCutoff) < 0) {
+      scanCutoff = userLast;
+    }
+  }
 
   const merged = new Map<string, Doc<"communityChanges">>();
   for (const row of [...communityRows, ...userRows]) {
+    if (scanCutoff && compareChangeRows(row, scanCutoff) > 0) continue;
     merged.set(String(row._id), row);
   }
-  const ordered = Array.from(merged.values()).sort(
-    (a, b) => a.at - b.at || (a._id < b._id ? -1 : a._id > b._id ? 1 : 0),
-  );
+  const ordered = Array.from(merged.values()).sort(compareChangeRows);
 
   const visible: Doc<"communityChanges">[] = [];
   let hasMoreVisible = false;
@@ -224,16 +387,35 @@ export async function readMemberChanges(
     }
   }
 
-  const scanSaturated = communityRows.length >= COMMUNITY_CHANGES_SCAN_LIMIT;
+  const scanSaturated = scanCutoff !== null;
   const hasMore = hasMoreVisible || scanSaturated;
-  const lastScannedAt = ordered.length > 0 ? ordered[ordered.length - 1].at : null;
-  const nextAt = hasMoreVisible
-    ? Math.max(cursorState.at, visible[visible.length - 1].at)
-    : scanSaturated && lastScannedAt !== null
-      ? Math.max(cursorState.at, lastScannedAt)
-      : Math.max(cursorState.at, lastScannedAt ?? nowMs, nowMs);
+  let nextCursorState: ChangesCursorState;
+  if (hasMoreVisible) {
+    const last = visible[visible.length - 1];
+    nextCursorState = {
+      mode: "page",
+      at: Math.max(cursorState.at, last.at),
+      after_at: last.at,
+      after_ct: last._creationTime,
+      after_id: String(last._id),
+    };
+  } else if (scanSaturated && scanCutoff) {
+    nextCursorState = {
+      mode: "page",
+      at: Math.max(cursorState.at, scanCutoff.at),
+      after_at: scanCutoff.at,
+      after_ct: scanCutoff._creationTime,
+      after_id: String(scanCutoff._id),
+    };
+  } else {
+    const lastScannedAt = ordered.length > 0 ? ordered[ordered.length - 1].at : null;
+    nextCursorState = {
+      mode: "tail",
+      at: Math.max(cursorState.at, lastScannedAt ?? nowMs, nowMs),
+    };
+  }
 
-  const wrapped = await page.page(visible.map(toDto), JSON.stringify({ at: nextAt }));
+  const wrapped = await page.page(visible.map(toDto), JSON.stringify(nextCursorState));
   return {
     items: wrapped.items,
     next_cursor: wrapped.next_cursor,
@@ -243,8 +425,14 @@ export async function readMemberChanges(
 }
 
 export const purgeExpiredCommunityChangesInternal = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+  args: {
+    remainingChain: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const remainingChain =
+      typeof args.remainingChain === "number" && Number.isFinite(args.remainingChain)
+        ? Math.max(0, Math.min(COMMUNITY_CHANGES_PURGE_MAX_CHAIN, Math.floor(args.remainingChain)))
+        : COMMUNITY_CHANGES_PURGE_MAX_CHAIN;
     const cutoff = Date.now() - COMMUNITY_CHANGES_RETENTION_MS;
     const expired = await ctx.db
       .query("communityChanges")
@@ -253,6 +441,15 @@ export const purgeExpiredCommunityChangesInternal = internalMutation({
     for (const row of expired) {
       await ctx.db.delete(row._id);
     }
-    return { deleted: expired.length };
+    const scheduledMore =
+      expired.length >= COMMUNITY_CHANGES_PURGE_BATCH && remainingChain > 0;
+    if (scheduledMore) {
+      await ctx.scheduler.runAfter(
+        0,
+        (internal as any).communityChanges.purgeExpiredCommunityChangesInternal,
+        { remainingChain: remainingChain - 1 },
+      );
+    }
+    return { deleted: expired.length, scheduledMore };
   },
 });

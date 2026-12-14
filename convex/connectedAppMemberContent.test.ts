@@ -519,6 +519,135 @@ test("member change feed returns cross-device hints, enforces live channel/user 
   }
 });
 
+test("member/changes pagination drains cleanly under limit=1, equal-timestamp bursts, hidden-row bursts, and saturated merged scans", async () => {
+  process.env.ARX_AUTH_BRIDGE_SECRET = "edge-secret-burst";
+  const { t, app, communityId, general, pod, userId, mint } = await setup();
+  const token = await mint();
+  const edgeChanges = (qs = "") =>
+    t.fetch(`/apps/v1/member/changes${qs}`, {
+      method: "GET",
+      headers: {
+        authorization: "Bearer " + app.secret,
+        "x-polynet-member-token": token,
+        "x-arx-auth-bridge-secret": "edge-secret-burst",
+      },
+    });
+
+  // 1. Initial sync establishes tail cursor.
+  const init = await ok(edgeChanges("?limit=1"));
+  expect(init.has_more).toBe(false);
+  const baseAt = Date.now() + 100;
+
+  // 2. Two visible rows with identical `at` at `limit=1` MUST drain in 2 pages (no stall).
+  await t.run(async (ctx) => {
+    await ctx.db.insert("communityChanges", {
+      communityId,
+      at: baseAt,
+      kind: "thread.created",
+      objectType: "thread",
+      objectId: "same_ts_A",
+      channelId: general,
+      audience: "channel",
+    });
+    await ctx.db.insert("communityChanges", {
+      communityId,
+      at: baseAt,
+      kind: "thread.created",
+      objectType: "thread",
+      objectId: "same_ts_B",
+      channelId: general,
+      audience: "channel",
+    });
+  });
+
+  const p1 = await ok(edgeChanges("?limit=1&cursor=" + encodeURIComponent(init.next_cursor)));
+  expect(p1.has_more).toBe(true);
+  expect(p1.items.map((i: { object_id: string }) => i.object_id)).toEqual(["same_ts_A"]);
+  const p2 = await ok(edgeChanges("?limit=1&cursor=" + encodeURIComponent(p1.next_cursor)));
+  expect(p2.has_more).toBe(false);
+  expect(p2.items.map((i: { object_id: string }) => i.object_id)).toEqual(["same_ts_B"]);
+
+  // 3. Burst of 25 visible rows sharing the exact same `at` at `limit=20` drains in 2 pages.
+  const burstAt = baseAt + 20_000;
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 25; i += 1) {
+      await ctx.db.insert("communityChanges", {
+        communityId,
+        at: burstAt,
+        kind: "reaction.changed",
+        objectType: "thread",
+        objectId: `burst_${String(i).padStart(2, "0")}`,
+        channelId: general,
+        audience: "channel",
+      });
+    }
+  });
+
+  const b1 = await ok(edgeChanges("?limit=20&cursor=" + encodeURIComponent(p2.next_cursor)));
+  expect(b1.has_more).toBe(true);
+  expect(b1.items).toHaveLength(20);
+  const b2 = await ok(edgeChanges("?limit=20&cursor=" + encodeURIComponent(b1.next_cursor)));
+  expect(b2.has_more).toBe(false);
+  const combinedBurst = [...b1.items, ...b2.items]
+    .map((i: { object_id: string }) => i.object_id)
+    .filter((id) => id.startsWith("burst_"));
+  expect(new Set(combinedBurst).size).toBe(25);
+
+  // 4. >200 hidden rows (in a private pod the member cannot read) within 10s +
+  //    a community row at T+500 + a user row at T+1000 MUST drain without stalling
+  //    or skipping the community row at T+500 (P2-1 merged-scan clamp).
+  const hiddenStart = burstAt + 20_000;
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 210; i += 1) {
+      await ctx.db.insert("communityChanges", {
+        communityId,
+        at: hiddenStart + Math.floor(i / 2),
+        kind: "thread.created",
+        objectType: "thread",
+        objectId: `hidden_${i}`,
+        channelId: pod,
+        audience: "channel",
+      });
+    }
+    await ctx.db.insert("communityChanges", {
+      communityId,
+      at: hiddenStart + 500,
+      kind: "thread.created",
+      objectType: "thread",
+      objectId: "visible_after_hidden",
+      channelId: general,
+      audience: "channel",
+    });
+    await ctx.db.insert("communityChanges", {
+      communityId,
+      at: hiddenStart + 1_000,
+      kind: "pod.changed",
+      objectType: "pod",
+      objectId: "user_hint_after_hidden",
+      channelId: pod,
+      audience: "user",
+      userId,
+    });
+  });
+
+  let cursor = b2.next_cursor;
+  const collected: string[] = [];
+  let pages = 0;
+  while (pages < 5) {
+    pages += 1;
+    const page = await ok(edgeChanges("?limit=20&cursor=" + encodeURIComponent(cursor)));
+    for (const item of page.items as Array<{ object_id: string }>) {
+      collected.push(item.object_id);
+    }
+    cursor = page.next_cursor;
+    if (!page.has_more) break;
+  }
+  expect(pages).toBeLessThan(5);
+  expect(collected).toContain("visible_after_hidden");
+  expect(collected).toContain("user_hint_after_hidden");
+  expect(collected.some((id) => id.startsWith("hidden_"))).toBe(false);
+});
+
 test("hidden parent activity cannot move the delegated read cursor, and removed members cannot replay", async () => {
   const { get, post, t, membershipId } = await setup();
   const root = await ok(post(posts, { text: "root" }, "root"), 201);

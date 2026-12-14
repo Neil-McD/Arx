@@ -37,10 +37,9 @@ describe("polynet-edge /apps/v1/* front door & Guide SSE", () => {
     expect(matchConnectedAppRoute("GET", "/apps/v1/member/guide/turns/../../etc/events")).toBe("not_found");
   });
 
-  test("proxies attested GETs, strips internal headers, and enforces IP, token-hash, and verified appId limits", async () => {
+  test("proxies attested GETs, strips internal headers, and enforces pre-Convex IP and token-hash limits with CORS on 429", async () => {
     const ipLimiter = makeLimiter(true);
     const tokenLimiter = makeLimiter(true);
-    const appLimiter = makeLimiter(true);
     const seenUpstream: Array<{ url: string; headers: Headers }> = [];
 
     vi.stubGlobal(
@@ -65,7 +64,6 @@ describe("polynet-edge /apps/v1/* front door & Guide SSE", () => {
       ARX_AUTH_BRIDGE_SECRET: TEST_BRIDGE_SECRET,
       CONNECTED_APP_IP_LIMITER: ipLimiter.binding,
       CONNECTED_APP_TOKEN_LIMITER: tokenLimiter.binding,
-      CONNECTED_APP_APP_LIMITER: appLimiter.binding,
     };
 
     const res = await handleEdgeRequest(
@@ -90,14 +88,13 @@ describe("polynet-edge /apps/v1/* front door & Guide SSE", () => {
     expect(seenUpstream[0].url).toBe("https://wry-hawk-715.convex.site/apps/v1/member/me");
     expect(seenUpstream[0].headers.get("x-arx-auth-bridge-secret")).toBe(TEST_BRIDGE_SECRET);
 
-    // Rate limiters keyed by IP, sha256(token) (never raw token or Origin), and Convex-verified appId.
+    // Rate limiters keyed by IP and sha256(token) (never raw token or Origin).
     expect(ipLimiter.keys).toEqual(["ip:203.0.113.10"]);
     expect(tokenLimiter.keys).toHaveLength(1);
     expect(tokenLimiter.keys[0]).toMatch(/^tok:[a-f0-9]{64}$/);
     expect(tokenLimiter.keys[0]).not.toContain(TEST_MEMBER_TOKEN);
-    expect(appLimiter.keys).toEqual(["app:app_eon_1"]);
 
-    // Blocked IP returns 429 without touching Convex.
+    // Blocked IP returns 429 with safe CORS headers and Retry-After without touching Convex.
     const blockedIpRes = await handleEdgeRequest(
       new Request("https://www.polynet.ai/apps/v1/member/me", {
         method: "GET",
@@ -106,18 +103,22 @@ describe("polynet-edge /apps/v1/* front door & Guide SSE", () => {
       { ...env, CONNECTED_APP_IP_LIMITER: makeLimiter(false).binding },
     );
     expect(blockedIpRes.status).toBe(429);
+    expect(blockedIpRes.headers.get("access-control-allow-origin")).toBe(TEST_ORIGIN);
+    expect(blockedIpRes.headers.get("access-control-expose-headers")).toBe("Retry-After");
+    expect(blockedIpRes.headers.get("retry-after")).toBe("60");
     expect(seenUpstream).toHaveLength(1);
 
-    // Blocked verified appId returns 429 with verified CORS.
-    const blockedAppRes = await handleEdgeRequest(
+    // Blocked token returns 429 with CORS headers without touching Convex.
+    const blockedTokenRes = await handleEdgeRequest(
       new Request("https://www.polynet.ai/apps/v1/member/me", {
         method: "GET",
         headers: { origin: TEST_ORIGIN, authorization: `Bearer ${TEST_MEMBER_TOKEN}` },
       }),
-      { ...env, CONNECTED_APP_APP_LIMITER: makeLimiter(false).binding },
+      { ...env, CONNECTED_APP_TOKEN_LIMITER: makeLimiter(false).binding },
     );
-    expect(blockedAppRes.status).toBe(429);
-    expect(blockedAppRes.headers.get("access-control-allow-origin")).toBe(TEST_ORIGIN);
+    expect(blockedTokenRes.status).toBe(429);
+    expect(blockedTokenRes.headers.get("access-control-allow-origin")).toBe(TEST_ORIGIN);
+    expect(seenUpstream).toHaveLength(1);
   });
 
   test("Guide SSE route authorizes via Convex query, streams live DO SSE with Last-Event-ID, and shortcuts settled turns", async () => {

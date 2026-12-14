@@ -186,6 +186,24 @@ function corsHeadersFrom(upstream: Response): Record<string, string> {
   return out;
 }
 
+function corsHeadersForRateLimit(request: Request): Record<string, string> {
+  const rawOrigin = (request.headers.get("origin") ?? "").trim();
+  if (!rawOrigin) return {};
+  try {
+    const parsed = new URL(rawOrigin);
+    if ((parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.origin === rawOrigin) {
+      return {
+        "Access-Control-Allow-Origin": rawOrigin,
+        "Access-Control-Expose-Headers": "Retry-After",
+        Vary: "Origin",
+      };
+    }
+  } catch {
+    // Ignore malformed Origin headers.
+  }
+  return {};
+}
+
 function rateLimitedResponse(corsHeaders?: Record<string, string>): Response {
   return jsonError(
     429,
@@ -245,11 +263,6 @@ async function handleGuideTurnEventsSse(
       status: authRes.status,
       headers: sanitizeResponseHeaders(authRes),
     });
-  }
-
-  const verifiedAppId = (authRes.headers.get("x-polynet-app-id") ?? "").trim();
-  if (verifiedAppId && !(await checkRateLimit(env.CONNECTED_APP_APP_LIMITER, `app:${verifiedAppId}`))) {
-    return rateLimitedResponse(cors);
   }
 
   const payload = (await authRes.json().catch(() => null)) as
@@ -360,17 +373,19 @@ export async function handleConnectedAppsEdgeRequest(
   }
   const bridgeSecret = readEnv(env, "ARX_AUTH_BRIDGE_SECRET");
 
-  // Edge rate limiting (never keyed on unverified Origin).
+  // Pre-Convex edge rate limiting (never keyed on unverified Origin).
+  // Attach safe CORS headers on 429 so browsers can read Retry-After and JSON error details.
   if (method !== "OPTIONS") {
+    const rateLimitCors = corsHeadersForRateLimit(request);
     const ip = (request.headers.get("cf-connecting-ip") ?? "").trim() || "unknown";
     if (!(await checkRateLimit(env.CONNECTED_APP_IP_LIMITER, `ip:${ip}`))) {
-      return rateLimitedResponse();
+      return rateLimitedResponse(rateLimitCors);
     }
     const memberToken = extractMemberToken(request);
     if (memberToken) {
       const tokenHash = await sha256Hex(memberToken);
       if (!(await checkRateLimit(env.CONNECTED_APP_TOKEN_LIMITER, `tok:${tokenHash}`))) {
-        return rateLimitedResponse();
+        return rateLimitedResponse(rateLimitCors);
       }
     }
   }
@@ -388,14 +403,6 @@ export async function handleConnectedAppsEdgeRequest(
     ...(hasBody ? { body: request.body } : {}),
     redirect: "manual",
   });
-
-  // Apply per-app edge limit only after Convex verifies the app identity.
-  if (method !== "OPTIONS") {
-    const verifiedAppId = (upstream.headers.get("x-polynet-app-id") ?? "").trim();
-    if (verifiedAppId && !(await checkRateLimit(env.CONNECTED_APP_APP_LIMITER, `app:${verifiedAppId}`))) {
-      return rateLimitedResponse(corsHeadersFrom(upstream));
-    }
-  }
 
   return new Response(upstream.body, {
     status: upstream.status,
