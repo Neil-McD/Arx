@@ -1,5 +1,6 @@
 import { hasActiveAppGrant } from "./communityCore";
 import { memberAccessChanged } from "./communityPlanPods";
+import { BASE_TIER_KEY } from "./communityHeldTiers";
 import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
@@ -767,9 +768,10 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
     if (!args.tierKey && entryPolicy !== "paid_subscription") {
       throw new Error("paid_plan_required");
     }
-    const tier = args.tierKey
-      ? await ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) => q.eq("communityId", community._id).eq("key", args.tierKey)).first()
-      : null;
+    // The base price has no tier key, but the builder may have named it.
+    // Use the name shown at the door without changing which price is sold.
+    const tier = await ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) =>
+      q.eq("communityId", community._id).eq("key", args.tierKey || BASE_TIER_KEY)).first();
     if (args.tierKey && (!tier || tier.archivedAt)) throw new Error("community_tier_not_found");
     const pricePoint = await resolveCheckoutPricePoint({
       ctx,
@@ -807,7 +809,7 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
       providerAccountId,
       platformFeeBps: POLYNET_COMMUNITY_PLATFORM_FEE_BPS,
       oneLiner: typeof community.oneLiner === "string" ? community.oneLiner : null,
-      tierName: tier ? String(tier.name) : null,
+      tierName: tier && !tier.archivedAt ? String(tier.name) : null,
     };
   },
 });
@@ -1819,7 +1821,7 @@ export async function ensureCommunityProviderPrice(ctx: any, config: CommunityPr
     const productIdempotencyKey = `community-price-product:${config.providerAccountId}:${pricePointId}`;
     const priceIdempotencyKey = `community-price:${config.providerAccountId}:${pricePointId}`;
     const product = await stripe.products.create({
-      name: `${config.communityName}${config.tierName ? ` · ${config.tierName}` : ""} (${config.billingPeriod})`,
+      name: `${config.communityName}${config.tierName && config.tierName !== config.communityName ? ` · ${config.tierName}` : ""} (${config.billingPeriod})`,
       description: config.oneLiner ?? undefined,
       metadata: {
         community_id: String(config.communityId),

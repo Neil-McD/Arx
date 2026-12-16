@@ -39,6 +39,10 @@ test("tiers sit beside the base price: Settings, the doorstep and checkout keep 
   const ids = await setup(t);
   const asOwner = t.withIdentity({ subject: "owner-subject" });
   // The builder names the base membership's grants and adds two tiers.
+  const config = (tierKey?: string) => t.query(internal.communityCommerce.resolvePublicCommunityCheckoutConfigInternal, {
+    communitySlug: "de-pilot", billingPeriod: "monthly", ...(tierKey ? { tierKey } : {}),
+  });
+  expect(await config()).toMatchObject({ amountBaseUnits: 4700, tierName: null });
   await asOwner.mutation(api.communityTiers.saveCommunityTier, { communityId: ids.communityId, key: "member", name: "Connect", grants: ["de:connect"] });
   const setter = await asOwner.mutation(api.communityTiers.saveCommunityTier, { communityId: ids.communityId, name: "Setter", grants: ["de:connect", "DE:Setter"], monthlyAmountBaseUnits: 19700 });
   const cris = await asOwner.mutation(api.communityTiers.saveCommunityTier, { communityId: ids.communityId, name: "CRIS", grants: ["de:cris"], monthlyAmountBaseUnits: 29700 });
@@ -61,10 +65,7 @@ test("tiers sit beside the base price: Settings, the doorstep and checkout keep 
   const plans = await t.run((ctx) => listCurrentCommunitySellablePlans(ctx, ids.communityId));
   expect(plans.map((plan: any) => Number(plan.amount_base_units ?? plan.amountBaseUnits))).toEqual([4700]);
   // Checkout: the base price by default, a tier's by its key, nothing for an unknown tier.
-  const config = (tierKey?: string) => t.query(internal.communityCommerce.resolvePublicCommunityCheckoutConfigInternal, {
-    communitySlug: "de-pilot", billingPeriod: "monthly", ...(tierKey ? { tierKey } : {}),
-  });
-  expect(await config()).toMatchObject({ amountBaseUnits: 4700, tierName: null });
+  expect(await config()).toMatchObject({ amountBaseUnits: 4700, tierName: "Connect" });
   expect(await config("setter")).toMatchObject({ amountBaseUnits: 19700, tierName: "Setter" });
   await expect(config("nope")).rejects.toThrow(/community_tier_not_found/);
 

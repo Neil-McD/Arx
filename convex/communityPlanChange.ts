@@ -216,7 +216,7 @@ export const planChangeTargetInternal = internalQuery({
       price: {
         pricePointId: target.price._id, providerAccountId: account, providerPriceId: target.price.providerPriceId ?? null,
         communityId: args.communityId, communitySlug: String(community?.slug ?? ""), communityName: String(community?.name ?? ""),
-        tierName: target.key ? target.name : null, oneLiner: community?.oneLiner ?? null,
+        tierName: target.key || target.name !== "Membership" ? target.name : null, oneLiner: community?.oneLiner ?? null,
         billingPeriod: "monthly", currency: target.price.currency, amountBaseUnits: target.price.amountBaseUnits,
       },
     };

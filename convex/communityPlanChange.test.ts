@@ -79,6 +79,10 @@ test("a member sees their plan and the others on sale", async () => {
   const ids = await setup(t);
   const mine = await asAna(t).query(api.communityPlanChange.getMyCommunityPlan, { communityId: ids.communityId });
   expect(mine).toMatchObject({ member: true, can_change: true, current: { key: "setter", name: "Setter" } });
+  const down = await t.query(internal.communityPlanChange.planChangeTargetInternal, {
+    communityId: ids.communityId, userId: ids.ana, plan: null,
+  });
+  expect(down.price).toMatchObject({ tierName: "Connect", amountBaseUnits: 4700 });
   expect(mine.plans.map((plan: any) => [plan.key, plan.name, plan.amount_base_units, plan.current, plan.includes])).toEqual([
     [null, "Connect", 4700, false, []], ["setter", "Setter", 19700, true, []], ["cris", "CRIS", 29700, false, ["Drop-in agency"]],
   ]);
