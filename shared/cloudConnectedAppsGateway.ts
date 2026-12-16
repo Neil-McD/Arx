@@ -1,5 +1,6 @@
 // Connected apps (convex/connectedApps.ts; one door, docs/specs/builder-modalities-v0.md).
 import type { ConnectedAppMemberScope } from "./connectedAppMemberScopes";
+import type { AppInstall } from "./appInstallPrompt";
 import { bootstrapConvexAuthenticatedClient } from "./convexAuthenticatedClient";
 
 export type CloudConnectedApp = {
@@ -70,9 +71,19 @@ export async function fetchCloudCommunityAppLinks(params: AppsCall): Promise<Clo
   return Array.isArray(result?.apps) ? result.apps : [];
 }
 
-export async function updateCloudConnectedApp(params: AppsCall & { appId: string; webhookUrl?: string; appUrl?: string; redirectUrls?: string[] }): Promise<void> {
+export async function beginCloudAppSetup(params: AppsCall & { requestId: string }): Promise<void> {
   const { client: convex, authSubject } = await client(params.session);
-  await convex.mutation("connectedApps:updateConnectedApp" as any, {
+  await convex.mutation("connectedApps:beginAppSetup" as any, { authSubject, communityId: params.communityId, requestId: params.requestId });
+}
+
+export async function finishCloudAppSetup(params: AppsCall & { input: AppInstall }): Promise<{ status: string }> {
+  const { client: convex, authSubject } = await client(params.session);
+  return await convex.mutation("connectedApps:finishAppSetup" as any, { ...params.input, authSubject, communityId: params.communityId });
+}
+
+export async function updateCloudConnectedApp(params: AppsCall & { appId: string; webhookUrl?: string; appUrl?: string; redirectUrls?: string[] }): Promise<{ webhook_signing_secret: string } | null> {
+  const { client: convex, authSubject } = await client(params.session);
+  return await convex.mutation("connectedApps:updateConnectedApp" as any, {
     authSubject, communityId: params.communityId, appId: params.appId,
     ...(params.webhookUrl !== undefined ? { webhookUrl: params.webhookUrl } : {}),
     ...(params.appUrl !== undefined ? { appUrl: params.appUrl } : {}),

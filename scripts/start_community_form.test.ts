@@ -89,6 +89,7 @@ test("step 3 launch renders the AI harness logos, universal copy prompt button, 
     copied: false,
     onCopy: () => {},
     onCopyAiSetup: () => {},
+    appInstall: { copy: () => {}, state: "idle", help: "Setup before registration" },
     onConnectApp: () => {},
     onOpen: () => {},
   }));
@@ -97,7 +98,11 @@ test("step 3 launch renders the AI harness logos, universal copy prompt button, 
   for (const harness of ["Claude", "ChatGPT", "Codex", "Cursor", "Grok", "OpenClaw", "Hermes"]) {
     expect(html).toContain(harness);
   }
-  expect(html).toContain("Have a software product? Connect your app");
+  expect(html).toContain("Connect your product");
+  expect(html).toContain("Setup before registration");
+  expect(html).toContain("Copy app prompt");
+  expect(html).toContain("Connect your app manually");
+  expect(html.indexOf("Copy app prompt")).toBeLessThan(html.indexOf("Connect your app manually"));
   expect(html).toContain("Open community");
 
   // When an app is connected inline, both one-time secrets stay visible for copying.

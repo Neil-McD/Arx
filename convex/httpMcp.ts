@@ -433,17 +433,21 @@ export function forOutsideAi(value: unknown): unknown {
 // everyone and check management of an existing community in the mutation.
 const connectAppTool = {
   name: "polynet_connect_app",
-  title: "Connect a browser app",
-  description: "Register an exact website origin for member sign-in and return a browser SDK snippet. Requires owner or admin access. Only create a missing community when requested.",
+  title: "Connect an app",
+  description: "Connect a website to an owner or admin's community. Browser sign-in is the default. For a server reporting paid access, use the builder's copied setup prompt. First omit secret_sha256 to check for an existing connection. Never paste a key. Only create a missing community for browser apps when requested.",
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: {
     type: "object", additionalProperties: false, required: ["community", "origin"],
     properties: {
       community: { type: "string", description: "Community slug", minLength: 3, maxLength: 64 },
+      client_kind: { type: "string", enum: ["public", "confidential"], description: "Use confidential only for a server that needs to report or verify membership." },
+      setup_id: { type: "string", minLength: 36, maxLength: 36, description: "Reference from Copy setup prompt. Bound to the same signed-in manager and community." },
+      secret_sha256: { type: "string", minLength: 64, maxLength: 64, description: "For a new confidential app only. Lowercase SHA-256 hex fingerprint computed inside the backend. Never send a credential." },
+      launch_path: { type: "string", maxLength: 512, description: "Optional path on the server app origin for the community's return link." },
       create_if_missing: { type: "boolean", default: false },
       name: { type: "string", minLength: 1, maxLength: 120, description: "App name, also used when creating the community" },
       origin: { type: "string", maxLength: 512, description: "Exact HTTPS origin or local HTTP origin with port, without a trailing slash" },
-      redirect_paths: { type: "array", items: { type: "string", maxLength: 512 }, minItems: 1, maxItems: 5, default: ["/"] },
+      redirect_paths: { type: "array", items: { type: "string", maxLength: 512 }, minItems: 1, maxItems: 5, description: "Only for Sign in with Polynet. Defaults to / on browser apps and no callbacks on server apps." },
     },
   },
 };
@@ -466,8 +470,17 @@ export async function handleToolCall(args: {
   const { ctx, authSubject, actor, toolName, toolArgs } = args;
   if (toolName === connectAppTool.name) {
     try {
-      const structuredContent = await ctx.runMutation(internal.connectedApps.connectPublicAppInternal,
-        { ...toolArgs, userId: actor.dbUserId });
+      const { client_kind = "public", create_if_missing, ...fields } = toolArgs;
+      const server = client_kind === "confidential";
+      if ((server && (!fields.setup_id || create_if_missing)) ||
+          (!server && (client_kind !== "public" || fields.secret_sha256 !== undefined || fields.launch_path !== undefined))) {
+        return { ok: false, type: "tool", code: "connected_app_setup_invalid",
+          message: "Use the app type and setup reference from Copy setup prompt. Server apps require an existing community." };
+      }
+      const structuredContent = server
+        ? await ctx.runMutation(internal.connectedApps.connectServerAppInternal, { ...fields, userId: actor.dbUserId })
+        : await ctx.runMutation(internal.connectedApps.connectPublicAppInternal,
+          { ...fields, create_if_missing, userId: actor.dbUserId });
       return { ok: true, result: { content: buildToolTextContent(structuredContent), structuredContent, isError: false } };
     } catch (error) {
       const details = error instanceof ConvexError ? error.data : null;

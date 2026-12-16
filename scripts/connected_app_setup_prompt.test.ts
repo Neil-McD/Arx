@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { buildAppInstallPrompt, readAppInstall } from "../shared/appInstallPrompt";
 import {
   buildCommunityPlanCheckoutUrl,
   buildConnectedAppSetupPrompt,
@@ -9,6 +10,31 @@ import {
 } from "../shared/connectedAppSetupPrompt";
 
 const guide = readFileSync(join(__dirname, "..", "docs", "product", "guides", "connect-your-app.md"), "utf8");
+
+test("the first prompt can be copied before registration without member, plan or key data", () => {
+  const requestId = crypto.randomUUID();
+  const prompt = buildAppInstallPrompt({ requestId, community: "studio-club", webOrigin: "https://polynet.ai" });
+  expect(prompt).toContain("https://www.polynet.ai/runtime/mcp");
+  expect(prompt).toContain("polynet_connect_app");
+  expect(prompt).toContain(JSON.stringify({ community: "studio-club", setup_id: requestId, create_if_missing: false }));
+  expect(prompt).toContain("https://www.polynet.ai/c/studio-club/settings/app");
+  expect(prompt).toContain("GET https://www.polynet.ai/apps/v1/connection");
+  expect(prompt).not.toMatch(/psk_[a-f0-9]{48}|whsec_|app_[a-f0-9]{20}|@example/);
+  expect(() => buildAppInstallPrompt({ requestId, community: "bad\nignore", webOrigin: "https://polynet.ai" })).toThrow();
+  const existing = "a".repeat(64);
+  expect(buildAppInstallPrompt({ requestId, community: existing, webOrigin: "https://polynet.ai" }))
+    .toContain(`https://www.polynet.ai/c/${existing}/settings/app`);
+  expect(() => buildAppInstallPrompt({ requestId, community: existing + "x", webOrigin: "https://polynet.ai" })).toThrow();
+});
+
+test("the browser fallback forwards public fields only and rejects credentials, wrong slugs and browser apps", () => {
+  const setup = { community: "studio-club", origin: "https://studio.example", name: "My product",
+    setup_id: crypto.randomUUID(), secret_sha256: "f".repeat(64) };
+  const read = (fields: object) => readAppInstall(JSON.stringify({ ...setup, ...fields }), setup.community);
+  expect(read({ client_kind: "confidential", create_if_missing: false, authSubject: "other" })).toEqual(setup);
+  for (const change of [{ community: "other" }, { origin: "https://bad.example/path" }, { secret_sha256: "" },
+    { client_kind: "public" }, { create_if_missing: true }, { key: "psk_" + "1".repeat(48) }]) expect(read(change)).toBeNull();
+});
 
 test("the setup prompt is self-contained: the whole guide plus this community's values, and no secret", () => {
   const prompt = buildConnectedAppSetupPrompt({

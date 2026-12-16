@@ -11,6 +11,7 @@ import { announceCommunityAppLinksChanged } from "../controllers/communityAppLin
 import { KitStartLaunch, type LaunchConnectedAppResult } from "../v1/KitStartCommunity";
 import { clearStartExtras, readStartExtras, startExtrasNeedSaving } from "../v1/startCommunityExtras";
 import { WebBlockingSetupModal } from "./WebBlockingSetupModal";
+import { useAppInstallPrompt } from "./useAppInstallPrompt";
 
 type LaunchCommunity = {
   id: string;
@@ -64,6 +65,7 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
   ensureSessionRef.current = props.ensureSession;
   const communityId = props.community.id;
   const slug = props.community.slug;
+  const install = useAppInstallPrompt(communityId, slug, () => ensureSessionRef.current());
   const convexUrl = String((import.meta as any).env?.VITE_CONVEX_URL ?? "");
   const apiOrigin = convexUrl ? convexUrl.replace(".convex.cloud", ".convex.site") : "";
 
@@ -287,6 +289,7 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
         onCopy={copy}
         aiCopied={copiedKey === "ai"}
         onCopyAiSetup={() => void copyAiSetup()}
+        appInstall={install}
         connectedApp={connectedApp}
         connectingApp={connectingApp}
         connectAppError={connectAppError}

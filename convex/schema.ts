@@ -1677,6 +1677,14 @@ export default defineSchema({
   })
     .index("by_community_key", ["communityId", "key"]),
 
+  // Copying the setup prompt authorizes one installation by the SAME signed-in
+  // manager in this community. The reference alone conveys no authority.
+  connectedAppSetups: defineTable({
+    communityId: v.id("communities"),
+    userId: v.id("users"),
+    requestId: v.string(),
+    expiresAt: v.number(),
+  }).index("by_manager", ["communityId", "userId"]).index("by_expiry", ["expiresAt"]),
   // Connected apps (one door, connectedApps.ts): a builder's own app,
   // registered with their community. Its secret is kept only as a hash.
   connectedApps: defineTable({

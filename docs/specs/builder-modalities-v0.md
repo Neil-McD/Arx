@@ -176,21 +176,22 @@ The builder's app keeps its own login and billing and does most of the selling.
   the lens's own decision; the tier shown is the highest held and the grants
   are all of them. An app sale never puts back someone who left, was removed,
   is on a payment hold, or is blocked.
-- **Builder setup (built):** `docs/product/guides/connect-your-app.md` (in
-  Polynet's docs at `/docs/guides/connect-your-app`) is the one guide, written
-  for people and coding agents. Manage → Your app has "Copy setup prompt": the
-  whole guide plus that community's API address, app and plans with their tier
-  keys and grants (`shared/connectedAppSetupPrompt.ts`), never a secret, to
-  paste into Claude Code, Cursor or Codex in the builder's own codebase. A test
-  proves the guide's webhook check verifies Polynet's real signatures.
+- **Builder setup (built)** starts with Copy setup prompt before registration
+  in Settings → Your app or at launch. The coding agent uses
+  `polynet_connect_app` for the selected community. The request is scoped to
+  the same signed-in manager for one hour and one new connection. A server
+  app can register a SHA-256 fingerprint without handing the agent a key.
+  The server checks its public app ID via `GET /apps/v1/connection`.
+  `shared/appInstallPrompt.ts` owns this initial setup. The detailed prompts
+  in `shared/connectedAppSetupPrompt.ts` and manual controls remain under
+  Show options. The guide lives at `/docs/guides/connect-your-app`.
 - **Link both ways (built):** a builder sets the app's address under Your app
   (`connectedApps.appUrl`, public https only); every member sees it in the
   community's left column (design v1, desktop and phone) through
   `listCommunityAppLinks`, which returns only name and address. The other way,
-  the app links to `/c/<slug>` (the community's one link: members go in, visitors to its door), which is also the invite: signing in with
-  the bought email attaches the sale. Where that link goes is the builder's
-  choice: the guide lists placements and the setup prompt has the agent
-  propose them and ask before adding any.
+  a public invite links to `/c/<slug>`. Buyers already reported by a
+  connected product use `/c/<slug>?intent=member&app=<app_id>` to reach
+  chat through PolyNet's own session and membership check without checkout.
 - **Door fixes (built):** someone who left while the app still reports their
   purchase sees Join (not a price) and comes back on it
   (`communityPublic.rejoinsOnAppPurchase`); removed members still need a

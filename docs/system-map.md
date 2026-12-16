@@ -640,6 +640,17 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   limit of ten live unfunded communities. Funded and archived communities
   do not consume a free slot. Retries reuse the client ID for that community
   and origin and merge up to five redirects. Studio registration uses the same public app helper.
+- **Prompt-first app setup** starts in Studio or the community launch step.
+  Copying the prompt records one `connectedAppSetups` reference for that
+  manager and community. It expires in an hour. A new copy supersedes it.
+  The same authenticated manager uses `polynet_connect_app` or Studio's
+  `finishAppSetup`. For `client_kind: confidential`, both use the same server
+  registration logic. A preflight checks the origin, and registration accepts
+  only a backend-generated SHA-256 fingerprint. It cannot create a community,
+  rotate a key or change a registered return URL. Retries recover the public
+  app ID. The existing code cleanup also prunes expired setup references.
+  `GET /apps/v1/connection` verifies a server credential without reading a
+  member or writing a sale. The ordinary manual and public browser paths remain.
 - **Reached by:** `/runtime/mcp`, `/.well-known/oauth-*`.
 - **Tables:** `polynetCanonicalOperationReceipts`, `accessBudgetCounters`
   (`accessBudgets`: what a person's own AI reads and writes, a minute and a

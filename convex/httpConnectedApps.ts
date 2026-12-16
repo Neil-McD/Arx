@@ -306,6 +306,16 @@ async function oauthRequest(ctx: any, req: Request, revoke: boolean) {
 }
 
 export function registerConnectedAppRoutes(args: { http: any; httpAction: any }) {
+  // Verify the deployed credential against the expected public app ID without
+  // looking up a person, simulating a sale or touching any membership.
+  args.http.route({
+    path: "/apps/v1/connection",
+    method: "GET",
+    handler: args.httpAction(async (ctx: any, req: Request) => {
+      const app = await requireApp(ctx, req);
+      return app instanceof Response ? app : json(200, { app_id: app.appId });
+    }),
+  });
   // What does this person (by verified email) have in the app's community?
   // { allowed, tier: { key, name } | null, grants: string[] }
   args.http.route({

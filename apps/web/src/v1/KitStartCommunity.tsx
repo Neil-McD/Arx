@@ -266,6 +266,7 @@ export function KitStartLaunch(props: {
   onCopy: () => void;
   aiCopied?: boolean;
   onCopyAiSetup?: () => void;
+  appInstall?: { copy: () => void; help: string; state: string };
   connectedApp?: LaunchConnectedAppResult | null;
   connectingApp?: boolean;
   connectAppError?: string | null;
@@ -317,6 +318,19 @@ export function KitStartLaunch(props: {
           <KitAiHarnessLogos compact />
         </div>
       ) : null}
+      {props.appInstall && !props.connectedApp ? (
+        <div className={cx("startc-ai")}>
+          <div className={cx("startc-ai-head")}>
+            <div>
+              <strong>Connect your product</strong>
+              <p role="status">{props.appInstall.help}</p>
+            </div>
+            <Btn small disabled={props.saving || props.appInstall.state === "copying"} onClick={props.appInstall.copy}>
+              {props.appInstall.state === "copying" ? "Preparing…" : props.appInstall.state === "ready" ? "Copy again" : "Copy app prompt"}
+            </Btn>
+          </div>
+        </div>
+      ) : null}
       {props.onConnectApp ? (
         <div className={cx("startc-app-wrap")}>
           <button
@@ -326,7 +340,7 @@ export function KitStartLaunch(props: {
             onClick={() => setShowAppConnect((open) => !open)}
           >
             {appExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-            <span>{props.connectedApp ? `Connected app: ${props.connectedApp.name}` : "Have a software product? Connect your app"}</span>
+            <span>{props.connectedApp ? `Connected app: ${props.connectedApp.name}` : props.appInstall ? "Connect your app manually" : "Have a software product? Connect your app"}</span>
             <em>Optional</em>
           </button>
           {appExpanded ? (

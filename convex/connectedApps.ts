@@ -10,7 +10,8 @@
 // Public browser clients never have either secret. For confidential clients,
 // the app secret is stored only as its SHA-256. The webhook signing
 // secret is stored as Polynet must sign with it (as Stripe does). Both are
-// shown to the builder once.
+// shown to the builder once in manual setup. In agent setup the app generates
+// its own key and only sends the fingerprint. Webhooks are optional later.
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -176,7 +177,19 @@ export const listConnectedApps = query({
   },
 });
 
-// Register an app. The secret and signing secret are returned this once.
+async function insertServerApp(ctx: MutationCtx, fields: Pick<Doc<"connectedApps">,
+  "communityId" | "name" | "createdByUserId" | "appUrl" | "secretHash" | "secretHint" |
+  "redirectUrls" | "signingSecret" | "webhookUrl">) {
+  if ((await appsOf(ctx, fields.communityId)).length >= APPS_MAX) throw new Error("connected_apps_full");
+  const appId = `app_${randomToken(10)}`;
+  const now = Date.now();
+  await ctx.db.insert("connectedApps", {
+    ...fields, appId, memberCursorKey: crypto.randomUUID(), createdAt: now, updatedAt: now,
+  });
+  return appId;
+}
+
+// Manual registration. The secret and signing secret are returned this once.
 export const registerConnectedApp = mutation({
   args: {
     authSubject: v.optional(v.string()),
@@ -192,17 +205,14 @@ export const registerConnectedApp = mutation({
     const redirectUrls = normalizeRedirectUrls(args.redirectUrls);
     const name = args.name.replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
     if (!name) throw new Error("connected_app_name_required");
-    if ((await appsOf(ctx, args.communityId)).length >= APPS_MAX) throw new Error("connected_apps_full");
     const webhookUrl = normalizeWebhookUrl(args.webhookUrl);
     const secret = newAppSecret();
     const signingSecret = newSigningSecret();
-    const appId = `app_${randomToken(10)}`;
-    const nowMs = Date.now();
-    await ctx.db.insert("connectedApps", {
-      communityId: args.communityId, appId, name, secretHash: await sha256Hex(secret), secretHint: secret.slice(-4),
-      signingSecret, memberCursorKey: crypto.randomUUID(), ...(webhookUrl ? { webhookUrl } : {}), ...(appUrl ? { appUrl } : {}),
+    const appId = await insertServerApp(ctx, {
+      communityId: args.communityId, name, secretHash: await sha256Hex(secret), secretHint: secret.slice(-4),
+      signingSecret, ...(webhookUrl ? { webhookUrl } : {}), ...(appUrl ? { appUrl } : {}),
       ...(redirectUrls?.length ? { redirectUrls } : {}),
-      createdByUserId: userId, createdAt: nowMs, updatedAt: nowMs,
+      createdByUserId: userId,
     });
     return { app_id: appId, secret, webhook_signing_secret: signingSecret };
   },
@@ -276,9 +286,118 @@ function readPublicAppBaseUrl() {
   try { return readCanonicalPublicAppOrigin(); } catch { return "https://www.polynet.ai"; }
 }
 
+function setupFor(ctx: QueryCtx, communityId: Id<"communities">, userId: Id<"users">) {
+  return ctx.db.query("connectedAppSetups").withIndex("by_manager",
+    q => q.eq("communityId", communityId).eq("userId", userId)).unique();
+}
+
+// Studio alone records the builder's choice to copy a setup prompt. A prompt
+// is usable only by the same verified manager, once, for the same community.
+export const beginAppSetup = mutation({
+  args: { authSubject: v.optional(v.string()), communityId: v.id("communities"), requestId: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await manager(ctx, args);
+    await requireAccountSetupCompleteForUser(ctx, userId);
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(args.requestId))
+      throw new Error("connected_app_setup_invalid");
+    const previous = await setupFor(ctx, args.communityId, userId);
+    const fields = { requestId: args.requestId, expiresAt: Date.now() + 60 * 60_000 };
+    if (previous) await ctx.db.patch(previous._id, fields);
+    else await ctx.db.insert("connectedAppSetups", { ...fields, communityId: args.communityId, userId });
+    return null;
+  },
+});
+
+const serverSetupArgs = {
+  community: v.string(), origin: v.string(), name: v.optional(v.string()),
+  setup_id: v.string(), secret_sha256: v.optional(v.string()), launch_path: v.optional(v.string()),
+  redirect_paths: v.optional(v.array(v.string())),
+};
+
+// One implementation for an authenticated agent and Studio's fallback. No
+// bearer key, buyer email, or webhook secret enters either registration path.
+async function connectServerApp(ctx: MutationCtx, userId: Id<"users">, input: {
+  community: string; origin: string; name?: string; setup_id: string;
+  secret_sha256?: string; launch_path?: string; redirect_paths?: string[];
+}) {
+  const user = await ctx.db.get(userId);
+  if (!user?.email?.trim() || !user.emailVerifiedAt) throw new Error("verified_email_required");
+  await requireAccountSetupCompleteForUser(ctx, userId);
+  const slug = normalizeSlug(input.community);
+  const community = await ctx.db.query("communities").withIndex("by_slug", q => q.eq("slug", slug)).unique();
+  if (!community || !communityIsActive(community)) throw new Error("community_not_found");
+  const communityId = community._id;
+  await requireCommunityManager({ ctx, communityId, userId });
+  const origin = input.origin;
+  const appUrl = normalizeAppUrl(publicRedirects(origin, [input.launch_path ?? "/"])[0])!;
+  const name = (input.name ?? community.name).replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
+  const hash = input.secret_sha256;
+  if (!name || !appUrl || /(?:psk_|whsec_)/i.test(name + appUrl)) throw new Error("connected_app_setup_invalid");
+  if (hash !== undefined && !/^[a-f0-9]{64}$/.test(hash)) throw new Error("connected_app_fingerprint_invalid");
+  const redirects = input.redirect_paths ? publicRedirects(origin, input.redirect_paths) : [];
+  const apps = await appsOf(ctx, communityId);
+  const matches = apps.filter(app => app.clientKind !== "public" && app.appUrl && new URL(app.appUrl).origin === origin);
+  if (matches.length > 1 || (!matches.length && apps.some(app =>
+    app.clientKind !== "public" && !app.appUrl && app.name === name))) throw new Error("connected_app_ambiguous");
+  const existing = matches[0];
+  const setup = await setupFor(ctx, communityId, userId);
+  const approved = setup && setup.requestId === input.setup_id && setup.expiresAt > Date.now();
+  // An identical retry may recover the original public result after a lost
+  // response. Never update a key, URL, or callback on an existing app.
+  if (!existing && !approved) throw new Error("connected_app_setup_required");
+  if (existing && hash !== undefined && existing.secretHash !== hash)
+    throw new Error("connected_app_already_connected");
+  if (!existing && apps.length >= APPS_MAX) throw new Error("connected_apps_full");
+  if (!existing && !hash) return { status: "needs_credential" as const, community: { slug }, origin };
+  if (!existing && await ctx.db.query("connectedApps").withIndex("by_secretHash",
+    q => q.eq("secretHash", hash!)).first()) throw new Error("connected_app_fingerprint_unavailable");
+  const budget = await takeAccessBudgets(ctx, {
+    userId, takes: [{ budget: "builder_change", scope: slug }],
+    key: JSON.stringify(["polynet_connect_app", "confidential", origin, input.setup_id]),
+  });
+  if (!budget.ok) throw new ConvexError({ code: "rate_limited", retry_after_ms: budget.retryAfterMs });
+  const appId = existing?.appId ?? await insertServerApp(ctx, {
+    communityId, name, appUrl, createdByUserId: userId, secretHint: "", secretHash: hash!,
+    ...(redirects.length ? { redirectUrls: redirects } : {}),
+  });
+  if (approved) await ctx.db.delete(setup._id);
+  const base = readPublicAppBaseUrl();
+  return {
+    status: existing ? "existing" as const : "connected" as const,
+    community: { slug }, api_origin: base,
+    app: { client_kind: "confidential" as const, app_id: appId, name: existing?.name ?? name,
+      app_url: existing?.appUrl ?? appUrl, redirect_urls: existing ? (existing.redirectUrls ?? []) : redirects },
+    member_url: `${base}/c/${encodeURIComponent(slug)}?intent=member&app=${encodeURIComponent(appId)}`,
+  };
+}
+
+export const connectServerAppInternal = internalMutation({
+  args: { userId: v.id("users"), ...serverSetupArgs },
+  handler: async (ctx, args) => {
+    try {
+      return await connectServerApp(ctx, args.userId, args);
+    } catch (error) {
+      if (error instanceof Error && /^(community_|connected_app|account_setup_|verified_email_)[a-z_]+$/.test(error.message))
+        throw new ConvexError({ code: error.message });
+      throw error;
+    }
+  },
+});
+
+export const finishAppSetup = mutation({
+  args: { authSubject: v.optional(v.string()), communityId: v.id("communities"), ...serverSetupArgs },
+  handler: async (ctx, args) => {
+    const userId = await manager(ctx, args);
+    const community = await ctx.db.get(args.communityId);
+    if (community?.slug !== args.community) throw new Error("connected_app_setup_invalid");
+    return connectServerApp(ctx, userId, args);
+  },
+});
+
 export const connectPublicAppInternal = internalMutation({
   args: {
     userId: v.id("users"), community: v.string(), create_if_missing: v.optional(v.boolean()),
+    setup_id: v.optional(v.string()),
     origin: v.string(), name: v.optional(v.string()), redirect_paths: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
@@ -288,6 +407,8 @@ export const connectPublicAppInternal = internalMutation({
       const slug = normalizeSlug(args.community);
       const redirects = publicRedirects(args.origin, args.redirect_paths);
       const existing = await ctx.db.query("communities").withIndex("by_slug", q => q.eq("slug", slug)).unique();
+      if (args.setup_id !== undefined && (!existing || args.create_if_missing))
+        throw new Error("connected_app_setup_invalid");
       if (!existing && !args.create_if_missing) throw new Error("community_not_found");
       if (existing) await requireAccountSetupCompleteForUser(ctx, user._id);
       const community = existing ?? await createCommunityForOwner(ctx, user._id, { slug, name: args.name ?? slug });
@@ -296,6 +417,17 @@ export const connectPublicAppInternal = internalMutation({
         key: JSON.stringify(["polynet_connect_app", args.origin, redirects, args.name]),
       });
       if (!budget.ok) throw new ConvexError({ code: "rate_limited", retry_after_ms: budget.retryAfterMs });
+      if (args.setup_id !== undefined) {
+        await requireCommunityManager({ ctx, communityId: community._id, userId: user._id });
+        const setup = await setupFor(ctx, community._id, user._id);
+        if (setup?.requestId === args.setup_id && setup.expiresAt > Date.now()) {
+          await ctx.db.delete(setup._id);
+        } else {
+          const prior = (await appsOf(ctx, community._id)).find(row => allowsBrowserOrigin(row, args.origin));
+          if (!prior || (args.name && prior.name !== args.name) || redirects.some(url => !prior.redirectUrls?.includes(url)))
+            throw new Error("connected_app_setup_required");
+        }
+      }
       const app = await upsertPublicApp(ctx, user._id, community._id, args.origin, redirects, args.name);
       const webOrigin = readPublicAppBaseUrl();
       const apiOrigin = webOrigin;
@@ -408,8 +540,11 @@ export const updateConnectedApp = mutation({
         patch.memberSessionGeneration = (row.memberSessionGeneration ?? 0) + 1;
       }
     }
+    // An agent setup has no webhook key until the builder elects to add one.
+    const firstSigningKey = patch.webhookUrl && !row.signingSecret ? newSigningSecret() : null;
+    if (firstSigningKey) patch.signingSecret = firstSigningKey;
     await ctx.db.patch(row._id, patch);
-    return null;
+    return firstSigningKey ? { webhook_signing_secret: firstSigningKey } : null;
   },
 });
 
@@ -1009,6 +1144,9 @@ export const pruneExpiredConnectedAppAuthCodesInternal = internalMutation({
     for (const row of expired) {
       await ctx.db.delete(row._id);
     }
+    const setups = await ctx.db.query("connectedAppSetups")
+      .withIndex("by_expiry", q => q.lte("expiresAt", nowMs)).take(limit);
+    for (const setup of setups) await ctx.db.delete(setup._id);
     return { deleted: expired.length };
   },
 });

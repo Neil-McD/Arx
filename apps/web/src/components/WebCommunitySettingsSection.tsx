@@ -824,6 +824,7 @@ export function WebCommunitySettingsSection(props: WebCommunitySettingsSectionPr
                     ) : null}
                     {isOwnerSettingsLayer && selectedSettingsPane === "app" ? (
                       <CommunityConnectedAppsSection
+                        key={resolvedActiveCommunity.id}
                         communityId={resolvedActiveCommunity.id}
                         communityName={resolvedActiveCommunity.name}
                         communitySlug={resolvedActiveCommunity.slug}

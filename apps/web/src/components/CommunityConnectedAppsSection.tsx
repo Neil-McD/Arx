@@ -2,6 +2,9 @@
 // community. The app asks Polynet what someone has here, server to server
 // with its secret, and hears when that changes. Secrets are shown once.
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { readAppInstall } from "../../../../shared/appInstallPrompt";
+import { buildSetupReturnUrl } from "../../../../shared/webAppRouteState";
+import { useAppInstallPrompt } from "./useAppInstallPrompt";
 import { tryCopyTextToClipboard } from "../../../../shared/chatUi";
 import { announceCommunityAppLinksChanged, COMMUNITY_PLANS_CHANGED_EVENT } from "../controllers/communityAppLinks";
 import connectYourAppGuide from "../../../../docs/product/guides/connect-your-app.md?raw";
@@ -17,6 +20,7 @@ import { getCloudCommunityJourneyStages } from "../../../../shared/cloudCommunit
 import type { JourneyStageDefinition } from "../../../../shared/communityMemberJourney";
 import {
   fetchCloudConnectedApps,
+  finishCloudAppSetup,
   registerCloudConnectedApp,
   registerCloudPublicConnectedApp,
   revokeCloudConnectedApp,
@@ -27,7 +31,7 @@ import {
 import { SettingsButton, SettingsGroup, SettingsNote, SettingsRow, settingsButtonClass } from "./SettingsRows";
 import { CommunityDistributionEngineerSection } from "./CommunityDistributionEngineerSection";
 
-type Shown = { appId: string; secret: string; signingSecret?: string };
+type Shown = { appId: string; secret?: string; signingSecret?: string };
 
 function apiOrigin(): string {
   // The access check lives on Polynet's backend (the Convex site URL).
@@ -36,7 +40,13 @@ function apiOrigin(): string {
 }
 
 export function CommunityConnectedAppsSection(props: { communityId: string; communityName?: string; communitySlug?: string; communityOneLiner?: string | null; session: unknown; ensureSession: (session: any) => Promise<any | null> }) {
+  const setup = useAppInstallPrompt(props.communityId, props.communitySlug, () => props.ensureSession(props.session));
+  const [managing, setManaging] = useState<string | null>(null);
+  const [advanced, setAdvanced] = useState(false);
+  const [details, setDetails] = useState<string | null>(null);
+  const install = details && props.communitySlug ? readAppInstall(details, props.communitySlug) : null;
   const [apps, setApps] = useState<CloudConnectedApp[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [adding, setAdding] = useState<{ mode: "public" | "confidential"; name: string; originUrl: string; appUrl: string; webhookUrl: string } | null>(null);
   // One address at a time: where members open the app, where webhooks go, or adding a Sign in with Polynet callback.
   const [editing, setEditing] = useState<{ appId: string; field: "appUrl" | "webhookUrl" | "addRedirect"; url: string } | null>(null);
@@ -53,12 +63,26 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
     return session ? await work(session) : null;
   };
   const load = useCallback(async () => {
-    try { setApps(await withSession((session) => fetchCloudConnectedApps({ session, communityId: props.communityId })) ?? []); } catch { setApps(null); }
+    setLoadFailed(false);
+    try {
+      const current = await withSession(session => fetchCloudConnectedApps({ session, communityId: props.communityId }));
+      if (!current) throw new Error("signed_out");
+      setApps(current);
+    } catch {
+      setLoadFailed(true);
+      return;
+    }
     try { setTiers((await withSession((session) => fetchCloudCommunityTiers({ session, communityId: props.communityId }))) ?? []); } catch { setTiers([]); }
     try { setStages((await withSession((session) => getCloudCommunityJourneyStages({ session, communityId: props.communityId })))?.stages ?? []); } catch { setStages([]); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.communityId]);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (setup.state !== "ready") return;
+    const reload = () => { void load(); };
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [setup.state, load]);
   // Plans edited alongside: the setup prompt carries them as they are now.
   useEffect(() => {
     const reload = () => { void load(); };
@@ -73,7 +97,9 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
     try { await work(); await load(); announceCommunityAppLinksChanged(); }
     catch (failure) {
       const code = String((failure as Error)?.message ?? "");
-      setError(code.includes("webhook_url_invalid") ? "Use your app's public https address for webhooks."
+      setError(code.includes("setup_required") ? "Copy a fresh prompt from the same account that manages this community."
+        : code.includes("already_connected") || code.includes("ambiguous") ? "Check the existing app first. Its connection hasn’t been changed."
+        : code.includes("webhook_url_invalid") ? "Use your app's public https address for webhooks."
         : code.includes("origin_invalid") ? "Use a public https website address (or http://localhost:PORT for local dev)."
         : code.includes("redirect_paths_invalid") ? "Callback paths must start with / and have no query or # fragment."
         : code.includes("redirect_url_invalid") ? "Use a public https callback URL (or http://localhost for local dev) with no # fragment."
@@ -92,7 +118,14 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
       }
     };
   }, []);
-  if (!apps) return null;
+  if (loadFailed && !shown) return (
+    <SettingsGroup>
+      <SettingsRow label="Couldn’t check connected apps" help="Check your sign-in and try again.">
+        <SettingsButton onClick={() => void load()}>Try again</SettingsButton>
+      </SettingsRow>
+    </SettingsGroup>
+  );
+  if (!apps) return <SettingsNote>Checking connected apps…</SettingsNote>;
   const origin = apiOrigin();
   const communityUrl = props.communitySlug ? `${window.location.origin}/c/${encodeURIComponent(props.communitySlug)}` : null;
   const activeTiers = tiers.filter((tier) => !tier.archived).map((tier) => ({ key: tier.key, name: tier.name, grants: tier.grants }));
@@ -195,7 +228,8 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
               onChange={(event) => setEditing({ ...editing!, url: event.target.value })} />
             <SettingsButton variant="quiet" onClick={() => setEditing(null)}>Cancel</SettingsButton>
             <SettingsButton variant="primary" disabled={busy} onClick={() => void run(async () => {
-              await withSession((session) => updateCloudConnectedApp({ session, communityId: props.communityId, appId: app.app_id, [field]: editing!.url.trim() }));
+              const saved = await withSession((session) => updateCloudConnectedApp({ session, communityId: props.communityId, appId: app.app_id, [field]: editing!.url.trim() }));
+              if (saved?.webhook_signing_secret) setShown({ appId: app.app_id, signingSecret: saved.webhook_signing_secret });
               setEditing(null);
             })}>Save</SettingsButton>
           </span>
@@ -205,13 +239,36 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
       </SettingsRow>
     );
   };
-  // Design v1, rows: each connected app is a group; connecting one opens its
-  // fields below; the setup prompt for your AI comes last.
   return (
     <>
+      {props.communitySlug && !shown && !adding && !editing ? (
+        <SettingsGroup>
+          <SettingsRow label="Connect your app" help={<span role="status">{setup.help}</span>}>
+            <SettingsButton variant="primary" disabled={busy || setup.state === "copying"} onClick={() => void setup.copy()}>
+              {setup.label}
+            </SettingsButton>
+          </SettingsRow>
+          {details !== null ? (
+            <SettingsRow label="Finish agent setup" htmlFor="app-setup-json" stacked
+              help={install ? `Connect ${install.origin} to this community. It can grant and withdraw its own memberships.`
+                : "Only use public connection details from your own project. Never paste a secret."}>
+              <input id="app-setup-json" className="settings-v1-input" autoComplete="off" spellCheck={false}
+                value={details} maxLength={5000} placeholder="Public setup JSON" autoFocus
+                onChange={event => setDetails(/psk_|whsec_/i.test(event.target.value) ? "" : event.target.value)} />
+              <SettingsButton variant="quiet" onClick={() => setDetails(null)}>Cancel</SettingsButton>
+              <SettingsButton disabled={busy || !install} onClick={() => void run(async () => {
+                if (!install) return;
+                const result = await withSession(session => finishCloudAppSetup({ session, communityId: props.communityId, input: install }));
+                if (!result || !["connected", "existing"].includes(result.status)) throw new Error("setup_required");
+                setDetails(null);
+              })}>Connect</SettingsButton>
+            </SettingsRow>
+          ) : null}
+        </SettingsGroup>
+      ) : null}
       {shown ? (
         <SettingsGroup label="Copy these now. They won't be shown again.">
-          <SettingsRow label="App secret" help="Keep it on your server." stacked><code className="settings-v1-code">{shown.secret}</code></SettingsRow>
+          {shown.secret ? <SettingsRow label="App secret" help="Keep it on your server." stacked><code className="settings-v1-code">{shown.secret}</code></SettingsRow> : null}
           {shown.signingSecret ? <SettingsRow label="Webhook signing secret" stacked><code className="settings-v1-code">{shown.signingSecret}</code></SettingsRow> : null}
           <SettingsRow label="">
             <SettingsButton variant="primary" onClick={() => setShown(null)}>I've saved them</SettingsButton>
@@ -220,11 +277,23 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
       ) : null}
       {apps.map((app) => {
         const isPublic = app.client_kind === "public";
+        const memberPath = app.app_url && props.communitySlug && buildSetupReturnUrl({
+          kind: "community", community: props.communitySlug, app: app.app_id, memberOnly: true,
+        });
         return (
-        <SettingsGroup key={app.app_id} label={app.name}>
+        <SettingsGroup key={app.app_id}>
+          <SettingsRow label={app.name} help={app.app_url ?? (isPublic ? "Browser app" : "Server app")}>
+            <SettingsButton disabled={busy} aria-expanded={managing === app.app_id} onClick={() => {
+              setManaging(managing === app.app_id ? null : app.app_id);
+              setEditing(null);
+              setConfirmRevoke(null);
+              setError(null);
+            }}>{managing === app.app_id ? "Done" : "Manage"}</SettingsButton>
+          </SettingsRow>
+          {managing === app.app_id ? <>
           <SettingsRow
             label={isPublic ? "Client ID" : "App ID"}
-            help={isPublic ? "Public browser app — zero secrets required." : `Server app · Secret ends ${app.secret_hint}`}
+            help={isPublic ? "Public browser app — zero secrets required." : app.secret_hint ? `Server app · Secret ends ${app.secret_hint}` : "Server app · Key managed by your backend"}
           >
             <span className="settings-v1-value is-mono">{app.app_id}</span>
           </SettingsRow>
@@ -234,6 +303,11 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
             </SettingsRow>
           ) : null}
           {addressRow(app, "appUrl")}
+          {memberPath ? (
+            <SettingsRow label="Member link" help="Opens chat for members. Never sends a buyer to checkout.">
+              <a href={memberPath} target="_blank" rel="noreferrer" className={settingsButtonClass()}>Open member link</a>
+            </SettingsRow>
+          ) : null}
           {isPublic ? null : addressRow(app, "webhookUrl")}
           <SettingsRow
             label="Sign-in callbacks"
@@ -327,9 +401,21 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
               <SettingsButton variant="danger" disabled={busy} onClick={() => setConfirmRevoke(app.app_id)}>Disconnect</SettingsButton>
             )}
           </SettingsRow>
+          </> : null}
         </SettingsGroup>
         );
       })}
+      {!adding && error ? <SettingsNote tone="error">{error}</SettingsNote> : null}
+      {!shown && !adding ? (
+        <SettingsGroup>
+          <SettingsRow label="Other setup options" help="Connect manually, finish agent setup or build a custom website.">
+            <SettingsButton variant="quiet" aria-expanded={advanced} onClick={() => setAdvanced(value => !value)}>
+              {advanced ? "Hide options" : "Show options"}
+            </SettingsButton>
+          </SettingsRow>
+        </SettingsGroup>
+      ) : null}
+      {advanced && !shown ? <>
       {adding ? (
         <SettingsGroup label={adding.mode === "public" ? "Connect a web app or 3D world (zero secrets)" : "Connect a server app (advanced)"}>
           <SettingsRow label="Connection type" help={adding.mode === "public" ? "Recommended for frontend apps, SPAs, and interactive worlds. Uses browser PKCE with no API keys or backend proxy." : "For apps that verify outside-Stripe sales, receive webhooks, or check access server-to-server."}>
@@ -403,15 +489,18 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
         </SettingsGroup>
       ) : apps.length < 3 ? (
         <SettingsGroup>
-          <SettingsRow label={apps.length ? "Connect another app" : "Connect your app or world"}
-            help="Build a custom website or 3D world powered by your community's members, conversations, courses, events, and Guide — zero API keys needed.">
-            <SettingsButton variant={apps.length ? "secondary" : "primary"} onClick={() => { setError(null); setAdding({ mode: "public", name: "", originUrl: "", appUrl: "", webhookUrl: "" }); }}>Connect an app</SettingsButton>
+          <SettingsRow label="Manual setup" help="For a website, an interactive world or a server app.">
+            <SettingsButton variant="secondary" onClick={() => { setError(null); setAdding({ mode: "public", name: "", originUrl: "", appUrl: "", webhookUrl: "" }); }}>Connect an app</SettingsButton>
           </SettingsRow>
+          {props.communitySlug && details === null && !shown && !editing ? (
+            <SettingsRow label="Finish in this browser" help="For agents without the PolyNet tool.">
+              <SettingsButton variant="quiet" onClick={() => { setError(null); setDetails(""); }}>Finish agent setup</SettingsButton>
+            </SettingsRow>
+          ) : null}
         </SettingsGroup>
       ) : null}
-      {!adding && error ? <SettingsNote tone="error">{error}</SettingsNote> : null}
       {apps.length && origin ? (
-        <SettingsGroup label="Set up with your AI">
+        <SettingsGroup label="Integration options">
           {apps.map((app) => (
             <Fragment key={app.app_id}>
               {app.client_kind === "public" ? (
@@ -525,6 +614,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
           })()}
         </SettingsGroup>
       ) : null}
+      </> : null}
       <CommunityDistributionEngineerSection
         communityId={props.communityId}
         session={props.session}

@@ -3,10 +3,57 @@ id: product.guide.connect_your_app
 title: Connect Your App
 audience: builder, llm
 status: alpha-current
-last_verified: 2026-11-12
+last_verified: 2026-12-16
 ---
 
 # Connect Your App
+
+## Set up with one prompt
+
+In your community, open **Settings → Your app → Copy setup prompt**. Paste it
+into the coding agent that has your project open. During community creation
+you can also choose **Connect your product → Copy app prompt**.
+
+Your agent checks how the app signs people in and who handles payments.
+It reuses an existing connection. For a website that uses PolyNet sign-in
+it registers the exact site address. For a product that reports paid access,
+it keeps the key on your server and sends PolyNet only its fingerprint.
+You may need to sign in if your agent lacks access to PolyNet or your host.
+
+The prompt can connect one new app for one hour. It works only for the
+same signed-in manager and community. Copying again replaces the previous
+request. The agent can give the app permission to grant and end its own
+memberships. Keep the prompt in your own project. Never paste a server key
+into a chat.
+
+If the agent lacks the latest PolyNet tool, it can use **Show options →
+Finish agent setup** in your signed-in browser. Accept only the public
+connection details generated in your own project. Check the app address.
+For a fully manual connection, use **Show options → Connect an app**.
+
+## For coding agents
+
+Use the authenticated `polynet_connect_app` tool at `https://www.polynet.ai/runtime/mcp`.
+Pass the `community` and `setup_id` from the prompt, the exact HTTPS `origin`,
+and the app name. Use `client_kind: "public"` for a browser app. For a
+server use `client_kind: "confidential"` and the optional `launch_path`
+for the return link. Send `redirect_paths` only for actual sign-in callbacks.
+Use an existing community. Keep checkout and prices unchanged.
+
+First omit `secret_sha256`. If the response says `existing`, verify the
+deployed app ID and reuse the existing key. If it says `needs_credential`,
+check the secret store first. For a new key, use `psk_` followed by 24
+random bytes in lowercase hex. Generate and save the key in one trusted
+backend operation. Only return the SHA-256 digest of the complete key,
+including the prefix and no trailing newline, in lowercase hex. Send that
+as `secret_sha256` in the same tool call. Never replace an existing key
+or expose it in arguments, terminal output, source control or a prompt.
+
+The response includes the public app ID, API origin and member link.
+From the deployed server, send an authenticated `GET /apps/v1/connection`
+using the bearer key and compare the returned `app_id` with the expected
+app. This check needs no email and changes no memberships. Report sign-in,
+payment or deployment steps you could not verify separately.
 
 ## Goal
 
@@ -26,8 +73,8 @@ have it. Nothing is copied back and forth.
 
 ## What You Need
 
-From Polynet → your community → Manage → **Your app** (shown once when you
-connect the app):
+For manual setup, open **Settings → Your app → Show options**. Save the
+keys when shown. For agent setup, check the server's secret store.
 
 - `POLYNET_APP_SECRET`: starts with `psk_`. Server only. Never in browser code,
   never committed.
@@ -295,7 +342,8 @@ If you are building a new app and want Polynet to be your only sign-in and check
 
 ## Check It Works
 
-1. Connect the app in Polynet and set the environment variables.
+1. Verify the server key with `GET /apps/v1/connection` and confirm its app ID.
+   Run the following purchase checks in a test environment only.
 2. Make a test purchase in your app (test mode). Polynet's response should be
    `in`, and the buyer appears in Members as "Through your app".
 3. Call the access check for that email: `allowed: true` with your plan's grants.

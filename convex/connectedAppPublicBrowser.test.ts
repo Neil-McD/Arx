@@ -338,6 +338,104 @@ async function mcpFixture() {
   return { ...f, rpc, first, input };
 }
 
+async function serverSetupFixture() {
+  const f = await mcpFixture();
+  const key = "psk_" + "ab".repeat(24);
+  const requestId = crypto.randomUUID();
+  const begin = () => f.owner.mutation(api.connectedApps.beginAppSetup, { communityId: f.communityId, requestId });
+  const inspect = { community: "club", origin, client_kind: "confidential", name: "Studio", setup_id: requestId, launch_path: "/app" };
+  const connect = { ...inspect, secret_sha256: await sha256Hex(key) };
+  const probe = (token: string) => f.t.fetch("/apps/v1/connection", { headers: { authorization: "Bearer " + token } });
+  return { ...f, key, begin, inspect, connect, probe };
+}
+
+test("copy once, connect through the agent, retry with no second app, and verify without a customer", async () => {
+  const { begin, ownerId, inspect, connect, probe, rpc, key, t, owner, communityId } = await serverSetupFixture();
+  expect((await rpc(ownerId, connect)).structuredContent.code).toBe("connected_app_setup_required");
+  await begin();
+  expect((await rpc(ownerId, inspect)).structuredContent.status).toBe("needs_credential");
+  const result = await rpc(ownerId, connect);
+  expect(result.isError, JSON.stringify(result)).toBe(false);
+  const data = result.structuredContent;
+  expect(data).toMatchObject({ status: "connected", app: { app_url: origin + "/app", redirect_urls: [] } });
+  expect(data.member_url).toBe(data.api_origin + "/c/club?intent=member&app=" + data.app.app_id);
+  expect(JSON.stringify(result)).not.toMatch(/psk_|whsec_|secretHash|secret_sha256/);
+  expect(JSON.stringify(result)).not.toContain(connect.secret_sha256);
+  expect((await rpc(ownerId, { ...connect, name: "Changed", launch_path: "/changed" })).structuredContent)
+    .toMatchObject({ status: "existing", app: data.app });
+  expect((await rpc(ownerId, { ...connect, secret_sha256: "a".repeat(64) })).structuredContent.code)
+    .toBe("connected_app_already_connected");
+  expect((await rpc(ownerId, { ...connect, origin: "https://other.example" })).isError).toBe(true);
+  expect(await t.run(ctx => ctx.db.query("connectedAppSetups").collect())).toHaveLength(0);
+  expect(await t.run(ctx => ctx.db.query("connectedApps").collect())).toHaveLength(2);
+  expect((await probe(connect.secret_sha256)).status).toBe(401);
+  const proof = await probe(key);
+  expect(proof.headers.get("cache-control")).toContain("no-store");
+  expect(await proof.json()).toEqual({ app_id: data.app.app_id });
+  expect(await t.run(ctx => ctx.db.query("communityAppGrants").collect())).toHaveLength(0);
+  expect(await t.run(ctx => ctx.db.query("communityMemberships").collect())).toHaveLength(1);
+  const webhook = { communityId, appId: data.app.app_id, webhookUrl: origin + "/webhook" };
+  expect((await owner.mutation(api.connectedApps.updateConnectedApp, webhook))?.webhook_signing_secret).toMatch(/^whsec_/);
+  expect(await owner.mutation(api.connectedApps.updateConnectedApp, webhook)).toBeNull();
+  await owner.mutation(api.connectedApps.revokeConnectedApp, { communityId, appId: data.app.app_id });
+  expect((await probe(key)).status).toBe(401);
+  expect((await rpc(ownerId, connect)).isError).toBe(true);
+  await begin();
+  expect((await rpc(ownerId, connect)).structuredContent.code).toBe("connected_app_fingerprint_unavailable");
+});
+
+test("the copied reference alone cannot connect an app, widen a callback, or create another community", async () => {
+  const { begin, inspect, connect, t, member, communityId, ownerId, userId, first, rpc } = await serverSetupFixture();
+  await expect(member.mutation(api.connectedApps.beginAppSetup, { communityId, requestId: inspect.setup_id })).rejects.toThrow();
+  await begin();
+  expect((await rpc(userId, connect)).isError).toBe(true);
+  expect((await rpc(first._id, connect)).isError).toBe(true);
+  for (const changes of [
+    { setup_id: crypto.randomUUID() }, { origin: local }, { launch_path: "//attacker.example" },
+    { community: "other", create_if_missing: true }, { origin: origin + "/path" }, { client_kind: "public" },
+    { redirect_paths: ["//other.example"] }, { secret_sha256: "G".repeat(64) }, { secret_sha256: "too short" },
+  ]) expect((await rpc(ownerId, { ...connect, ...changes })).isError, JSON.stringify(changes)).toBe(true);
+  expect(await t.run(ctx => ctx.db.query("communities").collect())).toHaveLength(1);
+  const setup = (await t.run(ctx => ctx.db.query("connectedAppSetups").unique()))!;
+  await t.run(ctx => ctx.db.patch(setup._id, { expiresAt: Date.now() - 1 }));
+  expect((await rpc(ownerId, connect)).structuredContent.code).toBe("connected_app_setup_required");
+  await t.mutation(internal.connectedApps.pruneExpiredConnectedAppAuthCodesInternal, {});
+  expect(await t.run(ctx => ctx.db.query("connectedAppSetups").collect())).toHaveLength(0);
+  expect(await t.run(ctx => ctx.db.query("connectedApps").collect())).toHaveLength(1);
+});
+
+test("Studio can finish the same install when a harness lacks the latest MCP tool", async () => {
+  const { begin, connect, owner, ownerId, rpc, communityId } = await serverSetupFixture();
+  await begin();
+  const { client_kind: _, ...input } = connect;
+  const registered = await owner.mutation(api.connectedApps.finishAppSetup, { ...input, communityId });
+  expect(registered.status).toBe("connected");
+  expect((await rpc(ownerId, connect)).structuredContent).toEqual({ ...registered, status: "existing" });
+});
+
+test("a newer copy replaces the previous setup and a browser install consumes it exactly once", async () => {
+  const { begin, owner, ownerId, rpc, connect, communityId, t } = await serverSetupFixture();
+  await begin();
+  const setup_id = crypto.randomUUID();
+  await owner.mutation(api.connectedApps.beginAppSetup, { communityId, requestId: setup_id });
+  expect((await rpc(ownerId, connect)).structuredContent.code).toBe("connected_app_setup_required");
+  const browser = { origin, community: "club", setup_id, name: "Site", client_kind: "public" };
+  const result = await rpc(ownerId, browser);
+  expect(result.isError).toBe(false);
+  expect((await rpc(ownerId, browser)).structuredContent.app).toEqual(result.structuredContent.app);
+  expect((await rpc(ownerId, { ...browser, redirect_paths: ["/unexpected"] })).isError).toBe(true);
+  expect((await rpc(ownerId, { ...connect, setup_id })).structuredContent.code).toBe("connected_app_setup_required");
+  expect(await t.run(ctx => ctx.db.query("connectedAppSetups").collect())).toHaveLength(0);
+});
+
+test("setup cannot cross managers, even when both can manage the same community", async () => {
+  const { begin, t, membershipId, rpc, userId, ownerId, connect } = await serverSetupFixture();
+  await t.run(ctx => ctx.db.patch(membershipId, { role: "admin" }));
+  await begin();
+  expect((await rpc(userId, connect)).structuredContent.code).toBe("connected_app_setup_required");
+  expect((await rpc(ownerId, connect)).isError).toBe(false);
+});
+
 test("MCP lists connect for a first-time account and atomically creates one canonical community and public app", async () => {
   const { rpc, first, t, input } = await mcpFixture();
   expect((await rpc(first._id)).tools).toContainEqual(expect.objectContaining({ name: "polynet_connect_app" }));

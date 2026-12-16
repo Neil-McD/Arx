@@ -34,6 +34,9 @@ describe("polynet-edge /apps/v1/* front door & Guide SSE", () => {
     expect(matchConnectedAppRoute("OPTIONS", "/apps/v1/member/guide/turns/gt_123/events")).toBe("allowed");
     expect(matchConnectedAppRoute("DELETE", "/apps/v1/member/me")).toBe("method_not_allowed");
     expect(matchConnectedAppRoute("GET", "/apps/v1/internal/secret")).toBe("not_found");
+    expect(matchConnectedAppRoute("GET", "/apps/v1/connection")).toBe("allowed");
+    expect(matchConnectedAppRoute("POST", "/apps/v1/connection")).toBe("method_not_allowed");
+    expect(matchConnectedAppRoute("GET", "/apps/v1/connection/other")).toBe("not_found");
     expect(matchConnectedAppRoute("GET", "/apps/v1/member/guide/turns/../../etc/events")).toBe("not_found");
   });
 
