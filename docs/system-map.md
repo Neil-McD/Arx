@@ -476,6 +476,11 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   activation, 30/90-day retention, and Chief of Staff verified-save outcomes for
   communities with active webhook-configured connected apps). Tables:
   `connectedApps`, `connectedAppDeliveries`.
+- **Already-paid members** can enter through `/c/<slug>?intent=member&app=<app_id>`.
+  `WebCommunityLandingPage` routes this intent to `ConnectedMemberEntry` before any
+  checkout code runs. The public app ID identifies a registered return app. Only
+  the current Polynet session and native community access decision can open chat.
+  Sign-in and account setup preserve the member-only intent.
 - **Sign in with Polynet** uses PKCE at `/oauth/authorize` and
   `POST /apps/v1/oauth/token`. Confidential apps can omit scope for identity-only sign-in.
   Delegation requires `member:read`. Both optional grants, `member:write` and

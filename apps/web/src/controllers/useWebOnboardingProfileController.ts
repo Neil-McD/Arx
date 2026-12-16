@@ -78,6 +78,7 @@ function readStoredSetupReturnTarget(): SetupReturnTarget | null {
         if (slug) {
           const qs = new URLSearchParams();
           qs.set("community", slug);
+          if (parsed.memberOnly === true) qs.set("intent", "member");
           if (typeof parsed.plan === "string") qs.set("plan", parsed.plan);
           if (typeof parsed.period === "string") qs.set("period", parsed.period);
           if (typeof parsed.app === "string") qs.set("app", parsed.app);

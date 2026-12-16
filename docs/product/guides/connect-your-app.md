@@ -223,10 +223,14 @@ sees a link to it in your community's left column. Nothing to build. If your app
 tracks its own links, the address can be one of your tracked links, so your
 reports show the community as a source.
 
-**Your app → Polynet.** Add a link to your community. Its address is shown
-under Your app (`https://…/c/<your-community>`). It is also the invite:
-someone who bought in your app signs in to Polynet with the same verified email
-and lands inside, no second purchase.
+**Your app → Polynet.** For a buyer you have already reported, set your app
+address under Your app and use
+`https://www.polynet.ai/c/<your-community>?intent=member&app=<your-public-app-id>`.
+Use the app ID here. Keep the secret on your server. Polynet opens chat for a
+signed-in member or asks them to sign in with the same verified email.
+Someone using the wrong account can switch accounts without seeing checkout.
+This link grants nothing by itself. The ordinary community address without
+these parameters still shows your public offer.
 
 Where to put it is your call. Good places, most useful first:
 

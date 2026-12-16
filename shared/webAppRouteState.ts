@@ -300,6 +300,7 @@ export type SetupReturnTarget =
   | {
       kind: "community";
       community: string;
+      memberOnly?: boolean;
       plan?: string | null;
       period?: "monthly" | "annual" | null;
       app?: string | null;
@@ -358,17 +359,20 @@ export function readSetupReturnTargetFromSearch(search: string | null | undefine
   const period = rawPeriod === "monthly" || rawPeriod === "annual" ? rawPeriod : null;
   const rawApp = (params.get("app") ?? "").trim();
   const app = SETUP_RETURN_APP_ID.test(rawApp) ? rawApp : null;
+  if (params.getAll("intent").includes("member")) return { kind: "community", community: slug, app, memberOnly: true };
   return { kind: "community", community: slug, plan, period, app };
 }
 
 export function buildOnboardingUrlForCommunityReturn(args: {
   community: string;
+  memberOnly?: boolean;
   plan?: string | null;
   period?: string | null;
   app?: string | null;
 }): string {
   const params = new URLSearchParams();
   params.set("community", args.community.trim().toLowerCase());
+  if (args.memberOnly) params.set("intent", "member");
   const plan = String(args.plan ?? "").trim().toLowerCase();
   if (SETUP_RETURN_PLAN.test(plan)) params.set("plan", plan);
   const period = String(args.period ?? "").trim().toLowerCase();
@@ -386,6 +390,10 @@ export function buildSetupReturnUrl(target: SetupReturnTarget): string | null {
   if (!SETUP_RETURN_SLUG.test(slug)) return null;
   const funnelPath = buildCommunityFunnelPath(slug);
   if (!funnelPath) return null;
+  if (target.memberOnly) {
+    if (!target.app || !SETUP_RETURN_APP_ID.test(target.app)) return null;
+    return `${funnelPath}?intent=member&app=${target.app}`;
+  }
   const params = new URLSearchParams();
   params.set("intent", "join");
   if (target.plan && SETUP_RETURN_PLAN.test(target.plan)) params.set("plan", target.plan);

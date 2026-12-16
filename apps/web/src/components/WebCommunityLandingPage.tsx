@@ -5,6 +5,7 @@
 // out. The join card is the only thing that acts: Join (open), Ask to join
 // (approval), or a plan, paid cash first (Stripe, then one sign-in).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ConnectedMemberEntry } from "./ConnectedMemberEntry";
 import { CommunityAvatar } from "../../../../shared/CommunityAvatar";
 import { StableFramedMedia } from "../../../../shared/StableFramedMedia";
 import { UserAvatar } from "../../../../shared/UserAvatar";
@@ -128,6 +129,15 @@ export function selectInitialLandingPlanIndex(
 }
 
 export function WebCommunityLandingPage(props: Props) {
+  // Existing customers never mount checkout, purchase recovery or automatic joining.
+  const search = new URLSearchParams(window.location.search);
+  if (search.getAll("intent").includes("member")) {
+    return <ConnectedMemberEntry {...props} search={search} />;
+  }
+  return <CommunityOffer {...props} />;
+}
+
+function CommunityOffer(props: Props) {
   const slug = props.communitySlug.toLowerCase();
   const [page, setPage] = useState<CommunityLandingPage | null | "missing" | "unreachable">(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
