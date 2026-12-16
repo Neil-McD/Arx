@@ -3,14 +3,16 @@
 // the community's app reports selling them. Read by the grants a connected app
 // sees (communityTiers.resolveMemberGrants) and by the pods plans include
 // (communityPlanPods.ts), so the two can't disagree.
-import { communityMembershipRowIsActive, getUniqueCommunityMembershipByPair, resolveCommunityLens } from "./communityCore";
+import { communityMembershipRowIsActive, communitySubscriptionStatusGrantsAccess, getUniqueCommunityMembershipByPair, resolveCommunityLens } from "./communityCore";
 
 export const BASE_TIER_KEY = "member";
 
 export type HeldTier = { key: string; name: string; rank: number; grants: string[]; podChannelIds: any[] };
 
 /** Null when they are not in now (no active membership, not entitled, blocked, archived community). */
-export async function heldTiers(ctx: any, communityId: any, userId: any): Promise<{ membership: any; tiers: HeldTier[] } | null> {
+export async function heldTiers(ctx: any, communityId: any, userId: any, source?: "polynet"): Promise<{
+  membership: any; tiers: HeldTier[]; subscription?: { periodEnd: number; cancelAtPeriodEnd: boolean };
+} | null> {
   const membership = await getUniqueCommunityMembershipByPair({ ctx, communityId, userId });
   if (!membership || !communityMembershipRowIsActive(membership)) return null;
   // Allowed exactly when Polynet itself lets them in: the one community lens.
@@ -20,12 +22,24 @@ export async function heldTiers(ctx: any, communityId: any, userId: any): Promis
   const subscriptions = membership.accessSource === "paid_subscription"
     ? await ctx.db.query("communitySubscriptions").withIndex("by_membership", (q: any) => q.eq("membershipId", membership._id)).collect()
     : [];
-  const polynetPays = membership.accessSource !== "paid_subscription" || subscriptions.some((row: any) => ["active", "past_due", "cancel_at_period_end"].includes(row.status));
+  const active = subscriptions.filter((row: any) => communitySubscriptionStatusGrantsAccess(row.status));
+  const polynetPays = membership.accessSource !== "paid_subscription" || active.length > 0;
+  // An app checking its *other* sales channel must never get back the grant it
+  // reported itself. Require the native price, payer and subscription to agree.
+  let subscription: { periodEnd: number; cancelAtPeriodEnd: boolean } | undefined;
+  if (source === "polynet") {
+    const row = active.length === 1 ? active[0] : null;
+    if (!row || row.source !== "stripe" || !row.providerSubscriptionId || !row.providerAccountId ||
+        row.communityId !== communityId || row.userId !== userId || row.pricePointId !== membership.pricePointId ||
+        row.providerCanceled || row.riskAccessState === "revoked" || !(row.currentPeriodEndAt > Date.now())) return null;
+    subscription = { periodEnd: row.currentPeriodEndAt, cancelAtPeriodEnd: row.cancelAtPeriodEnd || row.status === "cancel_at_period_end" };
+  }
   if (membership.accessSource !== "app_grant" && polynetPays) {
     const price = membership.pricePointId ? await ctx.db.get(membership.pricePointId) as any : null;
+    if (subscription && (!price || price.communityId !== communityId)) return null;
     tierKeys.add(price?.tierKey ?? BASE_TIER_KEY);
   }
-  const appSales = (await ctx.db.query("communityAppGrants")
+  const appSales = subscription ? [] : (await ctx.db.query("communityAppGrants")
     .withIndex("by_community_user", (q: any) => q.eq("communityId", communityId).eq("userId", userId)).take(20)).filter((row: any) => row.active);
   for (const sale of appSales) tierKeys.add(sale.tierKey ?? BASE_TIER_KEY);
   if (!tierKeys.size) tierKeys.add(BASE_TIER_KEY);
@@ -37,7 +51,7 @@ export async function heldTiers(ctx: any, communityId: any, userId: any): Promis
       grants: row?.grants ?? [], podChannelIds: row?.podChannelIds ?? [],
     });
   }
-  return { membership, tiers };
+  return { membership, tiers, ...(subscription ? { subscription } : {}) };
 }
 
 /** Whether an active non-app-grant membership currently holds the given plan key. */

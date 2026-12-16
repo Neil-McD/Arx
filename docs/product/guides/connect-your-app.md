@@ -38,7 +38,11 @@ Pass the `community` and `setup_id` from the prompt, the exact HTTPS `origin`,
 and the app name. Use `client_kind: "public"` for a browser app. For a
 server use `client_kind: "confidential"` and the optional `launch_path`
 for the return link. Send `redirect_paths` only for actual sign-in callbacks.
-Use an existing community. Keep checkout and prices unchanged.
+Use an existing community. App registration alone does not connect purchases.
+Read the deployed plan list on both sides. Preserve both checkouts when the
+product already sells its own subscriptions. Map every shared plan and verify
+each purchase direction. Keep prices unchanged unless the owner explicitly
+approved a pricing change. Report a missing match as incomplete setup.
 
 First omit `secret_sha256`. If the response says `existing`, verify the
 deployed app ID and reuse the existing key. If it says `needs_credential`,
@@ -86,6 +90,24 @@ Your **plans** are in Manage → **Plans**. Each has a key (the base membership
 is always `member`) and **grants**: the names your app checks, such as
 `yourapp:pro`. Every member also holds `community`, and `pod:<slug>` for each pod
 they are in. Gate features on grants, never on prices.
+
+## When the product and community sell the same bundle
+
+A buyer pays once, wherever they start. Use the following checks before
+calling the integration complete.
+
+1. Match each public product plan to its PolyNet plan key and named grants
+   under **Plans**. Higher product-only plans can include the community
+   without appearing for sale on PolyNet.
+2. Product purchase → report the buyer's qualifying plan to the sales endpoint.
+   Link the buyer directly to the member page. A member link is navigation only.
+3. PolyNet purchase → check the verified buyer's PolyNet subscription on the
+   product server and honor its grants in the product's usual plan check.
+   Give the buyer one workspace and let them manage billing where they paid.
+   Never report that access back as a new sale.
+4. Test both directions, including canceled and overlapping subscriptions.
+   A free seat, a comp, and an app-reported sale do not prove a PolyNet
+   payment. Treat a checked connection alone as a partial installation.
 
 ## 1. Report Your Own Sales
 
@@ -186,6 +208,16 @@ Authorization: Bearer {POLYNET_APP_SECRET}
 - Someone unknown, unverified or not a member gets the same answer:
   `{ "allowed": false, "tier": null, "grants": [] }`.
 - `tier` is the highest plan they hold; `grants` are all of them.
+
+For a paid bundle use `GET /apps/v1/access?email=<verified_email>&source=polynet`.
+It restricts the check to the current PolyNet-billed subscription and that
+plan's grants. It excludes app sales, manual seats and pod grants. The
+response explicitly includes `source: "polynet"` and the authenticated
+`app_id`. When allowed it also includes a stable per-app `member_id`,
+`period_end_ms` and `cancel_at_period_end`. Check the source and app ID
+before trusting the grant. Bind the purchase once to the verified owner.
+Do not grant from a redirect, a price, or the default union response when
+you need proof of an independent payment.
 
 Combine it with your own records: a person can use a feature if **your own
 billing** gives it or **Polynet's grants** include it. If Polynet can't be

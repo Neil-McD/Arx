@@ -28,6 +28,7 @@ import { joinPublicCommunityInternal } from "./communityPublic";
 import { communityMembershipRequiresManagerReapproval } from "./platformHomeCommunity";
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
 import { resolveMemberGrants } from "./communityTiers";
+import { heldTiers } from "./communityHeldTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import { pairwiseMemberId, connectedMemberBinding, connectedMemberMe, connectedMemberMeRead, memberSessionSeconds, memberCredentialArgs, allowsBrowserOrigin } from "./connectedAppMemberAccess";
 import { connectedMemberContent, connectedMemberContentRead } from "./connectedAppMemberContent";
@@ -603,10 +604,23 @@ export const resolveConnectedAppBySecretInternal = internalQuery({
 // and the same "not allowed" for someone unknown as for a non-member, so the
 // check never reveals who has an account.
 export const accessForEmailInternal = internalQuery({
-  args: { communityId: v.id("communities"), email: v.string() },
+  args: { communityId: v.id("communities"), email: v.string(), checkoutAppId: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const email = args.email.trim().toLowerCase();
     const userId = email ? await verifiedUserIdForEmail(ctx, email) : null;
+    if (args.checkoutAppId) {
+      // Only the app authenticated by the HTTP handler sees its own pairwise
+      // identity. No Stripe identifiers, account existence or other app sales.
+      const scope = { source: "polynet", app_id: args.checkoutAppId };
+      const held = userId ? await heldTiers(ctx, args.communityId, userId, "polynet") : null;
+      const tier = held?.tiers[0];
+      if (!held?.subscription || !tier) return { ...scope, allowed: false, tier: null, grants: [] };
+      return {
+        ...scope, allowed: true, tier: { key: tier.key, name: tier.name }, grants: ["community", ...tier.grants],
+        member_id: await pairwiseMemberId(args.checkoutAppId, userId),
+        period_end_ms: held.subscription.periodEnd, cancel_at_period_end: held.subscription.cancelAtPeriodEnd,
+      };
+    }
     if (!userId) return { allowed: false, tier: null, grants: [] as string[] };
     return await resolveMemberGrants(ctx, args.communityId, userId);
   },

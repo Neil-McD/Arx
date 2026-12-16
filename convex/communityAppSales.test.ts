@@ -43,6 +43,8 @@ const report = (t: ReturnType<typeof convexTest>, secret: string, body: Record<s
 });
 const access = async (t: ReturnType<typeof convexTest>, secret: string, email: string) =>
   (await t.fetch(`/apps/v1/access?email=${encodeURIComponent(email)}`, { headers: { authorization: `Bearer ${secret}` } })).json();
+const purchased = async (t: ReturnType<typeof convexTest>, secret: string, email: string) =>
+  (await t.fetch(`/apps/v1/access?source=polynet&email=${encodeURIComponent(email)}`, { headers: { authorization: `Bearer ${secret}` } })).json();
 const canEnter = (t: ReturnType<typeof convexTest>, communityId: any, userId: any) =>
   t.run((ctx) => requireCommunityChatAccess({ ctx, communityId, userId }).then(() => true, () => false));
 const membership = (t: ReturnType<typeof convexTest>, userId: any) =>
@@ -108,6 +110,11 @@ test("access is the union: either side ending leaves the other's access in place
   // ...who also bought CRIS on the app's site: the grants are both, the tier the highest.
   expect(await (await report(t, ids.app.secret, { email: "both@example.com", active: true, tier: "cris" })).json()).toEqual({ outcome: "in" });
   expect(await access(t, ids.app.secret, "both@example.com")).toEqual({ allowed: true, tier: { key: "cris", name: "CRIS" }, grants: ["community", "de:cris", "de:connect"] });
+  expect(await purchased(t, ids.app.secret, "both@example.com")).toEqual({
+    source: "polynet", app_id: ids.app.app_id, member_id: expect.stringMatching(/^pusr_[a-f0-9]{32}$/),
+    allowed: true, tier: { key: "member", name: "Connect" }, grants: ["community", "de:connect"],
+    period_end_ms: NOW + 86_400_000, cancel_at_period_end: false,
+  });
   // The app sale ends: the Polynet subscription still lets them in.
   expect(await (await report(t, ids.app.secret, { email: "both@example.com", active: false })).json()).toEqual({ outcome: "kept_by_other_access" });
   expect(await canEnter(t, ids.communityId, both)).toBe(true);
@@ -120,6 +127,9 @@ test("access is the union: either side ending leaves the other's access in place
   expect(await membership(t, both)).toMatchObject({ state: "active" });
   expect(await canEnter(t, ids.communityId, both)).toBe(true);
   expect(await access(t, ids.app.secret, "both@example.com")).toEqual({ allowed: true, tier: { key: "setter", name: "Setter" }, grants: ["community", "de:setter"] });
+  expect(await purchased(t, ids.app.secret, "both@example.com")).toEqual({
+    source: "polynet", app_id: ids.app.app_id, allowed: false, tier: null, grants: [],
+  });
   // Now the app sale ends too: nothing left, out.
   expect(await (await report(t, ids.app.secret, { email: "both@example.com", active: false })).json()).toEqual({ outcome: "ended" });
   expect(await canEnter(t, ids.communityId, both)).toBe(false);
@@ -429,4 +439,45 @@ test("external app revenue preserves historical plan prices across upgrades and 
   } finally {
     dateNowSpy.mockRestore();
   }
+});
+
+test("the subscription-only check never echoes free, unverified, expired, refunded or mismatched access", async () => {
+  const t = convexTest(schema, modules);
+  const { app, communityId, basePrice } = await setup(t);
+  const userId = await newUser(t, "member");
+  const email = "member@example.com";
+  const read = () => purchased(t, app.secret, email);
+  const none = { source: "polynet", app_id: app.app_id, allowed: false, tier: null, grants: [] };
+  expect(await read()).toEqual(none);
+  const membershipId = await t.run(ctx => ctx.db.insert("communityMemberships", {
+    communityId, userId, role: "member", accessSource: "manual_grant", state: "active",
+    activationSequence: 1, activatedAt: NOW, createdAt: NOW, updatedAt: NOW,
+  }));
+  expect(await read()).toEqual(none);
+  const sub = await t.run(async ctx => {
+    await ctx.db.patch(membershipId, { accessSource: "paid_subscription", pricePointId: basePrice });
+    return ctx.db.insert("communitySubscriptions", {
+      communityId, userId, membershipId, pricePointId: basePrice, source: "stripe", status: "cancel_at_period_end",
+      providerSubscriptionId: "sub_live", providerAccountId: "acct_live", currentPeriodEndAt: NOW + 86400000,
+      cancelAtPeriodEnd: true, createdAt: NOW, updatedAt: NOW,
+    });
+  });
+  expect(await read()).toMatchObject({ allowed: true, cancel_at_period_end: true, grants: ["community", "de:connect"] });
+  await t.run(ctx => ctx.db.patch(userId, { emailVerifiedAt: undefined }));
+  expect(await read()).toEqual(none);
+  await t.run(ctx => ctx.db.patch(userId, { emailVerifiedAt: NOW }));
+  for (const patch of [
+    { riskAccessState: "revoked" }, { currentPeriodEndAt: NOW - 1 }, { source: "external_sync" },
+    { providerAccountId: undefined }, { providerCanceled: true }, { status: "ended" },
+  ] as const) {
+    const original = await t.run(ctx => ctx.db.get(sub));
+    await t.run(ctx => ctx.db.patch(sub, patch));
+    expect(await read()).toEqual(none);
+    await t.run(ctx => ctx.db.replace(sub, original!));
+  }
+  await t.run(ctx => ctx.db.patch(membershipId, { pricePointId: undefined }));
+  expect(await read()).toEqual(none);
+  const url = "/apps/v1/access?email=member%40example.com&source=polynet";
+  expect((await t.fetch(url)).status).toBe(401);
+  expect((await t.fetch(url + "&source=union", { headers: { authorization: "Bearer " + app.secret } })).status).toBe(400);
 });

@@ -1395,6 +1395,57 @@ Summary: Connect your own product to your community: report your own sales (no f
 
 # Connect Your App
 
+## Set up with one prompt
+
+In your community, open **Settings → Your app → Copy setup prompt**. Paste it
+into the coding agent that has your project open. During community creation
+you can also choose **Connect your product → Copy app prompt**.
+
+Your agent checks how the app signs people in and who handles payments.
+It reuses an existing connection. For a website that uses PolyNet sign-in
+it registers the exact site address. For a product that reports paid access,
+it keeps the key on your server and sends PolyNet only its fingerprint.
+You may need to sign in if your agent lacks access to PolyNet or your host.
+
+The prompt can connect one new app for one hour. It works only for the
+same signed-in manager and community. Copying again replaces the previous
+request. The agent can give the app permission to grant and end its own
+memberships. Keep the prompt in your own project. Never paste a server key
+into a chat.
+
+If the agent lacks the latest PolyNet tool, it can use **Show options →
+Finish agent setup** in your signed-in browser. Accept only the public
+connection details generated in your own project. Check the app address.
+For a fully manual connection, use **Show options → Connect an app**.
+
+## For coding agents
+
+Use the authenticated `polynet_connect_app` tool at `https://www.polynet.ai/runtime/mcp`.
+Pass the `community` and `setup_id` from the prompt, the exact HTTPS `origin`,
+and the app name. Use `client_kind: "public"` for a browser app. For a
+server use `client_kind: "confidential"` and the optional `launch_path`
+for the return link. Send `redirect_paths` only for actual sign-in callbacks.
+Use an existing community. App registration alone does not connect purchases.
+Read the deployed plan list on both sides. Preserve both checkouts when the
+product already sells its own subscriptions. Map every shared plan and verify
+each purchase direction. Keep prices unchanged unless the owner explicitly
+approved a pricing change. Report a missing match as incomplete setup.
+
+First omit `secret_sha256`. If the response says `existing`, verify the
+deployed app ID and reuse the existing key. If it says `needs_credential`,
+check the secret store first. For a new key, use `psk_` followed by 24
+random bytes in lowercase hex. Generate and save the key in one trusted
+backend operation. Only return the SHA-256 digest of the complete key,
+including the prefix and no trailing newline, in lowercase hex. Send that
+as `secret_sha256` in the same tool call. Never replace an existing key
+or expose it in arguments, terminal output, source control or a prompt.
+
+The response includes the public app ID, API origin and member link.
+From the deployed server, send an authenticated `GET /apps/v1/connection`
+using the bearer key and compare the returned `app_id` with the expected
+app. This check needs no email and changes no memberships. Report sign-in,
+payment or deployment steps you could not verify separately.
+
 ## Goal
 
 Your product and your Polynet community, with one set of plans. Someone who buys
@@ -1413,8 +1464,8 @@ have it. Nothing is copied back and forth.
 
 ## What You Need
 
-From Polynet → your community → Manage → **Your app** (shown once when you
-connect the app):
+For manual setup, open **Settings → Your app → Show options**. Save the
+keys when shown. For agent setup, check the server's secret store.
 
 - `POLYNET_APP_SECRET`: starts with `psk_`. Server only. Never in browser code,
   never committed.
@@ -1426,6 +1477,24 @@ Your **plans** are in Manage → **Plans**. Each has a key (the base membership
 is always `member`) and **grants**: the names your app checks, such as
 `yourapp:pro`. Every member also holds `community`, and `pod:<slug>` for each pod
 they are in. Gate features on grants, never on prices.
+
+## When the product and community sell the same bundle
+
+A buyer pays once, wherever they start. Use the following checks before
+calling the integration complete.
+
+1. Match each public product plan to its PolyNet plan key and named grants
+   under **Plans**. Higher product-only plans can include the community
+   without appearing for sale on PolyNet.
+2. Product purchase → report the buyer's qualifying plan to the sales endpoint.
+   Link the buyer directly to the member page. A member link is navigation only.
+3. PolyNet purchase → check the verified buyer's PolyNet subscription on the
+   product server and honor its grants in the product's usual plan check.
+   Give the buyer one workspace and let them manage billing where they paid.
+   Never report that access back as a new sale.
+4. Test both directions, including canceled and overlapping subscriptions.
+   A free seat, a comp, and an app-reported sale do not prove a PolyNet
+   payment. Treat a checked connection alone as a partial installation.
 
 ## 1. Report Your Own Sales
 
@@ -1527,6 +1596,16 @@ Authorization: Bearer {POLYNET_APP_SECRET}
   `{ "allowed": false, "tier": null, "grants": [] }`.
 - `tier` is the highest plan they hold; `grants` are all of them.
 
+For a paid bundle use `GET /apps/v1/access?email=<verified_email>&source=polynet`.
+It restricts the check to the current PolyNet-billed subscription and that
+plan's grants. It excludes app sales, manual seats and pod grants. The
+response explicitly includes `source: "polynet"` and the authenticated
+`app_id`. When allowed it also includes a stable per-app `member_id`,
+`period_end_ms` and `cancel_at_period_end`. Check the source and app ID
+before trusting the grant. Bind the purchase once to the verified owner.
+Do not grant from a redirect, a price, or the default union response when
+you need proof of an independent payment.
+
 Combine it with your own records: a person can use a feature if **your own
 billing** gives it or **Polynet's grants** include it. If Polynet can't be
 reached, fall back to your own records only (fail closed for Polynet-sourced
@@ -1610,10 +1689,14 @@ sees a link to it in your community's left column. Nothing to build. If your app
 tracks its own links, the address can be one of your tracked links, so your
 reports show the community as a source.
 
-**Your app → Polynet.** Add a link to your community. Its address is shown
-under Your app (`https://…/c/<your-community>`). It is also the invite:
-someone who bought in your app signs in to Polynet with the same verified email
-and lands inside, no second purchase.
+**Your app → Polynet.** For a buyer you have already reported, set your app
+address under Your app and use
+`https://www.polynet.ai/c/<your-community>?intent=member&app=<your-public-app-id>`.
+Use the app ID here. Keep the secret on your server. Polynet opens chat for a
+signed-in member or asks them to sign in with the same verified email.
+Someone using the wrong account can switch accounts without seeing checkout.
+This link grants nothing by itself. The ordinary community address without
+these parameters still shows your public offer.
 
 Where to put it is your call. Good places, most useful first:
 
@@ -1678,7 +1761,8 @@ If you are building a new app and want Polynet to be your only sign-in and check
 
 ## Check It Works
 
-1. Connect the app in Polynet and set the environment variables.
+1. Verify the server key with `GET /apps/v1/connection` and confirm its app ID.
+   Run the following purchase checks in a test environment only.
 2. Make a test purchase in your app (test mode). Polynet's response should be
    `in`, and the buyer appears in Members as "Through your app".
 3. Call the access check for that email: `allowed: true` with your plan's grants.

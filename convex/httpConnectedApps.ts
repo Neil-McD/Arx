@@ -324,9 +324,14 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
     handler: args.httpAction(async (ctx: any, req: Request) => {
       const app = await requireApp(ctx, req);
       if (app instanceof Response) return app;
-      const email = String(new URL(req.url).searchParams.get("email") ?? "").trim().toLowerCase();
+      const query = new URL(req.url).searchParams;
+      const email = String(query.get("email") ?? "").trim().toLowerCase();
+      const sources = query.getAll("source");
+      if (sources.length && (sources.length !== 1 || sources[0] !== "polynet")) return json(400, { error: "access_source_invalid" });
       if (!email || email.length > 320 || !email.includes("@")) return json(400, { error: "email_required" });
-      const access = await ctx.runQuery(internal.connectedApps.accessForEmailInternal, { communityId: app.communityId, email });
+      const access = await ctx.runQuery(internal.connectedApps.accessForEmailInternal, {
+        communityId: app.communityId, email, ...(sources.length ? { checkoutAppId: app.appId } : {}),
+      });
       return json(200, access);
     }),
   });

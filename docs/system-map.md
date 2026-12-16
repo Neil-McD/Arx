@@ -467,7 +467,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   checkout and drop cleanly back to base membership if they cancel).
 - **Connected apps (one door):** `connectedApps` (a builder registers their app;
   `GET /apps/v1/access` in `httpConnectedApps` answers `{ allowed, tier, grants }` for
-  a verified email), `connectedAppNotify` (signed Standard Webhooks for
+  a verified email. For software bundles, `source=polynet` selects only verified
+  native subscription grants via `communityHeldTiers`, excluding app sales and
+  comps, with the app-scoped member identity and period end), `connectedAppNotify` (signed Standard Webhooks for
   `access.changed` plus universal member lifecycle outcomes: `member.joined`,
   `member.activated`, `member.retained_30d`, `member.retained_90d`,
   `member.saved`, `member.churned`, carrying community-scoped attribution and
