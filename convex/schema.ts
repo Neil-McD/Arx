@@ -4019,6 +4019,7 @@ export default defineSchema({
     updatedAt: v.number(),
     archivedAt: v.optional(v.number()),
   })
+    .index("by_app_member", ["connectedAppId", "ownerId", "communityId"])
     .index("by_app_member_character", ["connectedAppId", "ownerId", "communityId", "characterSlug"])
     .index("by_owner", ["ownerId"])
     .index("by_owner_updatedAt", ["ownerId", "updatedAt"])
