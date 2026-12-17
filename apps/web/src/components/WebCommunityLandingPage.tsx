@@ -728,7 +728,7 @@ function CommunityOffer(props: Props) {
                 {data!.app ? (
                   <a className="cl-tile is-app" href={buildPolynetOutboundAppUrl(data!.app.url, slug)} target="_blank" rel="noreferrer">
                     <span className="cl-app-mark" aria-hidden="true">{initials(data!.app.name)}</span>
-                    <span className="cl-app-text"><span>{data!.app.name} <span className="cl-dim">· the community's app</span></span><span className="cl-dim">Members sign in with the same account.</span></span>
+                    <span className="cl-app-text"><span>{data!.app.name} <span className="cl-dim">· the community's app</span></span><span className="cl-dim">Members sign in with the same verified email.</span></span>
                     <span className="cl-dim">{data!.app.host}</span>
                   </a>
                 ) : null}
