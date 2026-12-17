@@ -53,9 +53,9 @@ including the prefix and no trailing newline, in lowercase hex. Send that
 as `secret_sha256` in the same tool call. Never replace an existing key
 or expose it in arguments, terminal output, source control or a prompt.
 
-The response includes the public app ID, API origin and member link.
-From the deployed server, send an authenticated `GET /apps/v1/connection`
-using the bearer key and compare the returned `app_id` with the expected
+The response includes the public app ID, API origin (default `https://www.polynet.ai`), and member link.
+From the deployed server, send an authenticated `GET /apps/v1/doctor` (or `GET /apps/v1/connection`)
+using the bearer key and compare the returned `app_id`, plans, and webhook readiness with the expected
 app. This check needs no email and changes no memberships. Report sign-in,
 payment or deployment steps you could not verify separately.
 
@@ -84,7 +84,8 @@ keys when shown. For agent setup, check the server's secret store.
   never committed.
 - `POLYNET_WEBHOOK_SECRET`: starts with `whsec_`. For checking Polynet's
   webhooks. Only needed if you set a webhook address.
-- `POLYNET_API_ORIGIN`: Polynet's API address, shown under Your app.
+- `POLYNET_API_ORIGIN`: PolyNet's API origin — defaults to `https://www.polynet.ai` in production (also shown under Your app).
+- Optional SDK: `npm install @polynet/app-sdk` provides typed helpers (`createPolynetApp`, `connection.doctor()`, `purchases.getPolynetPurchase()`, `sales.report()`, and `verifyPolynetWebhook()`).
 
 Your **plans** are in Manage → **Plans**. Each has a key (the base membership
 is always `member`) and **grants**: the names your app checks, such as
@@ -374,12 +375,13 @@ If you are building a new app and want Polynet to be your only sign-in and check
 
 ## Check It Works
 
-1. Verify the server key with `GET /apps/v1/connection` and confirm its app ID.
+1. Verify the server key, community, plans, and webhook readiness with `GET /apps/v1/doctor` (or `GET /apps/v1/connection`) and confirm `app_id`.
    Run the following purchase checks in a test environment only.
-2. Make a test purchase in your app (test mode). Polynet's response should be
+2. For bundle apps that also sell their own subscriptions, verify `GET /apps/v1/access?email=<verified_email>&source=polynet` returns `source: "polynet"` and your exact `app_id` (and never echoes your own app sale back).
+3. Make a test purchase in your app (test mode). Polynet's response should be
    `in`, and the buyer appears in Members as "Through your app".
-3. Call the access check for that email: `allowed: true` with your plan's grants.
-4. Cancel the test subscription: the report returns `ended` and the access check
+4. Call the access check for that email: `allowed: true` with your plan's grants.
+5. Cancel the test subscription: the report returns `ended` and the access check
    returns `allowed: false`.
-5. Open your community: your app's link is in the left column. Click the
+6. Open your community: your app's link is in the left column. Click the
    community link in your app: it opens your community.

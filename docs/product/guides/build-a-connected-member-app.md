@@ -20,6 +20,7 @@ In Claude, Codex, or Cursor with the official **PolyNet MCP** connected, ask you
 polynet_connect_app({
   "community": "eon-city",
   "create_if_missing": true,
+  "client_kind": "public",
   "name": "Eon City",
   "origin": "https://eoncity.io",
   "redirect_paths": ["/", "/explore"]
@@ -28,7 +29,11 @@ polynet_connect_app({
 
 PolyNet creates or selects your community, registers your exact website origin as a **Public Browser App** (no `app_secret`, no `SESSION_SECRET`, no server proxy), and returns public config pointing at `https://www.polynet.ai`.
 
-## 2. Connect Your Frontend (`@polynet/app-sdk/browser`)
+## 2. Install & Connect Your Frontend (`@polynet/app-sdk/browser`)
+
+```bash
+npm install @polynet/app-sdk
+```
 
 ```ts
 import { connect } from "@polynet/app-sdk/browser";
