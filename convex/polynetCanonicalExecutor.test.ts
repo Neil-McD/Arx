@@ -2862,7 +2862,7 @@ test("the published polynet_call schema covers every input any role's actions ac
   Object.assign(everyRole, await accepted(memberMcp));
   expect(Object.keys(everyRole)).toEqual(expect.arrayContaining(["community.interaction.react", "community.lesson.set_done",
     "community.channel.mark_read", "community.presence.heartbeat", "community.typing.set", "community.interaction.remove",
-    "community.admission.approve"]));
+    "community.admission.approve", "community.character.delete"]));
   for (const [operation, keys] of Object.entries(everyRole)) {
     for (const key of keys) expect(published, `${operation} accepts ${key}`).toContain(key);
   }

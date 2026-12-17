@@ -11,6 +11,7 @@
 // person never is.
 import { v } from "convex/values";
 import { communityIsActive } from "../shared/communityLifecycle";
+import { resolveConnectedAppBySecret } from "./connectedApps";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
@@ -189,10 +190,9 @@ export const recordAppSaleInternal = internalMutation({
   },
   handler: async (ctx, args): Promise<{ outcome: AppSaleOutcome }> => {
     // Re-read the live credential and community in the same transaction as the grant.
-    const app = await ctx.runQuery(internal.connectedApps.resolveConnectedAppBySecretInternal, {
-      secretHash: args.appSecretHash,
-    });
-    if (!app || app.appId !== args.appId || app.communityId !== args.communityId) throw new Error("app_secret_invalid");
+    const app = await resolveConnectedAppBySecret(ctx, args.appSecretHash);
+    if (!app) throw new Error("app_secret_invalid");
+    if (app.appId !== args.appId || app.communityId !== args.communityId) throw new Error("app_scope_mismatch");
     const email = args.email.trim().toLowerCase();
     if (!email || email.length > 320 || !email.includes("@")) throw new Error("email_required");
     const { occurredAtMs } = args;
@@ -201,7 +201,7 @@ export const recordAppSaleInternal = internalMutation({
     }
     const latest = await ctx.db.query("communityAppGrants")
       .withIndex("by_app_email", q => q.eq("appId", args.appId).eq("email", email)).order("desc").first();
-    if (latest && latest.communityId !== args.communityId) throw new Error("app_secret_invalid");
+    if (latest && latest.communityId !== args.communityId) throw new Error("app_scope_mismatch");
     // Equal or absent timestamps retain arrival order. Legacy reports never erase the watermark.
     if (occurredAtMs !== undefined && latest?.externalEventAtMs !== undefined && occurredAtMs < latest.externalEventAtMs) {
       return { outcome: "ignored_stale" };

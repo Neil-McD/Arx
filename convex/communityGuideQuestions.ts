@@ -345,6 +345,7 @@ export const answerGuideQuestion = action({
           (members ||
             opName === "community.course.delete" ||
             opName === "community.journey.remove_stage" ||
+            opName === "community.character.delete" ||
             opName === "community.note.delete" ||
             opName === "community.pod.remove_members"))
       ) {

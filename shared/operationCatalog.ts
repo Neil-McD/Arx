@@ -120,6 +120,7 @@ export const CALL_OPERATIONS = {
   // Pods (owners and admins; removing non-paying members and seating/unseating the AI ask Yes/No first).
   "community.pod.create": entry("builder", "write", "builder_change"),
   // Managed agentic characters (owners and admins): named personas of the community's single agent.
+  "community.character.delete": entry("builder", "destroy", "builder_change", { ask: "every_time" }),
   "community.character.save": entry("builder", "write", "builder_change"),
   "community.pod.update_details": entry("builder", "write", "builder_change"),
   "community.pod.set_host": entry("builder", "write", "builder_change"),

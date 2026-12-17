@@ -1,6 +1,6 @@
 import {
   MAX_CHARACTER_INSTRUCTIONS_CHARS, MAX_CHARACTER_NAME_CHARS, MAX_CHARACTER_ROLE_CHARS, MAX_CHARACTER_SLUG_CHARS,
-  MAX_COMMUNITY_CHARACTERS, MAX_COMMUNITY_CHARACTER_ROWS, parseCharacterSave,
+  MAX_COMMUNITY_CHARACTERS, MAX_COMMUNITY_CHARACTER_ROWS, normalizeCharacterSlug, parseCharacterSave,
 } from "../shared/communityCharacters";
 import { COMMUNITY_HANDBOOK_MAX_CHARS } from "../shared/communityHandbook";
 import { renderCommunityNote, type CommunityNote } from "../shared/communityNotes";
@@ -205,10 +205,11 @@ const JOURNEY_OPERATIONS = [
   JOURNEY_REMOVE_STAGE_OPERATION,
 ];
 // Managed agentic characters (owners and admins).
+const CHARACTER_DELETE_OPERATION = "community.character.delete";
 const CHARACTER_SAVE_OPERATION = "community.character.save";
 const COMMUNITY_OPERATIONS = [SETTINGS_UPDATE_OPERATION, JOIN_MODE_OPERATION, AGENT_INSTRUCTIONS_OPERATION,
   HANDBOOK_DRAFT_OPERATION, HANDBOOK_APPROVE_OPERATION, ...CHANNEL_OPERATIONS, ...NOTE_OPERATIONS, ...POD_BUILDER_OPERATIONS,
-  CHARACTER_SAVE_OPERATION,
+  CHARACTER_SAVE_OPERATION, CHARACTER_DELETE_OPERATION,
   ...EVENT_OPERATIONS, ANNOUNCEMENT_POST_OPERATION,
   COURSE_PUBLISH_OPERATION, COURSE_DELETE_OPERATION, ...JOURNEY_OPERATIONS, ...GUIDE_DRAFT_OPERATIONS];
 const BUILDER_COMMUNITY_PATH = POLYNET_BUILDER_COMMUNITY_PATH;
@@ -1171,6 +1172,9 @@ function capabilityDocument(args: {
       seated: "true seats the community AI in the pod; false removes it",
       result: "the person is asked with Yes and No, every time: waiting_for_person until they say. Then result: { pod, guide_seated, changed }",
       effects: ["set_pod_guide_seat_after_the_persons_yes"] }
+    : args.operation === CHARACTER_DELETE_OPERATION ? {
+      required: ["slug"], slug: "archived character slug from builder/characters.json",
+      result: "result: { action, slug }", effects: ["delete_archived_character_after_the_persons_yes"] }
     : args.operation === CHARACTER_SAVE_OPERATION ? {
       required: ["name", "character_role", "instructions"], optional: ["slug", "bio", "avatar_url", "location", "active", "position"],
       slug: "Omit to create a new slug from the name. Pass the existing slug to update or archive.",
@@ -3732,6 +3736,17 @@ async function askPersonFirst(args: {
         question = guideDraftSendQuestion({ draftKind: "reply", targetLabel: found.channelName });
         text = found.text;
       }
+    } else if (operation === CHARACTER_DELETE_OPERATION) {
+      const slug = normalizeCharacterSlug(callInput.slug);
+      if (!slug || Object.keys(callInput).length !== 1) return null;
+      const directory = await args.ctx.runQuery(
+        (internal as any).communityCharacters.listCharactersForTrustedManagerInternal,
+        { userId: args.userId, communityId: target.communityId },
+      );
+      const character = directory.characters.find((row: { slug: string }) => row.slug === slug);
+      if (!character) return canonicalError(...COMMUNITY_REFUSALS.character_not_found);
+      if (character.active) return canonicalError(...COMMUNITY_REFUSALS.character_active);
+      question = `Permanently delete the archived character "${slug}"? This frees one character slot and cannot be undone.`;
     } else if (operation === NOTE_DELETE_OPERATION) {
       const slug = typeof callInput.slug === "string" ? callInput.slug.trim() : "";
       if (!slug || slug.length > 64 || Object.keys(callInput).some((key) => key !== "slug")) return null;
@@ -4206,8 +4221,10 @@ const COMMUNITY_REFUSALS: Record<string, [string, string]> = {
   paid_pod_member_use_studio: ["paid_pod_member_use_studio", "Removing a paying pod member cancels their pod subscription, so a host must do that directly on the Pods page in Polynet."],
   community_pod_request_not_found: ["pod_request_not_found", "No pending or waitlisted join request for that member in this pod. Read builder/pods.json first."],
   community_channel_member_inactive: ["member_not_found", "They aren't an active member of this community."],
+  character_not_found: ["character_not_found", "Choose a character listed in builder/characters.json."],
+  character_active: ["character_active", "Archive this character with polynet_save_character before deleting it."],
   character_limit_reached: ["character_limit_reached", `This community already has ${MAX_COMMUNITY_CHARACTERS} active characters. Archive one before activating another.`],
-  character_row_limit_reached: ["character_row_limit_reached", `This community has reached its limit of ${MAX_COMMUNITY_CHARACTER_ROWS} characters including archives. Update an existing character by slug.`],
+  character_row_limit_reached: ["character_row_limit_reached", `This community has reached its limit of ${MAX_COMMUNITY_CHARACTER_ROWS} characters including archives. Delete an archived character with polynet_delete_character to free a slot.`],
   character_slug_exists: ["character_slug_exists", "That name produces an existing slug. Pass the slug to update that character or choose a different slug to create one."],
   invalid_character_slug: ["invalid_tool_args", `Use 1 to ${MAX_CHARACTER_SLUG_CHARS} lowercase letters, digits or hyphens, starting with a letter or digit.`],
   invalid_character_input: ["invalid_tool_args", `Give a single-line name (up to ${MAX_CHARACTER_NAME_CHARS} characters) and role (up to ${MAX_CHARACTER_ROLE_CHARS}), instructions (up to ${MAX_CHARACTER_INSTRUCTIONS_CHARS}), and valid optional single-line bio, avatar_url, location, active and position.`],
@@ -4320,6 +4337,7 @@ async function executeCommunityOperation(args: {
       isUserRef(rawInput.member) && typeof rawInput.approve === "boolean"
     : operation === POD_SET_GUIDE_SEAT_OPERATION ? only(["pod", "seated"]) && text("pod", 64) && String(rawInput.pod).trim().length > 0 &&
       typeof rawInput.seated === "boolean"
+    : operation === CHARACTER_DELETE_OPERATION ? only(["slug"]) && !!normalizeCharacterSlug(rawInput.slug)
     : operation === CHARACTER_SAVE_OPERATION ? only(["slug", "name", "character_role", "instructions", "bio", "avatar_url", "location", "active", "position"]) &&
       !("error" in parseCharacterSave(rawInput))
     : operation === COURSE_PUBLISH_OPERATION ? only(["course", "published"]) && text("course", 180) && typeof rawInput.published === "boolean"
@@ -4374,6 +4392,7 @@ async function executeCommunityOperation(args: {
       : operation === POD_REMOVE_MEMBERS_OPERATION ? `Give pod (its slug) and members (1 to ${SELECTION_MAX} handles or user:<id> refs).`
       : operation === POD_DECIDE_REQUEST_OPERATION ? "Give pod (its slug), member (handle or user:<id>), and approve (true or false)."
       : operation === POD_SET_GUIDE_SEAT_OPERATION ? "Give pod (its slug) and seated (true or false)."
+      : operation === CHARACTER_DELETE_OPERATION ? COMMUNITY_REFUSALS.invalid_character_slug[1]
       : operation === CHARACTER_SAVE_OPERATION ? COMMUNITY_REFUSALS.invalid_character_input[1]
       : operation === COURSE_PUBLISH_OPERATION ? "Give course (its id from builder/resources/) and published (true or false)."
       : operation === COURSE_DELETE_OPERATION ? "Give course or lesson (its id from builder/resources/), not both."
@@ -4413,6 +4432,8 @@ async function executeCommunityOperation(args: {
       : operation === GUIDE_DRAFT_SEND_OPERATION
         ? personOnly({ what: "Sending a Guide check-in or channel reply draft", where: "Home: Your guide suggests",
           path: buildCommunityTabPath(target.communitySlug, "agent") })
+      : operation === CHARACTER_DELETE_OPERATION
+        ? personOnly({ what: "Deleting an archived character", where: "Polynet MCP: request polynet_delete_character and confirm in Polynet", path: null })
       : operation === NOTE_DELETE_OPERATION
         ? personOnly({ what: "Deleting a community note", where: "Knowledge: Notes, then Delete",
           path: buildCommunityTabPath(target.communitySlug, "resources") })

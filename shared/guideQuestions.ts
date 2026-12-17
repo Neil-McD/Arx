@@ -216,6 +216,7 @@ export function changeResultLine(args: { operation: string; succeeded: number; a
   if (args.operation === "community.announcement.post") return "The announcement was posted.";
   if (args.operation === "community.journey.remove_stage") return "The stage was removed from the Member Board.";
   if (args.operation === "community.guide_draft.send") return "The guide draft was sent.";
+  if (args.operation === "community.character.delete") return "The archived character was deleted.";
   if (args.operation === "community.note.delete") return "The community note was deleted.";
   if (args.operation === "community.pod.remove_members") {
     return args.asked === 1 ? "They were removed from the pod." : `${args.asked} people were removed from the pod.`;

@@ -69,11 +69,29 @@ test.each(["revoked", "rotated", "archived", "different app"] as const)(
     }
     await expect(t.mutation(internal.communityAppSales.recordAppSaleInternal, {
       ...scope, appSecretHash, email: "racing@example.com", active: true,
-    })).rejects.toThrow("app_secret_invalid");
+    })).rejects.toThrow(change === "different app" ? "app_scope_mismatch" : "app_secret_invalid");
     expect(await t.run(ctx => ctx.db.query("communityAppGrants").collect())).toEqual([]);
     expect(await membership(t, buyer)).toBeNull();
   },
 );
+
+test("sales distinguish invalid secrets from a grant belonging to another community", async () => {
+  const t = convexTest(schema, modules);
+  const { app, communityId } = await setup(t);
+  const body = { email: "buyer@example.com", active: true };
+  expect((await report(t, "psk_" + "0".repeat(48), body)).status).toBe(401);
+  expect((await report(t, app.secret, body)).status).toBe(200);
+  await t.run(async ({ db }) => {
+    const { _id, _creationTime, ...source } = (await db.get(communityId))!;
+    const other = await db.insert("communities", { ...source, slug: "other" });
+    const grant = (await db.query("communityAppGrants").unique())!;
+    await db.patch(grant._id, { communityId: other });
+  });
+  const res = await report(t, app.secret, { ...body, active: false });
+  expect(res.status).toBe(403);
+  expect(await res.json()).toEqual({ error: "app_scope_mismatch" });
+  expect(await t.run(ctx => ctx.db.query("communityAppGrants").unique())).toMatchObject({ active: true });
+});
 
 test("delayed sales and cancellations cannot overwrite newer access, revenue or attribution", async () => {
   const t = convexTest(schema, modules);

@@ -19,7 +19,9 @@ export function normalizeCharacterSlug(raw: unknown): string | null {
 }
 
 function displayLine(raw: unknown, max: number) {
-  return typeof raw === "string" && raw.length <= max && !/[\0\r\n\u0085\u2028\u2029]/.test(raw) ? raw.trim() : null;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length <= max && !/[\0\r\n\u0085\u2028\u2029]/.test(raw) ? trimmed : null;
 }
 
 export function parseCharacterSave(raw: Record<string, unknown>) {

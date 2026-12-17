@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { api, internal } from "./_generated/api";
+import { MAX_CHARACTER_NAME_CHARS, MAX_COMMUNITY_CHARACTER_ROWS, parseCharacterSave } from "../shared/communityCharacters";
 import { fixture, denied } from "../tests/connectedAppMemberTestHelper";
 import { executePolynetCanonicalTool } from "./polynetCanonicalExecutor";
 import { actionTool, translateActionTool } from "../shared/actionTools";
@@ -169,7 +171,7 @@ async function setup() {
     return mcpCall(actorUserId, "polynet_call", translated.input);
   };
 
-  return { ...f, slug, memberGet, guidePost, sent, bridge, mcpCall, saveCharacter };
+  return { ...f, ownerSubject, slug, memberGet, guidePost, sent, bridge, mcpCall, saveCharacter };
 }
 
 describe("Managed agentic characters (Slice 2.1)", () => {
@@ -422,6 +424,58 @@ describe("Managed agentic characters (Slice 2.1)", () => {
     await denied(await guidePost("turns", { text: "After archive", character: "lyra" }, "k-after"), "resource_not_found", 404);
   });
   const persona = (slug: string) => ({ slug, name: slug, role: "Archivist", instructions: "Be clear.\nKeep it brief." });
+
+  test("display length is measured after trimming padding", () => {
+    const name = "x".repeat(MAX_CHARACTER_NAME_CHARS);
+    expect(parseCharacterSave({ ...persona("host"), name: "  " + name + " " })).toMatchObject({ name });
+    expect(parseCharacterSave({ ...persona("host"), name: name + "x" })).toMatchObject({ error: "invalid_character_input" });
+  });
+
+  test("only confirmed deletion of an archive frees a slot at the total cap", async () => {
+    const { t, communityId, ownerSubject, ownerId, userId, saveCharacter, mcpCall, slug } = await setup();
+    await t.run(async ({ db }) => {
+      for (let i = 0; i < MAX_COMMUNITY_CHARACTER_ROWS; i++) {
+        await db.insert("communityCharacters", {
+          ...persona("voice-" + i), communityId, position: i, active: i === 0,
+          createdByUserId: ownerId, updatedByUserId: ownerId, createdAt: i, updatedAt: i,
+        });
+      }
+    });
+    const remove = (actor: typeof ownerId, character: string) => mcpCall(actor, "polynet_call",
+      translateActionTool(actionTool("polynet_delete_character")!, {
+        community: slug, slug: character, idempotency_key: "delete-" + character,
+      }, Date.now()).input);
+    expect(await remove(userId, "voice-1")).toMatchObject({ ok: false });
+    expect(await remove(ownerId, "voice-0")).toMatchObject({ ok: false, code: "character_active" });
+    expect(await remove(ownerId, "voice-1")).toMatchObject({ ok: true, value: { status: "waiting_for_person" } });
+    expect(await saveCharacter(ownerId, persona("extra"), "before")).toMatchObject({ ok: false, code: "character_row_limit_reached" });
+    const question = await t.run(ctx => ctx.db.query("communityGuideQuestions").unique());
+    const result = await t.withIdentity({ subject: ownerSubject }).action(api.communityGuideQuestions.answerGuideQuestion,
+      { communityId, questionId: question!._id, answer: "yes" });
+    expect(result).toMatchObject({ status: "done", line: "The archived character was deleted." });
+    expect(await saveCharacter(ownerId, persona("extra"), "after")).toMatchObject({ ok: true });
+    const rows = await t.run(ctx => ctx.db.query("communityCharacters").collect());
+    expect(rows).toHaveLength(MAX_COMMUNITY_CHARACTER_ROWS);
+    expect(rows.map(row => row.slug)).not.toContain("voice-1");
+  });
+
+  test("a queued turn blocks other characters until the ticket expiry sweep", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { t, guidePost, sent, saveCharacter, ownerId } = await setup();
+    for (const slug of ["lyra", "sol"]) await saveCharacter(ownerId, persona(slug), slug);
+    await ok(guidePost("turns", { text: "First", character: "lyra" }), 202);
+    const turn = (await t.run(ctx => ctx.db.query("connectedAppGuideTurns").unique()))!;
+    const next = () => guidePost("turns", { text: "Next", character: "sol" });
+    vi.setSystemTime(turn.ticketExpiresAt! - 1);
+    await t.mutation(internal.connectedAppMemberGuide.sweepGuideTurnsInternal);
+    await denied(await next(), "guide_turn_active", 409);
+    expect(sent).toHaveLength(1);
+    vi.setSystemTime(turn.ticketExpiresAt! + 1);
+    await t.mutation(internal.connectedAppMemberGuide.sweepGuideTurnsInternal);
+    expect(await t.run(ctx => ctx.db.get(turn._id))).toMatchObject({ status: "failed", errorCode: "guide_unavailable" });
+    expect(await ok(next(), 202)).toMatchObject({ status: "queued", character: "sol" });
+    expect(sent).toHaveLength(2);
+  });
 
   test("simultaneous starts across characters reserve one member slot and dispatch just once", async () => {
     const { t, guidePost, sent, saveCharacter, ownerId } = await setup();

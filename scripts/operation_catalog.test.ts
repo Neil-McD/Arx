@@ -28,6 +28,7 @@ describe("the operations list", () => {
     expect(of("destroy")).toEqual([
       "community.interaction.remove",
       "community.note.delete",
+      "community.character.delete",
       "community.pod.remove_members",
       "community.course.delete",
       "community.members.remove",
@@ -58,6 +59,7 @@ describe("the operations list", () => {
       "community.agent.instructions.set": "every_time",
       "community.handbook.approve": "every_time",
       "community.note.delete": "every_time",
+      "community.character.delete": "every_time",
       "community.pod.remove_members": "every_time",
       "community.pod.set_guide_seat": "every_time",
       "community.event.cancel": "every_time",

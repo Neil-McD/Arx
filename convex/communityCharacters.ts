@@ -122,12 +122,21 @@ export const applyCharacterOperationForTrustedManagerInternal = internalMutation
   },
   handler: async (ctx, args) => {
     await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
-    if (args.operation !== "community.character.save") {
-      throw new ConvexError("operation_not_found");
-    }
     const raw = (args.input && typeof args.input === "object" && !Array.isArray(args.input)
       ? args.input
       : {}) as Record<string, unknown>;
+
+    if (args.operation === "community.character.delete") {
+      const slug = normalizeCharacterSlug(raw.slug);
+      if (!slug) throw new ConvexError("invalid_character_slug");
+      const row = await ctx.db.query("communityCharacters")
+        .withIndex("by_community_slug", q => q.eq("communityId", args.communityId).eq("slug", slug)).unique();
+      if (!row) throw new ConvexError("character_not_found");
+      if (row.active) throw new ConvexError("character_active");
+      await ctx.db.delete(row._id);
+      return { action: "deleted", slug };
+    }
+    if (args.operation !== "community.character.save") throw new ConvexError("operation_not_found");
 
     const input = parseCharacterSave(raw);
     if (input.error) throw new ConvexError(input.error);

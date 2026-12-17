@@ -69,6 +69,18 @@ import type {
   SettleTurnResponse,
 } from "./types";
 
+// The Cloudflare Agent shell requires workerd. Exercise the actual DO request
+// handlers and both SQLite stores in Node, with no live Cloudflare bindings.
+vi.mock("agents", () => ({
+  Agent: class {
+    lifecycle = { use() {} };
+    constructor(readonly ctx: DurableObjectState, readonly env: AgentWorkerEnv) {}
+    get name() { return this.ctx.id.name; }
+    getConnections() { return []; }
+  },
+}));
+vi.mock("agents/harness/pi", () => ({ PiHarness: class {} }));
+
 const TEST_SECRET = "test-bridge-secret-64-chars-0123456789abcdef0123456789abcdef0123";
 
 function makeAdmittedTurn(overrides: Partial<Extract<AdmitTurnResponse, { replay: false }>> = {}): Extract<AdmitTurnResponse, { replay: false }> {
@@ -2075,18 +2087,6 @@ describe("Slice 4A-2: Durable ToolPark approval pause & PiHarness.signal() resum
     }
   });
 });
-
-// The Cloudflare Agent shell requires workerd. Exercise the actual DO request
-// handlers and both SQLite stores in Node, with no live Cloudflare bindings.
-vi.mock("agents", () => ({
-  Agent: class {
-    lifecycle = { use() {} };
-    constructor(readonly ctx: DurableObjectState, readonly env: AgentWorkerEnv) {}
-    get name() { return this.ctx.id.name; }
-    getConnections() { return []; }
-  },
-}));
-vi.mock("agents/harness/pi", () => ({ PiHarness: class {} }));
 
 function testSql(db: DatabaseSync) {
   return {

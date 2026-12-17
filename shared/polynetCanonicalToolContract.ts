@@ -411,7 +411,7 @@ const CALL_OPERATION_INPUT_SCHEMA: PlatformOperationJsonSchema = {
     done: { type: "boolean" },
     // The community itself (owners and admins).
     name: { type: "string", minLength: 1, maxLength: 120 },
-    slug: { type: "string", minLength: 1, maxLength: 64 },
+    slug: { type: "string", minLength: 1, maxLength: 64, description: "For character deletion, use the archived character slug from builder/characters.json." },
     one_liner: { type: ["string", "null"], maxLength: 280 },
     about: { type: ["string", "null"], maxLength: 8_000 },
     visibility: { type: "string", enum: ["published", "unlisted"] },

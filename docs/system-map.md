@@ -579,7 +579,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   **Managed characters** share the community's single Guide plan and tools.
   Owners and admins use `polynet_save_character` to save up to 12 active
   characters and 48 total, including archives. An omitted slug only creates.
-  Existing characters require an explicit slug to update or archive.
+  Existing characters require an explicit slug to update or archive. Owners and
+  admins can free a slot with `polynet_delete_character` by archived slug.
+  Each permanent deletion requires confirmation and leaves thread records intact.
   `shared/communityCharacters.ts` owns field validation. The builder directory
   at `/communities/<slug>/builder/characters.json` flags a truncated archive.
   `GET /apps/v1/member/characters` returns all active characters in one page

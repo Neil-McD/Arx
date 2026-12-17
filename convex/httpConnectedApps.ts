@@ -487,6 +487,7 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
         return json(200, result);
       } catch (error) {
         const code = error instanceof Error ? error.message : "";
+        if (code.includes("app_scope_mismatch")) return json(403, { error: "app_scope_mismatch" });
         if (code.includes("app_secret_invalid")) return json(401, { error: "app_secret_invalid" });
         if (code.includes("community_tier_not_found")) return json(400, { error: "tier_not_found" });
         throw error;

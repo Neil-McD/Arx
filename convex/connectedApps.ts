@@ -613,15 +613,17 @@ export const listCommunityAppLinks = query({
 
 // ---- The app's own calls (server to server, with its secret).
 
+export async function resolveConnectedAppBySecret(ctx: QueryCtx, secretHash: string) {
+  const row = await ctx.db.query("connectedApps").withIndex("by_secretHash", q => q.eq("secretHash", secretHash)).unique();
+  if (!row || row.clientKind === "public" || row.revokedAt !== undefined) return null;
+  const community = await ctx.db.get(row.communityId);
+  if (!community || (community.lifecycleStatus && community.lifecycleStatus !== "active")) return null;
+  return { appId: row.appId, communityId: row.communityId };
+}
+
 export const resolveConnectedAppBySecretInternal = internalQuery({
   args: { secretHash: v.string() },
-  handler: async (ctx, args) => {
-    const row = await ctx.db.query("connectedApps").withIndex("by_secretHash", (q: any) => q.eq("secretHash", args.secretHash)).unique();
-    if (!row || row.clientKind === "public" || row.revokedAt !== undefined) return null;
-    const community = await ctx.db.get(row.communityId) as any;
-    if (!community || (community.lifecycleStatus && community.lifecycleStatus !== "active")) return null;
-    return { appId: row.appId, communityId: row.communityId };
-  },
+  handler: (ctx, args) => resolveConnectedAppBySecret(ctx, args.secretHash),
 });
 
 export const connectedAppDoctorInternal = internalQuery({
