@@ -18,6 +18,8 @@ const gatewayFixture = `
 import { conversation, messages } from "/@fs/${root}scripts/fixtures/mediaReadingData.ts";
 export const createCloudDirectMessagesLiveClient = () => ({ close() {} });
 export const listCloudDirectConversations = async () => [conversation];
+export const listCloudDirectMessagesPage = async ({ conversationId, beforeSeq, limit = 60 }) =>
+  messages.filter(row => row.conversation_id === conversationId && (beforeSeq == null || row.seq < beforeSeq)).slice(-limit);
 export const listCloudNetworkPeople = async () => ({ people: [], source_community_count: 0 });
 export const listCloudDirectMessagePeerPresence = async () => [];
 export const subscribeCloudDirectConversations = ({ onUpdate }) => { onUpdate([conversation]); return () => {}; };

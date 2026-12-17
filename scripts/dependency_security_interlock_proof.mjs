@@ -74,7 +74,7 @@ assert.equal(
 );
 assert.equal(
   webLock.packages?.["node_modules/dompurify"]?.version,
-  "3.4.17",
+  "3.5.1",
   "web lock must resolve the patched DOMPurify release",
 );
 
