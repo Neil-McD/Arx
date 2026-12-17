@@ -543,6 +543,10 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
           ? undefined
           : current?.riskStateChangedAt;
 
+    const previousPeriodEndAt = current?.currentPeriodEndAt;
+    const previousCancelAtPeriodEnd = Boolean(
+      current?.cancelAtPeriodEnd || previousStatus === "cancel_at_period_end",
+    );
     const patch = {
       source: currentSource === "stripe" || currentSource === "external_sync" ? current?.source : source,
       pricePointId,
@@ -564,6 +568,10 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       ...statusFields,
       updatedAt: nowMs,
     };
+    const periodEndChanged = patch.currentPeriodEndAt !== previousPeriodEndAt;
+    const cancelAtPeriodEndChanged =
+      Boolean((patch as { cancelAtPeriodEnd?: boolean }).cancelAtPeriodEnd || status === "cancel_at_period_end") !==
+      previousCancelAtPeriodEnd;
 
     if (reCancel) {
       await ctx.scheduler.runAfter(0, internal.communityAdmin.cancelCommunitySubscriptionsAtPeriodEndInternal, {
@@ -671,9 +679,11 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     await markCommunityMemberViewCountsStale(ctx, args.communityId, nowMs);
     await markCommunityBillingSummaryStale(ctx, args.communityId, nowMs);
     // Recorded: their plan's pods follow, then connected apps hear of it. The
-    // subscription's own status counts too: someone kept in by an app sale who
-    // stops paying Polynet no longer holds the plan that payment bought.
-    if (accessChanged || status !== previousStatus) await memberAccessChanged(ctx, args.communityId, args.userId);
+    // subscription's own status, period end, and cancel-at-period-end flag count
+    // too so connected apps receive renewal and cancellation updates without polling.
+    if (accessChanged || status !== previousStatus || periodEndChanged || cancelAtPeriodEndChanged) {
+      await memberAccessChanged(ctx, args.communityId, args.userId);
+    }
     if (reactivated) {
       try {
         const nextSequence = Math.max(1, Math.floor(Number(updatedMembership.activationSequence ?? 1)));

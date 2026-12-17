@@ -481,3 +481,135 @@ test("the subscription-only check never echoes free, unverified, expired, refund
   expect((await t.fetch(url)).status).toBe(401);
   expect((await t.fetch(url + "&source=union", { headers: { authorization: "Bearer " + app.secret } })).status).toBe(400);
 });
+
+test("auto-renewing Polynet subscriptions survive delayed renewal webhooks within grace while canceled ones end at period end", async () => {
+  const { POLYNET_RENEWAL_WEBHOOK_GRACE_MS } = await import("./communityHeldTiers");
+  const baseNow = Date.UTC(2026, 5, 1, 12, 0, 0);
+  const dateNowSpy = vi.spyOn(Date, "now");
+  try {
+    dateNowSpy.mockReturnValue(baseNow);
+    const t = convexTest(schema, modules);
+    const { app, communityId, basePrice } = await setup(t);
+    const userId = await newUser(t, "renewer");
+    const email = "renewer@example.com";
+    const periodEnd = baseNow + 60 * 60_000;
+    const subId = await t.run(async (ctx) => {
+      const membershipId = await ctx.db.insert("communityMemberships", {
+        communityId, userId, role: "member", accessSource: "paid_subscription", pricePointId: basePrice,
+        state: "active", activationSequence: 1, activatedAt: baseNow, createdAt: baseNow, updatedAt: baseNow,
+      });
+      return ctx.db.insert("communitySubscriptions", {
+        communityId, userId, membershipId, pricePointId: basePrice, source: "stripe", status: "active",
+        providerSubscriptionId: "sub_renew_1", providerAccountId: "acct_live", currentPeriodEndAt: periodEnd,
+        cancelAtPeriodEnd: false, createdAt: baseNow, updatedAt: baseNow,
+      });
+    });
+
+    // 1 hour past periodEnd before Stripe's renewal webhook lands: still allowed for auto-renewing sub.
+    dateNowSpy.mockReturnValue(periodEnd + 60 * 60_000);
+    expect(await purchased(t, app.secret, email)).toMatchObject({
+      allowed: true,
+      period_end_ms: periodEnd,
+      cancel_at_period_end: false,
+      grants: ["community", "de:connect"],
+    });
+
+    // If the member had scheduled cancellation at period end, access ends immediately past periodEnd (zero grace).
+    await t.run((ctx) => ctx.db.patch(subId, { cancelAtPeriodEnd: true, status: "cancel_at_period_end" }));
+    expect(await purchased(t, app.secret, email)).toEqual({
+      source: "polynet", app_id: app.app_id, allowed: false, tier: null, grants: [],
+    });
+
+    // Restore auto-renewing state, then advance past the 48h grace window: fails closed.
+    await t.run((ctx) => ctx.db.patch(subId, { cancelAtPeriodEnd: false, status: "active" }));
+    dateNowSpy.mockReturnValue(periodEnd + POLYNET_RENEWAL_WEBHOOK_GRACE_MS + 1);
+    expect(await purchased(t, app.secret, email)).toEqual({
+      source: "polynet", app_id: app.app_id, allowed: false, tier: null, grants: [],
+    });
+  } finally {
+    dateNowSpy.mockRestore();
+  }
+});
+
+test("plain subscription renewals and cancel_at_period_end toggles emit access.changed to connected apps", async () => {
+  const t = convexTest(schema, modules);
+  const { app, communityId, basePrice } = await setup(t);
+  await t.withIdentity({ subject: "owner-subject" }).mutation(api.connectedApps.updateConnectedApp, {
+    communityId,
+    appId: app.app_id,
+    webhookUrl: "https://app.example.com/webhooks/polynet",
+  });
+  const userId = await newUser(t, "subscriber");
+  const initialEnd = NOW + 30 * 24 * 60 * 60_000;
+  const renewedEnd = NOW + 60 * 24 * 60 * 60_000;
+  await t.run(async (ctx) => {
+    const membershipId = await ctx.db.insert("communityMemberships", {
+      communityId, userId, role: "member", accessSource: "paid_subscription", pricePointId: basePrice,
+      state: "active", activationSequence: 1, activatedAt: NOW, createdAt: NOW, updatedAt: NOW,
+    });
+    await ctx.db.insert("communitySubscriptions", {
+      communityId, userId, membershipId, pricePointId: basePrice, source: "stripe", status: "active",
+      providerSubscriptionId: "sub_notify_1", providerAccountId: "acct_live", currentPeriodEndAt: initialEnd,
+      cancelAtPeriodEnd: false, createdAt: NOW, updatedAt: NOW,
+    });
+  });
+
+  const before = (await t.run((ctx) => ctx.db.query("connectedAppDeliveries").collect())).length;
+  // Plain renewal: status stays "active" and pricePointId stays the same, only currentPeriodEndAt advances.
+  await t.mutation(internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal, {
+    communityId,
+    userId,
+    source: "stripe",
+    status: "active",
+    pricePointId: basePrice,
+    providerAccountId: "acct_live",
+    providerSubscriptionId: "sub_notify_1",
+    currentPeriodEndIso: new Date(renewedEnd).toISOString(),
+    cancelAtPeriodEnd: false,
+    providerEventCreatedAt: NOW + 1000,
+    nowMs: NOW + 1000,
+  });
+  const afterRenewal = await t.run((ctx) => ctx.db.query("connectedAppDeliveries").collect());
+  expect(afterRenewal.length).toBe(before + 1);
+  expect(afterRenewal[afterRenewal.length - 1]).toMatchObject({
+    email: "subscriber@example.com",
+    type: "access.changed",
+  });
+
+  // No-op duplicate webhook with identical period end and flags must not spam access.changed.
+  await t.mutation(internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal, {
+    communityId,
+    userId,
+    source: "stripe",
+    status: "active",
+    pricePointId: basePrice,
+    providerAccountId: "acct_live",
+    providerSubscriptionId: "sub_notify_1",
+    currentPeriodEndIso: new Date(renewedEnd).toISOString(),
+    cancelAtPeriodEnd: false,
+    providerEventCreatedAt: NOW + 2000,
+    nowMs: NOW + 2000,
+  });
+  expect((await t.run((ctx) => ctx.db.query("connectedAppDeliveries").collect())).length).toBe(before + 1);
+
+  // Toggling cancelAtPeriodEnd to true notifies connected apps.
+  await t.mutation(internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal, {
+    communityId,
+    userId,
+    source: "stripe",
+    status: "active",
+    pricePointId: basePrice,
+    providerAccountId: "acct_live",
+    providerSubscriptionId: "sub_notify_1",
+    currentPeriodEndIso: new Date(renewedEnd).toISOString(),
+    cancelAtPeriodEnd: true,
+    providerEventCreatedAt: NOW + 3000,
+    nowMs: NOW + 3000,
+  });
+  const afterCancelToggle = await t.run((ctx) => ctx.db.query("connectedAppDeliveries").collect());
+  expect(afterCancelToggle.length).toBe(before + 2);
+  expect(afterCancelToggle[afterCancelToggle.length - 1]).toMatchObject({
+    email: "subscriber@example.com",
+    type: "access.changed",
+  });
+});

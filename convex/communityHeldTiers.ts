@@ -6,6 +6,11 @@
 import { communityMembershipRowIsActive, communitySubscriptionStatusGrantsAccess, getUniqueCommunityMembershipByPair, resolveCommunityLens } from "./communityCore";
 
 export const BASE_TIER_KEY = "member";
+// Auto-renewing Stripe subscriptions can receive invoice.paid / subscription.updated
+// webhooks minutes to hours after currentPeriodEndAt. Keep source="polynet" access
+// continuous through that grace window while ending canceled subscriptions strictly
+// at currentPeriodEndAt.
+export const POLYNET_RENEWAL_WEBHOOK_GRACE_MS = 48 * 60 * 60 * 1000;
 
 export type HeldTier = { key: string; name: string; rank: number; grants: string[]; podChannelIds: any[] };
 
@@ -29,10 +34,17 @@ export async function heldTiers(ctx: any, communityId: any, userId: any, source?
   let subscription: { periodEnd: number; cancelAtPeriodEnd: boolean } | undefined;
   if (source === "polynet") {
     const row = active.length === 1 ? active[0] : null;
+    const cancelAtPeriodEnd = Boolean(row?.cancelAtPeriodEnd || row?.status === "cancel_at_period_end");
+    const effectiveEndAt =
+      typeof row?.currentPeriodEndAt === "number"
+        ? cancelAtPeriodEnd
+          ? row.currentPeriodEndAt
+          : row.currentPeriodEndAt + POLYNET_RENEWAL_WEBHOOK_GRACE_MS
+        : 0;
     if (!row || row.source !== "stripe" || !row.providerSubscriptionId || !row.providerAccountId ||
         row.communityId !== communityId || row.userId !== userId || row.pricePointId !== membership.pricePointId ||
-        row.providerCanceled || row.riskAccessState === "revoked" || !(row.currentPeriodEndAt > Date.now())) return null;
-    subscription = { periodEnd: row.currentPeriodEndAt, cancelAtPeriodEnd: row.cancelAtPeriodEnd || row.status === "cancel_at_period_end" };
+        row.providerCanceled || row.riskAccessState === "revoked" || !(effectiveEndAt > Date.now())) return null;
+    subscription = { periodEnd: row.currentPeriodEndAt, cancelAtPeriodEnd };
   }
   if (membership.accessSource !== "app_grant" && polynetPays) {
     const price = membership.pricePointId ? await ctx.db.get(membership.pricePointId) as any : null;
