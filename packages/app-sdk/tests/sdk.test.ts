@@ -511,4 +511,125 @@ describe("@polynet/app-sdk", () => {
       blockedReason: "too_early",
     });
   });
+
+  test("server commerce helpers verify connection, doctor, source=polynet purchases, sales reporting, and Standard Webhooks", async () => {
+    const { verifyPolynetWebhook } = await import("../src/index.js");
+    const { createHmac } = await import("node:crypto");
+    const seen: Array<{ method: string; url: string; body?: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : undefined;
+      seen.push({ method, url: url.replace("https://api.polynet.test", ""), body: parsedBody });
+      if (url.endsWith("/apps/v1/connection")) {
+        return Response.json({ app_id: TEST_APP_ID });
+      }
+      if (url.endsWith("/apps/v1/doctor")) {
+        return Response.json({
+          ok: true,
+          app_id: TEST_APP_ID,
+          name: "DE",
+          client_kind: "confidential",
+          community: { slug: "de", name: "DE", entry_policy: "paid_subscription" },
+          app_url: "https://de.example.com",
+          redirect_urls: [],
+          webhook: { configured: true, url: "https://de.example.com/wh", last_delivery_status: "delivered", last_delivery_at: "2026-12-17T00:00:00.000Z" },
+          plans: [{ key: "member", name: "Connect", grants: ["community", "de:connect"], monthly_amount_base_units: 4700, currency: "usd" }],
+          checked_at: "2026-12-17T00:00:00.000Z",
+        });
+      }
+      if (url.includes("/apps/v1/access") && url.includes("source=polynet")) {
+        return Response.json({
+          source: "polynet",
+          app_id: TEST_APP_ID,
+          allowed: true,
+          tier: { key: "setter", name: "Setter" },
+          grants: ["community", "de:setter"],
+          member_id: `pusr_${"1".repeat(32)}`,
+          period_end_ms: Date.now() + 86_400_000,
+          cancel_at_period_end: false,
+        });
+      }
+      if (url.endsWith("/apps/v1/sales")) {
+        return Response.json({ outcome: "in" });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const app = createPolynetApp({
+      appId: TEST_APP_ID,
+      appSecret: TEST_APP_SECRET,
+      apiOrigin: "https://api.polynet.test",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await app.connection.verify()).toEqual({ app_id: TEST_APP_ID });
+    const doctor = await app.connection.doctor();
+    expect(doctor.ok).toBe(true);
+    expect(doctor.plans[0]?.grants).toEqual(["community", "de:connect"]);
+
+    const purchase = await app.purchases.getPolynetPurchase("Buyer@Example.com");
+    expect(purchase.allowed).toBe(true);
+    if (purchase.allowed) {
+      expect(purchase.grants).toEqual(["community", "de:setter"]);
+    }
+
+    const reported = await app.sales.report({
+      email: "Buyer@Example.com",
+      active: true,
+      tier: "setter",
+      external_ref: "sub_123",
+    });
+    expect(reported).toEqual({ outcome: "in" });
+    expect(seen.find((s) => s.method === "POST")?.body).toEqual({
+      email: "buyer@example.com",
+      active: true,
+      tier: "setter",
+      external_ref: "sub_123",
+    });
+
+    // Fail-closed if upstream returns a mismatched app_id on source=polynet.
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ source: "polynet", app_id: "app_other", allowed: true, tier: null, grants: [] }),
+    );
+    await expect(app.purchases.getPolynetPurchase("buyer@example.com")).rejects.toMatchObject({
+      code: "purchase_binding_invalid",
+    });
+
+    // Standard Webhooks verification (valid, tampered, expired, and multi-sig).
+    const rawKey = Buffer.from("polynet-sdk-test-signing-key-32b");
+    const signingSecret = `whsec_${rawKey.toString("base64")}`;
+    const rawBody = JSON.stringify({ type: "access.changed", data: { email: "buyer@example.com" } });
+    const id = "evt_sdk_1";
+    const ts = 1_800_000_000;
+    const validSig = `v1,${createHmac("sha256", rawKey).update(`${id}.${ts}.${rawBody}`).digest("base64")}`;
+
+    const ok = await verifyPolynetWebhook({
+      rawBody,
+      headers: {
+        "webhook-id": id,
+        "webhook-timestamp": String(ts),
+        "webhook-signature": `v1,invalid== ${validSig}`,
+      },
+      signingSecret,
+      nowMs: ts * 1000 + 30_000,
+    });
+    expect(ok).toMatchObject({ ok: true, id, timestamp: ts, event: { type: "access.changed" } });
+
+    const tampered = await app.webhooks.verify({
+      rawBody: rawBody + " ",
+      headers: { "webhook-id": id, "webhook-timestamp": String(ts), "webhook-signature": validSig },
+      signingSecret,
+      nowMs: ts * 1000 + 30_000,
+    });
+    expect(tampered).toEqual({ ok: false, status: 401, error: "invalid_signature" });
+
+    const expired = await verifyPolynetWebhook({
+      rawBody,
+      headers: { "webhook-id": id, "webhook-timestamp": String(ts), "webhook-signature": validSig },
+      signingSecret,
+      nowMs: ts * 1000 + 400_000,
+    });
+    expect(expired).toEqual({ ok: false, status: 401, error: "timestamp_out_of_range" });
+  });
 });

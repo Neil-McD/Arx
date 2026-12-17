@@ -4,7 +4,7 @@
 // time (Polynet's app or the community's own site).
 import { v } from "convex/values";
 import { internalQuery } from "./_generated/server";
-import { communityHasCustomSite, storedCommunityMemberExperience } from "./communitySites";
+import { storedCommunityMemberExperience } from "./communitySites";
 
 export const OWNER_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
 const KIND = "member_experience" as const;
@@ -29,7 +29,6 @@ export const readMemberExperienceForTrustedManagerInternal = internalQuery({
     const waiting = await pendingRequest(ctx, community._id);
     return {
       members_use: await storedCommunityMemberExperience(ctx, community as any),
-      has_custom_site: await communityHasCustomSite(ctx, community._id),
       waiting_for_owner_approval: waiting && waiting.expiresAt > Date.now() ? publicRequest(waiting) : null,
     };
   },

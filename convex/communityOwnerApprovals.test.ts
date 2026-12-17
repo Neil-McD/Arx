@@ -67,9 +67,9 @@ test("readMemberExperienceForTrustedManagerInternal reports active vs expired ap
   });
   expect(active).toMatchObject({
     members_use: "app",
-    has_custom_site: true,
     waiting_for_owner_approval: { to: "site" },
   });
+  expect(active).not.toHaveProperty("has_custom_site");
 
   await t.run((ctx) => ctx.db.patch(ids.pendingId as any, { expiresAt: Date.now() - 1 }));
   const expired = await t.query(internal.communityOwnerApprovals.readMemberExperienceForTrustedManagerInternal, {

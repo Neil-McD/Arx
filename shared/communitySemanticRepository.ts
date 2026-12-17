@@ -70,6 +70,10 @@ export const POLYNET_BUILDER_JOURNEY_PATH = "/builder/journey.json";
 export const POLYNET_BUILDER_JOURNEY_DIRECTORY_PATH = "/builder/journey/";
 // Its Pods (details, hosts, members, pending join requests, Guide seating), for owners and admins.
 export const POLYNET_BUILDER_PODS_PATH = "/builder/pods.json";
+// Its membership plans, prices, grants, and member counts, for owners and admins.
+export const POLYNET_BUILDER_PLANS_PATH = "/builder/plans.json";
+// Its connected apps (public browser worlds and server apps; never secrets), for owners and admins.
+export const POLYNET_BUILDER_APPS_PATH = "/builder/apps.json";
 export const POLYNET_BUILDER_RESOURCES_DIRECTORY_PATH = "/builder/resources/";
 
 export const BUILDER_JOURNEY_STATUS_SLICES = [
@@ -488,6 +492,8 @@ export function parsePolynetSemanticPath(value: unknown) {
     value === POLYNET_BUILDER_BRIEF_PATH ||
     value === POLYNET_BUILDER_SUGGESTIONS_PATH ||
     value === POLYNET_BUILDER_PODS_PATH ||
+    value === POLYNET_BUILDER_PLANS_PATH ||
+    value === POLYNET_BUILDER_APPS_PATH ||
     Boolean(builderJourneySlice) ||
     /^\/builder\/join-requests\/[A-Za-z0-9]+\.md$/.test(value) ||
     /^\/events\/event:[A-Za-z0-9_-]+:[0-9]{1,16}\.md$/.test(value) ||
@@ -634,6 +640,8 @@ export function validateCommunitySemanticOperationInput(args: {
     parsed.path === POLYNET_BUILDER_BRIEF_PATH ||
     parsed.path === POLYNET_BUILDER_SUGGESTIONS_PATH ||
     parsed.path === POLYNET_BUILDER_PODS_PATH ||
+    parsed.path === POLYNET_BUILDER_PLANS_PATH ||
+    parsed.path === POLYNET_BUILDER_APPS_PATH ||
     builderJourneySlice?.kind === "stage" ||
     builderJourneySlice?.kind === "status" ||
     /^\/builder\/join-requests\/[A-Za-z0-9]+\.md$/.test(parsed.path) ||

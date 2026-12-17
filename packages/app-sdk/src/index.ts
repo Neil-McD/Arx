@@ -1,6 +1,11 @@
 export {
   CONNECTED_APP_MEMBER_SCOPES,
   type AccessTier,
+  type AppConnectionInfo,
+  type AppDoctorPlan,
+  type AppDoctorReport,
+  type AppSaleAttribution,
+  type AppSaleRevenue,
   type AppSurfaceContext,
   type ChannelListOptions,
   type CourseProgressPage,
@@ -41,9 +46,13 @@ export {
   type Page,
   type PodJoinResult,
   type PolynetErrorPayload,
+  type PolynetPurchaseAccess,
   type PublicAppAdmission,
   type PublicAppAdmissionPlan,
   type ReactionResult,
+  type ReportAppSaleInput,
+  type ReportAppSaleOutcome,
+  type ReportAppSaleResult,
   type RequestOptions,
   type StreamTurnOptions,
   type WaitForTurnOptions,
@@ -63,3 +72,9 @@ export {
   type MemberClient,
   type PolynetApp,
 } from "./client.js";
+export {
+  verifyPolynetWebhook,
+  type PolynetWebhookEvent,
+  type VerifyPolynetWebhookInput,
+  type VerifyPolynetWebhookResult,
+} from "./webhooks.js";

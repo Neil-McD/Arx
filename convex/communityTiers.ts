@@ -14,7 +14,7 @@ import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
 // Grants are worked out when asked, from the membership's own price and its
 // pods, never stored apart, so they can't drift from billing.
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { communityMembershipRowIsActive, requireCommunityManager } from "./communityCore";
 import { BASE_TIER_KEY } from "./communityHeldTiers";
@@ -101,45 +101,57 @@ async function manager(ctx: any, args: { authSubject?: string; communityId: any 
   return { userId, community };
 }
 
+async function readCommunityTiers(ctx: any, communityId: any) {
+  const rows = await tierRows(ctx, communityId);
+  const base = rows.find((row: any) => row.key === BASE_TIER_KEY);
+  const memberships = await ctx.db.query("communityMemberships")
+    .withIndex("by_community", (q: any) => q.eq("communityId", communityId)).take(5000);
+  const priceTier = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const membership of memberships) {
+    if (!communityMembershipRowIsActive(membership)) continue;
+    let key = BASE_TIER_KEY;
+    if (membership.pricePointId) {
+      const id = String(membership.pricePointId);
+      if (!priceTier.has(id)) priceTier.set(id, ((await ctx.db.get(membership.pricePointId)) as any)?.tierKey ?? BASE_TIER_KEY);
+      key = priceTier.get(id)!;
+    }
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const tiers = [];
+  const all = [
+    { key: BASE_TIER_KEY, name: base?.name ?? "Membership", rank: 0, grants: base?.grants ?? [], podChannelIds: base?.podChannelIds ?? [], archivedAt: undefined },
+    ...rows.filter((row: any) => row.key !== BASE_TIER_KEY).sort((a: any, b: any) => a.rank - b.rank),
+  ];
+  for (const tier of all) {
+    const price = await currentTierPrice(ctx, communityId, tier.key);
+    tiers.push({
+      key: tier.key, name: tier.name, rank: tier.rank, grants: tier.grants,
+      pod_channel_ids: (tier.podChannelIds ?? []).map(String),
+      base: tier.key === BASE_TIER_KEY, archived: Boolean(tier.archivedAt),
+      monthly_amount_base_units: price ? price.amountBaseUnits : null,
+      currency: price ? price.currency : "usd",
+      members: counts.get(tier.key) ?? 0,
+    });
+  }
+  return { tiers };
+}
+
 // The builder's view: every tier, its current monthly price and grants, and
 // how many members hold it.
 export const listCommunityTiers = query({
   args: { authSubject: v.optional(v.string()), communityId: v.id("communities") },
   handler: async (ctx, args) => {
     await manager(ctx, args);
-    const rows = await tierRows(ctx, args.communityId);
-    const base = rows.find((row: any) => row.key === BASE_TIER_KEY);
-    const memberships = await ctx.db.query("communityMemberships")
-      .withIndex("by_community", (q: any) => q.eq("communityId", args.communityId)).take(5000);
-    const priceTier = new Map<string, string>();
-    const counts = new Map<string, number>();
-    for (const membership of memberships) {
-      if (!communityMembershipRowIsActive(membership)) continue;
-      let key = BASE_TIER_KEY;
-      if (membership.pricePointId) {
-        const id = String(membership.pricePointId);
-        if (!priceTier.has(id)) priceTier.set(id, ((await ctx.db.get(membership.pricePointId)) as any)?.tierKey ?? BASE_TIER_KEY);
-        key = priceTier.get(id)!;
-      }
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    const tiers = [];
-    const all = [
-      { key: BASE_TIER_KEY, name: base?.name ?? "Membership", rank: 0, grants: base?.grants ?? [], podChannelIds: base?.podChannelIds ?? [], archivedAt: undefined },
-      ...rows.filter((row: any) => row.key !== BASE_TIER_KEY).sort((a: any, b: any) => a.rank - b.rank),
-    ];
-    for (const tier of all) {
-      const price = await currentTierPrice(ctx, args.communityId, tier.key);
-      tiers.push({
-        key: tier.key, name: tier.name, rank: tier.rank, grants: tier.grants,
-        pod_channel_ids: (tier.podChannelIds ?? []).map(String),
-        base: tier.key === BASE_TIER_KEY, archived: Boolean(tier.archivedAt),
-        monthly_amount_base_units: price ? price.amountBaseUnits : null,
-        currency: price ? price.currency : "usd",
-        members: counts.get(tier.key) ?? 0,
-      });
-    }
-    return { tiers };
+    return await readCommunityTiers(ctx, args.communityId);
+  },
+});
+
+export const listCommunityTiersForTrustedManagerInternal = internalQuery({
+  args: { userId: v.id("users"), communityId: v.id("communities") },
+  handler: async (ctx, args) => {
+    await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
+    return await readCommunityTiers(ctx, args.communityId);
   },
 });
 

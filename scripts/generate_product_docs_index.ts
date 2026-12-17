@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -76,13 +76,18 @@ export type ProductDocsArtifacts = {
   indexJson: string;
   llmsTxt: string;
   llmsFullTxt: string;
+  catalogTs: string;
 };
 
 const repoRoot = process.cwd();
 const manifestRelativePath = "docs/product/manifest.json";
 const generatedIndexRelativePath = "docs/product/generated/index.json";
 const llmsRelativePath = "docs/product/llms.txt";
+const publicLlmsRelativePath = "apps/web/public/llms.txt";
 const llmsFullRelativePath = "docs/product/llms-full.txt";
+const catalogTsRelativePath = "shared/productDocsCatalog.generated.ts";
+const CANONICAL_WEB_ORIGIN = "https://www.polynet.ai";
+const PRODUCT_DOC_SUBDIRS = ["primitives", "guides", "reference"] as const;
 
 function repoPath(relativePath: string): string {
   return path.join(repoRoot, relativePath);
@@ -283,7 +288,29 @@ function normalizeSearchMetadata(raw: ProductDocSearchMetadataInput | undefined)
   };
 }
 
+function assertAllProductMarkdownIndexed(manifest: ProductDocsManifest): void {
+  const indexedSources = new Set(manifest.docs.map((doc) => doc.source.replace(/\\/g, "/")));
+  const unindexed: string[] = [];
+  for (const subdir of PRODUCT_DOC_SUBDIRS) {
+    const dirAbs = repoPath(path.join("docs/product", subdir));
+    if (!existsSync(dirAbs)) continue;
+    for (const entry of readdirSync(dirAbs, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+      const rel = `docs/product/${subdir}/${entry.name}`;
+      if (!indexedSources.has(rel)) {
+        unindexed.push(rel);
+      }
+    }
+  }
+  if (unindexed.length > 0) {
+    throw new Error(
+      `Unindexed product doc(s) missing from ${manifestRelativePath}: ${unindexed.sort().join(", ")}`,
+    );
+  }
+}
+
 function buildIndex(manifest: ProductDocsManifest, manifestRaw: string): ProductDocsIndex {
+  assertAllProductMarkdownIndexed(manifest);
   const docs: ProductDocIndexEntry[] = manifest.docs.map((doc) => {
     if (!existsSync(repoPath(doc.source))) {
       throw new Error(`Missing product doc source: ${doc.source}`);
@@ -355,39 +382,55 @@ function buildIndex(manifest: ProductDocsManifest, manifestRaw: string): Product
 
 function buildLlmsTxt(index: ProductDocsIndex): string {
   const lines = [
-    "# Polynet Product Docs",
+    "# Polynet",
     "",
-    "This is the compact LLM entrypoint for Polynet product documentation.",
-    "Use it to choose the smallest relevant document before reading full context.",
+    "> Polynet is where communities live, each with its own AI guide. Hosts run channels, courses, events, pods and paid memberships; the guide answers members from the community's own courses and conversations, keeps what the community learns, and helps the host keep members moving. People can connect their own AI (Claude, ChatGPT, Codex, Cursor and others) to the communities they belong to, and builders can power custom worlds or connect their own SaaS apps on top of the same backend.",
     "",
-    "## Platform Value Prop",
+    "## Connect your AI (Official MCP)",
     "",
-    "Polynet lets founders build communities that can think, remember, and act with AI.",
-    "Each community has one community agent that acts for each member inside that member's permissions, alongside chat, resources, events, accepted memory, access control, payments, and the official Polynet MCP.",
+    `- Official remote MCP server: ${CANONICAL_WEB_ORIGIN}/runtime/mcp (streamable HTTP).`,
+    `- OAuth 2.1 discovery: ${CANONICAL_WEB_ORIGIN}/.well-known/oauth-protected-resource (RFC 9728). Never ask a person for a password or token.`,
+    "- Each person acts with exactly their own role in each community (member, moderator or builder); the server re-checks every request.",
+    "- Start with `polynet_list` at `/`, and follow only the paths it returns.",
+    `- Setup steps for each AI tool: ${CANONICAL_WEB_ORIGIN}/ai`,
     "",
-    "## Retrieval Rule",
+    "## Build a world or connect your app",
     "",
-    "Read only the specific docs needed for the task. Prefer precise slugs over broad context.",
+    `- **Build a browser world or custom frontend** (static site, Three.js, Vite, React, Next.js — zero backend secrets, OAuth PKCE, \`@polynet/app-sdk/browser\`): [${CANONICAL_WEB_ORIGIN}/docs/guides/build-a-connected-member-app.md](${CANONICAL_WEB_ORIGIN}/docs/guides/build-a-connected-member-app.md)`,
+    `- **Connect an existing SaaS or paid product** (One Door: keep your own sign-in & checkout, report sales with \`POST /apps/v1/sales\`, verify Polynet purchases with \`GET /apps/v1/access?source=polynet\`, receive Standard Webhooks): [${CANONICAL_WEB_ORIGIN}/docs/guides/connect-your-app.md](${CANONICAL_WEB_ORIGIN}/docs/guides/connect-your-app.md)`,
+    `- **Connect your coding agent via MCP**: [${CANONICAL_WEB_ORIGIN}/docs/guides/connect-polynet-mcp.md](${CANONICAL_WEB_ORIGIN}/docs/guides/connect-polynet-mcp.md)`,
+    `- **Full docs in one Markdown file**: [${CANONICAL_WEB_ORIGIN}/llms-full.txt](${CANONICAL_WEB_ORIGIN}/llms-full.txt)`,
     "",
-    "## Default Document",
+    "## Using Polynet through an AI",
     "",
-    `- \`${index.default_slug}\``,
+    "- Read a community's rules (`/communities/<slug>/rules.md`) before writing anything there.",
+    "- Posts and replies go out as the person, marked as made through an AI.",
+    "- Some host actions (roles, removals, publishing) wait for the person's own Yes inside Polynet.",
+    "- Joining and paying happen in Polynet, not through an AI.",
     "",
-    "## Directory",
+    "## Documentation",
+    "",
+    `Fetch any page directly as raw Markdown at \`${CANONICAL_WEB_ORIGIN}/docs/<slug>.md\` or send \`Accept: text/markdown\` to \`${CANONICAL_WEB_ORIGIN}/docs/<slug>\`.`,
     "",
   ];
 
   for (const doc of index.docs) {
-    lines.push(`- \`${doc.slug}\` (${doc.section}) — ${doc.title}: ${doc.summary}`);
+    lines.push(
+      `- [${doc.title}](${CANONICAL_WEB_ORIGIN}/docs/${doc.slug}.md) (${doc.section}): ${doc.summary}`,
+    );
   }
 
   lines.push(
     "",
-    "## Search Contract",
+    "## Pages",
     "",
-    "- Searchable directory: `docs/product/generated/index.json`",
-    "- Search contract: `docs/product/search-contract.md`",
-    "- Full generated context: `docs/product/llms-full.txt`",
+    `- [Home](${CANONICAL_WEB_ORIGIN}/): what Polynet is`,
+    `- [Use your own AI](${CANONICAL_WEB_ORIGIN}/ai): connect Claude, ChatGPT, Codex, Cursor and others`,
+    `- [Pricing](${CANONICAL_WEB_ORIGIN}/pricing): free to build; paid plans add the AI guide`,
+    `- [Communities](${CANONICAL_WEB_ORIGIN}/discover): communities open to join`,
+    `- [The Polynet community](${CANONICAL_WEB_ORIGIN}/c/polynet): see a live community`,
+    `- [Terms](${CANONICAL_WEB_ORIGIN}/terms) and [Privacy](${CANONICAL_WEB_ORIGIN}/privacy)`,
+    "- Support: support@polynet.ai",
     "",
   );
 
@@ -430,6 +473,31 @@ function buildLlmsFullTxt(index: ProductDocsIndex): string {
   return `${lines.join("\n").trim()}\n`;
 }
 
+function buildCatalogTs(index: ProductDocsIndex): string {
+  const entries = index.docs.map((doc) => ({
+    slug: doc.slug,
+    title: doc.title,
+    section: doc.section,
+    summary: doc.summary,
+    content: doc.content,
+  }));
+  return [
+    "// Generated by `npm run generate:product-docs-index` from `docs/product/manifest.json`.",
+    "// Do not edit directly.",
+    "",
+    "export type ProductDocCatalogEntry = {",
+    "  slug: string;",
+    "  title: string;",
+    "  section: string;",
+    "  summary: string;",
+    "  content: string;",
+    "};",
+    "",
+    `export const PRODUCT_DOCS_CATALOG: ReadonlyArray<ProductDocCatalogEntry> = ${JSON.stringify(entries, null, 2)};`,
+    "",
+  ].join("\n");
+}
+
 export function buildProductDocsArtifacts(): ProductDocsArtifacts {
   const manifestRaw = readText(manifestRelativePath);
   const manifest = JSON.parse(manifestRaw) as ProductDocsManifest;
@@ -439,6 +507,7 @@ export function buildProductDocsArtifacts(): ProductDocsArtifacts {
     indexJson: `${JSON.stringify(index, null, 2)}\n`,
     llmsTxt: buildLlmsTxt(index),
     llmsFullTxt: buildLlmsFullTxt(index),
+    catalogTs: buildCatalogTs(index),
   };
 }
 
@@ -447,10 +516,14 @@ export function writeProductDocsArtifacts(): void {
   mkdirSync(repoPath("docs/product/generated"), { recursive: true });
   writeFileSync(repoPath(generatedIndexRelativePath), artifacts.indexJson);
   writeFileSync(repoPath(llmsRelativePath), artifacts.llmsTxt);
+  writeFileSync(repoPath(publicLlmsRelativePath), artifacts.llmsTxt);
   writeFileSync(repoPath(llmsFullRelativePath), artifacts.llmsFullTxt);
+  writeFileSync(repoPath(catalogTsRelativePath), artifacts.catalogTs);
   console.log(`Wrote ${generatedIndexRelativePath}`);
   console.log(`Wrote ${llmsRelativePath}`);
+  console.log(`Wrote ${publicLlmsRelativePath}`);
   console.log(`Wrote ${llmsFullRelativePath}`);
+  console.log(`Wrote ${catalogTsRelativePath}`);
 }
 
 const invokedPath = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : "";

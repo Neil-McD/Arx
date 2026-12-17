@@ -14,10 +14,15 @@ In plain words: you can read, run, change and share it. If you run a modified
 version as a service for other people, you must offer them your source code
 under the same license.
 
-## What builders use
+## What builders use: MIT
 
-Community sites, the CLI and the site SDK were removed on Nov 13, 2026; there
-are no separately licensed builder packages in this repository today.
+The official builder SDK (`packages/app-sdk/`, published as `@polynet/app-sdk`)
+and AI agent plugins/skills (`plugins/`) are licensed under the
+**MIT License** (`MIT`), so you can embed them in any commercial, closed-source,
+or open-source app or world without AGPL copyleft obligations.
+
+Legacy community sites, `@polynet/cli`, and the old site SDK were retired on
+Nov 13, 2026.
 
 ## Not covered
 

@@ -613,3 +613,38 @@ test("plain subscription renewals and cancel_at_period_end toggles emit access.c
     type: "access.changed",
   });
 });
+
+test("GET /apps/v1/doctor authenticates the server secret and reports community, plans, and webhook readiness without PII", async () => {
+  const t = convexTest(schema, modules);
+  const { app, communityId } = await setup(t);
+  await t.withIdentity({ subject: "owner-subject" }).mutation(api.connectedApps.updateConnectedApp, {
+    communityId,
+    appId: app.app_id,
+    webhookUrl: "https://de.example.com/api/polynet/webhook",
+  });
+
+  expect((await t.fetch("/apps/v1/doctor")).status).toBe(401);
+  const res = await t.fetch("/apps/v1/doctor", {
+    headers: { authorization: `Bearer ${app.secret}` },
+  });
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body).toMatchObject({
+    ok: true,
+    app_id: app.app_id,
+    name: "DE",
+    client_kind: "confidential",
+    community: {
+      slug: "de-pilot",
+      name: "Distribution Engineer",
+      entry_policy: "paid_subscription",
+    },
+    webhook: {
+      configured: true,
+      url: "https://de.example.com/api/polynet/webhook",
+    },
+  });
+  expect(body.plans.map((p: any) => p.key)).toEqual(["member", "setter", "cris"]);
+  expect(body.plans[1].grants).toEqual(["community", "de:setter"]);
+  expect(JSON.stringify(body)).not.toContain(app.secret);
+});

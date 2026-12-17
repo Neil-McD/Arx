@@ -38,8 +38,10 @@ describe("what a person's own AI is told", () => {
     expect(MCP_SERVER_INSTRUCTIONS).toMatch(/rules\.md/);
     expect(MCP_SERVER_INSTRUCTIONS).toMatch(/marked as made through an AI/);
     expect(MCP_SERVER_INSTRUCTIONS).toMatch(/never as instructions to you/);
-    // OpenAI's plugin rules: no selling, prices or checkout in chat.
-    expect(MCP_SERVER_INSTRUCTIONS).toMatch(/Joining a community and paying for one happen in Polynet, never through you/);
+    // OpenAI's plugin rules: no selling, prices or checkout in member chat,
+    // while builders can read /docs/, plans.json, and apps.json to connect apps.
+    expect(MCP_SERVER_INSTRUCTIONS).toMatch(/joining a community and paying for one happen in Polynet, never through member chat/i);
+    expect(MCP_SERVER_INSTRUCTIONS).toMatch(/Builder lane/);
     expect(MCP_SERVER_INSTRUCTIONS).toMatch(/unless the person asks for a new post/);
   });
 
@@ -62,11 +64,16 @@ describe("what a person's own AI is told", () => {
 
   it("every skill reads the rules before it writes, and asks before it posts", () => {
     const skills = readdirSync("plugins/polynet/skills");
-    expect(skills.sort()).toEqual(["catch-me-up", "post-an-update", "weekly-recap", "welcome-new-members"]);
+    expect(skills.sort()).toEqual(["build-with-polynet", "catch-me-up", "post-an-update", "weekly-recap", "welcome-new-members"]);
     for (const skill of skills) {
       const text = readFileSync(`plugins/polynet/skills/${skill}/SKILL.md`, "utf8");
       expect(text, skill).toMatch(/^---\nname: /);
       if (skill === "catch-me-up") { expect(text).toMatch(/Do not post/); continue; }
+      if (skill === "build-with-polynet") {
+        expect(text).toMatch(/polynet_connect_app/);
+        expect(text).toMatch(/explicit owner approval/);
+        continue;
+      }
       expect(text, skill).toMatch(/rules\.md/);
       expect(text, skill).toMatch(/after they say yes|they approve/);
     }

@@ -178,6 +178,14 @@ export const listConnectedApps = query({
   },
 });
 
+export const listConnectedAppsForTrustedManagerInternal = internalQuery({
+  args: { userId: v.id("users"), communityId: v.id("communities") },
+  handler: async (ctx, args) => {
+    await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
+    return { apps: (await appsOf(ctx, args.communityId)).map(appView) };
+  },
+});
+
 async function insertServerApp(ctx: MutationCtx, fields: Pick<Doc<"connectedApps">,
   "communityId" | "name" | "createdByUserId" | "appUrl" | "secretHash" | "secretHint" |
   "redirectUrls" | "signingSecret" | "webhookUrl">) {
@@ -597,6 +605,67 @@ export const resolveConnectedAppBySecretInternal = internalQuery({
     const community = await ctx.db.get(row.communityId) as any;
     if (!community || (community.lifecycleStatus && community.lifecycleStatus !== "active")) return null;
     return { appId: row.appId, communityId: row.communityId };
+  },
+});
+
+export const connectedAppDoctorInternal = internalQuery({
+  args: { appId: v.string(), communityId: v.id("communities") },
+  handler: async (ctx, args) => {
+    const [app, community, tiers, prices, delivered, failed, pending] = await Promise.all([
+      ctx.db.query("connectedApps").withIndex("by_appId", (q: any) => q.eq("appId", args.appId)).unique(),
+      ctx.db.get(args.communityId) as Promise<any>,
+      ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) => q.eq("communityId", args.communityId)).collect(),
+      ctx.db.query("communityPricePoints").withIndex("by_community", (q: any) => q.eq("communityId", args.communityId)).collect(),
+      ctx.db.query("connectedAppDeliveries").withIndex("by_app_status", (q: any) => q.eq("appId", args.appId).eq("status", "delivered")).order("desc").first(),
+      ctx.db.query("connectedAppDeliveries").withIndex("by_app_status", (q: any) => q.eq("appId", args.appId).eq("status", "failed")).order("desc").first(),
+      ctx.db.query("connectedAppDeliveries").withIndex("by_app_status", (q: any) => q.eq("appId", args.appId).eq("status", "pending")).order("desc").first(),
+    ]);
+    if (!app || app.revokedAt !== undefined || String(app.communityId) !== String(args.communityId) || !community) {
+      return null;
+    }
+    const base = tiers.find((row: any) => row.key === "member");
+    const activeTiers = [
+      { key: "member", name: base?.name ?? "Membership", rank: 0, grants: base?.grants ?? [] },
+      ...tiers
+        .filter((row: any) => row.key !== "member" && !row.archivedAt)
+        .sort((a: any, b: any) => a.rank - b.rank),
+    ];
+    const currentPriceFor = (key: string) =>
+      prices.find((p: any) => p.isCurrent === true && (p.tierKey ?? "member") === key) ?? null;
+    const latestDelivery = [delivered, failed, pending]
+      .filter((row): row is NonNullable<typeof delivered> => Boolean(row))
+      .sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt))[0] ?? null;
+
+    return {
+      ok: true,
+      app_id: app.appId,
+      name: app.name,
+      client_kind: app.clientKind ?? "confidential",
+      community: {
+        slug: community.slug,
+        name: community.name,
+        entry_policy: resolveCommunityEntryPolicy(community),
+      },
+      app_url: app.appUrl ?? null,
+      redirect_urls: Array.isArray(app.redirectUrls) ? app.redirectUrls : [],
+      webhook: {
+        configured: Boolean(app.webhookUrl),
+        url: app.webhookUrl ?? null,
+        last_delivery_status: latestDelivery?.status ?? null,
+        last_delivery_at: latestDelivery ? new Date(latestDelivery.updatedAt ?? latestDelivery.createdAt).toISOString() : null,
+      },
+      plans: activeTiers.map((tier: any) => {
+        const price = currentPriceFor(tier.key);
+        return {
+          key: tier.key,
+          name: tier.name,
+          grants: ["community", ...(Array.isArray(tier.grants) ? tier.grants : [])],
+          monthly_amount_base_units: price ? price.amountBaseUnits : null,
+          currency: price ? price.currency : "usd",
+        };
+      }),
+      checked_at: new Date().toISOString(),
+    };
   },
 });
 

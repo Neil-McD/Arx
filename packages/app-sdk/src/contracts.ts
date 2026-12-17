@@ -387,3 +387,94 @@ export type WriteOptions = {
   idempotencyKey: string;
   signal?: AbortSignal;
 };
+
+export type AppConnectionInfo = {
+  app_id: string;
+};
+
+export type AppDoctorPlan = {
+  key: string;
+  name: string;
+  grants: string[];
+  monthly_amount_base_units: number | null;
+  currency: string;
+};
+
+export type AppDoctorReport = {
+  ok: true;
+  app_id: string;
+  name: string;
+  client_kind: "public" | "confidential";
+  community: {
+    slug: string;
+    name: string;
+    entry_policy: string;
+  };
+  app_url: string | null;
+  redirect_urls: string[];
+  webhook: {
+    configured: boolean;
+    url: string | null;
+    last_delivery_status: "pending" | "delivered" | "failed" | null;
+    last_delivery_at: string | null;
+  };
+  plans: AppDoctorPlan[];
+  checked_at: string;
+};
+
+export type PolynetPurchaseAccess =
+  | {
+      source: "polynet";
+      app_id: string;
+      allowed: false;
+      tier: null;
+      grants: [];
+    }
+  | {
+      source: "polynet";
+      app_id: string;
+      allowed: true;
+      tier: AccessTier;
+      grants: string[];
+      member_id: string;
+      period_end_ms: number;
+      cancel_at_period_end: boolean;
+    };
+
+export type AppSaleAttribution = {
+  de_aid?: string;
+  de_cid?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  utm_content?: string;
+  referrer_host?: string;
+  referral_code?: string;
+};
+
+export type AppSaleRevenue = {
+  amount_base_units: number;
+  currency: string;
+  currency_decimals?: number;
+  billing_interval: "monthly" | "annual" | "one_time";
+};
+
+export type ReportAppSaleInput = {
+  email: string;
+  active: boolean;
+  tier?: string;
+  external_ref?: string;
+  attribution?: AppSaleAttribution;
+  revenue?: AppSaleRevenue;
+};
+
+export type ReportAppSaleOutcome =
+  | "in"
+  | "waiting_for_account"
+  | "kept_out"
+  | "ended"
+  | "kept_by_other_access";
+
+export type ReportAppSaleResult = {
+  outcome: ReportAppSaleOutcome;
+};

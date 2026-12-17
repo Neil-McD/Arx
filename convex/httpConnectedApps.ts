@@ -316,6 +316,22 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
       return app instanceof Response ? app : json(200, { app_id: app.appId });
     }),
   });
+  // Readiness diagnostic for confidential server apps: confirms key binding,
+  // community slug/entry policy, active plans & grants, and webhook health
+  // with zero PII and zero side effects.
+  args.http.route({
+    path: "/apps/v1/doctor",
+    method: "GET",
+    handler: args.httpAction(async (ctx: any, req: Request) => {
+      const app = await requireApp(ctx, req);
+      if (app instanceof Response) return app;
+      const report = await ctx.runQuery(internal.connectedApps.connectedAppDoctorInternal, {
+        appId: app.appId,
+        communityId: app.communityId,
+      });
+      return report ? json(200, report) : json(404, { error: "connected_app_not_found" });
+    }),
+  });
   // What does this person (by verified email) have in the app's community?
   // { allowed, tier: { key, name } | null, grants: string[] }
   args.http.route({

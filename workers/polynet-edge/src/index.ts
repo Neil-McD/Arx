@@ -17,9 +17,19 @@ const STRICT_NO_FRAME_ROUTE_RE =
   /^\/(?:m\/)?(?:oauth\/authorize|stripe\/connect\/callback)\/?$/;
 const COMMUNITY_PAGE_ROUTE_RE = /^\/c\/([A-Za-z0-9-]+)\/?$/;
 const PRETTY_HTML_PAGE_ROUTE_RE = /^\/(?:m\/)?(ai|privacy|terms)\/?$/;
+const DOCS_ROUTE_RE = /^\/docs(?:\/(.*))?$/;
+const SAFE_DOC_SLUG_RE = /^[a-z0-9]+(?:[-a-z0-9]*[a-z0-9])?(?:\/[a-z0-9]+(?:[-a-z0-9]*[a-z0-9])?)*$/;
 const DOTTED_PATH_RE = /^\/.*\..*$/;
 // Vercel sends this on every response by itself; keep it identical after cutover.
 const STRICT_TRANSPORT_SECURITY = "max-age=63072000";
+
+function wantsMarkdown(request: Request, url: URL): boolean {
+  if (url.searchParams.get("format") === "md") return true;
+  const accept = (request.headers.get("accept") ?? "").toLowerCase();
+  if (!accept) return false;
+  if (accept.includes("text/markdown")) return true;
+  return accept.includes("text/plain") && !accept.includes("text/html");
+}
 
 function withSecurityHeaders(
   response: Response,
@@ -180,13 +190,51 @@ export async function handleEdgeRequest(request: Request, env: EdgeEnv): Promise
     );
   }
 
-  // 5. OpenAI apps challenge file with explicit text/plain Content-Type
-  if (pathname === "/.well-known/openai-apps-challenge") {
+  // 5. OpenAI apps challenge & LLM discovery text files with explicit text/plain Content-Type
+  if (
+    pathname === "/.well-known/openai-apps-challenge" ||
+    pathname === "/llms.txt" ||
+    pathname === "/llms-full.txt"
+  ) {
     const asset = await fetchAsset(request, env);
     if (asset && asset.status !== 404) {
       return withSecurityHeaders(asset, pathname, {
         "Content-Type": "text/plain; charset=utf-8",
+        ...(pathname.startsWith("/llms") ? { "Cache-Control": "public, max-age=300" } : {}),
       });
+    }
+    return withSecurityHeaders(new Response("Not found.", { status: 404 }), pathname);
+  }
+
+  // 5.5. Product docs raw Markdown & content negotiation (/docs, /docs/<slug>, /docs/<slug>.md)
+  const docsMatch = pathname.match(DOCS_ROUTE_RE);
+  if (docsMatch) {
+    const rawTail = (docsMatch[1] ?? "").replace(/\/+$/, "");
+    const isExplicitMd = rawTail.endsWith(".md");
+    const slug = (isExplicitMd ? rawTail.slice(0, -3) : rawTail) || "index";
+    if (!SAFE_DOC_SLUG_RE.test(slug)) {
+      return withSecurityHeaders(
+        new Response("Not found.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } }),
+        pathname,
+      );
+    }
+    const mdAsset = await fetchAsset(request, env, `/docs/${slug}.md`);
+    if (!mdAsset || mdAsset.status === 404) {
+      return withSecurityHeaders(
+        new Response("Not found.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } }),
+        pathname,
+      );
+    }
+    if (isExplicitMd || wantsMarkdown(request, url)) {
+      return withSecurityHeaders(mdAsset, pathname, {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Cache-Control": "public, max-age=300",
+        ...(isExplicitMd ? {} : { Vary: "Accept" }),
+      });
+    }
+    const spaResponse = await fetchAsset(request, env, "/index.html");
+    if (spaResponse && spaResponse.status !== 404) {
+      return withSecurityHeaders(spaResponse, pathname, { Vary: "Accept" });
     }
     return withSecurityHeaders(new Response("Not found.", { status: 404 }), pathname);
   }

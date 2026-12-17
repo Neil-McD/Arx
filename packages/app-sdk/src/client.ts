@@ -1,4 +1,6 @@
 import type {
+  AppConnectionInfo,
+  AppDoctorReport,
   AppSurfaceContext,
   ChannelListOptions,
   CourseProgressPage,
@@ -28,7 +30,10 @@ import type {
   MemberThread,
   Page,
   PodJoinResult,
+  PolynetPurchaseAccess,
   ReactionResult,
+  ReportAppSaleInput,
+  ReportAppSaleResult,
   RequestOptions,
   WaitForTurnOptions,
   WriteOptions,
@@ -39,6 +44,11 @@ import {
   exchangeAuthorizationCode,
   revokeMemberToken,
 } from "./oauth.js";
+import {
+  verifyPolynetWebhook,
+  type VerifyPolynetWebhookInput,
+  type VerifyPolynetWebhookResult,
+} from "./webhooks.js";
 
 export type AppConfig = {
   appId: string;
@@ -161,6 +171,20 @@ export interface PolynetApp {
     revoke(memberToken: string, options?: RequestOptions): Promise<void>;
   };
   accessByEmail(email: string, options?: RequestOptions): Promise<MemberAccess>;
+  connection: {
+    verify(options?: RequestOptions): Promise<AppConnectionInfo>;
+    doctor(options?: RequestOptions): Promise<AppDoctorReport>;
+  };
+  purchases: {
+    getAccess(email: string, options?: RequestOptions): Promise<MemberAccess>;
+    getPolynetPurchase(email: string, options?: RequestOptions): Promise<PolynetPurchaseAccess>;
+  };
+  sales: {
+    report(input: ReportAppSaleInput, options?: RequestOptions): Promise<ReportAppSaleResult>;
+  };
+  webhooks: {
+    verify(input: VerifyPolynetWebhookInput): Promise<VerifyPolynetWebhookResult>;
+  };
   member(memberToken: string): MemberClient;
 }
 
@@ -381,6 +405,131 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
         fetchImpl,
         signal: options?.signal,
       });
+    },
+    connection: {
+      async verify(options) {
+        const result = await fetchJsonWithSafeReadRetry<AppConnectionInfo>({
+          url: `${apiOrigin}/apps/v1/connection`,
+          headers: {
+            authorization: `Bearer ${appSecret}`,
+            accept: "application/json",
+          },
+          fetchImpl,
+          signal: options?.signal,
+        });
+        if (!result || result.app_id !== appId) {
+          throw new PolynetError({
+            status: 502,
+            code: "connection_app_mismatch",
+            message: "PolyNet connection check returned an unexpected app_id.",
+          });
+        }
+        return result;
+      },
+      async doctor(options) {
+        const result = await fetchJsonWithSafeReadRetry<AppDoctorReport>({
+          url: `${apiOrigin}/apps/v1/doctor`,
+          headers: {
+            authorization: `Bearer ${appSecret}`,
+            accept: "application/json",
+          },
+          fetchImpl,
+          signal: options?.signal,
+        });
+        if (!result || result.app_id !== appId) {
+          throw new PolynetError({
+            status: 502,
+            code: "connection_app_mismatch",
+            message: "PolyNet doctor check returned an unexpected app_id.",
+          });
+        }
+        return result;
+      },
+    },
+    purchases: {
+      async getAccess(email, options) {
+        const normalized = String(email ?? "").trim().toLowerCase();
+        if (!normalized || !normalized.includes("@")) {
+          throw new PolynetError({
+            status: 400,
+            code: "email_required",
+            message: "A valid email address is required.",
+          });
+        }
+        return await fetchJsonWithSafeReadRetry<MemberAccess>({
+          url: `${apiOrigin}/apps/v1/access?email=${encodeURIComponent(normalized)}`,
+          headers: {
+            authorization: `Bearer ${appSecret}`,
+            accept: "application/json",
+          },
+          fetchImpl,
+          signal: options?.signal,
+        });
+      },
+      async getPolynetPurchase(email, options) {
+        const normalized = String(email ?? "").trim().toLowerCase();
+        if (!normalized || !normalized.includes("@")) {
+          throw new PolynetError({
+            status: 400,
+            code: "email_required",
+            message: "A valid email address is required.",
+          });
+        }
+        const body = await fetchJsonWithSafeReadRetry<PolynetPurchaseAccess>({
+          url: `${apiOrigin}/apps/v1/access?email=${encodeURIComponent(normalized)}&source=polynet`,
+          headers: {
+            authorization: `Bearer ${appSecret}`,
+            accept: "application/json",
+          },
+          fetchImpl,
+          signal: options?.signal,
+        });
+        if (!body || body.source !== "polynet" || body.app_id !== appId) {
+          throw new PolynetError({
+            status: 502,
+            code: "purchase_binding_invalid",
+            message: "PolyNet purchase response did not match source=polynet and configured app_id.",
+          });
+        }
+        return body;
+      },
+    },
+    sales: {
+      async report(input, options) {
+        const normalized = String(input.email ?? "").trim().toLowerCase();
+        if (!normalized || !normalized.includes("@") || typeof input.active !== "boolean") {
+          throw new PolynetError({
+            status: 400,
+            code: "email_and_active_required",
+            message: "A valid email address and boolean active flag are required.",
+          });
+        }
+        const payload: Record<string, unknown> = {
+          email: normalized,
+          active: input.active,
+          ...(input.active && input.tier && input.tier !== "member" ? { tier: input.tier } : {}),
+          ...(input.external_ref ? { external_ref: input.external_ref } : {}),
+          ...(input.attribution ? { attribution: input.attribution } : {}),
+          ...(input.revenue ? { revenue: input.revenue } : {}),
+        };
+        const response = await fetchImpl(`${apiOrigin}/apps/v1/sales`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${appSecret}`,
+            "content-type": "application/json",
+            accept: "application/json",
+          },
+          body: JSON.stringify(payload),
+          ...(options?.signal ? { signal: options.signal } : {}),
+        });
+        if (!response.ok) {
+          throw await parsePolynetError(response);
+        }
+        return (await response.json()) as ReportAppSaleResult;
+      },
+    },
+    webhooks: {
+      verify: verifyPolynetWebhook,
     },
     member(memberToken) {
       const token = String(memberToken ?? "").trim();

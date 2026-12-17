@@ -1,14 +1,21 @@
 # Polynet
 
-> Polynet is where communities live, each with its own AI guide. Hosts run channels, courses, events, pods and paid memberships; the guide answers members from the community's own courses and conversations, keeps what the community learns, and helps the host keep members moving. People can connect their own AI (Claude, ChatGPT, Codex, Cursor and others) to the communities they belong to.
+> Polynet is where communities live, each with its own AI guide. Hosts run channels, courses, events, pods and paid memberships; the guide answers members from the community's own courses and conversations, keeps what the community learns, and helps the host keep members moving. People can connect their own AI (Claude, ChatGPT, Codex, Cursor and others) to the communities they belong to, and builders can power custom worlds or connect their own SaaS apps on top of the same backend.
 
-## Connect your AI
+## Connect your AI (Official MCP)
 
-- Polynet runs an official remote MCP server at https://www.polynet.ai/runtime/mcp (streamable HTTP).
-- Sign-in is OAuth 2.1. Discover the authorization server from https://www.polynet.ai/.well-known/oauth-protected-resource (RFC 9728). Never ask a person for a password or token.
-- Each person acts with exactly their own role in each community (member, moderator or host); the server re-checks every request.
-- Start with the `polynet_list` tool at path `/`, and follow only the paths it returns.
+- Official remote MCP server: https://www.polynet.ai/runtime/mcp (streamable HTTP).
+- OAuth 2.1 discovery: https://www.polynet.ai/.well-known/oauth-protected-resource (RFC 9728). Never ask a person for a password or token.
+- Each person acts with exactly their own role in each community (member, moderator or builder); the server re-checks every request.
+- Start with `polynet_list` at `/`, and follow only the paths it returns.
 - Setup steps for each AI tool: https://www.polynet.ai/ai
+
+## Build a world or connect your app
+
+- **Build a browser world or custom frontend** (static site, Three.js, Vite, React, Next.js — zero backend secrets, OAuth PKCE, `@polynet/app-sdk/browser`): [https://www.polynet.ai/docs/guides/build-a-connected-member-app.md](https://www.polynet.ai/docs/guides/build-a-connected-member-app.md)
+- **Connect an existing SaaS or paid product** (One Door: keep your own sign-in & checkout, report sales with `POST /apps/v1/sales`, verify Polynet purchases with `GET /apps/v1/access?source=polynet`, receive Standard Webhooks): [https://www.polynet.ai/docs/guides/connect-your-app.md](https://www.polynet.ai/docs/guides/connect-your-app.md)
+- **Connect your coding agent via MCP**: [https://www.polynet.ai/docs/guides/connect-polynet-mcp.md](https://www.polynet.ai/docs/guides/connect-polynet-mcp.md)
+- **Full docs in one Markdown file**: [https://www.polynet.ai/llms-full.txt](https://www.polynet.ai/llms-full.txt)
 
 ## Using Polynet through an AI
 
@@ -16,6 +23,40 @@
 - Posts and replies go out as the person, marked as made through an AI.
 - Some host actions (roles, removals, publishing) wait for the person's own Yes inside Polynet.
 - Joining and paying happen in Polynet, not through an AI.
+
+## Documentation
+
+Fetch any page directly as raw Markdown at `https://www.polynet.ai/docs/<slug>.md` or send `Accept: text/markdown` to `https://www.polynet.ai/docs/<slug>`.
+
+- [Polynet](https://www.polynet.ai/docs/primitives/polynet.md) (Primitives): What Polynet is, why it exists, and the alpha product model: communities with one community agent.
+- [Community](https://www.polynet.ai/docs/primitives/community.md) (Primitives): The community as the trust, access, and shared intelligence container.
+- [Community Agent](https://www.polynet.ai/docs/primitives/agent.md) (Primitives): The one agent each community has: where members reach it, its two permission modes, and its authority.
+- [Community Context](https://www.polynet.ai/docs/primitives/community-lens.md) (Primitives): The explicit server-validated community context applied to subsequent agent turns.
+- [Community Memory](https://www.polynet.ai/docs/primitives/memory.md) (Primitives): Accepted community-owned intelligence and its evidence boundary.
+- [Join Page](https://www.polynet.ai/docs/primitives/join-page.md) (Primitives): The community's one public join page (/c/<slug>) for joining, approval, sign-in, and checkout.
+- [Voice](https://www.polynet.ai/docs/primitives/voice.md) (Primitives): Voice input as a core member interaction surface.
+- [Polynet MCP](https://www.polynet.ai/docs/primitives/polynet-mcp.md) (Primitives): The official gateway for anyone's external AI harness into the Polynet context their role allows.
+- [Resource](https://www.polynet.ai/docs/primitives/resource.md) (Primitives): Community-owned durable knowledge available to members and agents where allowed.
+- [Entitlement](https://www.polynet.ai/docs/primitives/entitlement.md) (Primitives): Durable backend access truth for products, communities, plans, and capabilities.
+- [Role](https://www.polynet.ai/docs/primitives/role.md) (Primitives): Community authority level, separate from entitlement and payment state.
+- [Builder Quickstart](https://www.polynet.ai/docs/guides/builder-quickstart.md) (Builder Guides): A compact build order for launching a community intelligence system.
+- [Launch A Community](https://www.polynet.ai/docs/guides/launch-a-community.md) (Builder Guides): How to create, configure, gate, and share a community through its join page.
+- [Manage Resources](https://www.polynet.ai/docs/guides/manage-resources.md) (Builder Guides): How builders should curate community knowledge without confusing it with private memory.
+- [Configure Community Agent](https://www.polynet.ai/docs/guides/configure-community-agent.md) (Builder Guides): How builders shape the community agent with instructions and resources.
+- [Connect Polynet MCP](https://www.polynet.ai/docs/guides/connect-polynet-mcp.md) (Builder Guides): How to connect your own AI harness to the official Polynet MCP.
+- [Build a World or Custom App on PolyNet](https://www.polynet.ai/docs/guides/build-a-connected-member-app.md) (Builder Guides): Build a custom browser app, 3D world, or static frontend on PolyNet using @polynet/app-sdk/browser with OAuth PKCE and zero backend secrets.
+- [Connect Your App](https://www.polynet.ai/docs/guides/connect-your-app.md) (Builder Guides): Connect your own product to your community: report your own sales (no fee), ask what someone has, and hear when it changes.
+- [Manage Access, Billing, And Roles](https://www.polynet.ai/docs/guides/manage-access-billing-and-roles.md) (Builder Guides): The builder mental model for entitlements, payments, and roles.
+- [Member Quickstart](https://www.polynet.ai/docs/guides/member-quickstart.md) (Member Guides): How members join, use communities, and talk with the community agent.
+- [Joining Communities](https://www.polynet.ai/docs/guides/joining-communities.md) (Member Guides): How members should understand the join page, access, and joining.
+- [Chat And Resources](https://www.polynet.ai/docs/guides/chat-and-resources.md) (Member Guides): The member mental model for live chat and durable community knowledge.
+- [Context Model](https://www.polynet.ai/docs/reference/context-model.md) (Reference): The canonical context precedence and explicit exclusions.
+- [Prompt Context Model](https://www.polynet.ai/docs/reference/prompt-context-model.md) (Reference): How documentation should feed prompt and context design.
+- [Access Model](https://www.polynet.ai/docs/reference/access-model.md) (Reference): How access decisions are made from auth, membership, and entitlement.
+- [Roles And Permissions](https://www.polynet.ai/docs/reference/roles-permissions.md) (Reference): Owner, admin, moderator, and member authority boundaries.
+- [Billing And Entitlements](https://www.polynet.ai/docs/reference/billing-entitlements.md) (Reference): The authority model for paid access, checkout, and subscriptions.
+- [Security And Privacy](https://www.polynet.ai/docs/reference/security-privacy.md) (Reference): Security and privacy boundaries for community and agent systems.
+- [Glossary](https://www.polynet.ai/docs/reference/glossary.md) (Reference): Stable terms for product, builder, member, and agent docs.
 
 ## Pages
 

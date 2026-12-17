@@ -22,6 +22,8 @@ import {
   POLYNET_BUILDER_DIRECTORY_PATH,
   POLYNET_BUILDER_JOURNEY_DIRECTORY_PATH,
   POLYNET_BUILDER_JOURNEY_PATH,
+  POLYNET_BUILDER_APPS_PATH,
+  POLYNET_BUILDER_PLANS_PATH,
   POLYNET_BUILDER_PODS_PATH,
   POLYNET_BUILDER_RESOURCES_DIRECTORY_PATH,
   POLYNET_BUILDER_SUGGESTIONS_PATH,
@@ -43,6 +45,7 @@ import {
   POLYNET_PODS_DIRECTORY_PATH,
 } from "../shared/communitySemanticRepository.ts";
 import { PERSONAL_MEMORY_OPERATION, PERSONAL_MEMORY_PATH } from "../shared/personalMemory.ts";
+import { PRODUCT_DOCS_CATALOG } from "../shared/productDocsCatalog.generated.ts";
 import { COMMUNITY_SOUL_PATH, PERSONAL_SOUL_OPERATION, PERSONAL_SOUL_PATH } from "../shared/agentSoul.ts";
 import { lensCalls, lensReads, resolveLens, type Lens, type LensView } from "../shared/lens.ts";
 import { askAt, guideAskFor, handedBackToPerson, operationFor } from "../shared/operationCatalog.ts";
@@ -1311,11 +1314,12 @@ async function executeCanonicalList(args: {
       evidenceSurface: args.evidenceSurface,
       input: args.input,
     });
-    // The top of the repository, for a person's own AI: their messages too.
+    // The top of the repository, for a person's own AI: their messages and platform docs too.
     if (execution.ok && parsed.kind === "platform_root" && args.principalKind === "external_mcp") {
       const value = execution.value as { entries?: unknown[] };
       return { ok: true, value: { ...value, entries: [...(value.entries ?? []),
-        { path: MESSAGES_DIRECTORY_PATH, kind: "directory", type: "messages", name: "Your direct messages" }] } };
+        { path: MESSAGES_DIRECTORY_PATH, kind: "directory", type: "messages", name: "Your direct messages" },
+        { path: "/docs/", kind: "directory", type: "docs", name: "Polynet documentation (guides, SDK, connected apps, MCP)" }] } };
     }
     return execution.ok
       ? { ok: true, value: execution.value as Record<string, unknown> }
@@ -1720,6 +1724,8 @@ async function executeCanonicalList(args: {
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_JOURNEY_PATH), kind: "document", type: "builder", name: "The Member Board: stages, checkpoints, member placement, statuses, wins, and Guide notes" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_JOURNEY_DIRECTORY_PATH), kind: "directory", type: "builder", name: "Filtered Member Board slices by stage or status" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_PODS_PATH), kind: "document", type: "builder", name: "Pods: details, hosts, members, pending join requests, and AI seating" },
+          { path: mountedPath(target.communitySlug, POLYNET_BUILDER_PLANS_PATH), kind: "document", type: "builder", name: "Membership plans: tier keys, prices, grants, included pods, and active member counts" },
+          { path: mountedPath(target.communitySlug, POLYNET_BUILDER_APPS_PATH), kind: "document", type: "builder", name: "Connected apps: public browser worlds and server apps (never secrets)" },
           joinRequests,
           {
             path: mountedPath(
@@ -2332,6 +2338,52 @@ async function executeCanonicalRead(args: {
         ok: true,
         value: {
           ...canonicalJsonDocument({ target, localPath: target.localPath, payload: podsPayload }),
+          writable: false,
+          searchable: false,
+        },
+      };
+    } catch {
+      return canonicalError("semantic_not_found", "Community path not found or not accessible.");
+    }
+  }
+
+  // Membership plans (tier keys, monthly prices, grants, member counts), for owners and admins only.
+  if (target.localPath === POLYNET_BUILDER_PLANS_PATH) {
+    if (!reads(args, target, "builder_records")) {
+      return canonicalError("semantic_not_found", "Community path not found or not accessible.");
+    }
+    try {
+      const plansPayload = await args.ctx.runQuery(
+        (internal as any).communityTiers.listCommunityTiersForTrustedManagerInternal,
+        { userId: args.userId, communityId: target.communityId },
+      );
+      return {
+        ok: true,
+        value: {
+          ...canonicalJsonDocument({ target, localPath: target.localPath, payload: plansPayload }),
+          writable: false,
+          searchable: false,
+        },
+      };
+    } catch {
+      return canonicalError("semantic_not_found", "Community path not found or not accessible.");
+    }
+  }
+
+  // Connected apps (browser worlds and server apps; never secrets), for owners and admins only.
+  if (target.localPath === POLYNET_BUILDER_APPS_PATH) {
+    if (!reads(args, target, "builder_records")) {
+      return canonicalError("semantic_not_found", "Community path not found or not accessible.");
+    }
+    try {
+      const appsPayload = await args.ctx.runQuery(
+        (internal as any).connectedApps.listConnectedAppsForTrustedManagerInternal,
+        { userId: args.userId, communityId: target.communityId },
+      );
+      return {
+        ok: true,
+        value: {
+          ...canonicalJsonDocument({ target, localPath: target.localPath, payload: appsPayload }),
           writable: false,
           searchable: false,
         },
@@ -4474,6 +4526,71 @@ function messagesInput(raw: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+const DOCS_DIRECTORY_PATH = "/docs/";
+
+function isDocsPath(value: unknown): boolean {
+  return typeof value === "string" && (value === "/docs" || value.startsWith(DOCS_DIRECTORY_PATH));
+}
+
+function executeDocs(args: {
+  toolName: PolynetCanonicalToolName;
+  input: Record<string, unknown>;
+}): PolynetCanonicalExecutionResult {
+  const rawPath = String(args.input.path ?? "").trim();
+  const normalized = rawPath === "/docs" ? DOCS_DIRECTORY_PATH : rawPath;
+  if (args.toolName === "polynet_list") {
+    if (normalized !== DOCS_DIRECTORY_PATH) {
+      return canonicalError("semantic_not_found", "List /docs/ to see available Polynet documentation.");
+    }
+    return {
+      ok: true,
+      value: {
+        path: DOCS_DIRECTORY_PATH,
+        entries: PRODUCT_DOCS_CATALOG.map((doc) => ({
+          path: `${DOCS_DIRECTORY_PATH}${doc.slug}.md`,
+          kind: "document",
+          type: "doc",
+          title: doc.title,
+          section: doc.section,
+          summary: doc.summary,
+        })),
+        next_cursor: null,
+        truncated: false,
+        skipped_incomplete: 0,
+      },
+    };
+  }
+  if (args.toolName === "polynet_read") {
+    const tail = normalized.slice(DOCS_DIRECTORY_PATH.length).replace(/\/+$/, "");
+    const slug = tail.endsWith(".md") ? tail.slice(0, -3) : tail;
+    const doc = PRODUCT_DOCS_CATALOG.find((item) => item.slug === slug);
+    if (!doc) {
+      return canonicalError("semantic_not_found", "Documentation page not found. List /docs/ for available paths.");
+    }
+    const offsetRaw = Number(args.input.offset ?? 0);
+    const offset = Number.isInteger(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0;
+    const limitRaw = Number(args.input.limit ?? 20_000);
+    const limit = Number.isInteger(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 20_000) : 20_000;
+    const body = doc.content.slice(offset, offset + limit);
+    const nextOffset = offset + body.length < doc.content.length ? offset + body.length : null;
+    return {
+      ok: true,
+      value: {
+        path: `${DOCS_DIRECTORY_PATH}${doc.slug}.md`,
+        title: doc.title,
+        section: doc.section,
+        body,
+        truncated: nextOffset !== null,
+        total_chars: doc.content.length,
+        next_offset: nextOffset,
+        writable: false,
+        searchable: false,
+      },
+    };
+  }
+  return canonicalError("invalid_tool_args", "Polynet documentation is read-only. Use polynet_list or polynet_read.");
+}
+
 // A person's own direct messages through their own AI, or the guide in their
 // private talk (docs/specs/agent-access-v0.md, slice 3). /messages/ lists the
 // conversations they are in; /messages/<conversation>/ lists its messages and
@@ -4629,7 +4746,13 @@ export async function executePolynetCanonicalTool(args: {
     // checked by executeMessages (or refused below, for whoever may not).
     input = isMessagesPath(args.input?.path)
       ? messagesInput(args.input)
-      : normalizeToolArguments(args.toolName, args.input);
+      : isDocsPath(args.input?.path)
+        ? {
+            path: String(args.input?.path ?? "").slice(0, 200),
+            ...(typeof args.input?.offset === "number" ? { offset: args.input.offset } : {}),
+            ...(typeof args.input?.limit === "number" ? { limit: args.input.limit } : {}),
+          }
+        : normalizeToolArguments(args.toolName, args.input);
   } catch (error) {
     return canonicalError(
       "invalid_tool_args",
@@ -4703,6 +4826,12 @@ export async function executePolynetCanonicalTool(args: {
   // A person's own direct messages: through their own AI, or the guide in
   // their private talk. Never the community's own agent (tagged in a channel,
   // or a site): it acts for nobody's inbox.
+  if (isDocsPath(input.path)) {
+    if (args.principalKind !== "external_mcp") {
+      return canonicalError("semantic_not_found", "Repository path not found or not accessible.");
+    }
+    return executeDocs({ toolName: args.toolName, input });
+  }
   if (isMessagesPath(input.path)) {
     const privateTalk = args.principalKind === "community_agent_for_member" && args.evidenceSurface === "member_agent_dock" && Boolean(args.mountedCommunityId);
     if (args.principalKind !== "external_mcp" && !privateTalk) return canonicalError("semantic_not_found", "Repository path not found or not accessible.");

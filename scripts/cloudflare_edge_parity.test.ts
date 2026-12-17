@@ -842,4 +842,70 @@ describe("Cloudflare Worker community landing, checkout, MCP proxy, source fetch
       expect(res.headers.get("strict-transport-security")).toBe("max-age=63072000");
     }
   });
+
+  test("serves raw product docs markdown, Accept: text/markdown negotiation, llms-full.txt, and real 404s for unknown doc slugs", async () => {
+    const env = makeEnv({
+      ASSETS: makeAssets({
+        "/index.html": { body: SAMPLE_INDEX_HTML, contentType: "text/html; charset=utf-8" },
+        "/llms.txt": { body: "# Polynet\n", contentType: "text/plain; charset=utf-8" },
+        "/llms-full.txt": { body: "# Polynet Product Docs Full Context\n", contentType: "text/plain; charset=utf-8" },
+        "/docs/index.md": { body: "# Polynet Documentation\n", contentType: "text/markdown; charset=utf-8" },
+        "/docs/guides/build-a-connected-member-app.md": {
+          body: "# Build a World or Custom App on PolyNet\n",
+          contentType: "text/markdown; charset=utf-8",
+        },
+      }),
+    });
+
+    const llmsFull = await handleEdgeRequest(new Request("https://www.polynet.ai/llms-full.txt"), env);
+    expect(llmsFull.status).toBe(200);
+    expect(llmsFull.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await llmsFull.text()).toContain("Full Context");
+
+    const explicitMd = await handleEdgeRequest(
+      new Request("https://www.polynet.ai/docs/guides/build-a-connected-member-app.md"),
+      env,
+    );
+    expect(explicitMd.status).toBe(200);
+    expect(explicitMd.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(await explicitMd.text()).toContain("Build a World or Custom App");
+
+    const negotiatedMd = await handleEdgeRequest(
+      new Request("https://www.polynet.ai/docs/guides/build-a-connected-member-app", {
+        headers: { Accept: "text/markdown, text/plain;q=0.9" },
+      }),
+      env,
+    );
+    expect(negotiatedMd.status).toBe(200);
+    expect(negotiatedMd.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(negotiatedMd.headers.get("vary")).toBe("Accept");
+    expect(await negotiatedMd.text()).toContain("Build a World or Custom App");
+
+    const browserHtml = await handleEdgeRequest(
+      new Request("https://www.polynet.ai/docs/guides/build-a-connected-member-app", {
+        headers: { Accept: "text/html,application/xhtml+xml" },
+      }),
+      env,
+    );
+    expect(browserHtml.status).toBe(200);
+    expect(browserHtml.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(browserHtml.headers.get("vary")).toBe("Accept");
+    expect(await browserHtml.text()).toContain('<div id="root"></div>');
+
+    const docsIndexMd = await handleEdgeRequest(
+      new Request("https://www.polynet.ai/docs", { headers: { Accept: "text/markdown" } }),
+      env,
+    );
+    expect(docsIndexMd.status).toBe(200);
+    expect(docsIndexMd.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+
+    for (const missingPath of [
+      "/docs/guides/does-not-exist",
+      "/docs/guides/does-not-exist.md",
+      "/docs/guides/..hidden",
+    ]) {
+      const missingRes = await handleEdgeRequest(new Request(`https://www.polynet.ai${missingPath}`), env);
+      expect(missingRes.status).toBe(404);
+    }
+  });
 });

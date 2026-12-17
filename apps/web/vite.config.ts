@@ -31,6 +31,52 @@ function deriveAppBuildId(env: Record<string, string>, mode: string): string {
   return `${mode}-${Date.now().toString(36)}`;
 }
 
+function productDocsAssetsPlugin(root: string): Plugin {
+  const indexPath = resolve(root, "docs/product/generated/index.json");
+  const llmsFullPath = resolve(root, "docs/product/llms-full.txt");
+  return {
+    name: "polynet-product-docs-assets",
+    generateBundle() {
+      const parsed = JSON.parse(readFileSync(indexPath, "utf8")) as {
+        docs: Array<{
+          slug: string;
+          title: string;
+          section: string;
+          summary: string;
+          content: string;
+        }>;
+      };
+      const indexLines = [
+        "# Polynet Documentation",
+        "",
+        "Fetch any page directly at `/docs/<slug>.md` or send `Accept: text/markdown` to `/docs/<slug>`.",
+        "",
+      ];
+      for (const doc of parsed.docs ?? []) {
+        const cleanSlug = String(doc.slug ?? "").replace(/^\/+|\/+$/g, "");
+        if (!cleanSlug) continue;
+        indexLines.push(`- [${doc.title}](https://www.polynet.ai/docs/${cleanSlug}.md) (${doc.section}): ${doc.summary}`);
+        const md = `${String(doc.content ?? "").trim()}\n`;
+        this.emitFile({
+          type: "asset",
+          fileName: `docs/${cleanSlug}.md`,
+          source: md,
+        });
+      }
+      this.emitFile({
+        type: "asset",
+        fileName: "docs/index.md",
+        source: `${indexLines.join("\n").trim()}\n`,
+      });
+      this.emitFile({
+        type: "asset",
+        fileName: "llms-full.txt",
+        source: readFileSync(llmsFullPath, "utf8"),
+      });
+    },
+  };
+}
+
 function polynetBuildVersionPlugin(params: {
   buildId: string;
   sentryRelease: string | null;
@@ -156,6 +202,7 @@ export default defineConfig(({ mode }) => {
       react(),
       pdfAssetsPlugin(),
       publicPagesPlugin(repoRoot),
+      productDocsAssetsPlugin(repoRoot),
       polynetBuildVersionPlugin({
         buildId: appBuildId,
         sentryRelease: sentryRelease || null,

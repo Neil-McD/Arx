@@ -7,13 +7,9 @@ import { buildSetupReturnUrl } from "../../../../shared/webAppRouteState";
 import { useAppInstallPrompt } from "./useAppInstallPrompt";
 import { tryCopyTextToClipboard } from "../../../../shared/chatUi";
 import { announceCommunityAppLinksChanged, COMMUNITY_PLANS_CHANGED_EVENT } from "../controllers/communityAppLinks";
-import connectYourAppGuide from "../../../../docs/product/guides/connect-your-app.md?raw";
 import {
   buildCommunityPlanCheckoutUrl,
   buildConnectedAppSetupPrompt,
-  buildCustomLandingPagePrompt,
-  buildPublicBrowserAppPrompt,
-  buildUnifiedGateAppPrompt,
 } from "../../../../shared/connectedAppSetupPrompt";
 import { fetchCloudCommunityTiers, type CloudCommunityTier } from "../../../../shared/cloudCommunityTiersGateway";
 import { getCloudCommunityJourneyStages } from "../../../../shared/cloudCommunityMemberJourneyGateway";
@@ -151,66 +147,24 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
       }, 2000);
     });
   };
-  const copyPublicPrompt = (app: CloudConnectedApp) => {
-    if (!props.communitySlug) return;
-    const prompt = buildPublicBrowserAppPrompt({
-      communityName: props.communityName ?? "your community",
-      communitySlug: props.communitySlug,
-      appName: app.name,
-      origin: app.allowed_origins?.[0] ?? app.app_url ?? "https://your-app.com",
-      apiOrigin: window.location.origin,
-      redirectUrls: app.redirect_urls ?? [],
-      communityUrl,
-    });
-    copyText(`public:${app.app_id}`, prompt);
-  };
   const copyPrompt = (app: CloudConnectedApp) => {
     const prompt = buildConnectedAppSetupPrompt({
+      clientKind: app.client_kind === "public" ? "public" : "confidential",
       communityName: props.communityName ?? "your community",
       communitySlug: props.communitySlug ?? null,
       appName: app.name,
       appId: app.app_id,
       apiOrigin: window.location.origin,
+      appOrigin: window.location.origin,
+      origin: app.allowed_origins?.[0] ?? app.app_url ?? null,
+      redirectUrls: app.redirect_urls ?? [],
       hasWebhook: Boolean(app.webhook_url),
-      guide: connectYourAppGuide,
       communityUrl,
       hasAppLink: Boolean(app.app_url),
       tiers: activeTiers,
       milestones: customMilestones,
     });
     copyText(app.app_id, prompt, "Couldn't copy. Open the guide instead.");
-  };
-  const copyUnifiedGatePrompt = (app: CloudConnectedApp) => {
-    if (!communityUrl) return;
-    const prompt = buildUnifiedGateAppPrompt({
-      communityName: props.communityName ?? "your community",
-      appName: app.name,
-      appId: app.app_id,
-      appOrigin: window.location.origin,
-      apiOrigin: window.location.origin,
-      communityUrl,
-      redirectUrls: app.redirect_urls ?? [],
-      hasWebhook: Boolean(app.webhook_url),
-      tiers: activeTiers,
-      milestones: customMilestones,
-    });
-    copyText(`unified:${app.app_id}`, prompt);
-  };
-  const copyLandingPagePrompt = (targetApp?: CloudConnectedApp | null) => {
-    if (!communityUrl || !props.communitySlug) return;
-    const primaryApp = targetApp ?? apps.find((item) => Boolean(item.app_url)) ?? apps[0] ?? null;
-    const prompt = buildCustomLandingPagePrompt({
-      communityName: props.communityName ?? "your community",
-      communitySlug: props.communitySlug,
-      communityUrl,
-      oneLiner: props.communityOneLiner ?? null,
-      tiers: activeTiers,
-      appName: primaryApp?.name ?? null,
-      appUrl: primaryApp?.app_url ?? null,
-      appId: primaryApp?.app_url ? primaryApp.app_id : null,
-    });
-    const key = targetApp ? `landing-page:${targetApp.app_id}` : "landing-page";
-    copyText(key, prompt, "Couldn't copy the landing page prompt. Try again.");
   };
   const addressRow = (app: CloudConnectedApp, field: "appUrl" | "webhookUrl") => {
     const isApp = field === "appUrl";
@@ -503,37 +457,18 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
         <SettingsGroup label="Integration options">
           {apps.map((app) => (
             <Fragment key={app.app_id}>
-              {app.client_kind === "public" ? (
-                props.communitySlug ? (
-                  <SettingsRow
-                    label={apps.length > 1 ? `Zero-secret browser prompt (${app.name})` : "Connect in 1 prompt (zero secrets)"}
-                    help="Paste this into Claude Code, Cursor, or Codex to wire Sign in with Polynet, Forum, Academy, Pods, Events, Call Rooms, and Community Guide directly from the browser."
-                  >
-                    <SettingsButton variant="primary" onClick={() => copyPublicPrompt(app)}>
-                      {copied === `public:${app.app_id}` ? "Copied" : "Copy browser setup prompt"}
-                    </SettingsButton>
-                  </SettingsRow>
-                ) : null
-              ) : (
-                <>
-                  {communityUrl ? (
-                    <SettingsRow
-                      label={apps.length > 1 ? `Native to Polynet prompt (${app.name})` : "Native to Polynet (single sign-in & checkout)"}
-                      help="Building a new app or moving checkout to Polynet? Paste this into your AI to wire Sign in with Polynet, live grant checks, attribution pass-through, and direct checkout links (2.9% fee on all transactions)."
-                    >
-                      <SettingsButton variant="primary" onClick={() => copyUnifiedGatePrompt(app)}>
-                        {copied === `unified:${app.app_id}` ? "Copied" : "Copy unified gate prompt"}
-                      </SettingsButton>
-                    </SettingsRow>
-                  ) : null}
-                  <SettingsRow
-                    label={apps.length > 1 ? `Native to your app prompt (${app.name})` : "Native to your app (keep your own login & Stripe)"}
-                    help="Already have login and outside Stripe? Paste this into Claude Code, Cursor, or Codex to keep 0% fee on your own sales, route Polynet-originated upgrades through Polynet checkout (2.9%), and sync sales, attribution, revenue, and milestones."
-                  >
-                    <SettingsButton onClick={() => copyPrompt(app)}>{copied === app.app_id ? "Copied" : "Copy prompt"}</SettingsButton>
-                  </SettingsRow>
-                </>
-              )}
+              <SettingsRow
+                label={apps.length > 1 ? `Coding-agent prompt (${app.name})` : "Coding-agent setup prompt"}
+                help={
+                  app.client_kind === "public"
+                    ? "Paste into Claude Code, Cursor, or Codex to wire Sign in with Polynet, Forum, Academy, Pods, Events, Call Rooms, and Community Guide with zero secrets."
+                    : "Paste into Claude Code, Cursor, or Codex to connect sales, grant gating, webhooks, milestones, and Sign in with Polynet."
+                }
+              >
+                <SettingsButton variant="primary" onClick={() => copyPrompt(app)}>
+                  {copied === app.app_id ? "Copied" : "Copy setup prompt"}
+                </SettingsButton>
+              </SettingsRow>
             </Fragment>
           ))}
           <SettingsRow label="API address"><span className="settings-v1-value is-mono">{origin}</span></SettingsRow>
@@ -582,36 +517,6 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
           <SettingsRow label="The guide" help="How connected apps work, step by step.">
             <a className={settingsButtonClass()} href="/docs/guides/connect-your-app" target="_blank" rel="noreferrer">Read the guide</a>
           </SettingsRow>
-        </SettingsGroup>
-      ) : null}
-      {communityUrl ? (
-        <SettingsGroup label="Custom landing page">
-          {(() => {
-            const linkedApps = apps.filter((item) => Boolean(item.app_url));
-            if (linkedApps.length > 1) {
-              return linkedApps.map((app) => (
-                <SettingsRow
-                  key={`landing:${app.app_id}`}
-                  label={`Landing page prompt (${app.name})`}
-                  help={`Paste into your AI to build a custom site hosted anywhere. Every button sends visitors straight to checkout and back to ${app.name}.`}
-                >
-                  <SettingsButton onClick={() => copyLandingPagePrompt(app)}>
-                    {copied === `landing-page:${app.app_id}` ? "Copied" : "Copy landing page prompt"}
-                  </SettingsButton>
-                </SettingsRow>
-              ));
-            }
-            return (
-              <SettingsRow
-                label="Landing page prompt"
-                help="Paste into your AI to build a custom site hosted anywhere (Vercel, Cloudflare). Every button sends visitors straight to your Polynet join and checkout page."
-              >
-                <SettingsButton onClick={() => copyLandingPagePrompt()}>
-                  {copied === "landing-page" ? "Copied" : "Copy landing page prompt"}
-                </SettingsButton>
-              </SettingsRow>
-            );
-          })()}
         </SettingsGroup>
       ) : null}
       </> : null}

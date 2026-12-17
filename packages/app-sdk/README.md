@@ -1,48 +1,88 @@
 # `@polynet/app-sdk`
 
-Zero-dependency TypeScript SDK for building custom web apps and interactive 3D/WebGL worlds powered by PolyNet.
+Zero-dependency TypeScript SDK (MIT licensed) for building custom web apps, interactive 3D/WebGL worlds, and One-Door SaaS integrations powered by PolyNet.
 
-## Browser Mode (Default — Zero Backend, Zero Secrets)
+## Browser Mode (Zero Backend, Zero Secrets)
 
 ```ts
 import { connect } from "@polynet/app-sdk/browser";
 
 const city = connect({ community: "eon-city" });
 
-// On page load: discovers config, handles OAuth PKCE callback, and revalidates
-// any tab-scoped session against live GET /apps/v1/member/me.
+// Discovers config, handles OAuth PKCE callback, restores tab session,
+// and revalidates live authority via GET /apps/v1/member/me.
 const state = await city.ready();
 
 if (state.status === "guest") {
-  // Attach to your "Sign in with PolyNet" button (optional continuation survives sign-in):
+  // Wire to your Sign-in button:
   // await city.signIn({ continuation: { draft: "Hello world" } });
 }
 
 if (state.status === "member") {
   const channels = await city.channels.list({ section: "shared" });
-  // Only start Guide turns from an explicit user action (e.g. form submit):
+  // Only start Guide turns from an explicit user action (never on mount):
   async function askGuide(text: string) {
     if (!state.me.guide.available) return;
     const turn = await city.guide.sendTurn({
       text,
       surface_context: { location: "promenade" },
     });
-    const reply = await city.guide.streamTurn(turn.id, {
+    return await city.guide.streamTurn(turn.id, {
       onDelta: (_delta, fullText) => console.log(fullText),
     });
-    return reply;
   }
 }
 ```
 
-- Auto-discovers your community’s public browser app and canonical `admission` policy via `https://www.polynet.ai/apps/v1/public/config`.
-- Handles OAuth 2.1 PKCE S256 (35-minute sign-in transaction with optional one-use `continuation` payload).
-- Persists the 4-hour `pmem_` token in tab-scoped `sessionStorage` by default (never `localStorage`; opt out via `persistSession: false`) and revalidates live authority on `ready()`.
-- Streams Guide replies over `fetch`-SSE (`guide.streamTurn`) with `Last-Event-ID` reconnect and automatic polling fallback.
+- Auto-discovers your community's public browser app via `https://www.polynet.ai/apps/v1/public/config`.
+- OAuth 2.1 PKCE S256 with exact registered-origin CORS (`credentials: "omit"`).
+- 4-hour `pmem_` bearer token in tab-scoped `sessionStorage` or memory (never `localStorage`).
+- Streams Guide replies over `fetch`-SSE (`guide.streamTurn`) with `Last-Event-ID` reconnect and polling fallback.
 - Includes `createMockBrowserClient()` for deterministic local development and unit tests.
 
-## Confidential Server Mode (`@polynet/app-sdk` + `@polynet/app-sdk/worker`)
+## Server Commerce & Webhooks Mode (`@polynet/app-sdk`)
 
-For server-backed apps running their own checkout or webhooks (`POST /apps/v1/sales`, `GET /apps/v1/access?email=`, `POST /apps/v1/milestones`) using stateless AES-256-GCM sealed HttpOnly cookies (8-hour sessions).
+For SaaS products and backends keeping their own sign-in & Stripe checkout (One Door):
 
-See [docs/product/guides/build-a-connected-member-app.md](../../docs/product/guides/build-a-connected-member-app.md) for the full guide and one-step `polynet_connect_app` MCP setup.
+```ts
+import { createPolynetApp, verifyPolynetWebhook } from "@polynet/app-sdk";
+
+const polynet = createPolynetApp({
+  appId: process.env.POLYNET_APP_ID!,
+  appSecret: process.env.POLYNET_APP_SECRET!,
+  apiOrigin: "https://www.polynet.ai",
+});
+
+// 1. Verify credentials, community, plans, and webhook status in one call:
+const doctor = await polynet.connection.doctor();
+
+// 2. Report your own Stripe sale (0% PolyNet fee):
+await polynet.sales.report({
+  email: "buyer@example.com",
+  active: true,
+  tier: "setter",
+  external_ref: "sub_123",
+});
+
+// 3. Check an independent PolyNet purchase (never echoes your own sales):
+const purchase = await polynet.purchases.getPolynetPurchase("buyer@example.com");
+if (purchase.allowed && purchase.grants.includes("de:setter")) {
+  // Grant Setter plan (always check grants, never hardcoded tier keys).
+}
+
+// 4. Verify signed Standard Webhooks (Web Crypto — works on Node 22+, Workers, Edge):
+const verified = await verifyPolynetWebhook({
+  rawBody,
+  headers: request.headers,
+  signingSecret: process.env.POLYNET_WEBHOOK_SECRET!,
+});
+if (verified.ok && verified.event.type === "access.changed") {
+  // Refresh cached access without locking out mid-flight.
+}
+```
+
+## Guides & Docs
+
+- Browser worlds & custom frontends: `https://www.polynet.ai/docs/guides/build-a-connected-member-app.md`
+- One-Door SaaS & commerce apps: `https://www.polynet.ai/docs/guides/connect-your-app.md`
+- Full LLM reference: `https://www.polynet.ai/llms.txt` and `https://www.polynet.ai/llms-full.txt`

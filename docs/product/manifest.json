@@ -233,6 +233,23 @@
       "source": "docs/product/guides/connect-polynet-mcp.md"
     },
     {
+      "id": "product.guide.build_connected_member_app",
+      "slug": "guides/build-a-connected-member-app",
+      "title": "Build a World or Custom App on PolyNet",
+      "section": "Builder Guides",
+      "summary": "Build a custom browser app, 3D world, or static frontend on PolyNet using @polynet/app-sdk/browser with OAuth PKCE and zero backend secrets.",
+      "audience": ["builder", "llm"],
+      "status": "alpha-current",
+      "source": "docs/product/guides/build-a-connected-member-app.md",
+      "search": {
+        "aliases": ["build a world", "browser app", "app sdk", "custom frontend", "public browser app", "pkce"],
+        "keywords": ["app-sdk", "browser", "pkce", "public client", "world", "static site", "three.js", "guide sse", "member api", "polynet_connect_app"],
+        "queries": ["how do I build a custom app on polynet", "how do I use @polynet/app-sdk", "connect a browser world without secrets"],
+        "relatedSlugs": ["guides/connect-your-app", "guides/connect-polynet-mcp", "primitives/agent"],
+        "boost": 1.25
+      }
+    },
+    {
       "id": "product.guide.connect_your_app",
       "slug": "guides/connect-your-app",
       "title": "Connect Your App",

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-import connectYourAppGuide from "../../../../docs/product/guides/connect-your-app.md?raw";
 import { tryCopyTextToClipboard } from "../../../../shared/chatUi";
 import { fetchCloudCommunitySettings, saveCloudCommunitySettings } from "../../../../shared/cloudCommunityAdminGateway";
 import { registerCloudConnectedApp } from "../../../../shared/cloudConnectedAppsGateway";
@@ -229,12 +228,14 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
   const copyAppPrompt = async () => {
     if (!connectedApp || !apiOrigin || saving) return;
     const prompt = buildConnectedAppSetupPrompt({
+      clientKind: "confidential",
       communityName: props.community.name,
+      communitySlug: slug,
       appName: connectedApp.name,
       appId: connectedApp.appId,
       apiOrigin,
+      appOrigin: window.location.origin,
       hasWebhook: false,
-      guide: connectYourAppGuide,
       communityUrl: `${window.location.origin}/c/${encodeURIComponent(slug)}`,
       hasAppLink: Boolean(connectedApp.appUrl),
       tiers:
