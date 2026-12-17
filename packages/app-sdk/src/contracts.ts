@@ -340,7 +340,8 @@ export type GuideApproval = {
 export type GuideAnswer = {
   id: string;
   turn_id: string;
-  status: "running" | "done" | "declined" | "failed";
+  /** The decision on the card. Stream turn_id for the Guide's continuation. */
+  status: "done" | "declined";
   line: string | null;
 };
 
@@ -494,6 +495,8 @@ export type AppSaleRevenue = {
 export type ReportAppSaleInput = {
   email: string;
   active: boolean;
+  /** Original event time in Unix milliseconds. Preserve it when retrying. */
+  occurred_at_ms?: number;
   tier?: string;
   external_ref?: string;
   attribution?: AppSaleAttribution;
@@ -501,6 +504,7 @@ export type ReportAppSaleInput = {
 };
 
 export type ReportAppSaleOutcome =
+  | "ignored_stale"
   | "in"
   | "waiting_for_account"
   | "kept_out"

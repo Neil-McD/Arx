@@ -1,3 +1,4 @@
+import { normalizeCharacterSlug } from "../shared/communityCharacters";
 import { parseCommunityEventDateTimeInputValue } from "../shared/communityEventTime";
 import { MAX_INTERACTION_TEXT_CHARS } from "./communityInteractionBundlesCore";
 import { textContainsEverybodyMentionToken } from "./communityMentionBroadcasts";
@@ -138,8 +139,6 @@ export function parseMemberRequest(input: {
   return writeRequest(path, target, input.body);
 }
 
-const characterSlugPattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
-
 export type GuideRequest =
   | { route: "guide/thread" | "guide/approvals"; limit: number; cursor: string | null; section: "shared"; target: ""; character?: string }
   | { route: "guide/turn"; target: string }
@@ -155,8 +154,8 @@ export function parseGuideRequest(input: Parameters<typeof parseMemberRequest>[0
       if (rawChars.length > 1) return null;
       let character: string | undefined;
       if (rawChars.length === 1) {
-        const slug = rawChars[0].trim().toLowerCase();
-        if (!characterSlugPattern.test(slug)) return null;
+        const slug = normalizeCharacterSlug(rawChars[0]);
+        if (!slug) return null;
         character = slug;
         params.delete("character");
       }
@@ -178,9 +177,8 @@ export function parseGuideRequest(input: Parameters<typeof parseMemberRequest>[0
     if (Object.keys(body).some(k => k !== "text" && k !== "surface_context" && k !== "character") || typeof body.text !== "string") return null;
     let character: string | undefined;
     if (body.character !== undefined) {
-      if (typeof body.character !== "string") return null;
-      const slug = body.character.trim().toLowerCase();
-      if (!characterSlugPattern.test(slug)) return null;
+      const slug = normalizeCharacterSlug(body.character);
+      if (!slug) return null;
       character = slug;
     }
     const text = body.text.replace(/\r\n?/g, "\n").trim();

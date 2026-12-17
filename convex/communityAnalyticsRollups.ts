@@ -3,7 +3,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
-import { communityMembershipRowIsActive } from "./communityCore";
+import { activeAttachedAppGrants, communityMembershipRowIsActive } from "./communityCore";
 import { BASE_TIER_KEY } from "./communityTiers";
 import { computeExternalAppGrantActiveMonthlyRate } from "../shared/memberRevenueLedger";
 import { communityLooksFinished, computeCommunityDiscoverActivity } from "./communityPublic";
@@ -175,10 +175,7 @@ export const recomputeCommunityBillingSummaryInternal = internalMutation({
         .query("communitySubscriptions")
         .withIndex("by_community_status", (q) => q.eq("communityId", args.communityId).eq("status", "cancel_at_period_end"))
         .take(5_000),
-      ctx.db
-        .query("communityAppGrants")
-        .withIndex("by_community_user", (q) => q.eq("communityId", args.communityId))
-        .take(5_000),
+      activeAttachedAppGrants(ctx, args.communityId).take(5_000),
       ctx.db
         .query("communityPricePoints")
         .withIndex("by_community", (q) => q.eq("communityId", args.communityId))
@@ -231,9 +228,8 @@ export const recomputeCommunityBillingSummaryInternal = internalMutation({
     let externalAppCurrency: string | undefined;
     let externalAppCurrencyDecimals: number | undefined;
     let externalAppMixedCurrency = false;
-    const activeGrantRows = appGrants.filter((g) => g.active && g.userId);
-    for (let i = 0; i < activeGrantRows.length; i += 25) {
-      const chunk = activeGrantRows.slice(i, i + 25);
+    for (let i = 0; i < appGrants.length; i += 25) {
+      const chunk = appGrants.slice(i, i + 25);
       const memberships = await Promise.all(
         chunk.map((g) =>
           String(g.userId) === String(community.ownerId)

@@ -40,6 +40,10 @@ if (state.status === "member") {
 - Streams Guide replies over `fetch`-SSE (`guide.streamTurn`) with `Last-Event-ID` reconnect and polling fallback.
 - Includes `createMockBrowserClient()` for deterministic local development and unit tests.
 
+After `guide.answerApproval`, both `done` and `declined` describe the card decision.
+Call `guide.streamTurn(answer.turn_id)` for the follow-up. On returning to a thread,
+attach to its `active_turn_id` without starting another turn.
+
 ## Server Commerce & Webhooks Mode (`@polynet/app-sdk`)
 
 For SaaS products and backends keeping their own sign-in & Stripe checkout (One Door):
@@ -62,8 +66,10 @@ await polynet.sales.report({
   active: true,
   tier: "setter",
   external_ref: "sub_123",
+  occurred_at_ms: event.created * 1000, // Optional original Stripe event time, including on retries.
 });
 
+// Reports older than the last timestamp for this app and email return ignored_stale.
 // 3. Check an independent PolyNet purchase (never echoes your own sales):
 const purchase = await polynet.purchases.getPolynetPurchase("buyer@example.com");
 if (purchase.allowed && purchase.grants.includes("de:setter")) {

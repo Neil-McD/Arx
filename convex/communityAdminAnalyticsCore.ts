@@ -6,6 +6,7 @@ import {
   type CommunityMembershipLike,
   type CommunityPricePointLike,
   type CommunitySubscriptionLike,
+  activeAttachedAppGrants,
   communityMembershipRowIsActive,
   readCommunityActiveMemberCount,
   toIsoString,
@@ -575,20 +576,9 @@ export async function computeCommunityAnalyticsSnapshot(ctx: any, args: {
   let externalAppCurrency: string | null = null;
   let externalAppCurrencyDecimals: number | null = null;
   let externalAppMixedCurrency = false;
-  const appGrants = (await ctx.db
-    .query("communityAppGrants" as any)
-    .withIndex("by_community_user", (q: any) => q.eq("communityId", args.communityId))
-    .take(MAX_ANALYTICS_SNAPSHOT_EVENT_ROWS)) as Array<{
-      userId?: string;
-      tierKey?: string;
-      active: boolean;
-      amountBaseUnits?: number;
-      currency?: string;
-      currencyDecimals?: number;
-      billingInterval?: string;
-    }>;
+  const appGrants = await activeAttachedAppGrants(ctx, args.communityId).take(MAX_ANALYTICS_SNAPSHOT_EVENT_ROWS);
   for (const grant of appGrants) {
-    if (!grant.active || !grant.userId || !memberIds.has(String(grant.userId))) continue;
+    if (!memberIds.has(String(grant.userId))) continue;
     const planKey = String(grant.tierKey ?? BASE_TIER_KEY);
     const plan = planTotals.get(planKey) ?? { mrr: 0, users: new Set<string>() };
     plan.users.add(String(grant.userId));

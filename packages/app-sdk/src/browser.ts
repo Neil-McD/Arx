@@ -47,6 +47,7 @@ export type {
   EventListOptions,
   GuideAnswer,
   GuideApproval,
+  GuideMessage,
   GuideStreamEvent,
   GuideThread,
   GuideThreadOptions,

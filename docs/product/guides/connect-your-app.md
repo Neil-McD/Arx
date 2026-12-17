@@ -114,7 +114,8 @@ calling the integration complete.
 
 Whenever a subscription in your billing system is created, renewed, changes plan,
 or ends, tell Polynet the person's **current** state. Send the whole state every
-time; the latest report per email wins, so a missed one is corrected by the next.
+time. Include the original event time on each report and retry so delayed
+events cannot undo a newer purchase or cancellation.
 
 ```http
 POST {POLYNET_API_ORIGIN}/apps/v1/sales
@@ -126,6 +127,7 @@ Content-Type: application/json
   "active": true,
   "tier": "pro",
   "external_ref": "sub_123",
+  "occurred_at_ms": 1797512400000,
   "attribution": {
     "de_aid": "optional-uuid",
     "de_cid": "optional-uuid",
@@ -144,6 +146,11 @@ Content-Type: application/json
   `past_due`), `false` once it ends (`canceled`, `unpaid`, `incomplete_expired`).
 - `tier`: the plan key in Polynet. Leave it out for the base membership.
 - `external_ref`: optional, your own subscription id, for tracing.
+- `occurred_at_ms` is the optional original event time in Unix milliseconds
+  (a nonnegative safe integer). An older report for this app and email returns
+  `ignored_stale` with no changes to access, attribution or revenue. Equal
+  timestamps and reports without a timestamp use arrival order. Omitting the
+  timestamp preserves the latest recorded event time.
 - `attribution`: optional first-touch acquisition and Distribution Engineer tags
   (`de_aid`, `de_cid`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`,
   `referrer_host`, `referral_code`). Stored on the grant until the buyer signs
@@ -161,13 +168,14 @@ The response says what happened: `in`, `waiting_for_account` (no Polynet account
 with that verified email yet; they're let in when they sign up with it),
 `kept_out` (they left, were removed or are blocked; a sale never puts them back,
 but someone who left can join again themselves without paying twice),
-`ended`, or `kept_by_other_access` (something else still lets them in).
+`ended`, `kept_by_other_access` (something else still lets them in), or
+`ignored_stale` (a newer report is already on record).
 
 Do this after your own billing has recorded the change, and never let it fail
 your billing: log errors and move on.
 
 ```ts
-export async function reportSaleToPolynet(sale: { email: string; active: boolean; tier?: string; externalRef?: string }) {
+export async function reportSaleToPolynet(sale: { email: string; active: boolean; tier?: string; externalRef?: string; occurredAtMs?: number }) {
   const origin = process.env.POLYNET_API_ORIGIN;
   const secret = process.env.POLYNET_APP_SECRET;
   if (!origin || !secret) return; // not connected: do nothing
@@ -178,6 +186,7 @@ export async function reportSaleToPolynet(sale: { email: string; active: boolean
       body: JSON.stringify({
         email: sale.email.trim().toLowerCase(),
         active: sale.active,
+        occurred_at_ms: sale.occurredAtMs,
         ...(sale.tier ? { tier: sale.tier } : {}),
         ...(sale.externalRef ? { external_ref: sale.externalRef } : {}),
       }),

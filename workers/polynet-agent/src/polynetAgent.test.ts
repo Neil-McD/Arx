@@ -1,4 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { CommunityAgentDO } from "./communityAgentDo";
+import * as runner from "./turnRunner";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
   Harness,
@@ -27,7 +30,7 @@ import {
   parseCommunityThreadDoName,
 } from "./auth";
 import { ConvexBridgeError, createConvexBridgeClient, type ConvexBridgeClient } from "./bridgeClient";
-import { MemoryParkedTurnStore } from "./parkedTurnStore";
+import { MemoryParkedTurnStore, SqliteParkedTurnStore } from "./parkedTurnStore";
 import {
   buildExpiredApprovalFallbackExtension,
   buildProviderModels,
@@ -2073,6 +2076,27 @@ describe("Slice 4A-2: Durable ToolPark approval pause & PiHarness.signal() resum
   });
 });
 
+// The Cloudflare Agent shell requires workerd. Exercise the actual DO request
+// handlers and both SQLite stores in Node, with no live Cloudflare bindings.
+vi.mock("agents", () => ({
+  Agent: class {
+    lifecycle = { use() {} };
+    constructor(readonly ctx: DurableObjectState, readonly env: AgentWorkerEnv) {}
+    get name() { return this.ctx.id.name; }
+    getConnections() { return []; }
+  },
+}));
+vi.mock("agents/harness/pi", () => ({ PiHarness: class {} }));
+
+function testSql(db: DatabaseSync) {
+  return {
+    exec(query: string, ...bindings: SQLInputValue[]) {
+      const rows = db.prepare(query).all(...bindings);
+      return { toArray: () => rows };
+    },
+  };
+}
+
 describe("delegated Guide Worker transport", () => {
   test("only secret and ticket route to independent app + member Durable Objects", async () => {
     const names: string[] = [];
@@ -2247,70 +2271,85 @@ describe("delegated Guide Worker transport", () => {
     expect(routedNames).toEqual(["delegated:app_1:user_1:comm_1:thread_1"]);
   });
 
-  test("SqliteDelegatedStreamStore.resetForResume preserves monotonic seq across approval resume and clears prior approval_required", () => {
-    const rows: Array<{
-      run_id: string;
-      seq: number;
-      event_type: string;
-      payload_json: string;
-      created_at_ms: number;
-    }> = [];
-    const fakeSql = {
-      exec(query: string, ...bindings: unknown[]) {
-        const q = query.trim();
-        if (q.startsWith("CREATE TABLE")) {
-          return { toArray: () => [] };
-        }
-        if (q.includes("COALESCE(MAX(seq), 0)")) {
-          const runId = String(bindings[0]);
-          const maxSeq = rows
-            .filter((r) => r.run_id === runId)
-            .reduce((acc, r) => Math.max(acc, r.seq), 0);
-          return { toArray: () => [{ max_seq: maxSeq }] };
-        }
-        if (q.startsWith("INSERT INTO")) {
-          rows.push({
-            run_id: String(bindings[0]),
-            seq: Number(bindings[1]),
-            event_type: String(bindings[2]),
-            payload_json: String(bindings[3]),
-            created_at_ms: Number(bindings[4]),
-          });
-          return { toArray: () => [] };
-        }
-        if (q.startsWith("DELETE FROM") && q.includes("WHERE run_id = ?")) {
-          const runId = String(bindings[0]);
-          for (let i = rows.length - 1; i >= 0; i -= 1) {
-            if (rows[i].run_id === runId) rows.splice(i, 1);
-          }
-          return { toArray: () => [] };
-        }
-        if (q.includes("WHERE run_id = ? AND seq > ?")) {
-          const runId = String(bindings[0]);
-          const afterSeq = Number(bindings[1]);
-          return {
-            toArray: () =>
-              rows
-                .filter((r) => r.run_id === runId && r.seq > afterSeq)
-                .sort((a, b) => a.seq - b.seq),
-          };
-        }
-        if (q.includes("event_type IN ('done', 'error', 'approval_required')")) {
-          const runId = String(bindings[0]);
-          const found = rows.some(
-            (r) =>
-              r.run_id === runId &&
-              (r.event_type === "done" ||
-                r.event_type === "error" ||
-                r.event_type === "approval_required"),
-          );
-          return { toArray: () => (found ? [{ found: 1 }] : []) };
-        }
-        return { toArray: () => [] };
-      },
-    };
+  test.for(["done", "approval_required", "error", "throw", "error_then_throw"] as const)(
+    "a resumed delegated DO streams a live delta and a single terminal frame (%s)", async (outcome, { onTestFinished }) => {
+      const terminal = outcome === "throw" || outcome === "error_then_throw" ? "error" : outcome;
+      const db = new DatabaseSync(":memory:");
+      const sql = testSql(db);
+      const scope = { appId: "app", userId: "member", communityId: "club", threadId: "th", runId: "ag_1", turnId: "gt_1", questionId: "old" };
+      const work: Promise<unknown>[] = [];
+      const ctx = { storage: { sql }, id: { name: "delegated:app:member:club:th" },
+        waitUntil: (task: Promise<unknown>) => work.push(task) } as unknown as DurableObjectState;
+      const env = { CONVEX_SITE_URL: "https://convex.test", OPENAI_API_KEY: "test", ARX_AUTH_BRIDGE_SECRET: TEST_SECRET } as AgentWorkerEnv;
+      const agent = new CommunityAgentDO(ctx, env);
+      new SqliteParkedTurnStore(sql).save({
+        question_id: "old", run_id: "ag_1", thread_id: "th", thread_key: "thread-key", community_id: "club",
+        community_conversation: true, actor_id: "member", pi_session_id: "pi", pi_task_id: 1, operation_id: "op",
+        admitted_model_id: "gpt-5.4", max_output_tokens: 512, tools: [], budget: makeAdmittedTurn().budget,
+        entry_count_at_park: 1, created_at_ms: Date.now(),
+      });
+      const log = new SqliteDelegatedStreamStore(sql);
+      log.append("ag_1", "approval_required", { turn_id: "gt_1", approval_id: "old" });
+      const bridge = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ ok: true }));
+      let emit!: (event: AgentStreamEvent) => void;
+      let finish!: () => void;
+      const waiting = new Promise<void>(resolve => { finish = resolve; });
+      // Pause the runner exactly at its event boundary. The real Pi resume is exercised above.
+      const resume = vi.spyOn(runner, "executeResumedTurn").mockImplementationOnce(async opts => {
+        emit = opts.onEvent!;
+        await waiting;
+        if (outcome === "throw" || outcome === "error_then_throw") throw new Error("private runner error");
+        return { ok: true, replay: false, runId: "ag_1", status: "ok", content: "", settled: null };
+      });
+      onTestFinished(async () => {
+        finish();
+        await Promise.all(work);
+        bridge.mockRestore();
+        resume.mockRestore();
+        db.close();
+      });
+      const url = "https://agent.test/api/internal/guide/";
+      const headers = { "x-arx-auth-bridge-secret": TEST_SECRET };
+      const dispatch = await agent.onRequest(new Request(url + "dispatch", { method: "POST",
+        headers: { ...headers, "x-polynet-guide-ticket": "ticket" }, body: JSON.stringify(scope) }));
+      expect(dispatch.status).toBe(202);
+      expect(bridge.mock.calls[0][0]).toBe("https://convex.test/runtime/agent_do/resume");
+      const events = await agent.onRequest(new Request(url + "events", { headers: {
+        ...headers, "x-polynet-app-id": "app", "x-polynet-user-id": "member", "x-polynet-community-id": "club",
+        "x-polynet-thread-id": "th", "x-polynet-run-id": "ag_1", "x-polynet-turn-id": "gt_1",
+      } }));
+      expect(events.headers.get("content-type")).toContain("text/event-stream");
+      const reader = events.body!.getReader();
+      const frame = async () => new TextDecoder().decode((await reader.read()).value);
+      expect(await frame()).toContain('"status":"resumed"');
+      emit({ event: "delta", data: { run_id: "ag_1", delta: "Live", full_content: "Live", stage: "streaming" } });
+      expect(log.listAfter("ag_1", 2).map(c => c.event_type)).toEqual(["delta"]);
+      expect(await frame()).toBe('id: 3\nevent: delta\ndata: {"turn_id":"gt_1","delta":"Live"}\n\n');
+      if (terminal === "done") {
+        emit({ event: "done", data: { run_id: "ag_1", content: "private", full_content: "private", status: "ok",
+          replay: false, engine_id: "cloudflare_pi_do", assistant_message_id: null, assistant_message_key: null,
+          assistant_message_seq: null, prompt_tokens: null, completion_tokens: null } });
+      } else if (terminal === "approval_required") {
+        emit({ event: "parked", data: { run_id: "ag_1", question_id: "new", question: "private", wait_ms: 1000 } });
+      } else if (outcome !== "throw") {
+        emit({ event: "error", data: { run_id: "ag_1", code: "provider_error", message: "private" } });
+      }
+      finish();
+      await Promise.all(work);
+      const last = await frame();
+      expect(last).toContain("event: " + terminal);
+      expect(last).not.toContain("private");
+      if (terminal === "error") expect(last).toContain(outcome === "throw" ? "guide_unavailable" : "provider_error");
+      if (terminal === "approval_required") expect(last).toContain('"approval_id":"new"');
+      expect((await reader.read()).done).toBe(true);
+      expect(log.listAfter("ag_1", 0).map(c => c.event_type)).toEqual(["status", "delta", terminal]);
+    },
+  );
 
-    const store = new SqliteDelegatedStreamStore(fakeSql);
+  test("SqliteDelegatedStreamStore.resetForResume preserves monotonic seq across approval resume and clears prior approval_required", ({ onTestFinished }) => {
+    const db = new DatabaseSync(":memory:");
+    onTestFinished(() => db.close());
+    const store = new SqliteDelegatedStreamStore(testSql(db));
     const c1 = store.append("run_1", "status", { turn_id: "gt_1", status: "running" });
     const c2 = store.append("run_1", "delta", { turn_id: "gt_1", delta: "Drafting..." });
     const c3 = store.append("run_1", "approval_required", { turn_id: "gt_1", approval_id: "ap_1" });

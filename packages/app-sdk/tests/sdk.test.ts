@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import {
   createPkcePair,
   createPolynetApp,
@@ -389,6 +389,9 @@ describe("@polynet/app-sdk", () => {
         url: url.replace("https://api.polynet.test", ""),
         idempotencyKey: headers.get("idempotency-key"),
       });
+      if (url.endsWith("/guide/approvals/apr_1/answer")) {
+        return Response.json({ id: "apr_1", turn_id: "turn_1", status: "done", line: "Posted." }, { status: 202 });
+      }
       if (url.endsWith("/apps/v1/member/guide/turns/turn_1")) {
         pollCount += 1;
         return new Response(
@@ -436,7 +439,9 @@ describe("@polynet/app-sdk", () => {
     expect(done.status).toBe("completed");
     expect(done.message?.text).toBe("Welcome to Eon City.");
     await member.guide.approvals({ limit: 10 });
-    await member.guide.answerApproval("apr_1", { answer: "yes" }, { idempotencyKey: "k-apr-1" });
+    const decision = await member.guide.answerApproval("apr_1", { answer: "yes" }, { idempotencyKey: "k-apr-1" });
+    expectTypeOf(decision.status).toEqualTypeOf<"done" | "declined">();
+    expect(decision).toMatchObject({ status: "done", turn_id: "turn_1" });
 
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
       "GET /apps/v1/member/guide/thread?limit=20",
@@ -604,6 +609,11 @@ describe("@polynet/app-sdk", () => {
       tier: "setter",
       external_ref: "sub_123",
     });
+
+    fetchMock.mockResolvedValueOnce(Response.json({ outcome: "ignored_stale" }));
+    expect(await app.sales.report({ email: "buyer@example.com", active: false, occurred_at_ms: 12345 }))
+      .toEqual({ outcome: "ignored_stale" });
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ occurred_at_ms: 12345 });
 
     // Fail-closed if upstream returns a mismatched app_id or non-boolean allowed ("false") or empty sales outcome.
     fetchMock.mockResolvedValueOnce(

@@ -8,6 +8,8 @@
 // Kept in its own module so billing, lifecycle, and journey code can call it
 // without dependency cycles.
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { resolveAcquisitionSource } from "../shared/distributionAttribution";
 import { getActiveCommunityBlock } from "./communityCore";
@@ -24,9 +26,14 @@ export const CONNECTED_APP_OUTCOME_EVENT_TYPES = [
 
 export type ConnectedAppOutcomeEventType = (typeof CONNECTED_APP_OUTCOME_EVENT_TYPES)[number];
 
+export async function activeWebhookApps(ctx: QueryCtx, communityId: Id<"communities">) {
+  const apps = await ctx.db.query("connectedApps").withIndex("by_community_active",
+    q => q.eq("communityId", communityId).eq("revokedAt", undefined)).collect();
+  return apps.filter(app => app.webhookUrl);
+}
+
 export async function notifyConnectedApps(ctx: any, communityId: any, userId: any) {
-  const apps = (await ctx.db.query("connectedApps").withIndex("by_community", (q: any) => q.eq("communityId", communityId)).collect())
-    .filter((row: any) => !row.revokedAt && row.webhookUrl);
+  const apps = await activeWebhookApps(ctx, communityId);
   if (!apps.length) return;
   const user = await ctx.db.get(userId) as any;
   const email = user?.emailVerifiedAt ? String(user.normalizedEmail ?? user.email ?? "").trim().toLowerCase() : "";
@@ -80,12 +87,7 @@ export async function notifyConnectedAppsMemberOutcome(args: {
   const cleanDedupeKey = String(args.dedupeKey ?? "").trim().slice(0, 192);
   if (!cleanDedupeKey) return { enqueued: 0 };
 
-  const apps = (
-    await args.ctx.db
-      .query("connectedApps")
-      .withIndex("by_community", (q: any) => q.eq("communityId", args.communityId))
-      .collect()
-  ).filter((row: any) => !row.revokedAt && row.webhookUrl);
+  const apps = await activeWebhookApps(args.ctx, args.communityId);
   if (!apps.length) return { enqueued: 0 };
 
   const [community, user, activeBlock] = await Promise.all([

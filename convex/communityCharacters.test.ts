@@ -270,7 +270,7 @@ describe("Managed agentic characters (Slice 2.1)", () => {
     );
 
     // 5. Member API GET /apps/v1/member/characters (edge-attested pure query AND mutation path):
-    // returns ONLY active characters and NEVER leaks private instructions.
+    // returns only public fields of active characters and omits instructions.
     for (const attested of [true, false]) {
       const body = await ok(memberGet("characters", attested));
       expect(body.items).toEqual([
@@ -312,9 +312,17 @@ describe("Managed agentic characters (Slice 2.1)", () => {
     await denied(await guidePost("turns", { text: "Hello?", character: "unknown" }, "k-unk"), "resource_not_found", 404);
     await denied(await guidePost("turns", { text: "Hello?", character: "BAD SLUG!" }, "k-bad"), "invalid_request", 400);
 
-    // Start a default Guide turn AND a Lyra turn simultaneously (isolated threads!).
+    // Isolated histories share one execution slot across all characters and the default Guide.
     const defaultTurn = await ok(guidePost("turns", { text: "Hi default guide" }, "k-def-1"), 202);
     expect(defaultTurn.character).toBeNull();
+    const blocked = { text: "Wait for the default", character: "lyra" };
+    await denied(await guidePost("turns", blocked), "guide_turn_active", 409);
+    const bDefault = bridge(0);
+    const admitDefault = await ok(bDefault.call("admit"));
+    expect(admitDefault.messages[0].content).not.toContain("From the archives:");
+    await denied(await guidePost("turns", blocked), "guide_turn_active", 409);
+    expect(f.sent).toHaveLength(1);
+    await ok(bDefault.finish(admitDefault, "Default guide answer"));
 
     const lyraTurn = await ok(
       guidePost(
@@ -327,25 +335,18 @@ describe("Managed agentic characters (Slice 2.1)", () => {
     expect(lyraTurn.character).toBe("lyra");
 
     // Admit default turn vs Lyra turn: different thread_ids, distinct prompts.
-    const bDefault = bridge(0);
     const bLyra = bridge(1);
     expect(bDefault.scope.threadId).not.toBe(bLyra.scope.threadId);
-
-    const admitDefault = await ok(bDefault.call("admit"));
-    expect(admitDefault.messages[0].content).not.toContain("From the archives:");
 
     const admitLyra = await ok(bLyra.call("admit"));
     expect(admitLyra.messages[0].content).toContain("You are Lyra (Academy Archivist)");
     expect(admitLyra.messages[0].content).toContain("From the archives:");
 
-    // Lyra can also inspect member-visible characters via polynet_read (never leaking instructions).
+    // Lyra can also inspect member-visible characters via polynet_read (instructions omitted).
     const readChars = await ok(bLyra.tool(admitLyra, "polynet_read", { path: "characters" }));
     expect(readChars.ok).toBe(true);
     expect(readChars.tool_result.outputText).toContain("Academy Archivist");
     expect(readChars.tool_result.outputText).not.toContain("From the archives:");
-
-    // Settle default turn and verify Lyra approval flow works end-to-end.
-    await ok(bDefault.finish(admitDefault, "Default guide answer"));
 
     const draft = await ok(bLyra.tool(admitLyra, "polynet_post", { channel: "general", text: "Notes from Lyra" }));
     const approvalId = draft.park.question_id;
@@ -406,6 +407,12 @@ describe("Managed agentic characters (Slice 2.1)", () => {
     );
     expect(archived.ok).toBe(true);
 
+    const replay = await ok(guidePost("turns", { text: "One more question", character: "lyra" }, "k-lyra-before-archive"), 202);
+    expect(replay).toEqual(queuedBeforeArchive);
+    expect(f.sent).toHaveLength(4);
+    await denied(await guidePost("turns", { text: "Changed", character: "lyra" }, "k-lyra-before-archive"),
+      "idempotency_key_conflict", 409);
+
     // Live admission re-verifies character active status and fails closed.
     const bArchived = bridge(3);
     const admitRes = await bArchived.call("admit");
@@ -413,5 +420,191 @@ describe("Managed agentic characters (Slice 2.1)", () => {
 
     await denied(await memberGet("guide/thread?character=lyra", true), "resource_not_found", 404);
     await denied(await guidePost("turns", { text: "After archive", character: "lyra" }, "k-after"), "resource_not_found", 404);
+  });
+  const persona = (slug: string) => ({ slug, name: slug, role: "Archivist", instructions: "Be clear.\nKeep it brief." });
+
+  test("simultaneous starts across characters reserve one member slot and dispatch just once", async () => {
+    const { t, guidePost, sent, saveCharacter, ownerId } = await setup();
+    for (const slug of ["lyra", "sol"]) await saveCharacter(ownerId, persona(slug), slug);
+    const responses = await Promise.all(["lyra", "sol"].map(character =>
+      guidePost("turns", { text: "Hello", character }, "race-" + character)));
+    expect(responses.map(r => r.status).sort()).toEqual([202, 409]);
+    await denied(responses.find(r => r.status === 409)!, "guide_turn_active", 409);
+    const accepted = await responses.find(r => r.status === 202)!.json();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].scope.turnId).toBe(accepted.id);
+    await t.run(async ({ db }) => {
+      expect(await db.query("connectedAppGuideTurns").unique()).toMatchObject({ turnId: accepted.id, status: "queued" });
+      expect(await db.query("threads").unique()).toMatchObject({ characterSlug: accepted.character });
+    });
+  });
+
+  test("a legacy slug-only thread keeps its history and gains a stable ID on the next turn", async () => {
+    const { t, guidePost, memberGet, bridge, saveCharacter, ownerId } = await setup();
+    await saveCharacter(ownerId, persona("lyra"), "create");
+    const first = await ok(guidePost("turns", { text: "First", character: "lyra" }, "first"), 202);
+    const b = bridge();
+    await ok(b.finish(await ok(b.call("admit")), "Answer"));
+    const id = await t.run(async ({ db }) => {
+      const original = (await db.query("connectedAppGuideTurns").unique())!;
+      await db.patch(original.threadId, { characterId: undefined });
+      await db.patch(original._id, { characterId: undefined });
+      return original.characterId;
+    });
+    expect(id).toBeDefined();
+    expect((await ok(memberGet("guide/thread?character=lyra", true))).items).toHaveLength(2);
+    await ok(guidePost("turns", { text: "Second", character: "lyra" }), 202);
+    expect(bridge(1).scope.threadId).toBe(b.scope.threadId);
+    expect((await ok(memberGet("guide/turns/" + first.id))).message.text).toBe("Answer");
+    await t.run(async ({ db }) => {
+      expect((await db.query("threads").unique())?.characterId).toBe(id);
+      expect((await db.query("connectedAppGuideTurns").order("desc").first())?.characterId).toBe(id);
+    });
+  });
+
+  test("the active directory and cap survive 50 archived rows, including the Guide's 10-item request", async () => {
+    const { t, ownerId, communityId, memberGet, guidePost, bridge, saveCharacter, mcpCall } = await setup();
+    // Bypass today's insert limit to reproduce the structure of a legacy community.
+    await t.run(async ({ db }) => {
+      for (let i = 0; i < 62; i++) {
+        await db.insert("communityCharacters", {
+          ...persona("voice-" + i), communityId, position: i, active: i >= 50,
+          createdByUserId: ownerId, updatedByUserId: ownerId, createdAt: i, updatedAt: i,
+        });
+      }
+    });
+    const slugs = Array.from({ length: 12 }, (_, i) => "voice-" + (i + 50));
+    for (const edge of [true, false]) {
+      const page = await ok(memberGet("characters?limit=10", edge));
+      expect(page.items.map((c: { slug: string }) => c.slug)).toEqual(slugs);
+      expect(page).toMatchObject({ next_cursor: null, has_more: false });
+    }
+    const builder = await mcpCall(ownerId, "polynet_read", { path: "/communities/club/builder/characters.json" });
+    if (!builder.ok || typeof builder.value.body !== "string") throw new Error("Missing builder directory");
+    expect(JSON.parse(builder.value.body)).toMatchObject({ active_count: 12, archived_truncated: true });
+    await ok(guidePost("turns", { text: "Who is here?" }), 202);
+    const b = bridge();
+    const admit = await ok(b.call("admit"));
+    const directory = await ok(b.tool(admit, "polynet_read", { path: "characters" }));
+    expect(JSON.parse(directory.tool_result.outputText).items).toHaveLength(12);
+    await ok(b.finish(admit));
+    expect(await saveCharacter(ownerId, { ...persona("voice-0"), active: true }, "restore"))
+      .toMatchObject({ ok: false, code: "character_limit_reached" });
+    expect(await saveCharacter(ownerId, persona("extra"), "add")).toMatchObject({ ok: false, code: "character_limit_reached" });
+    expect(await saveCharacter(ownerId, { ...persona("extra"), active: false }, "add-hidden"))
+      .toMatchObject({ ok: false, code: "character_row_limit_reached" });
+    expect(await saveCharacter(ownerId, { ...persona("voice-50"), active: false }, "archive")).toMatchObject({ ok: true });
+    expect(await saveCharacter(ownerId, { ...persona("voice-0"), active: true }, "restore-again")).toMatchObject({ ok: true });
+    expect((await ok(memberGet("characters"))).items[0].slug).toBe("voice-0");
+  });
+
+  test("derived slugs only create, explicit slugs update or archive, and display fields are single lines", async () => {
+    const { ownerId, saveCharacter, memberGet } = await setup();
+    const create = { name: "Blue Moon", role: "Host", instructions: "First line\nSecond line" };
+    expect(await saveCharacter(ownerId, create, "create")).toMatchObject({ ok: true });
+    expect(await saveCharacter(ownerId, create, "create")).toMatchObject({ ok: true });
+    expect(await saveCharacter(ownerId, { ...create, name: "Blue! Moon", active: false }, "overwrite"))
+      .toMatchObject({ ok: false, code: "character_slug_exists" });
+    for (const [field, text] of [["name", "a\nb"], ["role", "a\rb"], ["bio", "a\u2028b"]]) {
+      expect(await saveCharacter(ownerId, { ...create, slug: "blue-moon", [field]: text }, field))
+        .toMatchObject({ ok: false, code: "invalid_tool_args" });
+    }
+    expect((await ok(memberGet("characters"))).items).toMatchObject([{ name: "Blue Moon", role: "Host" }]);
+    expect(await saveCharacter(ownerId, { ...create, slug: "blue-moon", active: false }, "hide")).toMatchObject({ ok: true });
+    expect(await saveCharacter(ownerId, create, "overwrite-hidden")).toMatchObject({ ok: false, code: "character_slug_exists" });
+    expect((await ok(memberGet("characters"))).items).toEqual([]);
+  });
+
+  async function parkCharacter() {
+    const f = await setup();
+    for (const slug of ["lyra", "sol"]) {
+      expect(await f.saveCharacter(f.ownerId, persona(slug), slug)).toMatchObject({ ok: true });
+    }
+    const turn = await ok(f.guidePost("turns", { text: "Draft", character: "lyra" }), 202);
+    const b = f.bridge();
+    const admit = await ok(b.call("admit"));
+    const draft = await ok(b.tool(admit, "polynet_post", { channel: "general", text: "A draft" }));
+    const id = draft.park.question_id;
+    await ok(b.finish(admit, "", id));
+    return { ...f, turn, path: `approvals/${id}/answer` };
+  }
+
+  test.each(["yes", "no"])("archiving a parked character expires a %s answer without posting or resuming", async answer => {
+    const { t, ownerId, guidePost, saveCharacter, sent, path } = await parkCharacter();
+    expect(await saveCharacter(ownerId, { ...persona("lyra"), active: false }, "hide")).toMatchObject({ ok: true });
+    await denied(await guidePost(path, { answer }), "resource_not_found", 404);
+    expect(sent).toHaveLength(1);
+    await t.run(async ({ db }) => {
+      expect(await db.query("communityInteractionRoots").collect()).toEqual([]);
+      expect(await db.query("connectedAppGuideTurns").first()).toMatchObject({ status: "failed", errorCode: "resource_not_found" });
+      expect(await db.query("communityGuideQuestions").first()).toMatchObject({ status: "declined", dropped: true });
+      expect(await db.query("runtimeRuns").first()).toMatchObject({ status: "cancelled" });
+    });
+  });
+
+  test("parked A permits B, but resuming A waits for B to finish and posts exactly once", async () => {
+    const { t, guidePost, memberGet, path, bridge, sent } = await parkCharacter();
+    await denied(await guidePost("turns", { text: "Second", character: "lyra" }), "guide_turn_active", 409);
+    await ok(guidePost("turns", { text: "Hello", character: "sol" }), 202);
+    const answer = () => guidePost(path, { answer: "yes" }, "approve");
+    await denied(await answer(), "guide_turn_active", 409);
+    const b = bridge(1);
+    const admit = await ok(b.call("admit"));
+    await denied(await answer(), "guide_turn_active", 409);
+    expect(await t.run(ctx => ctx.db.query("communityInteractionRoots").collect())).toEqual([]);
+    expect((await ok(memberGet("guide/approvals?character=lyra"))).items).toHaveLength(1);
+    await ok(b.finish(admit));
+    const result = await ok(answer(), 202);
+    expect(result.status).toBe("done");
+    expect(await ok(answer(), 202)).toEqual(result);
+    expect(sent).toHaveLength(3);
+    expect(await t.run(ctx => ctx.db.query("communityInteractionRoots").collect())).toHaveLength(1);
+  });
+
+  test("archiving during inference refuses tools but still settles the provider usage", async () => {
+    const { t, guidePost, bridge, saveCharacter, ownerId } = await setup();
+    await saveCharacter(ownerId, persona("lyra"), "create");
+    await ok(guidePost("turns", { text: "Draft", character: "lyra" }), 202);
+    const b = bridge();
+    const admit = await ok(b.call("admit"));
+    await saveCharacter(ownerId, { ...persona("lyra"), active: false }, "archive");
+    expect((await b.tool(admit, "polynet_read", { path: "characters" })).status).toBe(403);
+    expect((await b.tool(admit, "polynet_post", { channel: "general", text: "Draft" })).status).toBe(403);
+    expect(await ok(b.finish(admit))).toMatchObject({ status: "cancelled" });
+    await t.run(async ({ db }) => {
+      expect(await db.query("communityGuideQuestions").collect()).toEqual([]);
+      expect(await db.query("communityInferenceReceipts").first()).toMatchObject({ status: "settled" });
+      expect(await db.query("cloudMessages").collect()).toHaveLength(1);
+    });
+  });
+
+  test("Guide cursors bind the character and stable IDs preserve history across a slug change", async () => {
+    const { t, guidePost, memberGet, bridge, saveCharacter, ownerId } = await setup();
+    for (const slug of ["lyra", "sol"]) await saveCharacter(ownerId, persona(slug), slug);
+    await ok(guidePost("turns", { text: "Question", character: "lyra" }), 202);
+    const b = bridge();
+    const admit = await ok(b.call("admit"));
+    await ok(b.finish(admit, "Answer"));
+    const page = await ok(memberGet("guide/thread?character=lyra&limit=1", true));
+    expect(page.next_cursor).toBeTruthy();
+    for (const edge of [true, false]) {
+      const cursor = "cursor=" + page.next_cursor;
+      expect((await ok(memberGet("guide/thread?character=lyra&" + cursor, edge))).items[0].text).toBe("Question");
+      await denied(await memberGet("guide/thread?character=sol&" + cursor, edge), "invalid_cursor", 400);
+      await denied(await memberGet("guide/thread?" + cursor, edge), "invalid_cursor", 400);
+    }
+    await t.run(async ({ db }) => {
+      const character = (await db.query("communityCharacters").first())!;
+      const thread = (await db.query("threads").first())!;
+      const turn = (await db.query("connectedAppGuideTurns").first())!;
+      expect(thread.characterId).toBe(character._id);
+      expect(turn.characterId).toBe(character._id);
+      await db.patch(character._id, { slug: "luna" });
+    });
+    await saveCharacter(ownerId, persona("lyra"), "new-lyra");
+    expect((await ok(memberGet("guide/thread?character=lyra"))).items).toEqual([]);
+    expect((await ok(memberGet("guide/thread?character=luna"))).items).toHaveLength(2);
+    await ok(guidePost("turns", { text: "Continue", character: "luna" }), 202);
+    expect(bridge(1).scope.threadId).toBe(b.scope.threadId);
   });
 });

@@ -131,7 +131,8 @@ async function makeMemberContentReader(ctx: QueryCtx, auth: ResolvedMemberAuth) 
     if (route === "changes") return await readMemberChanges(ctx, actor, channelActor, pagination);
     if (route === "characters") {
       const items = await listActiveCharactersForMember(ctx, communityId);
-      return await pagination.page(items.slice(0, limit), null);
+      // A bounded directory, including for the Guide tool which requests limit=10.
+      return await pagination.page(items, null);
     }
     const window = { ...access, after: pagination.after, limit: limit + 1 };
     if (route === "pods" || route === "pod") {

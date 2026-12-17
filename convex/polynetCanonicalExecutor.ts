@@ -1,3 +1,7 @@
+import {
+  MAX_CHARACTER_INSTRUCTIONS_CHARS, MAX_CHARACTER_NAME_CHARS, MAX_CHARACTER_ROLE_CHARS, MAX_CHARACTER_SLUG_CHARS,
+  MAX_COMMUNITY_CHARACTERS, MAX_COMMUNITY_CHARACTER_ROWS, parseCharacterSave,
+} from "../shared/communityCharacters";
 import { COMMUNITY_HANDBOOK_MAX_CHARS } from "../shared/communityHandbook";
 import { renderCommunityNote, type CommunityNote } from "../shared/communityNotes";
 import { renderBriefDocument } from "../shared/communityBriefs";
@@ -1169,10 +1173,10 @@ function capabilityDocument(args: {
       effects: ["set_pod_guide_seat_after_the_persons_yes"] }
     : args.operation === CHARACTER_SAVE_OPERATION ? {
       required: ["name", "character_role", "instructions"], optional: ["slug", "bio", "avatar_url", "location", "active", "position"],
-      slug: "optional lowercase slug (a-z, 0-9, hyphens); omit to derive from name or pass an existing slug to update/archive",
-      name: "character display name (up to 60 characters)",
-      character_role: "member-facing title or role (up to 100 characters)",
-      instructions: "private persona and voice instructions (up to 4,000 characters)",
+      slug: "Omit to create a new slug from the name. Pass the existing slug to update or archive.",
+      name: `single-line character display name (up to ${MAX_CHARACTER_NAME_CHARS} characters)`,
+      character_role: `single-line member-facing title or role (up to ${MAX_CHARACTER_ROLE_CHARS} characters)`,
+      instructions: `persona instructions passed to the model, omitted from member API fields (up to ${MAX_CHARACTER_INSTRUCTIONS_CHARS} characters)`,
       result: "result: { action, character }", effects: ["save_community_character"] }
     : args.operation === COURSE_PUBLISH_OPERATION ? {
       required: ["course", "published"], course: "the course's id from builder/resources/", published: "true publishes it, false makes it a draft again",
@@ -4202,9 +4206,11 @@ const COMMUNITY_REFUSALS: Record<string, [string, string]> = {
   paid_pod_member_use_studio: ["paid_pod_member_use_studio", "Removing a paying pod member cancels their pod subscription, so a host must do that directly on the Pods page in Polynet."],
   community_pod_request_not_found: ["pod_request_not_found", "No pending or waitlisted join request for that member in this pod. Read builder/pods.json first."],
   community_channel_member_inactive: ["member_not_found", "They aren't an active member of this community."],
-  character_limit_reached: ["character_limit_reached", "This community already has the maximum of 12 active characters. Archive one before activating another."],
-  invalid_character_slug: ["invalid_tool_args", "Character slug must be lowercase letters, digits, or hyphens (1 to 32 characters)."],
-  invalid_character_input: ["invalid_tool_args", "Give name (up to 60 chars), role (up to 100 chars), instructions (up to 4,000 chars), and valid optional bio, avatar_url (https), location, active, or position."],
+  character_limit_reached: ["character_limit_reached", `This community already has ${MAX_COMMUNITY_CHARACTERS} active characters. Archive one before activating another.`],
+  character_row_limit_reached: ["character_row_limit_reached", `This community has reached its limit of ${MAX_COMMUNITY_CHARACTER_ROWS} characters including archives. Update an existing character by slug.`],
+  character_slug_exists: ["character_slug_exists", "That name produces an existing slug. Pass the slug to update that character or choose a different slug to create one."],
+  invalid_character_slug: ["invalid_tool_args", `Use 1 to ${MAX_CHARACTER_SLUG_CHARS} lowercase letters, digits or hyphens, starting with a letter or digit.`],
+  invalid_character_input: ["invalid_tool_args", `Give a single-line name (up to ${MAX_CHARACTER_NAME_CHARS} characters) and role (up to ${MAX_CHARACTER_ROLE_CHARS}), instructions (up to ${MAX_CHARACTER_INSTRUCTIONS_CHARS}), and valid optional single-line bio, avatar_url, location, active and position.`],
 };
 
 // The community itself: profile, how people join, the agent's instructions and
@@ -4315,15 +4321,7 @@ async function executeCommunityOperation(args: {
     : operation === POD_SET_GUIDE_SEAT_OPERATION ? only(["pod", "seated"]) && text("pod", 64) && String(rawInput.pod).trim().length > 0 &&
       typeof rawInput.seated === "boolean"
     : operation === CHARACTER_SAVE_OPERATION ? only(["slug", "name", "character_role", "instructions", "bio", "avatar_url", "location", "active", "position"]) &&
-      text("name", 60) && String(rawInput.name).trim().length > 0 &&
-      text("character_role", 100) && String(rawInput.character_role).trim().length > 0 &&
-      text("instructions", 4_000) && String(rawInput.instructions).trim().length > 0 &&
-      (!("slug" in rawInput) || (text("slug", 32) && /^[a-z0-9][a-z0-9-]{0,31}$/.test(String(rawInput.slug).trim().toLowerCase()))) &&
-      (!("bio" in rawInput) || rawInput.bio === null || text("bio", 280)) &&
-      (!("avatar_url" in rawInput) || rawInput.avatar_url === null || text("avatar_url", 500)) &&
-      (!("location" in rawInput) || rawInput.location === null || text("location", 48)) &&
-      (!("active" in rawInput) || typeof rawInput.active === "boolean") &&
-      (!("position" in rawInput) || (typeof rawInput.position === "number" && Number.isInteger(rawInput.position) && rawInput.position >= 0 && rawInput.position <= 99))
+      !("error" in parseCharacterSave(rawInput))
     : operation === COURSE_PUBLISH_OPERATION ? only(["course", "published"]) && text("course", 180) && typeof rawInput.published === "boolean"
     : operation === COURSE_DELETE_OPERATION ? only(["course", "lesson"]) && (text("course", 180) !== text("lesson", 180))
     : operation === JOURNEY_MOVE_STAGE_OPERATION ? only(["members", "stage"]) && isUserRefArray(rawInput.members) && text("stage", 64) && String(rawInput.stage).trim().length > 0
@@ -4376,7 +4374,7 @@ async function executeCommunityOperation(args: {
       : operation === POD_REMOVE_MEMBERS_OPERATION ? `Give pod (its slug) and members (1 to ${SELECTION_MAX} handles or user:<id> refs).`
       : operation === POD_DECIDE_REQUEST_OPERATION ? "Give pod (its slug), member (handle or user:<id>), and approve (true or false)."
       : operation === POD_SET_GUIDE_SEAT_OPERATION ? "Give pod (its slug) and seated (true or false)."
-      : operation === CHARACTER_SAVE_OPERATION ? "Give name (up to 60 chars), role (up to 100 chars), instructions (up to 4,000 chars), and optional slug, bio, avatar_url (https), location, active, and position."
+      : operation === CHARACTER_SAVE_OPERATION ? COMMUNITY_REFUSALS.invalid_character_input[1]
       : operation === COURSE_PUBLISH_OPERATION ? "Give course (its id from builder/resources/) and published (true or false)."
       : operation === COURSE_DELETE_OPERATION ? "Give course or lesson (its id from builder/resources/), not both."
       : operation === JOURNEY_MOVE_STAGE_OPERATION ? `Give members (1 to ${SELECTION_MAX} handles or user:<id> refs) and stage (a stage key or name from builder/journey.json).`

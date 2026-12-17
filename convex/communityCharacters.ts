@@ -5,22 +5,16 @@
 // - Builders (owners/admins) define characters via MCP (`polynet_save_character`)
 //   and inspect them at `/communities/<slug>/builder/characters.json`.
 // - Members see only active characters' public fields (`slug`, `name`, `role`,
-//   `bio`, `avatar_url`, `location`) via `GET /apps/v1/member/characters` — never
-//   private builder `instructions`.
+//   `bio`, `avatar_url`, `location`). The member API omits the instructions field.
+//   Instructions enter the model prompt, so builders should keep secrets out.
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { requireCommunityManager } from "./communityCore";
 import { safeMemberUrl } from "./connectedAppMemberLearning";
-
-export const MAX_COMMUNITY_CHARACTERS = 12;
-export const CHARACTER_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-export const CHARACTER_LOCATION_RE = /^[a-z][a-z0-9_-]{0,47}$/;
-export const MAX_CHARACTER_NAME_CHARS = 60;
-export const MAX_CHARACTER_ROLE_CHARS = 100;
-export const MAX_CHARACTER_BIO_CHARS = 280;
-export const MAX_CHARACTER_INSTRUCTIONS_CHARS = 4_000;
-export const MAX_CHARACTER_URL_CHARS = 500;
+import {
+  MAX_COMMUNITY_CHARACTERS, MAX_COMMUNITY_CHARACTER_ROWS, MAX_CHARACTER_POSITION, normalizeCharacterSlug, parseCharacterSave,
+} from "../shared/communityCharacters";
 
 export type MemberCharacterView = {
   slug: string;
@@ -37,57 +31,6 @@ export type BuilderCharacterView = MemberCharacterView & {
   position: number;
   updated_at: string;
 };
-
-export function normalizeCharacterSlug(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const slug = raw.trim().toLowerCase();
-  return CHARACTER_SLUG_RE.test(slug) ? slug : null;
-}
-
-function slugifyCharacterName(name: string): string | null {
-  const base = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/, "");
-  return CHARACTER_SLUG_RE.test(base) ? base : null;
-}
-
-function normalizeRequiredText(raw: unknown, maxChars: number): string | null {
-  if (typeof raw !== "string") return null;
-  const value = raw.replace(/\r\n?/g, "\n").trim();
-  if (!value || value.length > maxChars || value.includes("\0")) return null;
-  return value;
-}
-
-function normalizeOptionalBio(raw: unknown): string | undefined | "invalid" {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string") return "invalid";
-  const value = raw.replace(/\r\n?/g, "\n").trim();
-  if (!value) return undefined;
-  if (value.length > MAX_CHARACTER_BIO_CHARS || value.includes("\0")) return "invalid";
-  return value;
-}
-
-function normalizeOptionalLocation(raw: unknown): string | undefined | "invalid" {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string") return "invalid";
-  const value = raw.trim().toLowerCase();
-  if (!value) return undefined;
-  return CHARACTER_LOCATION_RE.test(value) ? value : "invalid";
-}
-
-function normalizeOptionalAvatarUrl(raw: unknown): string | undefined | "invalid" {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string") return "invalid";
-  const value = raw.trim();
-  if (!value) return undefined;
-  if (value.length > MAX_CHARACTER_URL_CHARS) return "invalid";
-  const safe = safeMemberUrl(value);
-  return safe ? safe : "invalid";
-}
 
 function toMemberCharacterView(row: Doc<"communityCharacters">): MemberCharacterView {
   return {
@@ -110,26 +53,31 @@ function toBuilderCharacterView(row: Doc<"communityCharacters">): BuilderCharact
   };
 }
 
+function charactersByActivity(ctx: QueryCtx, communityId: Id<"communities">, active: boolean) {
+  return ctx.db.query("communityCharacters").withIndex("by_community_active_position",
+    q => q.eq("communityId", communityId).eq("active", active));
+}
+
 export async function listActiveCharactersForMember(
   ctx: QueryCtx,
   communityId: Id<"communities">,
 ): Promise<MemberCharacterView[]> {
-  const rows = await ctx.db
-    .query("communityCharacters")
-    .withIndex("by_community", (q) => q.eq("communityId", communityId))
-    .take(MAX_COMMUNITY_CHARACTERS * 4);
-  return rows
-    .filter((row) => row.active)
-    .sort((a, b) => a.position - b.position || a.createdAt - b.createdAt)
-    .slice(0, MAX_COMMUNITY_CHARACTERS)
-    .map(toMemberCharacterView);
+  const rows = await charactersByActivity(ctx, communityId, true).take(MAX_COMMUNITY_CHARACTERS);
+  return rows.map(toMemberCharacterView);
 }
 
 export async function resolveActiveCharacterForMember(
   ctx: QueryCtx,
   communityId: Id<"communities">,
   slug: string,
+  characterId?: Id<"communityCharacters">,
 ): Promise<Doc<"communityCharacters"> | null> {
+  // Stored identities survive a slug change. Never fall through to a different
+  // character that may have taken the original slug.
+  if (characterId) {
+    const row = await ctx.db.get(characterId);
+    return row?.communityId === communityId && row.active ? row : null;
+  }
   const normalized = normalizeCharacterSlug(slug);
   if (!normalized) return null;
   const row = await ctx.db
@@ -148,15 +96,18 @@ export const listCharactersForTrustedManagerInternal = internalQuery({
     await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
     const community = await ctx.db.get(args.communityId);
     if (!community) throw new ConvexError("community_not_found");
-    const rows = await ctx.db
-      .query("communityCharacters")
-      .withIndex("by_community", (q) => q.eq("communityId", args.communityId))
-      .take(MAX_COMMUNITY_CHARACTERS * 4);
-    const sorted = [...rows].sort((a, b) => a.position - b.position || a.createdAt - b.createdAt);
+    // Legacy communities may already exceed the insert cap. Always show the active cast.
+    const [active, archived] = await Promise.all([
+      charactersByActivity(ctx, args.communityId, true).take(MAX_COMMUNITY_CHARACTERS),
+      charactersByActivity(ctx, args.communityId, false).take(MAX_COMMUNITY_CHARACTER_ROWS + 1),
+    ]);
+    const available = MAX_COMMUNITY_CHARACTER_ROWS - active.length;
+    const sorted = [...active, ...archived.slice(0, available)].sort((a, b) => a.position - b.position || a.createdAt - b.createdAt);
     return {
       community_slug: community.slug,
       max_active_characters: MAX_COMMUNITY_CHARACTERS,
-      active_count: sorted.filter((row) => row.active).length,
+      active_count: active.length,
+      archived_truncated: archived.length > available,
       characters: sorted.map(toBuilderCharacterView),
     };
   },
@@ -178,56 +129,31 @@ export const applyCharacterOperationForTrustedManagerInternal = internalMutation
       ? args.input
       : {}) as Record<string, unknown>;
 
-    const name = normalizeRequiredText(raw.name, MAX_CHARACTER_NAME_CHARS);
-    const role = normalizeRequiredText(raw.character_role ?? raw.role, MAX_CHARACTER_ROLE_CHARS);
-    const instructions = normalizeRequiredText(raw.instructions, MAX_CHARACTER_INSTRUCTIONS_CHARS);
-    if (!name || !role || !instructions) {
-      throw new ConvexError("invalid_character_input");
-    }
-
-    const slug = raw.slug !== undefined ? normalizeCharacterSlug(raw.slug) : slugifyCharacterName(name);
-    if (!slug) {
-      throw new ConvexError("invalid_character_slug");
-    }
-
-    const bio = normalizeOptionalBio(raw.bio);
-    const location = normalizeOptionalLocation(raw.location);
-    const avatarUrl = normalizeOptionalAvatarUrl(raw.avatar_url);
-    if (bio === "invalid" || location === "invalid" || avatarUrl === "invalid") {
-      throw new ConvexError("invalid_character_input");
-    }
+    const input = parseCharacterSave(raw);
+    if (input.error) throw new ConvexError(input.error);
+    const { name, role, instructions, slug, bio, location, avatarUrl } = input;
+    if (avatarUrl && !safeMemberUrl(avatarUrl)) throw new ConvexError("invalid_character_input");
 
     const existing = await ctx.db
       .query("communityCharacters")
       .withIndex("by_community_slug", (q) => q.eq("communityId", args.communityId).eq("slug", slug))
       .unique();
 
-    const active = raw.active === undefined ? (existing ? existing.active : true) : Boolean(raw.active);
-    const hasExplicitPosition =
-      typeof raw.position === "number" && Number.isInteger(raw.position) && raw.position >= 0 && raw.position <= 99;
-    if (raw.position !== undefined && !hasExplicitPosition) {
-      throw new ConvexError("invalid_character_input");
+    if (existing && raw.slug === undefined) throw new ConvexError("character_slug_exists");
+    const active = input.active ?? existing?.active ?? true;
+    if (active && !existing?.active) {
+      const rows = await charactersByActivity(ctx, args.communityId, true).take(MAX_COMMUNITY_CHARACTERS);
+      if (rows.length >= MAX_COMMUNITY_CHARACTERS) throw new ConvexError("character_limit_reached");
     }
 
-    const allRows = await ctx.db
-      .query("communityCharacters")
-      .withIndex("by_community", (q) => q.eq("communityId", args.communityId))
-      .take(MAX_COMMUNITY_CHARACTERS * 4);
-
-    if (active && (!existing || !existing.active)) {
-      const activeCount = allRows.filter((row) => row.active).length;
-      if (activeCount >= MAX_COMMUNITY_CHARACTERS) {
-        throw new ConvexError("character_limit_reached");
-      }
+    let nextPosition = input.position ?? existing?.position ?? 0;
+    if (!existing) {
+      const rows = await ctx.db.query("communityCharacters")
+        .withIndex("by_community", q => q.eq("communityId", args.communityId)).take(MAX_COMMUNITY_CHARACTER_ROWS);
+      if (rows.length >= MAX_COMMUNITY_CHARACTER_ROWS) throw new ConvexError("character_row_limit_reached");
+      nextPosition = input.position ?? Math.min(MAX_CHARACTER_POSITION, (rows[rows.length - 1]?.position ?? -1) + 1);
     }
-
     const now = Date.now();
-    const nextPosition = hasExplicitPosition
-      ? (raw.position as number)
-      : existing
-        ? existing.position
-        : allRows.reduce((max, row) => Math.max(max, row.position), -1) + 1;
-
     if (existing) {
       await ctx.db.patch(existing._id, {
         name,

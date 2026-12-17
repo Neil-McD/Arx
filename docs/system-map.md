@@ -570,17 +570,26 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   writes. Only a yes to a member post requires `member:write`. The approved
   words and channel are fixed at draft time. The composer checks live member
   posting access on yes. Studio preferences never bypass the question.
-  `connectedAppMemberGuide` binds one private thread (and optional isolated
-  per-character threads via `by_app_member_character`) and at most one active
-  turn per thread to an app, user and community. **Managed agentic characters**
-  (`convex/communityCharacters.ts`, `communityCharacters` table) let owners and
-  admins define up to 12 named personas of the community's single Guide via MCP
-  (`polynet_save_character`, `/communities/<slug>/builder/characters.json`).
-  Members list active characters via edge-attested `GET /apps/v1/member/characters`
-  (public fields only; private instructions never leave the server) and pass
-  `character` to `guide/thread`, `guide/turns`, and `guide/approvals` while
-  staying under the community's single funding allowance and member-only tool
-  ceiling. Only messages from that thread with
+  `connectedAppMemberGuide` permits one queued or running turn across the
+  default Guide and all characters per app, user and community. Parked approvals
+  block only their own thread. Both starts and resumes check this limit before
+  dispatch or posting. A matching receipt replays an accepted start even after
+  archival. Approval answers return the card decision and a `turn_id` to stream.
+  Fresh and resumed turns share one event path in `CommunityAgentDO`.
+  **Managed characters** share the community's single Guide plan and tools.
+  Owners and admins use `polynet_save_character` to save up to 12 active
+  characters and 48 total, including archives. An omitted slug only creates.
+  Existing characters require an explicit slug to update or archive.
+  `shared/communityCharacters.ts` owns field validation. The builder directory
+  at `/communities/<slug>/builder/characters.json` flags a truncated archive.
+  `GET /apps/v1/member/characters` returns all active characters in one page
+  using `by_community_active_position`. The member API omits the instructions
+  field. Instructions enter the model prompt, so keep secrets out.
+  Members pass `character` to `guide/thread`, `guide/turns` and `guide/approvals`.
+  Cursors bind the selected character. New threads and turns store its stable
+  ID. Legacy slug-only threads acquire that ID on the next start. Archival
+  blocks new admissions, approval posts and tools while allowing usage settlement.
+  Only messages from that thread with
   the matching app and member enter the prompt. Tools read Member API
   projections and can draft a post with write consent. No Studio memory,
   builder or moderation authority, DMs or proactive work enters this flow.
@@ -593,9 +602,16 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   bridge calls recheck delegation and use the founder-funded Pi runtime.
   Revocation blocks tools and assistant persistence while allowing usage
   settlement. A minute cron expires stale turns, approvals and credentials.
-- **App sales (one door):** `communityAppSales` (sales a connected app made
-  through its own checkout, reported to `POST /apps/v1/sales`; no fee; lets a
-  verified account in, or waits for one). Table: `communityAppGrants`.
+- **App sales (one door)** use `POST /apps/v1/sales` for the connected app's
+  own checkout, with no Polynet fee. `communityAppSales` verifies the app secret,
+  app identity and community lifecycle again inside the grant transaction.
+  `communityAppGrants.externalEventAtMs` is the latest supplied event time per
+  app and email. Older reports return `ignored_stale` without side effects.
+  Access and tiers read indexed active grants. Verified email sign-in attaches
+  only active, unassigned grants in batches of 20, rechecking ownership on each page.
+  The newest row for an app and email determines current access. After a sale
+  ends, a different buyer gets a new row so each keeps their own billing history
+  and attribution.
 - **Pod knowledge:** `communityPodNotes` (notes that belong to one pod: the pod
   reads, its hosts write, a builder may publish a copy to the community's notes).
   They are `pod:<roomId>` notes in the one memory store, `communityNotesStore`,

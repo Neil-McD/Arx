@@ -371,7 +371,7 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
   });
 
   // A sale the app made through its own checkout (no fee), or its end:
-  // { email, active, tier?, external_ref?, attribution?, revenue? }. The latest report per email wins.
+  // Optional occurred_at_ms orders reports per app and email across delivery retries.
   args.http.route({
     path: CONNECTED_APP_SALES_PATH,
     method: "POST",
@@ -384,6 +384,10 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
       try { body = JSON.parse(raw); } catch { body = null; }
       const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
       if (!email || email.length > 320 || !email.includes("@") || typeof body?.active !== "boolean") return json(400, { error: "email_and_active_required" });
+      const occurredAtMs = body.occurred_at_ms;
+      if (occurredAtMs !== undefined && (!Number.isSafeInteger(occurredAtMs) || occurredAtMs < 0)) {
+        return json(400, { error: "occurred_at_ms_invalid" });
+      }
 
       // Optional acquisition & DE attribution (malformed optional fields are ignored so billing never breaks).
       let attribution: ReturnType<typeof normalizeCommunityAcquisitionAttribution> = null;
@@ -473,7 +477,8 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
 
       try {
         const result = await ctx.runMutation(internal.communityAppSales.recordAppSaleInternal, {
-          appId: app.appId, communityId: app.communityId, email, active: body.active,
+          appId: app.appId, appSecretHash: app.appSecretHash, communityId: app.communityId, email, active: body.active,
+          ...(occurredAtMs !== undefined ? { occurredAtMs } : {}),
           ...(typeof body.tier === "string" && body.tier ? { tierKey: body.tier } : {}),
           ...(typeof body.external_ref === "string" && body.external_ref ? { externalRef: body.external_ref } : {}),
           ...(attribution ? { attribution } : {}),
@@ -482,6 +487,7 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
         return json(200, result);
       } catch (error) {
         const code = error instanceof Error ? error.message : "";
+        if (code.includes("app_secret_invalid")) return json(401, { error: "app_secret_invalid" });
         if (code.includes("community_tier_not_found")) return json(400, { error: "tier_not_found" });
         throw error;
       }

@@ -7,7 +7,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internal } from "./_generated/api";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
-import { requireCommunityManager, resolvePublicUserId } from "./communityCore";
+import { activeAppGrantsForMember, requireCommunityManager, resolvePublicUserId } from "./communityCore";
 import { readMemberParticipationSignals } from "./communityMemberJourney";
 import { recordCriticalAuditEvent } from "./criticalAudit";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
@@ -734,6 +734,7 @@ export const getCommunityMemberRecord = query({
       coachDrafts,
       podPaymentRows,
       appGrantRows,
+      endedAppGrantRows,
       communityAttributionRow,
       userAttributionRows,
       participation,
@@ -799,10 +800,13 @@ export const getCommunityMemberRecord = query({
             .take(20)
         : Promise.resolve([] as any[]),
       membership
+        ? activeAppGrantsForMember(ctx, args.communityId, subjectId).collect()
+        : [],
+      membership
         ? ctx.db
             .query("communityAppGrants")
-            .withIndex("by_community_user", (q) =>
-              q.eq("communityId", args.communityId).eq("userId", subjectId),
+            .withIndex("by_community_active_user", (q) =>
+              q.eq("communityId", args.communityId).eq("active", false).eq("userId", subjectId),
             )
             .take(10)
         : Promise.resolve([] as any[]),
@@ -928,7 +932,7 @@ export const getCommunityMemberRecord = query({
             grantedAt: row.grantedAt,
             refundDue: row.refundDue,
           })),
-          externalAppGrants: appGrantRows.map((row: any) => ({
+          externalAppGrants: [...appGrantRows, ...endedAppGrantRows].map((row: any) => ({
             active: Boolean(row.active),
             amountBaseUnits: row.amountBaseUnits,
             currency: row.currency,

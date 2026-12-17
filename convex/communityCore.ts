@@ -5,6 +5,8 @@ import {
 } from "./communitySubscriptionLifecycle";
 export { communitySubscriptionStatusGrantsAccess, normalizeCommunitySubscriptionStatus };
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
+import type { Id } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
 import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
 import {
   buildCommunityResourceDirectoryFields,
@@ -507,10 +509,19 @@ export function normalizeMembershipAccessSource(
 // One door: a sale the community's connected app made and still reports as
 // active (communityAppSales.ts). One of the bases for access, with a live
 // Polynet subscription and a free or comped membership.
-export async function hasActiveAppGrant(ctx: any, communityId: any, userId: any): Promise<boolean> {
-  const rows = await ctx.db.query("communityAppGrants")
-    .withIndex("by_community_user", (q: any) => q.eq("communityId", communityId).eq("userId", userId)).take(20);
-  return rows.some((row: any) => row.active);
+export function activeAppGrantsForMember(ctx: QueryCtx, communityId: Id<"communities">, userId: Id<"users">) {
+  return ctx.db.query("communityAppGrants").withIndex("by_community_active_user",
+    q => q.eq("communityId", communityId).eq("active", true).eq("userId", userId));
+}
+
+// A community's billing summaries count current, attached sales only.
+export function activeAttachedAppGrants(ctx: QueryCtx, communityId: Id<"communities">) {
+  return ctx.db.query("communityAppGrants").withIndex("by_community_active_user",
+    q => q.eq("communityId", communityId).eq("active", true).gt("userId", undefined));
+}
+
+export async function hasActiveAppGrant(ctx: QueryCtx, communityId: Id<"communities">, userId: Id<"users">): Promise<boolean> {
+  return (await activeAppGrantsForMember(ctx, communityId, userId).first()) !== null;
 }
 
 export function normalizeCommunityRoleForOutput(raw: unknown): "admin" | "moderator" | "member" | "" {

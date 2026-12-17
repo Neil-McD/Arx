@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
+import { sha256Hex } from "./communityCheckoutBuyer";
 import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
 import { recordCommunityJoinStarted } from "./communityFunnelEvents";
 import { activateCommunityMembershipCore } from "./communityMembershipLifecycle";
@@ -254,8 +255,10 @@ describe("Wave 2B-2 Community Analytics & Operator Dashboard rollups", () => {
       expect(snap30.series.revenue[snap30.series.revenue.length - 1].value).toBe(4900);
 
       // Already-active free member buys a connected-app plan -> billing summary must be marked stale.
+      const app = await asOwner.mutation(api.connectedApps.registerConnectedApp, { communityId: w.communityId, name: "Analytics" });
+      const appSecretHash = await sha256Hex(app.secret);
       await t.mutation(internal.communityAppSales.recordAppSaleInternal, {
-        appId: "app-test-1",
+        appId: app.app_id, appSecretHash,
         communityId: w.communityId,
         email: "freepat@example.com",
         active: true,
@@ -276,7 +279,7 @@ describe("Wave 2B-2 Community Analytics & Operator Dashboard rollups", () => {
         startedAt: baseMs + 10_000,
       });
       await t.mutation(internal.communityAppSales.recordAppSaleInternal, {
-        appId: "app-test-1",
+        appId: app.app_id, appSecretHash,
         communityId: w.communityId,
         email: "freepat@example.com",
         active: false,

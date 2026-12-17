@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
+import { sha256Hex } from "./communityCheckoutBuyer";
 import { activateCommunityMembershipCore } from "./communityMembershipLifecycle";
 import { markCommunityMemoryReviewDue } from "./communityMemory";
 import { markCommunityBriefDue } from "./communityBriefs";
@@ -337,13 +338,15 @@ describe("Wave 2A hot-path scalability hardening", () => {
       await ctx.db.patch(w.communityId, { entryPolicy: "paid_subscription" });
       return uid;
     });
+    const asOwner = t.withIdentity({ subject: "w2a-owner" });
+    const app = await asOwner.mutation(api.connectedApps.registerConnectedApp, { communityId: w.communityId, name: "Search" });
+    const appSecretHash = await sha256Hex(app.secret);
     await t.mutation(internal.communityAppSales.recordAppSaleInternal, {
-      appId: "app_test",
+      appId: app.app_id, appSecretHash,
       communityId: w.communityId,
       email: "zara@example.com",
       active: true,
     });
-    const asOwner = t.withIdentity({ subject: "w2a-owner" });
     const foundActive: any[] = await asOwner.query(api.communityDirectory.searchCommunityMentionCandidates, {
       communityId: w.communityId,
       query: "zara",
@@ -351,7 +354,7 @@ describe("Wave 2A hot-path scalability hardening", () => {
     expect(foundActive.some((c) => c.handle === "zarabuyer")).toBe(true);
 
     await t.mutation(internal.communityAppSales.recordAppSaleInternal, {
-      appId: "app_test",
+      appId: app.app_id, appSecretHash,
       communityId: w.communityId,
       email: "zara@example.com",
       active: false,

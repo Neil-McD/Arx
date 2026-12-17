@@ -10,8 +10,13 @@
 // Someone who left or was removed is not put back by an app sale; a blocked
 // person never is.
 import { v } from "convex/values";
-import { internalMutation } from "./_generated/server";
+import { communityIsActive } from "../shared/communityLifecycle";
+import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { internalMutation, type MutationCtx } from "./_generated/server";
 import {
+  activeAppGrantsForMember,
+  adjustCommunityActiveMemberCountForMembershipTransition,
   communityMembershipRowIsActive,
   communityMembershipState,
   getActiveCommunityBlock,
@@ -26,7 +31,6 @@ import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
 import { memberAccessChanged } from "./communityPlanPods";
 import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
 import { schedulePodBillingCheck } from "./communityPodBillingCheck";
-import { adjustCommunityActiveMemberCountForMembershipTransition } from "./communityCore";
 import { enqueueCommunityMemberIdentify } from "./distributionAttribution";
 import {
   acquisitionAttributionRowPatch,
@@ -45,12 +49,6 @@ async function verifiedUserIdForEmail(ctx: any, email: string): Promise<any | nu
   return users.length === 1 && typeof users[0].emailVerifiedAt === "number" ? users[0]._id : null;
 }
 
-async function activeAppGrants(ctx: any, communityId: any, userId: any) {
-  return (await ctx.db.query("communityAppGrants")
-    .withIndex("by_community_user", (q: any) => q.eq("communityId", communityId).eq("userId", userId)).collect())
-    .filter((row: any) => row.active);
-}
-
 async function blocked(ctx: any, communityId: any, userId: any): Promise<boolean> {
   return Boolean(await getActiveCommunityBlock({ ctx, communityId, userId }));
 }
@@ -65,14 +63,14 @@ async function otherBasis(ctx: any, community: any, membership: any): Promise<bo
   return subscriptions.some((row: any) => communitySubscriptionStatusGrantsAccess(normalizeCommunitySubscriptionStatus(row.status)));
 }
 
-export type AppSaleOutcome = "in" | "waiting_for_account" | "kept_out" | "ended" | "kept_by_other_access";
+export type AppSaleOutcome = "in" | "waiting_for_account" | "kept_out" | "ended" | "kept_by_other_access" | "ignored_stale";
 
 // Make the membership match the app sales now on record for this person.
 export async function applyAppGrants(ctx: any, communityId: any, userId: any, nowMs: number): Promise<AppSaleOutcome> {
   const community = await ctx.db.get(communityId) as any;
-  if (!community) return "kept_out";
+  if (!community || !communityIsActive(community)) return "kept_out";
   const membership = await getUniqueCommunityMembershipByPair({ ctx, communityId, userId });
-  const active = await activeAppGrants(ctx, communityId, userId);
+  const active = await activeAppGrantsForMember(ctx, communityId, userId).collect();
   if (active.length) {
     const attributedGrant = [...active]
       .sort((a: any, b: any) => Number(a.createdAt ?? 0) - Number(b.createdAt ?? 0))
@@ -167,13 +165,16 @@ export async function applyAppGrants(ctx: any, communityId: any, userId: any, no
   return "ended";
 }
 
-// The app's report: one row per app and email, its latest word.
+// The newest row per app and email is authoritative. A change of buyer
+// leaves the previous buyer's ended sale and attribution on their own account.
 export const recordAppSaleInternal = internalMutation({
   args: {
     appId: v.string(),
+    appSecretHash: v.string(),
     communityId: v.id("communities"),
     email: v.string(),
     active: v.boolean(),
+    occurredAtMs: v.optional(v.number()),
     tierKey: v.optional(v.string()),
     externalRef: v.optional(v.string()),
     attribution: v.optional(communityAcquisitionAttributionValidator),
@@ -187,8 +188,24 @@ export const recordAppSaleInternal = internalMutation({
     ),
   },
   handler: async (ctx, args): Promise<{ outcome: AppSaleOutcome }> => {
+    // Re-read the live credential and community in the same transaction as the grant.
+    const app = await ctx.runQuery(internal.connectedApps.resolveConnectedAppBySecretInternal, {
+      secretHash: args.appSecretHash,
+    });
+    if (!app || app.appId !== args.appId || app.communityId !== args.communityId) throw new Error("app_secret_invalid");
     const email = args.email.trim().toLowerCase();
     if (!email || email.length > 320 || !email.includes("@")) throw new Error("email_required");
+    const { occurredAtMs } = args;
+    if (occurredAtMs !== undefined && (!Number.isSafeInteger(occurredAtMs) || occurredAtMs < 0)) {
+      throw new Error("occurred_at_ms_invalid");
+    }
+    const latest = await ctx.db.query("communityAppGrants")
+      .withIndex("by_app_email", q => q.eq("appId", args.appId).eq("email", email)).order("desc").first();
+    if (latest && latest.communityId !== args.communityId) throw new Error("app_secret_invalid");
+    // Equal or absent timestamps retain arrival order. Legacy reports never erase the watermark.
+    if (occurredAtMs !== undefined && latest?.externalEventAtMs !== undefined && occurredAtMs < latest.externalEventAtMs) {
+      return { outcome: "ignored_stale" };
+    }
     const tierKey = args.tierKey ? args.tierKey.trim().toLowerCase() : "member";
     if (tierKey !== "member") {
       const tier = await ctx.db.query("communityTiers")
@@ -214,9 +231,11 @@ export const recordAppSaleInternal = internalMutation({
       };
     })();
     const nowMs = Date.now();
-    const userId = await verifiedUserIdForEmail(ctx, email);
-    const existing = await ctx.db.query("communityAppGrants")
-      .withIndex("by_app_email", (q: any) => q.eq("appId", args.appId).eq("email", email)).first();
+    // Updates and cancellations follow the bound purchase even if its owner
+    // changed email. Starting a new purchase requires current verification.
+    const userId = !args.active ? latest?.userId
+      : (latest?.active && latest.userId) || await verifiedUserIdForEmail(ctx, email);
+    const existing = latest?.userId && latest.userId !== userId ? null : latest;
     const shouldWriteAttribution = Boolean(normalizedAttribution && (!existing || !hasAnyAttributionOnRow(existing)));
     const attributionPatch = shouldWriteAttribution ? acquisitionAttributionRowPatch(normalizedAttribution) : {};
 
@@ -313,6 +332,7 @@ export const recordAppSaleInternal = internalMutation({
     }
     const fields = {
       active: args.active,
+      externalEventAtMs: occurredAtMs ?? latest?.externalEventAtMs,
       tierKey,
       ...(externalRef ? { externalRef } : {}),
       ...(userId ? { userId } : {}),
@@ -327,20 +347,39 @@ export const recordAppSaleInternal = internalMutation({
   },
 });
 
-// Signing in with a verified email collects every app sale made to it.
-export async function attachAppGrantsForVerifiedEmail(ctx: any, userId: any, email: unknown, nowMs: number): Promise<number> {
+// Read only active, unclaimed sales. Continue in bounded batches for a buyer
+// with many purchases and recheck email ownership on every scheduled page.
+export async function attachAppGrantsForVerifiedEmail(
+  ctx: MutationCtx, userId: Id<"users">, email: unknown, nowMs: number, cursor: string | null = null,
+): Promise<number> {
   const normalized = String(email ?? "").trim().toLowerCase();
   if (!normalized) return 0;
-  const rows = await ctx.db.query("communityAppGrants").withIndex("by_email", (q: any) => q.eq("email", normalized)).take(20);
-  const communities = new Set<string>();
-  for (const row of rows) {
-    if (row.userId && String(row.userId) === String(userId)) continue;
+  const page = await ctx.db.query("communityAppGrants").withIndex("by_email_unattached",
+    q => q.eq("email", normalized).eq("userId", undefined).eq("active", true))
+    .paginate({ numItems: 20, cursor });
+  if (page.page.length && await verifiedUserIdForEmail(ctx, normalized) !== userId) return 0;
+  const communities = new Set<Id<"communities">>();
+  for (const row of page.page) {
+    if (!communities.has(row.communityId)) {
+      const community = await ctx.db.get(row.communityId);
+      if (!community || !communityIsActive(community)) continue;
+      communities.add(row.communityId);
+    }
     await ctx.db.patch(row._id, { userId, updatedAt: nowMs });
-    communities.add(String(row.communityId));
   }
   for (const communityId of communities) {
-    const row = rows.find((grant: any) => String(grant.communityId) === communityId);
-    await applyAppGrants(ctx, row.communityId, userId, nowMs);
+    await applyAppGrants(ctx, communityId, userId, nowMs);
+  }
+  if (!page.isDone) {
+    await ctx.scheduler.runAfter(0, internal.communityAppSales.continueAppGrantAttachmentInternal, {
+      userId, email: normalized, cursor: page.continueCursor,
+    });
   }
   return communities.size;
 }
+
+export const continueAppGrantAttachmentInternal = internalMutation({
+  args: { userId: v.id("users"), email: v.string(), cursor: v.string() },
+  handler: (ctx, args): Promise<number> =>
+    attachAppGrantsForVerifiedEmail(ctx, args.userId, args.email, Date.now(), args.cursor),
+});

@@ -1468,12 +1468,29 @@ if (state.status === "member") {
 All three delegated scopes (`member:read`, `member:write`, `guide:chat`) are live:
 
 - **Identity, admission & access:** `discover()` → `{ client_id, community, web_origin, scopes, admission }`; `me()` → `{ user, community, access: { allowed, tier, grants }, scopes, guide }`
-- **Managed agentic characters:** `characters.list()` (`GET /apps/v1/member/characters`) returns active community-configured characters (`slug`, `name`, `role`, `bio`, `avatar_url`, `location`; private instructions never leave the server). Define or update characters via PolyNet MCP `polynet_save_character` and inspect them at `/communities/<slug>/builder/characters.json`. Characters share the community's single Guide funding plan and member-only safety ceiling.
+- **Managed characters** share the community's Guide plan and member permissions. `characters.list()` (`GET /apps/v1/member/characters`) returns all active characters in one page, even with a smaller `limit`. It includes `slug`, `name`, `role`, `bio`, `avatar_url` and `location`. The member API omits the instructions field. The model receives those instructions, so keep secrets out.
 - **Cross-device change feed:** `changes.list({ cursor, limit })` → `{ items, next_cursor, has_more, reset_required }` (resumable 7-day invalidation hints for threads, replies, reactions, pins, events, and pod updates). Consumers should retain `next_cursor` even when `has_more` is `false`, deduplicate hints by `change.id`, and perform a full authorized refresh when `reset_required` is `true`.
 - **Channels & discussions:** `channels.list` (includes fail-closed `pinned_root_id`), `channels.markRead`, `threads.list`, `threads.get`, `threads.create`, `threads.replies`, `threads.reply` (roots/replies include `via_ai`), `reactions.set`
 - **Courses & progress:** `courses.list`, `courses.get`, `courses.lessons`, `courses.progress`, `lessons.get`, `lessons.setDone`
 - **Pods, events & live call rooms:** `pods.list`, `pods.get`, `pods.requestJoin`, `events.list`, `events.get`, `events.callRoom`, `events.joinCallRoom` (60s single-use participant-only PolyNet room handoff)
 - **Authenticated Community Guide & Character Conversations (app-isolated history):** `guide.thread({ character? })`, `guide.sendTurn({ text, character?, surface_context? })` (`character` opens an isolated per-character conversation thread; `surface_context` takes `location` plus at most one resource target), `guide.getTurn`, `guide.streamTurn` (live `fetch`-SSE with `Last-Event-ID` reconnect & polling fallback), `guide.waitForTurn`, `guide.approvals({ character? })`, `guide.answerApproval`
+
+### Characters and Guide conversations
+
+Inspect `/communities/<slug>/builder/characters.json` and save characters with
+`polynet_save_character`. A community can have 12 active characters and 48 in
+total, including archives. Keep each name, role and bio on one line. Omit the
+slug to derive a new one from the name. A collision returns `character_slug_exists`.
+Pass the existing slug to update or archive a character.
+
+Each character has its own history and pagination cursors. One turn can be
+queued or running per member in your app and community. A pending approval
+leaves the other characters available. Archiving a character prevents a pending
+post from being approved. Retry an interrupted send with the same idempotency key.
+
+When opening a thread, stream its `active_turn_id` if present. After
+`guide.answerApproval`, both `done` and `declined` describe the card decision.
+Call `guide.streamTurn(answer.turn_id)` to receive the follow-up.
 
 ## 4. Three.js / WebGL World Recipe
 
@@ -1609,7 +1626,8 @@ calling the integration complete.
 
 Whenever a subscription in your billing system is created, renewed, changes plan,
 or ends, tell Polynet the person's **current** state. Send the whole state every
-time; the latest report per email wins, so a missed one is corrected by the next.
+time. Include the original event time on each report and retry so delayed
+events cannot undo a newer purchase or cancellation.
 
 ```http
 POST {POLYNET_API_ORIGIN}/apps/v1/sales
@@ -1621,6 +1639,7 @@ Content-Type: application/json
   "active": true,
   "tier": "pro",
   "external_ref": "sub_123",
+  "occurred_at_ms": 1797512400000,
   "attribution": {
     "de_aid": "optional-uuid",
     "de_cid": "optional-uuid",
@@ -1639,6 +1658,11 @@ Content-Type: application/json
   `past_due`), `false` once it ends (`canceled`, `unpaid`, `incomplete_expired`).
 - `tier`: the plan key in Polynet. Leave it out for the base membership.
 - `external_ref`: optional, your own subscription id, for tracing.
+- `occurred_at_ms` is the optional original event time in Unix milliseconds
+  (a nonnegative safe integer). An older report for this app and email returns
+  `ignored_stale` with no changes to access, attribution or revenue. Equal
+  timestamps and reports without a timestamp use arrival order. Omitting the
+  timestamp preserves the latest recorded event time.
 - `attribution`: optional first-touch acquisition and Distribution Engineer tags
   (`de_aid`, `de_cid`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`,
   `referrer_host`, `referral_code`). Stored on the grant until the buyer signs
@@ -1656,13 +1680,14 @@ The response says what happened: `in`, `waiting_for_account` (no Polynet account
 with that verified email yet; they're let in when they sign up with it),
 `kept_out` (they left, were removed or are blocked; a sale never puts them back,
 but someone who left can join again themselves without paying twice),
-`ended`, or `kept_by_other_access` (something else still lets them in).
+`ended`, `kept_by_other_access` (something else still lets them in), or
+`ignored_stale` (a newer report is already on record).
 
 Do this after your own billing has recorded the change, and never let it fail
 your billing: log errors and move on.
 
 ```ts
-export async function reportSaleToPolynet(sale: { email: string; active: boolean; tier?: string; externalRef?: string }) {
+export async function reportSaleToPolynet(sale: { email: string; active: boolean; tier?: string; externalRef?: string; occurredAtMs?: number }) {
   const origin = process.env.POLYNET_API_ORIGIN;
   const secret = process.env.POLYNET_APP_SECRET;
   if (!origin || !secret) return; // not connected: do nothing
@@ -1673,6 +1698,7 @@ export async function reportSaleToPolynet(sale: { email: string; active: boolean
       body: JSON.stringify({
         email: sale.email.trim().toLowerCase(),
         active: sale.active,
+        occurred_at_ms: sale.occurredAtMs,
         ...(sale.tier ? { tier: sale.tier } : {}),
         ...(sale.externalRef ? { external_ref: sale.externalRef } : {}),
       }),

@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import { requireCommunityChatAccess } from "./communityCore";
-import { attachPaidCheckoutsForVerifiedEmail } from "./communityCheckoutBuyer";
+import { attachPaidCheckoutsForVerifiedEmail, sha256Hex } from "./communityCheckoutBuyer";
 
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 const NOW = Date.now();
@@ -49,6 +49,172 @@ const canEnter = (t: ReturnType<typeof convexTest>, communityId: any, userId: an
   t.run((ctx) => requireCommunityChatAccess({ ctx, communityId, userId }).then(() => true, () => false));
 const membership = (t: ReturnType<typeof convexTest>, userId: any) =>
   t.run(async (ctx) => (await ctx.db.query("communityMemberships").collect()).find((row: any) => String(row.userId) === String(userId)) as any);
+
+test.each(["revoked", "rotated", "archived", "different app"] as const)(
+  "a sale revalidates its credential in the grant transaction after the HTTP check (%s)",
+  async change => {
+    const t = convexTest(schema, modules);
+    const { app, communityId } = await setup(t);
+    const owner = t.withIdentity({ subject: "owner-subject" });
+    const buyer = await newUser(t, "racing");
+    const appSecretHash = await sha256Hex(app.secret);
+    const checked = await t.query(internal.connectedApps.resolveConnectedAppBySecretInternal, { secretHash: appSecretHash });
+    const scope = { communityId, appId: app.app_id };
+    expect(checked).toEqual(scope);
+    if (change === "revoked") await owner.mutation(api.connectedApps.revokeConnectedApp, scope);
+    if (change === "rotated") await owner.mutation(api.connectedApps.rotateConnectedAppSecret, scope);
+    if (change === "archived") await t.run(ctx => ctx.db.patch(communityId, { lifecycleStatus: "archived" }));
+    if (change === "different app") {
+      scope.appId = (await owner.mutation(api.connectedApps.registerConnectedApp, { communityId, name: "Other" })).app_id;
+    }
+    await expect(t.mutation(internal.communityAppSales.recordAppSaleInternal, {
+      ...scope, appSecretHash, email: "racing@example.com", active: true,
+    })).rejects.toThrow("app_secret_invalid");
+    expect(await t.run(ctx => ctx.db.query("communityAppGrants").collect())).toEqual([]);
+    expect(await membership(t, buyer)).toBeNull();
+  },
+);
+
+test("delayed sales and cancellations cannot overwrite newer access, revenue or attribution", async () => {
+  const t = convexTest(schema, modules);
+  const { app, communityId } = await setup(t);
+  const buyer = await newUser(t, "ordered");
+  const email = "ordered@example.com";
+  const send = async (active: boolean, occurred_at_ms: number, extra: Record<string, unknown> = {}) => {
+    const res = await report(t, app.secret, { email, active, occurred_at_ms, ...extra });
+    expect(res.status).toBe(200);
+    return (await res.json()).outcome;
+  };
+  const state = () => t.run(async ctx => ({
+    grant: await ctx.db.query("communityAppGrants").unique(),
+    membership: await ctx.db.query("communityMemberships").unique(),
+    deliveries: await ctx.db.query("connectedAppDeliveries").collect(),
+  }));
+  expect(await send(true, 200, { tier: "setter", revenue: { amount_base_units: 900, currency: "USD" } })).toBe("in");
+  const sold = await state();
+  expect(sold.grant).toMatchObject({ externalEventAtMs: 200, active: true, amountBaseUnits: 900 });
+  expect(await send(false, 100, { tier: "removed-tier" })).toBe("ignored_stale");
+  expect(await state()).toEqual(sold);
+  expect(await canEnter(t, communityId, buyer)).toBe(true);
+  expect(await send(false, 300)).toBe("ended");
+  const ended = await state();
+  expect(await send(true, 250, { tier: "cris", attribution: { utm_source: "stale" } })).toBe("ignored_stale");
+  expect(await state()).toEqual(ended);
+  expect(await canEnter(t, communityId, buyer)).toBe(false);
+  // Ties and old clients still use arrival order, without clearing the timestamp.
+  expect(await send(true, 300)).toBe("in");
+  expect(await (await report(t, app.secret, { email, active: false })).json()).toEqual({ outcome: "ended" });
+  expect(await send(true, 299)).toBe("ignored_stale");
+  expect((await state()).grant).toMatchObject({ active: false, externalEventAtMs: 300 });
+});
+
+test("malformed sale timestamps fail closed without a grant", async () => {
+  const t = convexTest(schema, modules);
+  const { app } = await setup(t);
+  for (const occurred_at_ms of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, "200", null]) {
+    const res = await report(t, app.secret, { email: "buyer@example.com", active: true, occurred_at_ms });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "occurred_at_ms_invalid" });
+  }
+  expect(await t.run(ctx => ctx.db.query("communityAppGrants").collect())).toEqual([]);
+});
+
+test("cancellation follows the bound buyer, but a new purchase needs a currently verified buyer", async () => {
+  const t = convexTest(schema, modules);
+  const { app, communityId } = await setup(t);
+  const buyer = await newUser(t, "original");
+  const email = "original@example.com";
+  const send = async (active: boolean, extra: Record<string, unknown> = {}) =>
+    (await report(t, app.secret, { email, active, tier: "setter", ...extra })).json();
+  expect(await send(true, {
+    revenue: { amount_base_units: 4900, currency: "USD" }, attribution: { utm_source: "original" },
+  })).toEqual({ outcome: "in" });
+  await t.run(ctx => ctx.db.patch(buyer, { email: "changed@example.com", normalizedEmail: "changed@example.com" }));
+  expect(await send(false, { occurred_at_ms: 400 })).toEqual({ outcome: "ended" });
+  expect((await membership(t, buyer)).state).toBe("lapsed");
+  expect(await send(true)).toEqual({ outcome: "waiting_for_account" });
+  expect(await canEnter(t, communityId, buyer)).toBe(false);
+  await t.run(ctx => attachPaidCheckoutsForVerifiedEmail(ctx, buyer, email, NOW));
+  expect(await canEnter(t, communityId, buyer)).toBe(false);
+  const nextBuyer = await newUser(t, "newbuyer");
+  await t.run(async ctx => {
+    await ctx.db.patch(nextBuyer, { email, normalizedEmail: email });
+    await attachPaidCheckoutsForVerifiedEmail(ctx, nextBuyer, email, NOW);
+  });
+  expect(await canEnter(t, communityId, nextBuyer)).toBe(true);
+  expect(await canEnter(t, communityId, buyer)).toBe(false);
+  const grants = await t.run(ctx => ctx.db.query("communityAppGrants").withIndex("by_app_email",
+    q => q.eq("appId", app.app_id).eq("email", email)).collect());
+  expect(grants).toHaveLength(2);
+  expect(grants[0]).toMatchObject({ userId: buyer, active: false, amountBaseUnits: 4900, attributionUtmSource: "original" });
+  expect(grants[1]).toMatchObject({ userId: nextBuyer, active: true, externalEventAtMs: 400 });
+  expect(grants[1].amountBaseUnits).toBeUndefined();
+  expect(grants[1].attributionUtmSource).toBeUndefined();
+  expect(await send(false, { occurred_at_ms: 399 })).toEqual({ outcome: "ignored_stale" });
+  expect(await canEnter(t, communityId, nextBuyer)).toBe(true);
+  expect(await send(false)).toEqual({ outcome: "ended" });
+  expect(await canEnter(t, communityId, nextBuyer)).toBe(false);
+});
+
+test("inactive sale history cannot hide access or tiers and verified sign-in claims only unassigned active grants", async () => {
+  const t = convexTest(schema, modules);
+  const { app, communityId, ownerId } = await setup(t);
+  const buyer = await newUser(t, "existing");
+  const email = "future@example.com";
+  const assigned = await t.run(async ctx => {
+    const base = { communityId, tierKey: "member", active: false, createdAt: NOW, updatedAt: NOW };
+    for (let i = 0; i < 32; i++) {
+      const row = { ...base, appId: "historical-" + i };
+      await ctx.db.insert("communityAppGrants", { ...row, email });
+      await ctx.db.insert("communityAppGrants", { ...row, email: "existing@example.com", userId: buyer });
+    }
+    return ctx.db.insert("communityAppGrants", { ...base, email, appId: "assigned", userId: ownerId, active: true });
+  });
+  for (const handle of ["existing", "future"]) {
+    const addr = handle + "@example.com";
+    const res = await report(t, app.secret, {
+      email: addr, active: true, tier: "cris", revenue: { amount_base_units: 4900, currency: "USD" },
+    });
+    expect(await res.json()).toEqual({ outcome: handle === "existing" ? "in" : "waiting_for_account" });
+    const userId = handle === "existing" ? buyer : await newUser(t, handle);
+    if (handle === "future") await t.run(ctx => attachPaidCheckoutsForVerifiedEmail(ctx, userId, addr, NOW));
+    expect(await canEnter(t, communityId, userId)).toBe(true);
+    expect(await access(t, app.secret, addr)).toMatchObject({ allowed: true, tier: { key: "cris" }, grants: ["community", "de:cris"] });
+    const record = await t.withIdentity({ subject: "owner-subject" }).query(api.communityMemberRecords.getCommunityMemberRecord, {
+      communityId, membershipId: (await membership(t, userId))._id,
+    });
+    expect(record?.revenue?.active_mrr_base_units).toBe(4900);
+  }
+  expect((await t.run(ctx => ctx.db.get(assigned)))?.userId).toBe(ownerId);
+  const history = await t.run(ctx => ctx.db.query("communityAppGrants").withIndex("by_email", q => q.eq("email", email)).collect());
+  expect(history.filter(row => !row.active && row.userId === undefined)).toHaveLength(32);
+});
+
+test("verified email attachment drains more than one page of pending grants", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = convexTest(schema, modules);
+    const { communityId } = await setup(t);
+    const userId = await newUser(t, "bulk");
+    const email = "bulk@example.com";
+    await t.run(async ctx => {
+      for (let i = 0; i < 42; i++) {
+        await ctx.db.insert("communityAppGrants", {
+          appId: "prior-" + i, communityId, email, tierKey: "setter", active: true, createdAt: NOW, updatedAt: NOW,
+        });
+      }
+      await attachPaidCheckoutsForVerifiedEmail(ctx, userId, email, NOW);
+    });
+    const attached = () => t.run(ctx => ctx.db.query("communityAppGrants")
+      .withIndex("by_community_user", q => q.eq("communityId", communityId).eq("userId", userId)).collect());
+    expect(await attached()).toHaveLength(20);
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers());
+    expect(await attached()).toHaveLength(42);
+    expect(await canEnter(t, communityId, userId)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("an app's own sale lets the buyer in, free of Polynet's fee; its end takes them out", async () => {
   const t = convexTest(schema, modules);

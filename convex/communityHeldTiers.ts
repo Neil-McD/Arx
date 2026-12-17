@@ -3,7 +3,7 @@
 // the community's app reports selling them. Read by the grants a connected app
 // sees (communityTiers.resolveMemberGrants) and by the pods plans include
 // (communityPlanPods.ts), so the two can't disagree.
-import { communityMembershipRowIsActive, communitySubscriptionStatusGrantsAccess, getUniqueCommunityMembershipByPair, resolveCommunityLens } from "./communityCore";
+import { activeAppGrantsForMember, communityMembershipRowIsActive, communitySubscriptionStatusGrantsAccess, getUniqueCommunityMembershipByPair, resolveCommunityLens } from "./communityCore";
 
 export const BASE_TIER_KEY = "member";
 // Auto-renewing Stripe subscriptions can receive invoice.paid / subscription.updated
@@ -51,8 +51,7 @@ export async function heldTiers(ctx: any, communityId: any, userId: any, source?
     if (subscription && (!price || price.communityId !== communityId)) return null;
     tierKeys.add(price?.tierKey ?? BASE_TIER_KEY);
   }
-  const appSales = subscription ? [] : (await ctx.db.query("communityAppGrants")
-    .withIndex("by_community_user", (q: any) => q.eq("communityId", communityId).eq("userId", userId)).take(20)).filter((row: any) => row.active);
+  const appSales = subscription ? [] : await activeAppGrantsForMember(ctx, communityId, userId).collect();
   for (const sale of appSales) tierKeys.add(sale.tierKey ?? BASE_TIER_KEY);
   if (!tierKeys.size) tierKeys.add(BASE_TIER_KEY);
   const tiers: HeldTier[] = [];

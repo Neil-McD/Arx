@@ -559,6 +559,7 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
         const payload: Record<string, unknown> = {
           email: normalized,
           active: input.active,
+          ...(input.occurred_at_ms !== undefined ? { occurred_at_ms: input.occurred_at_ms } : {}),
           ...(input.active && input.tier && input.tier !== "member" ? { tier: input.tier } : {}),
           ...(input.external_ref ? { external_ref: input.external_ref } : {}),
           ...(input.attribution ? { attribution: input.attribution } : {}),
@@ -579,6 +580,7 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
         }
         const body = (await response.json()) as Record<string, unknown> | null;
         const validOutcomes: ReadonlySet<ReportAppSaleOutcome> = new Set([
+          "ignored_stale",
           "in",
           "waiting_for_account",
           "kept_out",

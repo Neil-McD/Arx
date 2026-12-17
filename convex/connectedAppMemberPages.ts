@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 import type { ConnectedMemberActor } from "./connectedAppMemberAccess";
-import type { MemberRead } from "./connectedAppMemberRequest";
+import type { GuideRequest, MemberRead } from "./connectedAppMemberRequest";
 import type { InteractionPosition } from "./communityChannelCore";
 
 const utf8 = new TextEncoder();
@@ -15,11 +15,12 @@ function decode(text: string) {
 
 // Positions contain only a channel continuation, a public item id or a
 // timestamp/id pair. The caller never receives the signing key or user id.
-export async function memberPage(actor: ConnectedMemberActor, request: MemberRead | (Omit<MemberRead, "route"> & { route: "guide/thread" | "guide/approvals" }), secret: string) {
+export async function memberPage(actor: ConnectedMemberActor, request: MemberRead | Extract<GuideRequest, { cursor: unknown }>, secret: string) {
   const { route, target, section, cursor, limit } = request;
   const bytes = (position: string) => utf8.encode(JSON.stringify([
     "member:v1", actor.appId, actor.communityId, actor.userId, route, target, section,
-    ...(route === "events" ? [request.from ?? null, request.to ?? null] : []), position,
+    ...(route === "events" ? [request.from ?? null, request.to ?? null] : []),
+    ...(route === "guide/thread" || route === "guide/approvals" ? [request.character ?? null] : []), position,
   ]));
   const key = await crypto.subtle.importKey("raw", utf8.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
   let position: string | null = null;

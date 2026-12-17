@@ -80,12 +80,29 @@ if (state.status === "member") {
 All three delegated scopes (`member:read`, `member:write`, `guide:chat`) are live:
 
 - **Identity, admission & access:** `discover()` → `{ client_id, community, web_origin, scopes, admission }`; `me()` → `{ user, community, access: { allowed, tier, grants }, scopes, guide }`
-- **Managed agentic characters:** `characters.list()` (`GET /apps/v1/member/characters`) returns active community-configured characters (`slug`, `name`, `role`, `bio`, `avatar_url`, `location`; private instructions never leave the server). Define or update characters via PolyNet MCP `polynet_save_character` and inspect them at `/communities/<slug>/builder/characters.json`. Characters share the community's single Guide funding plan and member-only safety ceiling.
+- **Managed characters** share the community's Guide plan and member permissions. `characters.list()` (`GET /apps/v1/member/characters`) returns all active characters in one page, even with a smaller `limit`. It includes `slug`, `name`, `role`, `bio`, `avatar_url` and `location`. The member API omits the instructions field. The model receives those instructions, so keep secrets out.
 - **Cross-device change feed:** `changes.list({ cursor, limit })` → `{ items, next_cursor, has_more, reset_required }` (resumable 7-day invalidation hints for threads, replies, reactions, pins, events, and pod updates). Consumers should retain `next_cursor` even when `has_more` is `false`, deduplicate hints by `change.id`, and perform a full authorized refresh when `reset_required` is `true`.
 - **Channels & discussions:** `channels.list` (includes fail-closed `pinned_root_id`), `channels.markRead`, `threads.list`, `threads.get`, `threads.create`, `threads.replies`, `threads.reply` (roots/replies include `via_ai`), `reactions.set`
 - **Courses & progress:** `courses.list`, `courses.get`, `courses.lessons`, `courses.progress`, `lessons.get`, `lessons.setDone`
 - **Pods, events & live call rooms:** `pods.list`, `pods.get`, `pods.requestJoin`, `events.list`, `events.get`, `events.callRoom`, `events.joinCallRoom` (60s single-use participant-only PolyNet room handoff)
 - **Authenticated Community Guide & Character Conversations (app-isolated history):** `guide.thread({ character? })`, `guide.sendTurn({ text, character?, surface_context? })` (`character` opens an isolated per-character conversation thread; `surface_context` takes `location` plus at most one resource target), `guide.getTurn`, `guide.streamTurn` (live `fetch`-SSE with `Last-Event-ID` reconnect & polling fallback), `guide.waitForTurn`, `guide.approvals({ character? })`, `guide.answerApproval`
+
+### Characters and Guide conversations
+
+Inspect `/communities/<slug>/builder/characters.json` and save characters with
+`polynet_save_character`. A community can have 12 active characters and 48 in
+total, including archives. Keep each name, role and bio on one line. Omit the
+slug to derive a new one from the name. A collision returns `character_slug_exists`.
+Pass the existing slug to update or archive a character.
+
+Each character has its own history and pagination cursors. One turn can be
+queued or running per member in your app and community. A pending approval
+leaves the other characters available. Archiving a character prevents a pending
+post from being approved. Retry an interrupted send with the same idempotency key.
+
+When opening a thread, stream its `active_turn_id` if present. After
+`guide.answerApproval`, both `done` and `declined` describe the card decision.
+Call `guide.streamTurn(answer.turn_id)` to receive the follow-up.
 
 ## 4. Three.js / WebGL World Recipe
 

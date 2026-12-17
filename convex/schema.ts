@@ -1767,6 +1767,7 @@ export default defineSchema({
     appId: v.string(), userId: v.id("users"), communityId: v.id("communities"),
     sessionId: v.id("connectedAppMemberSessions"), threadId: v.id("threads"),
     characterSlug: v.optional(v.string()),
+    characterId: v.optional(v.id("communityCharacters")),
     turnId: v.string(), runId: v.string(), text: v.string(),
     surface: v.optional(v.string()),
     status: v.union(v.literal("queued"), v.literal("running"), v.literal("waiting_for_approval"),
@@ -1779,6 +1780,7 @@ export default defineSchema({
   })
     .index("by_execution_expiry", ["executionExpiresAt"])
     .index("by_app_user_turn", ["appId", "userId", "turnId"])
+    .index("by_app_user_community_status", ["appId", "userId", "communityId", "status"])
     .index("by_run", ["runId"])
     .index("by_thread_createdAt", ["threadId", "createdAt"])
     .index("by_status_updatedAt", ["status", "updatedAt"]),
@@ -1803,6 +1805,7 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_community", ["communityId", "position"])
+    .index("by_community_active_position", ["communityId", "active", "position"])
     .index("by_community_slug", ["communityId", "slug"]),
 
   // Single-use participant links. Only a digest crosses the storage boundary.
@@ -1846,6 +1849,7 @@ export default defineSchema({
     tierKey: v.string(),
     active: v.boolean(),
     externalRef: v.optional(v.string()),
+    externalEventAtMs: v.optional(v.number()),
     // Optional first-touch acquisition & DE origin reported with an outside-Stripe sale.
     attributionAnonymousId: v.optional(v.string()),
     attributionClickId: v.optional(v.string()),
@@ -1880,6 +1884,8 @@ export default defineSchema({
   })
     .index("by_app_email", ["appId", "email"])
     .index("by_community_user", ["communityId", "userId"])
+    .index("by_community_active_user", ["communityId", "active", "userId"])
+    .index("by_email_unattached", ["email", "userId", "active"])
     .index("by_email", ["email"]),
   // Signed Standard Webhooks deliveries to connected apps (`access.changed` and
   // universal `member.*` outcome events), retried until delivered.
@@ -4014,6 +4020,7 @@ export default defineSchema({
     latestUserVisibleCompletedRunId: v.optional(v.string()),
     lastSeenUserVisibleCompletedRunId: v.optional(v.string()),
     characterSlug: v.optional(v.string()),
+    characterId: v.optional(v.id("communityCharacters")),
     lastSeq: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -4021,6 +4028,7 @@ export default defineSchema({
   })
     .index("by_app_member", ["connectedAppId", "ownerId", "communityId"])
     .index("by_app_member_character", ["connectedAppId", "ownerId", "communityId", "characterSlug"])
+    .index("by_app_member_character_id", ["connectedAppId", "ownerId", "communityId", "characterId"])
     .index("by_owner", ["ownerId"])
     .index("by_owner_updatedAt", ["ownerId", "updatedAt"])
     .index("by_owner_threadKey", ["ownerId", "threadKey"]),

@@ -107,8 +107,24 @@ document in the same PR.
 Core agent paths: member conversations run under explicit, server-validated
 community context, and member interactions and autonomous community-agent authority remain separate.
 
+### Connected app authority
+
+- Managed characters share the community Guide's funding and member permissions.
+  The app, member, community and character identify a private conversation.
+  Archiving a character blocks approval posts and tool access. Usage already
+  incurred can still settle. An accepted request can replay its receipt without
+  starting new work.
+- An external sale requires a current app credential and an active community
+  within the grant transaction. Older timestamped reports cannot undo newer
+  ones. Cancellation follows the original buyer. A new purchase requires
+  verified ownership of the reported email before it grants access.
+
 ## Current product rules (configurable, not invariant)
 
+- Each connected app can run one queued or running Guide turn per member and
+  community. An unanswered approval holds only its own thread.
+- Builders can save up to 12 active characters and 48 total per community.
+  The immediate MCP save requires an explicit slug to update or archive.
 - Three founder tiers, no free trial (per community, see [specs/agent-pricing-and-overage-v1.md](specs/agent-pricing-and-overage-v1.md)):
   - **Free ($0/month):** unlimited members, up to 10 unfunded live communities per owner, zero-AI weekly digests, official Polynet MCP, no hosted AI.
   - **Guide ($20/month per community):** reactive 1:1 chats, `@mentions`, active-thread follow-ups, and living memory ($3/month included AI allowance).

@@ -49,7 +49,6 @@ import {
 import {
   buildExpiredApprovalFallbackExtension,
   buildProviderModels,
-  type AdmittedLiveTurn,
 } from "./piAdapter";
 import {
   DEFAULT_TURN_SAFETY_TIMEOUT_MS,
@@ -336,113 +335,55 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   }
 
   private async executeLockedTurn(params: {
-    admitRequest: AdmitTurnRequest;
-    preAdmitted?: AdmitTurnResponse;
     bridge: ConvexBridgeClient;
     actorBearerToken: string;
     actorId: string | null;
     requestId?: string;
     extraSink?: (event: AgentStreamEvent) => void;
-  }): Promise<void> {
+  } & (
+    | { admitRequest: AdmitTurnRequest; preAdmitted?: AdmitTurnResponse }
+    | { parkedRow: ParkedTurnRecord; resumed: ResumeTurnResponse }
+  )): Promise<void> {
     let autoResumeQuestionId: string | null = null;
     let parkedRunId: string | null = null;
     this.pendingResumeAfterPark = null;
     try {
-      const result = await executeAdmittedTurn({
-        admitRequest: params.admitRequest,
-        preAdmitted: params.preAdmitted,
+      const models = (admittedModelId: string, maxOutputTokens: number) =>
+        buildProviderModels({
+          openAiApiKey: this.env.OPENAI_API_KEY,
+          openAiBaseUrl: this.env.OPENAI_API_BASE_URL,
+          metaApiKey: this.env.META_API_KEY,
+          metaBaseUrl: this.env.META_API_BASE_URL,
+          admittedModelId,
+          maxOutputTokens,
+        });
+      const common = {
         bridge: params.bridge,
         backend: this.createBackendAdapter(),
-        createModelsForTurn: (admitted: AdmittedLiveTurn) =>
-          buildProviderModels({
-            openAiApiKey: this.env.OPENAI_API_KEY,
-            openAiBaseUrl: this.env.OPENAI_API_BASE_URL,
-            metaApiKey: this.env.META_API_KEY,
-            metaBaseUrl: this.env.META_API_BASE_URL,
-            admittedModelId: admitted.admitted_model_id,
-            maxOutputTokens: admitted.max_output_tokens,
-          }),
         parkedTurnStore: this.parkedTurns,
         actorId: params.actorId,
         safetyTimeoutMs: DEFAULT_TURN_SAFETY_TIMEOUT_MS,
-        onEvent: (event) => this.recordAndBroadcastEvent(event, params.extraSink),
-        onAdmittedLiveTurn: async () => {
-          // Only after Convex authoritatively admits a live turn for this actor,
-          // abort and clear any superseded parked approval session on this thread.
-          await this.abortAndClearParkedTurns();
-        },
-        onActiveTurn: (handle) => {
+        onEvent: (event: AgentStreamEvent) => this.recordAndBroadcastEvent(event, params.extraSink),
+        onActiveTurn: (handle: ActiveTurnHandle | null) => {
           this.activeTurnHandle = handle;
         },
         shouldAbortBeforeStart: () => this.activeTurnStopRequested,
-      });
-      if (result.status === "parked") {
-        parkedRunId = result.runId;
-      }
-      if (result.autoResumeQuestionId) {
-        autoResumeQuestionId = result.autoResumeQuestionId;
-      }
-    } finally {
-      this.activeTurnHandle = null;
-      this.activeTurnInFlight = false;
-      this.activeTurnRunId = null;
-      this.activeTurnActorToken = null;
-      this.activeTurnActorId = null;
-      this.activeTurnStopRequested = false;
-      this.activeSnapshot = null;
-    }
-
-    const queuedResume = this.takePendingResumeAfterPark();
-
-    if (queuedResume && (!parkedRunId || queuedResume.runId === parkedRunId)) {
-      this.ctx.waitUntil(this.resumeParkedTurnInBackground(queuedResume));
-    } else if (autoResumeQuestionId) {
-      this.ctx.waitUntil(
-        this.resumeParkedTurnInBackground({
-          questionId: autoResumeQuestionId,
-          actorBearerToken: params.actorBearerToken,
-          actorId: params.actorId,
-          requestId: params.requestId,
-        }),
-      );
-    }
-  }
-
-  private async executeLockedResumedTurn(params: {
-    parkedRow: ParkedTurnRecord;
-    resumed: ResumeTurnResponse;
-    bridge: ConvexBridgeClient;
-    actorBearerToken: string;
-    actorId: string | null;
-    requestId?: string;
-  }): Promise<void> {
-    let autoResumeQuestionId: string | null = null;
-    let parkedRunId: string | null = null;
-    this.pendingResumeAfterPark = null;
-    try {
-      const result = await executeResumedTurn({
-        parkedRow: params.parkedRow,
-        resumed: params.resumed,
-        bridge: params.bridge,
-        backend: this.createBackendAdapter(),
-        createModelsForResume: ({ admittedModelId, maxOutputTokens }) =>
-          buildProviderModels({
-            openAiApiKey: this.env.OPENAI_API_KEY,
-            openAiBaseUrl: this.env.OPENAI_API_BASE_URL,
-            metaApiKey: this.env.META_API_KEY,
-            metaBaseUrl: this.env.META_API_BASE_URL,
-            admittedModelId,
-            maxOutputTokens,
-          }),
-        parkedTurnStore: this.parkedTurns,
-        actorId: params.actorId,
-        safetyTimeoutMs: DEFAULT_TURN_SAFETY_TIMEOUT_MS,
-        onEvent: (event) => this.recordAndBroadcastEvent(event),
-        onActiveTurn: (handle) => {
-          this.activeTurnHandle = handle;
-        },
-        shouldAbortBeforeStart: () => this.activeTurnStopRequested,
-      });
+      };
+      const result = "resumed" in params
+        ? await executeResumedTurn({
+            ...common,
+            parkedRow: params.parkedRow,
+            resumed: params.resumed,
+            createModelsForResume: ({ admittedModelId, maxOutputTokens }) => models(admittedModelId, maxOutputTokens),
+          })
+        : await executeAdmittedTurn({
+            ...common,
+            admitRequest: params.admitRequest,
+            preAdmitted: params.preAdmitted,
+            createModelsForTurn: admitted => models(admitted.admitted_model_id, admitted.max_output_tokens),
+            // Only a newly admitted turn may supersede the old parked session.
+            onAdmittedLiveTurn: () => this.abortAndClearParkedTurns(),
+          });
       if (result.status === "parked") {
         parkedRunId = result.runId;
       }
@@ -521,7 +462,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
       return;
     }
 
-    await this.executeLockedResumedTurn({
+    await this.executeLockedTurn({
       parkedRow,
       resumed,
       bridge,
@@ -755,9 +696,12 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
   }
 
   private createDelegatedStreamSink(runId: string, turnId: string): (event: AgentStreamEvent) => void {
+    let terminalSent = false;
     return (event: AgentStreamEvent) => {
+      if (terminalSent) return;
       const mapped = mapAgentEventToDelegatedSse(event, turnId);
       if (!mapped) return;
+      terminalSent = isTerminalDelegatedEvent(mapped.event);
       this.publishDelegatedChunk(runId, mapped.event, mapped.data);
     };
   }
@@ -949,13 +893,16 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         if (!row || row.run_id !== runId || row.actor_id !== userId || row.thread_id !== threadId || row.community_id !== communityId)
           throw new Error("guide_park_missing");
         const resumed = await bridge.resumeTurn({ ...identity, thread_key: row.thread_key, question_id: questionId });
-        workPromise = this.executeLockedResumedTurn({ ...common, parkedRow: row, resumed });
+        workPromise = this.executeLockedTurn({ ...common, parkedRow: row, resumed });
       } else {
         const admitRequest = { ...identity, idempotency_key: runId };
         const preAdmitted = await bridge.admitTurn(admitRequest);
         workPromise = this.executeLockedTurn({ ...common, admitRequest, preAdmitted });
       }
-      this.delegatedWork = workPromise.finally(() => {
+      this.delegatedWork = workPromise.catch(() => {
+        // A runner failure before its first event must not look like a successful completion.
+        extraSink({ event: "error", data: { run_id: runId, code: "guide_unavailable", message: "Guide unavailable" } });
+      }).finally(() => {
         try {
           if (!this.delegatedStreams.hasTerminal(runId)) {
             this.publishDelegatedChunk(runId, "done", { turn_id: turnId });
@@ -1187,7 +1134,7 @@ export class CommunityAgentDO extends Agent<AgentWorkerEnv> {
         });
       }
 
-      const resumePromise = this.executeLockedResumedTurn({
+      const resumePromise = this.executeLockedTurn({
         parkedRow,
         resumed,
         bridge,

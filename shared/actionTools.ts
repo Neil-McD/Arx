@@ -23,6 +23,10 @@
 import { askAt, CALL_OPERATION_VARIANTS, CALL_OPERATIONS, requestFingerprint, TOOL_OPERATIONS, type OperationEntry } from "./operationCatalog.ts";
 import type { PlatformOperationJsonSchema } from "./platformOperationContract.ts";
 import { RESOURCE_CHANGESET_OPERATION_SCHEMA } from "./polynetCanonicalToolContract.ts";
+import {
+  MAX_CHARACTER_BIO_CHARS, MAX_CHARACTER_INSTRUCTIONS_CHARS, MAX_CHARACTER_LOCATION_CHARS, MAX_CHARACTER_NAME_CHARS,
+  MAX_CHARACTER_POSITION, MAX_CHARACTER_ROLE_CHARS, MAX_CHARACTER_SLUG_CHARS, MAX_CHARACTER_URL_CHARS,
+} from "./communityCharacters.ts";
 import { COMMUNITY_ATTACHMENT_MAX_COUNT } from "./communityAttachmentPolicy.ts";
 
 export type ActionToolRole = "member" | "moderator" | "builder";
@@ -333,15 +337,15 @@ export const ACTION_TOOLS: ActionTool[] = [
   tool("polynet_save_character", "community.character.save", "Save a community character",
     "Create or update a named character persona of this community's Guide for connected member apps (shares the community's single AI plan and member-only safety ceiling). Read builder/characters.json first to see existing characters.",
     { community: COMMUNITY,
-      slug: { type: "string", minLength: 1, maxLength: 32, description: "Optional lowercase slug (a-z, 0-9, hyphens). Omit when creating to derive from name; pass an existing slug to update or archive." },
-      name: TEXT("The character's display name (up to 60 characters).", 60),
-      role: TEXT("Short role or title shown to members (up to 100 characters, e.g. 'City Architect').", 100),
-      instructions: TEXT("Private persona and voice instructions for this character (up to 4,000 characters; never shown to members).", 4_000),
-      bio: { type: "string", maxLength: 280, description: "Optional member-facing bio or greeting shown in the connected app (up to 280 characters)." },
-      avatar_url: { type: "string", maxLength: 500, description: "Optional HTTPS avatar image URL." },
-      location: { type: "string", maxLength: 48, description: "Optional app landmark/location slug (e.g. 'the_promenade')." },
-      active: { type: "boolean", description: "true (default) makes the character selectable by members; false archives it." },
-      position: { type: "integer", minimum: 0, maximum: 99, description: "Optional sort order (0-99)." } },
+      slug: { type: "string", minLength: 1, maxLength: MAX_CHARACTER_SLUG_CHARS, description: "Omit to create a new slug from the name. Pass the existing slug to update or archive." },
+      name: TEXT("Single-line character display name.", MAX_CHARACTER_NAME_CHARS),
+      role: TEXT("Single-line role or title shown to members.", MAX_CHARACTER_ROLE_CHARS),
+      instructions: TEXT("Persona and voice instructions passed to the model and omitted from member API fields. Keep secrets out.", MAX_CHARACTER_INSTRUCTIONS_CHARS),
+      bio: { type: "string", maxLength: MAX_CHARACTER_BIO_CHARS, description: "Optional single-line bio or greeting shown to members." },
+      avatar_url: { type: "string", maxLength: MAX_CHARACTER_URL_CHARS, description: "Optional HTTPS avatar image URL." },
+      location: { type: "string", maxLength: MAX_CHARACTER_LOCATION_CHARS, description: "Optional app landmark slug such as the_promenade." },
+      active: { type: "boolean", description: "New characters are active by default. Set false to archive." },
+      position: { type: "integer", minimum: 0, maximum: MAX_CHARACTER_POSITION, description: "Optional sort order." } },
     ["community", "name", "role", "instructions"],
     (a) => call("community.character.save", a, {
       name: a.name,

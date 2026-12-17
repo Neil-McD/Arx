@@ -18,7 +18,7 @@ import {
   monthlyMrrForPricePoint,
 } from "../shared/memberRevenueLedger";
 import { readMemberActivityTimestampsInWindow } from "./communityMemberJourney";
-import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
+import { activeWebhookApps, notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
 
 const DAY_MS = 24 * 60 * 60_000;
 const DEFAULT_APP_PAGE_LIMIT = 25;
@@ -103,12 +103,7 @@ export const sweepCommunityMemberOutcomesBatchInternal = internalMutation({
       return { membersProcessed: 0, enqueued: 0, hasMore: false };
     }
 
-    const apps = (
-      await ctx.db
-        .query("connectedApps")
-        .withIndex("by_community", (q) => q.eq("communityId", args.communityId))
-        .collect()
-    ).filter((row) => !row.revokedAt && Boolean(row.webhookUrl));
+    const apps = await activeWebhookApps(ctx, args.communityId);
     if (apps.length === 0) {
       return { membersProcessed: 0, enqueued: 0, hasMore: false };
     }
