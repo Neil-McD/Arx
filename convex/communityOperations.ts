@@ -62,6 +62,8 @@ export const applyCommunityOperationInternal = internalMutation({
           })
       : args.operation.startsWith("community.pod.")
         ? await ctx.runMutation(refs.communityPods.applyPodOperationForTrustedManagerInternal, { ...scope, operation: args.operation, input })
+      : args.operation.startsWith("community.character.")
+        ? await ctx.runMutation(refs.communityCharacters.applyCharacterOperationForTrustedManagerInternal, { ...scope, operation: args.operation, input })
       : args.operation.startsWith("community.journey.")
         ? await ctx.runMutation(refs.communityMemberJourney.applyJourneyOperationForTrustedManagerInternal, {
           ...scope,

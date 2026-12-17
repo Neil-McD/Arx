@@ -7,6 +7,7 @@ import type {
   GuideApproval,
   GuideStreamEvent,
   GuideThread,
+  GuideThreadOptions,
   GuideTurn,
   LessonProgressResult,
   ListOptions,
@@ -14,6 +15,7 @@ import type {
   MemberAccess,
   MemberChangesPage,
   MemberChannel,
+  MemberCharacter,
   MemberCourse,
   MemberEventOccurrence,
   MemberLesson,
@@ -47,6 +49,7 @@ export type {
   GuideApproval,
   GuideStreamEvent,
   GuideThread,
+  GuideThreadOptions,
   GuideTurn,
   LessonProgressResult,
   ListOptions,
@@ -57,6 +60,7 @@ export type {
   MemberChangeObjectType,
   MemberChangesPage,
   MemberChannel,
+  MemberCharacter,
   MemberCourse,
   MemberEventOccurrence,
   MemberLesson,
@@ -166,6 +170,9 @@ export interface PolynetBrowserClient {
   changes: {
     list(options?: ListOptions): Promise<MemberChangesPage>;
   };
+  characters: {
+    list(options?: ListOptions): Promise<Page<MemberCharacter>>;
+  };
   channels: {
     list(options?: ChannelListOptions): Promise<Page<MemberChannel>>;
     markRead(
@@ -233,15 +240,15 @@ export interface PolynetBrowserClient {
     ): Promise<MemberRoomJoin>;
   };
   guide: {
-    thread(options?: ListOptions): Promise<GuideThread>;
+    thread(options?: GuideThreadOptions): Promise<GuideThread>;
     sendTurn(
-      input: { text: string; surface_context?: AppSurfaceContext },
+      input: { text: string; character?: string; surface_context?: AppSurfaceContext },
       options?: Partial<WriteOptions>,
     ): Promise<GuideTurn>;
     getTurn(turnId: string, options?: RequestOptions): Promise<GuideTurn>;
     streamTurn(turnId: string, options?: StreamTurnOptions): Promise<GuideTurn>;
     waitForTurn(turnId: string, options?: WaitForTurnOptions): Promise<GuideTurn>;
-    approvals(options?: ListOptions): Promise<Page<GuideApproval>>;
+    approvals(options?: GuideThreadOptions): Promise<Page<GuideApproval>>;
     answerApproval(
       approvalId: string,
       input: { answer: "yes" | "no" },
@@ -293,12 +300,14 @@ function buildQuery(options?: {
   section?: "shared" | "private";
   from?: string;
   to?: string;
+  character?: string;
 }): string {
   if (!options) return "";
   const params = new URLSearchParams();
   if (options.section) params.set("section", options.section);
   if (options.from) params.set("from", options.from);
   if (options.to) params.set("to", options.to);
+  if (options.character) params.set("character", options.character);
   if (options.cursor) params.set("cursor", options.cursor);
   if (typeof options.limit === "number") params.set("limit", String(options.limit));
   const qs = params.toString();
@@ -1189,6 +1198,9 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     changes: {
       list: (options) => memberGet<MemberChangesPage>(`/changes${buildQuery(options)}`, options?.signal),
     },
+    characters: {
+      list: (options) => memberGet<Page<MemberCharacter>>(`/characters${buildQuery(options)}`, options?.signal),
+    },
     channels: {
       list: (options) => memberGet<Page<MemberChannel>>(`/channels${buildQuery(options)}`, options?.signal),
       markRead: (slug, input, options) =>
@@ -1274,6 +1286,7 @@ export type MockBrowserClientOptions = {
   signedIn?: boolean;
   user?: Partial<PublicBrowserUser>;
   channels?: MemberChannel[];
+  characters?: MemberCharacter[];
   guideReply?: string;
 };
 
@@ -1303,6 +1316,7 @@ export function createMockBrowserClient(options: MockBrowserClientOptions = {}):
       latest_activity_at_ms: null,
     },
   ];
+  const characters: MemberCharacter[] = options.characters ?? [];
   const store = new Map<string, string>();
   const storage: Storage = {
     get length() { return store.size; },
@@ -1358,6 +1372,9 @@ export function createMockBrowserClient(options: MockBrowserClientOptions = {}):
     }
     if (pathname === "/apps/v1/member/channels") {
       return Response.json({ items: channels, next_cursor: null, has_more: false });
+    }
+    if (pathname === "/apps/v1/member/characters") {
+      return Response.json({ items: characters, next_cursor: null, has_more: false });
     }
     if (pathname === "/apps/v1/member/guide/turns") {
       return Response.json(

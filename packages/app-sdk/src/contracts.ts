@@ -128,6 +128,15 @@ export type PublicAppAdmission = {
   join_url: string;
 };
 
+export type MemberCharacter = {
+  slug: string;
+  name: string;
+  role: string;
+  bio: string | null;
+  avatar_url: string | null;
+  location: string | null;
+};
+
 export type MemberChannel = {
   id: string;
   slug: string;
@@ -297,6 +306,7 @@ export type GuideMessage = {
 
 export type GuideThread = Page<GuideMessage> & {
   active_turn_id: string | null;
+  character?: string | null;
 };
 
 export type GuideTurnStatus =
@@ -310,6 +320,7 @@ export type GuideTurnStatus =
 export type GuideTurn = {
   id: string;
   status: GuideTurnStatus;
+  character?: string | null;
   message: GuideMessage | null;
   approval_id: string | null;
   error: { code: string; message: string } | null;
@@ -381,6 +392,10 @@ export type ChannelListOptions = ListOptions & {
 export type EventListOptions = ListOptions & {
   from?: string;
   to?: string;
+};
+
+export type GuideThreadOptions = ListOptions & {
+  character?: string;
 };
 
 export type WriteOptions = {

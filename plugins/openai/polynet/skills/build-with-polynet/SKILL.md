@@ -23,11 +23,12 @@ With the official PolyNet MCP (`https://www.polynet.ai/runtime/mcp`):
 1. Read the canonical guide for your mode:
    - Browser mode: `polynet_read` `/docs/guides/build-a-connected-member-app.md` (or fetch `https://www.polynet.ai/docs/guides/build-a-connected-member-app.md`)
    - SaaS mode: `polynet_read` `/docs/guides/connect-your-app.md` (or fetch `https://www.polynet.ai/docs/guides/connect-your-app.md`)
-2. Inspect the community's live plans and existing apps:
+2. Inspect the community's live plans, existing apps, and managed characters:
    - `polynet_read` `/communities/<slug>/builder/plans.json`
    - `polynet_read` `/communities/<slug>/builder/apps.json`
+   - `polynet_read` `/communities/<slug>/builder/characters.json`
    - `polynet_read` `/communities/<slug>/builder/community.json`
-3. Register or verify the connection using `polynet_connect_app`:
+3. Register or verify the connection using `polynet_connect_app` (and optionally define named world characters via `polynet_save_character`, which members list with `app.characters.list()` and talk to via `app.guide.sendTurn({ text, character })`):
    - **Browser mode:** `client_kind: "public"`, exact HTTPS `origin`, and `redirect_paths` (e.g. `["/"]`).
    - **SaaS mode:** `client_kind: "confidential"`, exact HTTPS `origin`, optional `launch_path`. Omit `secret_sha256` first to check for an existing connection. If `needs_credential`, generate `psk_` + 24 random bytes (lowercase hex) inside a single secret-manager script, store it as `POLYNET_APP_SECRET`, and pass only its lowercase SHA-256 hex digest as `secret_sha256`. Never print, log, or commit `psk_` or `whsec_` values.
 

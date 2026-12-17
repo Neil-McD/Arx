@@ -570,8 +570,17 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   writes. Only a yes to a member post requires `member:write`. The approved
   words and channel are fixed at draft time. The composer checks live member
   posting access on yes. Studio preferences never bypass the question.
-  `connectedAppMemberGuide` binds one private thread and at most one active
-  turn to an app, user and community. Only messages from that thread with
+  `connectedAppMemberGuide` binds one private thread (and optional isolated
+  per-character threads via `by_app_member_character`) and at most one active
+  turn per thread to an app, user and community. **Managed agentic characters**
+  (`convex/communityCharacters.ts`, `communityCharacters` table) let owners and
+  admins define up to 12 named personas of the community's single Guide via MCP
+  (`polynet_save_character`, `/communities/<slug>/builder/characters.json`).
+  Members list active characters via edge-attested `GET /apps/v1/member/characters`
+  (public fields only; private instructions never leave the server) and pass
+  `character` to `guide/thread`, `guide/turns`, and `guide/approvals` while
+  staying under the community's single funding allowance and member-only tool
+  ceiling. Only messages from that thread with
   the matching app and member enter the prompt. Tools read Member API
   projections and can draft a post with write consent. No Studio memory,
   builder or moderation authority, DMs or proactive work enters this flow.

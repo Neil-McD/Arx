@@ -659,4 +659,66 @@ describe("@polynet/app-sdk", () => {
     });
     expect(expired).toEqual({ ok: false, status: 401, error: "timestamp_out_of_range" });
   });
+
+  test("managed characters list and character-scoped Guide thread/turn/approvals pass character cleanly", async () => {
+    const seen: Array<{ method: string; url: string; body: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input).replace("https://api.polynet.test", "");
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      seen.push({ method, url, body });
+      if (url.startsWith("/apps/v1/member/characters")) {
+        return Response.json({
+          items: [
+            {
+              slug: "lyra",
+              name: "Lyra",
+              role: "Academy Archivist",
+              bio: "Keeper of lessons.",
+              avatar_url: null,
+              location: "the_academy",
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        });
+      }
+      if (url === "/apps/v1/member/guide/turns") {
+        return Response.json(
+          { id: "gt_lyra_1", status: "queued", character: "lyra", message: null, approval_id: null, error: null, poll_after_ms: 1000 },
+          { status: 202 },
+        );
+      }
+      return Response.json({ items: [], next_cursor: null, has_more: false, active_turn_id: null, character: "lyra" });
+    });
+
+    const app = createPolynetApp({
+      appId: TEST_APP_ID,
+      appSecret: TEST_APP_SECRET,
+      apiOrigin: "https://api.polynet.test",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const member = app.member(TEST_MEMBER_TOKEN);
+
+    const chars = await member.characters.list();
+    expect(chars.items[0]?.slug).toBe("lyra");
+
+    await member.guide.thread({ character: "lyra", limit: 10 });
+    await member.guide.sendTurn(
+      { text: "Hello Lyra", character: "lyra", surface_context: { location: "the_academy" } },
+      { idempotencyKey: "k-lyra-sdk-1" },
+    );
+    await member.guide.approvals({ character: "lyra" });
+
+    expect(seen).toEqual([
+      { method: "GET", url: "/apps/v1/member/characters", body: null },
+      { method: "GET", url: "/apps/v1/member/guide/thread?character=lyra&limit=10", body: null },
+      {
+        method: "POST",
+        url: "/apps/v1/member/guide/turns",
+        body: { text: "Hello Lyra", character: "lyra", surface_context: { location: "the_academy" } },
+      },
+      { method: "GET", url: "/apps/v1/member/guide/approvals?character=lyra", body: null },
+    ]);
+  });
 });

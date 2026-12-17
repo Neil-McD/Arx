@@ -1,0 +1,417 @@
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { fixture, denied } from "../tests/connectedAppMemberTestHelper";
+import { executePolynetCanonicalTool } from "./polynetCanonicalExecutor";
+import { actionTool, translateActionTool } from "../shared/actionTools";
+
+const guideScope = "member:read guide:chat member:write";
+const bridgeSecret = "private-bridge-only-chars";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+async function ok(response: Promise<Response>, status = 200) {
+  const res = await response;
+  const body = await res.json();
+  expect(res.status, JSON.stringify(body)).toBe(status);
+  return body;
+}
+
+async function setup() {
+  vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", bridgeSecret);
+  vi.stubEnv("POLYNET_LUNA_INPUT_COST_MICROS_PER_MILLION_TOKENS", "1000000");
+  vi.stubEnv("POLYNET_LUNA_OUTPUT_COST_MICROS_PER_MILLION_TOKENS", "2000000");
+  vi.stubEnv("POLYNET_FOUNDER_MAX_RUN_RESERVATION_COST_MICROS", "1000000");
+  vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");
+
+  const f = await fixture();
+  const { t, communityId, ownerId, userId, app, mint } = f;
+  const now = Date.now();
+  const times = { createdAt: now, updatedAt: now };
+
+  await t.run(async ({ db }) => {
+    await db.insert("operatorRoles", { userId: ownerId, role: "owner", active: true, ...times });
+    await db.insert("communityChannels", {
+      communityId,
+      slug: "general",
+      name: "General",
+      position: 0,
+      systemRole: "general",
+      status: "active",
+      postingPolicy: "members",
+      accessMode: "all_members",
+      ...times,
+    });
+  });
+
+  const token = await mint(f.member, app, guideScope);
+  const headers = { authorization: "Bearer " + app.secret, "x-polynet-member-token": token };
+  const attestedHeaders = { ...headers, "x-arx-auth-bridge-secret": bridgeSecret };
+
+  const memberGet = (path: string, attested = false) =>
+    t.fetch("/apps/v1/member/" + path, { headers: attested ? attestedHeaders : headers });
+
+  const guidePost = (path: string, body: unknown, key: string = crypto.randomUUID()) =>
+    t.fetch("/apps/v1/member/guide/" + path, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json", "idempotency-key": key },
+      body: JSON.stringify(body),
+    });
+
+  const sent: Array<{ scope: any; ticket: string }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, req: RequestInit) => {
+      const reqHeaders = new Headers(req.headers);
+      if (
+        url !== "https://polynet.test/api/internal/guide/dispatch" ||
+        reqHeaders.get("x-arx-auth-bridge-secret") !== bridgeSecret
+      ) {
+        throw new Error(`unexpected fetch: ${url}`);
+      }
+      const body = JSON.parse(String(req.body));
+      sent.push({ scope: body, ticket: reqHeaders.get("x-polynet-guide-ticket")! });
+      return Response.json({ ok: true, run_id: body.runId }, { status: 202 });
+    }),
+  );
+
+  function bridge(index = 0) {
+    const { scope, ticket } = sent[index];
+    const execution = crypto.randomUUID();
+    const call = (op: string, body: object = {}) =>
+      t.fetch("/runtime/agent_do/" + op, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-arx-auth-bridge-secret": bridgeSecret,
+          "x-polynet-guide-execution": execution,
+          ...(["admit", "resume"].includes(op) ? { "x-polynet-guide-ticket": ticket } : {}),
+        },
+        body: JSON.stringify({
+          app_id: scope.appId,
+          user_id: scope.userId,
+          community_id: scope.communityId,
+          run_id: scope.runId,
+          thread_id: scope.threadId,
+          question_id: scope.questionId,
+          ...body,
+        }),
+      });
+    const tool = (admit: any, tool_name: string, args: unknown) =>
+      call("tool", { thread_key: admit.thread_key, tool_name, args, provider_call_id: `call-${index}` });
+    const finish = (admit: any, text = "Character reply", question_id?: string) =>
+      call(question_id ? "park" : "settle", {
+        thread_key: admit.thread_key,
+        funding_session: admit.funding_session,
+        question_id,
+        outcome: "completed",
+        assistant_text: text,
+        provider_started: true,
+        usage: {
+          prompt_tokens: 20,
+          completion_tokens: 12,
+          usage_complete: true,
+          provider_requests: [
+            {
+              requestId: `prov-${index}-${question_id ?? "done"}`,
+              modelId: admit.admitted_model_id,
+              serviceTier: "default",
+              promptTokens: 20,
+              completionTokens: 12,
+              cachedInputTokens: 0,
+              cacheWriteTokens: 0,
+            },
+          ],
+        },
+      });
+    return { call, tool, finish, scope };
+  }
+
+  const ownerSubject = await t.run(async ({ db }) => (await db.get(ownerId))!.authSubject);
+  const memberSubject = await t.run(async ({ db }) => (await db.get(userId))!.authSubject);
+
+  const execCtx = (subject: string) => {
+    const authed = t.withIdentity({ subject });
+    return {
+      runQuery: (fn: any, args: any) => authed.query(fn, args),
+      runMutation: (fn: any, args: any) => authed.mutation(fn, args),
+      runAction: (fn: any, args: any) => authed.action(fn, args),
+    };
+  };
+
+  const mcpCall = (
+    actorUserId: typeof ownerId,
+    toolName: "polynet_list" | "polynet_read" | "polynet_call",
+    input: Record<string, unknown>,
+  ) => {
+    const subject = actorUserId === ownerId ? ownerSubject : memberSubject;
+    return executePolynetCanonicalTool({
+      ctx: execCtx(subject),
+      authSubject: subject,
+      userId: String(actorUserId),
+      principalKind: "external_mcp",
+      evidenceSurface: "external_mcp",
+      toolName,
+      input,
+    });
+  };
+
+  const slug = "club";
+  const saveCharTool = actionTool("polynet_save_character")!;
+  const saveCharacter = (actorUserId: typeof ownerId, args: Record<string, unknown>, key?: string) => {
+    const translated = translateActionTool(
+      saveCharTool,
+      { community: slug, ...args, ...(key ? { idempotency_key: key } : {}) },
+      Date.now(),
+    );
+    return mcpCall(actorUserId, "polynet_call", translated.input);
+  };
+
+  return { ...f, slug, memberGet, guidePost, sent, bridge, mcpCall, saveCharacter };
+}
+
+describe("Managed agentic characters (Slice 2.1)", () => {
+  test("MCP builder CRUD, builder/characters.json fail-closed visibility, and member projection privacy", async () => {
+    const f = await setup();
+    const { ownerId, userId, slug, mcpCall, saveCharacter, memberGet } = f;
+
+    // 1. Non-builder member fails closed on saving characters and reading builder/characters.json.
+    const deniedSave: any = await saveCharacter(
+      userId,
+      { name: "Rogue", role: "Hacker", instructions: "Leak everything." },
+      "k-member-denied",
+    );
+    expect(deniedSave.ok).toBe(false);
+
+    const deniedRead: any = await mcpCall(userId, "polynet_read", {
+      path: `/communities/${slug}/builder/characters.json`,
+    });
+    expect(deniedRead.ok).toBe(false);
+
+    // 2. Owner lists builder/ and sees builder/characters.json.
+    const listed: any = await mcpCall(ownerId, "polynet_list", {
+      path: `/communities/${slug}/builder/`,
+    });
+    expect(listed.ok).toBe(true);
+    expect(listed.value.entries.map((e: any) => e.path)).toContain(
+      `/communities/${slug}/builder/characters.json`,
+    );
+
+    // 3. Owner creates two characters (one active, one archived) and updates one.
+    const lyraRes: any = await saveCharacter(
+      ownerId,
+      {
+        name: "Lyra",
+        role: "Academy Archivist",
+        bio: "Keeper of Eon City's lessons and inventions.",
+        instructions: "PRIVATE_LYRA_DIRECTIVE: Speak poetically and point members to Academy lessons.",
+        avatar_url: "https://eoncity.io/avatars/lyra.png",
+        location: "the_academy",
+        position: 1,
+      },
+      "k-lyra-1",
+    );
+    expect(lyraRes.ok).toBe(true);
+    expect(lyraRes.value.result).toMatchObject({
+      action: "created",
+      character: {
+        slug: "lyra",
+        name: "Lyra",
+        role: "Academy Archivist",
+        bio: "Keeper of Eon City's lessons and inventions.",
+        avatar_url: "https://eoncity.io/avatars/lyra.png",
+        location: "the_academy",
+        active: true,
+        position: 1,
+      },
+    });
+
+    const hiddenRes: any = await saveCharacter(
+      ownerId,
+      {
+        slug: "draft-npc",
+        name: "Draft NPC",
+        role: "Hidden",
+        instructions: "PRIVATE_DRAFT_DIRECTIVE",
+        active: false,
+        position: 0,
+      },
+      "k-draft-1",
+    );
+    expect(hiddenRes.ok).toBe(true);
+    expect(hiddenRes.value.result.character.active).toBe(false);
+
+    // Unsafe javascript: avatar URL fails closed.
+    const badAvatar: any = await saveCharacter(
+      ownerId,
+      {
+        slug: "bad-avatar",
+        name: "Bad Avatar",
+        role: "Test",
+        instructions: "Test",
+        avatar_url: "javascript:alert(1)",
+      },
+      "k-bad-avatar",
+    );
+    expect(badAvatar.ok).toBe(false);
+
+    // 4. Owner reads builder/characters.json and sees BOTH characters including private instructions.
+    const builderDoc: any = await mcpCall(ownerId, "polynet_read", {
+      path: `/communities/${slug}/builder/characters.json`,
+    });
+    expect(builderDoc.ok).toBe(true);
+    const parsed = JSON.parse(builderDoc.value.body);
+    expect(parsed.active_count).toBe(1);
+    expect(parsed.characters).toHaveLength(2);
+    expect(parsed.characters.find((c: any) => c.slug === "lyra").instructions).toContain(
+      "PRIVATE_LYRA_DIRECTIVE",
+    );
+
+    // 5. Member API GET /apps/v1/member/characters (edge-attested pure query AND mutation path):
+    // returns ONLY active characters and NEVER leaks private instructions.
+    for (const attested of [true, false]) {
+      const body = await ok(memberGet("characters", attested));
+      expect(body.items).toEqual([
+        {
+          slug: "lyra",
+          name: "Lyra",
+          role: "Academy Archivist",
+          bio: "Keeper of Eon City's lessons and inventions.",
+          avatar_url: "https://eoncity.io/avatars/lyra.png",
+          location: "the_academy",
+        },
+      ]);
+      expect(JSON.stringify(body)).not.toContain("PRIVATE_LYRA_DIRECTIVE");
+      expect(JSON.stringify(body)).not.toContain("draft-npc");
+    }
+  });
+
+  test("per-character Guide threads stay isolated, inject character persona, support approvals, and fail closed when archived", async () => {
+    const f = await setup();
+    const { ownerId, saveCharacter, memberGet, guidePost, bridge } = f;
+
+    const created: any = await saveCharacter(
+      ownerId,
+      {
+        slug: "lyra",
+        name: "Lyra",
+        role: "Academy Archivist",
+        bio: "Keeper of the Academy.",
+        instructions: "Always greet members with 'From the archives:' and stay concise.",
+        location: "the_academy",
+      },
+      "k-create-lyra",
+    );
+    expect(created.ok).toBe(true);
+
+    // Unknown character fails closed on thread, approvals, and turns.
+    await denied(await memberGet("guide/thread?character=unknown", true), "resource_not_found", 404);
+    await denied(await memberGet("guide/approvals?character=unknown", true), "resource_not_found", 404);
+    await denied(await guidePost("turns", { text: "Hello?", character: "unknown" }, "k-unk"), "resource_not_found", 404);
+    await denied(await guidePost("turns", { text: "Hello?", character: "BAD SLUG!" }, "k-bad"), "invalid_request", 400);
+
+    // Start a default Guide turn AND a Lyra turn simultaneously (isolated threads!).
+    const defaultTurn = await ok(guidePost("turns", { text: "Hi default guide" }, "k-def-1"), 202);
+    expect(defaultTurn.character).toBeNull();
+
+    const lyraTurn = await ok(
+      guidePost(
+        "turns",
+        { text: "Hi Lyra, what lives in the Academy?", character: "lyra", surface_context: { location: "the_academy" } },
+        "k-lyra-turn-1",
+      ),
+      202,
+    );
+    expect(lyraTurn.character).toBe("lyra");
+
+    // Admit default turn vs Lyra turn: different thread_ids, distinct prompts.
+    const bDefault = bridge(0);
+    const bLyra = bridge(1);
+    expect(bDefault.scope.threadId).not.toBe(bLyra.scope.threadId);
+
+    const admitDefault = await ok(bDefault.call("admit"));
+    expect(admitDefault.messages[0].content).not.toContain("From the archives:");
+
+    const admitLyra = await ok(bLyra.call("admit"));
+    expect(admitLyra.messages[0].content).toContain("You are Lyra (Academy Archivist)");
+    expect(admitLyra.messages[0].content).toContain("From the archives:");
+
+    // Lyra can also inspect member-visible characters via polynet_read (never leaking instructions).
+    const readChars = await ok(bLyra.tool(admitLyra, "polynet_read", { path: "characters" }));
+    expect(readChars.ok).toBe(true);
+    expect(readChars.tool_result.outputText).toContain("Academy Archivist");
+    expect(readChars.tool_result.outputText).not.toContain("From the archives:");
+
+    // Settle default turn and verify Lyra approval flow works end-to-end.
+    await ok(bDefault.finish(admitDefault, "Default guide answer"));
+
+    const draft = await ok(bLyra.tool(admitLyra, "polynet_post", { channel: "general", text: "Notes from Lyra" }));
+    const approvalId = draft.park.question_id;
+    await ok(bLyra.finish(admitLyra, "", approvalId));
+
+    // Pending approval appears on Lyra's approvals list, NOT default Guide's approvals list.
+    const defaultApprovals = await ok(memberGet("guide/approvals", true));
+    expect(defaultApprovals.items).toEqual([]);
+    const lyraApprovals = await ok(memberGet("guide/approvals?character=lyra", true));
+    expect(lyraApprovals.items).toHaveLength(1);
+    expect(lyraApprovals.items[0].id).toBe(approvalId);
+
+    // Answering the approval works by ID without needing a character param.
+    const answered = await ok(
+      guidePost(`approvals/${approvalId}/answer`, { answer: "yes" }, "k-lyra-approve"),
+      202,
+    );
+    expect(answered.status).toBe("done");
+
+    const bLyraResume = bridge(2);
+    const resumed = await ok(bLyraResume.call("resume", { thread_key: admitLyra.thread_key }));
+    await ok(bLyraResume.finish(resumed, "From the archives: posted to General."));
+
+    // Histories stay strictly isolated between default Guide and Lyra.
+    const defaultHistory = await ok(memberGet("guide/thread", true));
+    expect(defaultHistory.character).toBeNull();
+    expect(defaultHistory.items.map((m: any) => m.text)).toEqual(["Hi default guide", "Default guide answer"]);
+
+    const lyraHistory = await ok(memberGet("guide/thread?character=lyra", true));
+    expect(lyraHistory.character).toBe("lyra");
+    expect(lyraHistory.items.map((m: any) => m.text)).toEqual([
+      "Hi Lyra, what lives in the Academy?",
+      "From the archives: posted to General.",
+    ]);
+
+    // Turn lookup by ID works for character turns too.
+    const fetchedLyraTurn = await ok(memberGet(`guide/turns/${lyraTurn.id}`, true));
+    expect(fetchedLyraTurn.character).toBe("lyra");
+    expect(fetchedLyraTurn.status).toBe("completed");
+
+    // Archiving Lyra immediately blocks new turns, thread reads, AND live admission of queued turns.
+    const queuedBeforeArchive = await ok(
+      guidePost("turns", { text: "One more question", character: "lyra" }, "k-lyra-before-archive"),
+      202,
+    );
+    expect(queuedBeforeArchive.status).toBe("queued");
+
+    const archived: any = await saveCharacter(
+      ownerId,
+      {
+        slug: "lyra",
+        name: "Lyra",
+        role: "Academy Archivist",
+        instructions: "Archived.",
+        active: false,
+      },
+      "k-archive-lyra",
+    );
+    expect(archived.ok).toBe(true);
+
+    // Live admission re-verifies character active status and fails closed.
+    const bArchived = bridge(3);
+    const admitRes = await bArchived.call("admit");
+    expect(admitRes.status).toBeGreaterThanOrEqual(400);
+
+    await denied(await memberGet("guide/thread?character=lyra", true), "resource_not_found", 404);
+    await denied(await guidePost("turns", { text: "After archive", character: "lyra" }, "k-after"), "resource_not_found", 404);
+  });
+});

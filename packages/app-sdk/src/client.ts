@@ -9,6 +9,7 @@ import type {
   GuideAnswer,
   GuideApproval,
   GuideThread,
+  GuideThreadOptions,
   GuideTurn,
   IdentityGrant,
   LessonProgressResult,
@@ -17,6 +18,7 @@ import type {
   MemberAccess,
   MemberChangesPage,
   MemberChannel,
+  MemberCharacter,
   MemberCourse,
   MemberEventOccurrence,
   MemberGrant,
@@ -65,6 +67,9 @@ export interface MemberClient {
   me(options?: RequestOptions): Promise<MemberMe>;
   changes: {
     list(options?: ListOptions): Promise<MemberChangesPage>;
+  };
+  characters: {
+    list(options?: ListOptions): Promise<Page<MemberCharacter>>;
   };
   channels: {
     list(options?: ChannelListOptions): Promise<Page<MemberChannel>>;
@@ -138,14 +143,14 @@ export interface MemberClient {
     ): Promise<MemberRoomJoin>;
   };
   guide: {
-    thread(options?: ListOptions): Promise<GuideThread>;
+    thread(options?: GuideThreadOptions): Promise<GuideThread>;
     sendTurn(
-      input: { text: string; surface_context?: AppSurfaceContext },
+      input: { text: string; character?: string; surface_context?: AppSurfaceContext },
       options: WriteOptions,
     ): Promise<GuideTurn>;
     getTurn(turnId: string, options?: RequestOptions): Promise<GuideTurn>;
     waitForTurn(turnId: string, options?: WaitForTurnOptions): Promise<GuideTurn>;
-    approvals(options?: ListOptions): Promise<Page<GuideApproval>>;
+    approvals(options?: GuideThreadOptions): Promise<Page<GuideApproval>>;
     answerApproval(
       approvalId: string,
       input: { answer: "yes" | "no" },
@@ -235,12 +240,14 @@ function buildListQuery(options?: {
   section?: "shared" | "private";
   from?: string;
   to?: string;
+  character?: string;
 }): string {
   if (!options) return "";
   const params = new URLSearchParams();
   if (options.section) params.set("section", options.section);
   if (options.from) params.set("from", options.from);
   if (options.to) params.set("to", options.to);
+  if (options.character) params.set("character", options.character);
   if (options.cursor) params.set("cursor", options.cursor);
   if (typeof options.limit === "number") params.set("limit", String(options.limit));
   const query = params.toString();
@@ -631,6 +638,14 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
           async list(options) {
             return await get<MemberChangesPage>(
               `/changes${buildListQuery(options)}`,
+              options?.signal,
+            );
+          },
+        },
+        characters: {
+          async list(options) {
+            return await get<Page<MemberCharacter>>(
+              `/characters${buildListQuery(options)}`,
               options?.signal,
             );
           },

@@ -74,6 +74,8 @@ export const POLYNET_BUILDER_PODS_PATH = "/builder/pods.json";
 export const POLYNET_BUILDER_PLANS_PATH = "/builder/plans.json";
 // Its connected apps (public browser worlds and server apps; never secrets), for owners and admins.
 export const POLYNET_BUILDER_APPS_PATH = "/builder/apps.json";
+// Its managed agentic characters (named personas of the community's single agent), for owners and admins.
+export const POLYNET_BUILDER_CHARACTERS_PATH = "/builder/characters.json";
 export const POLYNET_BUILDER_RESOURCES_DIRECTORY_PATH = "/builder/resources/";
 
 export const BUILDER_JOURNEY_STATUS_SLICES = [
@@ -494,6 +496,7 @@ export function parsePolynetSemanticPath(value: unknown) {
     value === POLYNET_BUILDER_PODS_PATH ||
     value === POLYNET_BUILDER_PLANS_PATH ||
     value === POLYNET_BUILDER_APPS_PATH ||
+    value === POLYNET_BUILDER_CHARACTERS_PATH ||
     Boolean(builderJourneySlice) ||
     /^\/builder\/join-requests\/[A-Za-z0-9]+\.md$/.test(value) ||
     /^\/events\/event:[A-Za-z0-9_-]+:[0-9]{1,16}\.md$/.test(value) ||
@@ -642,6 +645,7 @@ export function validateCommunitySemanticOperationInput(args: {
     parsed.path === POLYNET_BUILDER_PODS_PATH ||
     parsed.path === POLYNET_BUILDER_PLANS_PATH ||
     parsed.path === POLYNET_BUILDER_APPS_PATH ||
+    parsed.path === POLYNET_BUILDER_CHARACTERS_PATH ||
     builderJourneySlice?.kind === "stage" ||
     builderJourneySlice?.kind === "status" ||
     /^\/builder\/join-requests\/[A-Za-z0-9]+\.md$/.test(parsed.path) ||

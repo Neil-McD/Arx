@@ -1766,6 +1766,7 @@ export default defineSchema({
   connectedAppGuideTurns: defineTable({
     appId: v.string(), userId: v.id("users"), communityId: v.id("communities"),
     sessionId: v.id("connectedAppMemberSessions"), threadId: v.id("threads"),
+    characterSlug: v.optional(v.string()),
     turnId: v.string(), runId: v.string(), text: v.string(),
     surface: v.optional(v.string()),
     status: v.union(v.literal("queued"), v.literal("running"), v.literal("waiting_for_approval"),
@@ -1781,6 +1782,28 @@ export default defineSchema({
     .index("by_run", ["runId"])
     .index("by_thread_createdAt", ["threadId", "createdAt"])
     .index("by_status_updatedAt", ["status", "updatedAt"]),
+
+  // Community-owned agentic characters (Slice 2.1). Each character is a
+  // community-configured persona of the community's single agent identity,
+  // sharing its funding/quota allowance and member-only tool ceiling.
+  communityCharacters: defineTable({
+    communityId: v.id("communities"),
+    slug: v.string(),
+    name: v.string(),
+    role: v.string(),
+    bio: v.optional(v.string()),
+    instructions: v.string(),
+    avatarUrl: v.optional(v.string()),
+    location: v.optional(v.string()),
+    active: v.boolean(),
+    position: v.number(),
+    createdByUserId: v.id("users"),
+    updatedByUserId: v.id("users"),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_community", ["communityId", "position"])
+    .index("by_community_slug", ["communityId", "slug"]),
 
   // Single-use participant links. Only a digest crosses the storage boundary.
   connectedAppCallHandoffs: defineTable({
@@ -3990,12 +4013,13 @@ export default defineSchema({
     ),
     latestUserVisibleCompletedRunId: v.optional(v.string()),
     lastSeenUserVisibleCompletedRunId: v.optional(v.string()),
+    characterSlug: v.optional(v.string()),
     lastSeq: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
     archivedAt: v.optional(v.number()),
   })
-    .index("by_app_member", ["connectedAppId", "ownerId", "communityId"])
+    .index("by_app_member_character", ["connectedAppId", "ownerId", "communityId", "characterSlug"])
     .index("by_owner", ["ownerId"])
     .index("by_owner_updatedAt", ["ownerId", "updatedAt"])
     .index("by_owner_threadKey", ["ownerId", "threadKey"]),

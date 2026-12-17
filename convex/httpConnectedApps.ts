@@ -179,7 +179,7 @@ async function memberOperation(ctx: any, req: Request, credentials: { memberToke
             body: JSON.stringify(result.dispatch), signal: AbortSignal.timeout(15000) });
           const ack = await response.json();
           if (response.status === 202 && ack.ok === true && ack.run_id === result.dispatch.runId) failure = null;
-          else if (["guide_budget_exhausted", "guide_plan_required", "rate_limited", "invalid_surface_context"].includes(ack.code)) failure = ack.code;
+          else if (["guide_budget_exhausted", "guide_plan_required", "rate_limited", "invalid_surface_context", "resource_not_found"].includes(ack.code)) failure = ack.code;
         } catch { /* ambiguous delivery is reconciled against the one-use ticket */ }
         if (failure) {
           const failed = await ctx.runMutation(internal.connectedAppMemberGuide.failGuideDispatchInternal,

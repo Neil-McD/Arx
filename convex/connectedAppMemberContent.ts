@@ -10,6 +10,7 @@ import { issueCallHandoff, memberEvents, memberPods, memberPodsRead, memberRoomS
 import { memberPage } from "./connectedAppMemberPages";
 import { memberLearning, memberLearningRead, safeMemberUrl } from "./connectedAppMemberLearning";
 import { readMemberChanges } from "./communityChanges";
+import { listActiveCharactersForMember } from "./communityCharacters";
 import { getCommunityChannelCapabilities, resolveCommunityChannelActor } from "./communityChannelAccess";
 import {
   type CommunityChannelLike, interactionBelongsToChannel, listAuthorizedCommunityChannelPage,
@@ -128,6 +129,10 @@ async function makeMemberContentReader(ctx: QueryCtx, auth: ResolvedMemberAuth) 
     const pagination = await memberPage(actor, request, secret);
     const { route, target, limit, section } = request;
     if (route === "changes") return await readMemberChanges(ctx, actor, channelActor, pagination);
+    if (route === "characters") {
+      const items = await listActiveCharactersForMember(ctx, communityId);
+      return await pagination.page(items.slice(0, limit), null);
+    }
     const window = { ...access, after: pagination.after, limit: limit + 1 };
     if (route === "pods" || route === "pod") {
       const pods = memberPodsRead(ctx, actor, channelActor);

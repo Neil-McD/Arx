@@ -23,6 +23,7 @@ import {
   POLYNET_BUILDER_JOURNEY_DIRECTORY_PATH,
   POLYNET_BUILDER_JOURNEY_PATH,
   POLYNET_BUILDER_APPS_PATH,
+  POLYNET_BUILDER_CHARACTERS_PATH,
   POLYNET_BUILDER_PLANS_PATH,
   POLYNET_BUILDER_PODS_PATH,
   POLYNET_BUILDER_RESOURCES_DIRECTORY_PATH,
@@ -199,8 +200,11 @@ const JOURNEY_OPERATIONS = [
   JOURNEY_SAVE_STAGES_OPERATION,
   JOURNEY_REMOVE_STAGE_OPERATION,
 ];
+// Managed agentic characters (owners and admins).
+const CHARACTER_SAVE_OPERATION = "community.character.save";
 const COMMUNITY_OPERATIONS = [SETTINGS_UPDATE_OPERATION, JOIN_MODE_OPERATION, AGENT_INSTRUCTIONS_OPERATION,
   HANDBOOK_DRAFT_OPERATION, HANDBOOK_APPROVE_OPERATION, ...CHANNEL_OPERATIONS, ...NOTE_OPERATIONS, ...POD_BUILDER_OPERATIONS,
+  CHARACTER_SAVE_OPERATION,
   ...EVENT_OPERATIONS, ANNOUNCEMENT_POST_OPERATION,
   COURSE_PUBLISH_OPERATION, COURSE_DELETE_OPERATION, ...JOURNEY_OPERATIONS, ...GUIDE_DRAFT_OPERATIONS];
 const BUILDER_COMMUNITY_PATH = POLYNET_BUILDER_COMMUNITY_PATH;
@@ -1163,6 +1167,13 @@ function capabilityDocument(args: {
       seated: "true seats the community AI in the pod; false removes it",
       result: "the person is asked with Yes and No, every time: waiting_for_person until they say. Then result: { pod, guide_seated, changed }",
       effects: ["set_pod_guide_seat_after_the_persons_yes"] }
+    : args.operation === CHARACTER_SAVE_OPERATION ? {
+      required: ["name", "character_role", "instructions"], optional: ["slug", "bio", "avatar_url", "location", "active", "position"],
+      slug: "optional lowercase slug (a-z, 0-9, hyphens); omit to derive from name or pass an existing slug to update/archive",
+      name: "character display name (up to 60 characters)",
+      character_role: "member-facing title or role (up to 100 characters)",
+      instructions: "private persona and voice instructions (up to 4,000 characters)",
+      result: "result: { action, character }", effects: ["save_community_character"] }
     : args.operation === COURSE_PUBLISH_OPERATION ? {
       required: ["course", "published"], course: "the course's id from builder/resources/", published: "true publishes it, false makes it a draft again",
       result: "the person is shown the course with Yes and No, every time: the answer is waiting_for_person until they say. Then result: { course, published }",
@@ -1726,6 +1737,7 @@ async function executeCanonicalList(args: {
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_PODS_PATH), kind: "document", type: "builder", name: "Pods: details, hosts, members, pending join requests, and AI seating" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_PLANS_PATH), kind: "document", type: "builder", name: "Membership plans: tier keys, prices, grants, included pods, and active member counts" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_APPS_PATH), kind: "document", type: "builder", name: "Connected apps: public browser worlds and server apps (never secrets)" },
+          { path: mountedPath(target.communitySlug, POLYNET_BUILDER_CHARACTERS_PATH), kind: "document", type: "builder", name: "Managed characters: named personas of this community's Guide for connected apps" },
           joinRequests,
           {
             path: mountedPath(
@@ -2384,6 +2396,29 @@ async function executeCanonicalRead(args: {
         ok: true,
         value: {
           ...canonicalJsonDocument({ target, localPath: target.localPath, payload: appsPayload }),
+          writable: false,
+          searchable: false,
+        },
+      };
+    } catch {
+      return canonicalError("semantic_not_found", "Community path not found or not accessible.");
+    }
+  }
+
+  // Managed agentic characters (named personas of the community's Guide), for owners and admins only.
+  if (target.localPath === POLYNET_BUILDER_CHARACTERS_PATH) {
+    if (!reads(args, target, "builder_records")) {
+      return canonicalError("semantic_not_found", "Community path not found or not accessible.");
+    }
+    try {
+      const charactersPayload = await args.ctx.runQuery(
+        (internal as any).communityCharacters.listCharactersForTrustedManagerInternal,
+        { userId: args.userId, communityId: target.communityId },
+      );
+      return {
+        ok: true,
+        value: {
+          ...canonicalJsonDocument({ target, localPath: target.localPath, payload: charactersPayload }),
           writable: false,
           searchable: false,
         },
@@ -4167,6 +4202,9 @@ const COMMUNITY_REFUSALS: Record<string, [string, string]> = {
   paid_pod_member_use_studio: ["paid_pod_member_use_studio", "Removing a paying pod member cancels their pod subscription, so a host must do that directly on the Pods page in Polynet."],
   community_pod_request_not_found: ["pod_request_not_found", "No pending or waitlisted join request for that member in this pod. Read builder/pods.json first."],
   community_channel_member_inactive: ["member_not_found", "They aren't an active member of this community."],
+  character_limit_reached: ["character_limit_reached", "This community already has the maximum of 12 active characters. Archive one before activating another."],
+  invalid_character_slug: ["invalid_tool_args", "Character slug must be lowercase letters, digits, or hyphens (1 to 32 characters)."],
+  invalid_character_input: ["invalid_tool_args", "Give name (up to 60 chars), role (up to 100 chars), instructions (up to 4,000 chars), and valid optional bio, avatar_url (https), location, active, or position."],
 };
 
 // The community itself: profile, how people join, the agent's instructions and
@@ -4276,6 +4314,16 @@ async function executeCommunityOperation(args: {
       isUserRef(rawInput.member) && typeof rawInput.approve === "boolean"
     : operation === POD_SET_GUIDE_SEAT_OPERATION ? only(["pod", "seated"]) && text("pod", 64) && String(rawInput.pod).trim().length > 0 &&
       typeof rawInput.seated === "boolean"
+    : operation === CHARACTER_SAVE_OPERATION ? only(["slug", "name", "character_role", "instructions", "bio", "avatar_url", "location", "active", "position"]) &&
+      text("name", 60) && String(rawInput.name).trim().length > 0 &&
+      text("character_role", 100) && String(rawInput.character_role).trim().length > 0 &&
+      text("instructions", 4_000) && String(rawInput.instructions).trim().length > 0 &&
+      (!("slug" in rawInput) || (text("slug", 32) && /^[a-z0-9][a-z0-9-]{0,31}$/.test(String(rawInput.slug).trim().toLowerCase()))) &&
+      (!("bio" in rawInput) || rawInput.bio === null || text("bio", 280)) &&
+      (!("avatar_url" in rawInput) || rawInput.avatar_url === null || text("avatar_url", 500)) &&
+      (!("location" in rawInput) || rawInput.location === null || text("location", 48)) &&
+      (!("active" in rawInput) || typeof rawInput.active === "boolean") &&
+      (!("position" in rawInput) || (typeof rawInput.position === "number" && Number.isInteger(rawInput.position) && rawInput.position >= 0 && rawInput.position <= 99))
     : operation === COURSE_PUBLISH_OPERATION ? only(["course", "published"]) && text("course", 180) && typeof rawInput.published === "boolean"
     : operation === COURSE_DELETE_OPERATION ? only(["course", "lesson"]) && (text("course", 180) !== text("lesson", 180))
     : operation === JOURNEY_MOVE_STAGE_OPERATION ? only(["members", "stage"]) && isUserRefArray(rawInput.members) && text("stage", 64) && String(rawInput.stage).trim().length > 0
@@ -4328,6 +4376,7 @@ async function executeCommunityOperation(args: {
       : operation === POD_REMOVE_MEMBERS_OPERATION ? `Give pod (its slug) and members (1 to ${SELECTION_MAX} handles or user:<id> refs).`
       : operation === POD_DECIDE_REQUEST_OPERATION ? "Give pod (its slug), member (handle or user:<id>), and approve (true or false)."
       : operation === POD_SET_GUIDE_SEAT_OPERATION ? "Give pod (its slug) and seated (true or false)."
+      : operation === CHARACTER_SAVE_OPERATION ? "Give name (up to 60 chars), role (up to 100 chars), instructions (up to 4,000 chars), and optional slug, bio, avatar_url (https), location, active, and position."
       : operation === COURSE_PUBLISH_OPERATION ? "Give course (its id from builder/resources/) and published (true or false)."
       : operation === COURSE_DELETE_OPERATION ? "Give course or lesson (its id from builder/resources/), not both."
       : operation === JOURNEY_MOVE_STAGE_OPERATION ? `Give members (1 to ${SELECTION_MAX} handles or user:<id> refs) and stage (a stage key or name from builder/journey.json).`

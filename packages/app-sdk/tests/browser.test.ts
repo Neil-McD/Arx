@@ -682,4 +682,25 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
     expect(blockedRes).toMatchObject({ status: "error", code: "storage_unavailable" });
     expect(browserBlocked.replaced.at(-1)).toBe("/explore?view=sky");
   });
+
+  test("mock browser client exposes configured managed characters", async () => {
+    const mock = createMockBrowserClient({
+      community: "eon-city",
+      characters: [
+        {
+          slug: "lyra",
+          name: "Lyra",
+          role: "Academy Archivist",
+          bio: "Keeper of lessons.",
+          avatar_url: null,
+          location: "the_academy",
+        },
+      ],
+    });
+    const ready = await mock.ready();
+    expect(ready.status).toBe("member");
+    const chars = await mock.characters.list();
+    expect(chars.items).toHaveLength(1);
+    expect(chars.items[0]?.slug).toBe("lyra");
+  });
 });

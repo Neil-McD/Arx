@@ -2,7 +2,7 @@ import { parseCommunityEventDateTimeInputValue } from "../shared/communityEventT
 import { MAX_INTERACTION_TEXT_CHARS } from "./communityInteractionBundlesCore";
 import { textContainsEverybodyMentionToken } from "./communityMentionBroadcasts";
 
-type ReadRoute = "changes" | "channels" | "threads" | "thread" | "replies" | "courses" | "course" | "lessons" | "lesson" | "progress" | "pods" | "pod" | "events" | "event" | "room";
+type ReadRoute = "changes" | "characters" | "channels" | "threads" | "thread" | "replies" | "courses" | "course" | "lessons" | "lesson" | "progress" | "pods" | "pod" | "events" | "event" | "room";
 export type MemberRead = {
   route: ReadRoute;
   target: string;
@@ -23,7 +23,7 @@ export type MemberWrite =
 
 const paths = {
   GET: {
-    changes: "changes", pods: "pods", "pods/:": "pod", events: "events", "events/:": "event", "events/:/call_room": "room",
+    changes: "changes", characters: "characters", pods: "pods", "pods/:": "pod", events: "events", "events/:": "event", "events/:/call_room": "room",
     channels: "channels", "channels/:/threads": "threads", "threads/:": "thread", "threads/:/replies": "replies",
     courses: "courses", "courses/:": "course", "courses/:/lessons": "lessons", "lessons/:": "lesson",
     "courses/:/progress": "progress",
@@ -138,18 +138,34 @@ export function parseMemberRequest(input: {
   return writeRequest(path, target, input.body);
 }
 
+const characterSlugPattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
 export type GuideRequest =
-  | { route: "guide/thread" | "guide/approvals"; limit: number; cursor: string | null; section: "shared"; target: "" }
+  | { route: "guide/thread" | "guide/approvals"; limit: number; cursor: string | null; section: "shared"; target: ""; character?: string }
   | { route: "guide/turn"; target: string }
-  | { route: "guide/start"; text: string; surface?: unknown }
+  | { route: "guide/start"; text: string; character?: string; surface?: unknown }
   | { route: "guide/answer"; target: string; answer: "yes" | "no" };
 
 export function parseGuideRequest(input: Parameters<typeof parseMemberRequest>[0]): GuideRequest | null {
   const { path, search, method } = input;
   if (method === "GET") {
     if (path === "guide/thread" || path === "guide/approvals") {
-      const page = readRequest("courses", "", search);
-      return page && { route: path, target: "", section: "shared", limit: page.limit, cursor: page.cursor };
+      const params = new URLSearchParams(search);
+      const rawChars = params.getAll("character");
+      if (rawChars.length > 1) return null;
+      let character: string | undefined;
+      if (rawChars.length === 1) {
+        const slug = rawChars[0].trim().toLowerCase();
+        if (!characterSlugPattern.test(slug)) return null;
+        character = slug;
+        params.delete("character");
+      }
+      const restSearch = params.toString();
+      const page = readRequest("courses", "", restSearch ? `?${restSearch}` : "");
+      return page && {
+        route: path, target: "", section: "shared", limit: page.limit, cursor: page.cursor,
+        ...(character ? { character } : {}),
+      };
     }
     const id = /^guide\/turns\/([^/]+)$/.exec(path)?.[1];
     return id && !search ? { route: "guide/turn", target: id } : null;
@@ -159,10 +175,17 @@ export function parseGuideRequest(input: Parameters<typeof parseMemberRequest>[0
   try { body = JSON.parse(input.body); } catch { return null; }
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   if (path === "guide/turns") {
-    if (Object.keys(body).some(k => k !== "text" && k !== "surface_context") || typeof body.text !== "string") return null;
+    if (Object.keys(body).some(k => k !== "text" && k !== "surface_context" && k !== "character") || typeof body.text !== "string") return null;
+    let character: string | undefined;
+    if (body.character !== undefined) {
+      if (typeof body.character !== "string") return null;
+      const slug = body.character.trim().toLowerCase();
+      if (!characterSlugPattern.test(slug)) return null;
+      character = slug;
+    }
     const text = body.text.replace(/\r\n?/g, "\n").trim();
     return text && text.length <= 4000 && !text.includes("\0")
-      ? { route: "guide/start", text, surface: body.surface_context } : null;
+      ? { route: "guide/start", text, ...(character ? { character } : {}), surface: body.surface_context } : null;
   }
   const id = /^guide\/approvals\/([^/]+)\/answer$/.exec(path)?.[1];
   return id && Object.keys(body).length === 1 && (body.answer === "yes" || body.answer === "no")

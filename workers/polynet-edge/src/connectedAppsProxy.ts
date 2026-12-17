@@ -25,6 +25,7 @@ const EXACT_ROUTES: Array<{ methods: ReadonlySet<string>; pattern: RegExp }> = [
   { methods: new Set(["POST"]), pattern: /^\/apps\/v1\/milestones$/ },
   { methods: new Set(["GET", "OPTIONS"]), pattern: /^\/apps\/v1\/member\/me$/ },
   { methods: new Set(["GET", "OPTIONS"]), pattern: /^\/apps\/v1\/member\/changes$/ },
+  { methods: new Set(["GET", "OPTIONS"]), pattern: /^\/apps\/v1\/member\/characters$/ },
   { methods: new Set(["GET", "OPTIONS"]), pattern: /^\/apps\/v1\/member\/channels$/ },
   { methods: new Set(["GET", "POST", "OPTIONS"]), pattern: new RegExp(`^/apps/v1/member/channels/${SAFE_SEGMENT}/threads$`) },
   { methods: new Set(["POST", "OPTIONS"]), pattern: new RegExp(`^/apps/v1/member/channels/${SAFE_SEGMENT}/mark_read$`) },
