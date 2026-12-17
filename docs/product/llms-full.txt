@@ -1705,20 +1705,25 @@ Authorization: Bearer {POLYNET_APP_SECRET}
 - `tier` is the highest plan they hold; `grants` are all of them.
 
 For a paid bundle use `GET /apps/v1/access?email=<verified_email>&source=polynet`.
-It restricts the check to the current PolyNet-billed subscription and that
+It restricts the check to the current Polynet-billed subscription and that
 plan's grants. It excludes app sales, manual seats and pod grants. The
 response explicitly includes `source: "polynet"` and the authenticated
 `app_id`. When allowed it also includes a stable per-app `member_id`,
-`period_end_ms` and `cancel_at_period_end`. Check the source and app ID
-before trusting the grant. Bind the purchase once to the verified owner.
-Do not grant from a redirect, a price, or the default union response when
-you need proof of an independent payment.
+`period_end_ms`, `access_until_ms`, and `cancel_at_period_end`.
+- `period_end_ms` is the Stripe billing period end.
+- `access_until_ms` is the authoritative end of the current access window computed by Polynet: for auto-renewing subscriptions (`cancel_at_period_end: false`), Polynet includes a 48-hour renewal webhook grace past `period_end_ms` so customers are never locked out while Stripe's renewal webhook is in flight; for canceled subscriptions (`cancel_at_period_end: true`), `access_until_ms === period_end_ms` with zero grace. Trust `access_until_ms` instead of inventing your own grace window.
+Check the source, `app_id`, and `grants` before trusting the grant. Bind the
+purchase once to the verified owner. Do not grant from a redirect, a price, or
+the default union response when you need proof of an independent payment.
 
 Combine it with your own records: a person can use a feature if **your own
 billing** gives it or **Polynet's grants** include it. If Polynet can't be
 reached, fall back to your own records only (fail closed for Polynet-sourced
-access). A short cache (up to a minute) is fine; the webhook below tells you when
-to drop it.
+access). Cache policy: with a verified Standard Webhooks receiver you may cache
+an access read up to 24 hours (triggering an immediate async re-read on
+`access.changed`, capped at 15 minutes if that re-read fails); without a
+webhook receiver, keep cache TTL short (up to 1 minute for live request gating,
+or up to 15 minutes for background jobs).
 
 ```ts
 export async function polynetAccess(email: string): Promise<{ allowed: boolean; grants: string[] }> {
@@ -1742,10 +1747,7 @@ export async function polynetAccess(email: string): Promise<{ allowed: boolean; 
 If you set a webhook address (public `https` only), Polynet sends signed
 events over [Standard Webhooks](https://www.standardwebhooks.com):
 
-- **`access.changed`** whenever someone's access may have changed: they joined,
-  paid, lapsed, left, were removed, changed pods, or a plan's grants changed. It
-  carries only the verified `email`. Ask the access check again; don't trust
-  anything else in it.
+- **`access.changed`** whenever someone's access or subscription state may have changed: they joined, paid, renewed (`period_end_ms` advanced), scheduled or reversed cancellation (`cancel_at_period_end` toggled), lapsed, left, were removed, changed pods, or a plan's grants changed. It carries only the verified `email` (or `{ "test": true }` from `POST /apps/v1/doctor/test-event` with no member data). Ask the access check again; don't trust anything else in it. Keep serving cached access while your immediate async refresh runs (bounded to at most 15 minutes if the refresh fails) so renewals never flicker.
 - **Universal member outcomes** (`member.joined`, `member.activated`,
   `member.retained_30d`, `member.retained_90d`, `member.saved`,
   `member.churned`) so any connected app or attribution system can measure real
@@ -1869,7 +1871,7 @@ If you are building a new app and want Polynet to be your only sign-in and check
 
 ## Check It Works
 
-1. Verify the server key, community, plans, and webhook readiness with `GET /apps/v1/doctor` (or `GET /apps/v1/connection`) and confirm `app_id`.
+1. Verify the server key, community, plans, and webhook readiness with `GET /apps/v1/doctor` (or `GET /apps/v1/connection`) and confirm `app_id`. If you configured a webhook URL, send a signed zero-PII test event with `POST /apps/v1/doctor/test-event` and verify your signature check accepts it.
    Run the following purchase checks in a test environment only.
 2. For bundle apps that also sell their own subscriptions, verify `GET /apps/v1/access?email=<verified_email>&source=polynet` returns `source: "polynet"` and your exact `app_id` (and never echoes your own app sale back).
 3. Make a test purchase in your app (test mode). Polynet's response should be

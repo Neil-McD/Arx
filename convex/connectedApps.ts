@@ -27,7 +27,7 @@ import { communityAppJoinProjection } from "./communityAppJoin";
 import { joinPublicCommunityInternal } from "./communityPublic";
 import { communityMembershipRequiresManagerReapproval } from "./platformHomeCommunity";
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
-import { resolveMemberGrants } from "./communityTiers";
+import { listEffectiveCommunityPlans, resolveMemberGrants } from "./communityTiers";
 import { heldTiers } from "./communityHeldTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import { pairwiseMemberId, connectedMemberBinding, connectedMemberMe, connectedMemberMeRead, memberSessionSeconds, memberCredentialArgs, allowsBrowserOrigin } from "./connectedAppMemberAccess";
@@ -178,11 +178,27 @@ export const listConnectedApps = query({
   },
 });
 
+function sanitizeWebhookUrl(raw: string | undefined | null): string | null {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
 export const listConnectedAppsForTrustedManagerInternal = internalQuery({
   args: { userId: v.id("users"), communityId: v.id("communities") },
   handler: async (ctx, args) => {
     await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
-    return { apps: (await appsOf(ctx, args.communityId)).map(appView) };
+    return {
+      apps: (await appsOf(ctx, args.communityId)).map((row) => ({
+        ...appView(row),
+        webhook_url: sanitizeWebhookUrl(row.webhookUrl),
+      })),
+    };
   },
 });
 
@@ -611,29 +627,18 @@ export const resolveConnectedAppBySecretInternal = internalQuery({
 export const connectedAppDoctorInternal = internalQuery({
   args: { appId: v.string(), communityId: v.id("communities") },
   handler: async (ctx, args) => {
-    const [app, community, tiers, prices, delivered, failed, pending] = await Promise.all([
+    const [app, community, plans, delivered, failed, pending] = await Promise.all([
       ctx.db.query("connectedApps").withIndex("by_appId", (q: any) => q.eq("appId", args.appId)).unique(),
       ctx.db.get(args.communityId) as Promise<any>,
-      ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) => q.eq("communityId", args.communityId)).collect(),
-      ctx.db.query("communityPricePoints").withIndex("by_community", (q: any) => q.eq("communityId", args.communityId)).collect(),
-      ctx.db.query("connectedAppDeliveries").withIndex("by_app_status", (q: any) => q.eq("appId", args.appId).eq("status", "delivered")).order("desc").first(),
-      ctx.db.query("connectedAppDeliveries").withIndex("by_app_status", (q: any) => q.eq("appId", args.appId).eq("status", "failed")).order("desc").first(),
-      ctx.db.query("connectedAppDeliveries").withIndex("by_app_status", (q: any) => q.eq("appId", args.appId).eq("status", "pending")).order("desc").first(),
+      listEffectiveCommunityPlans(ctx, args.communityId, { includeArchived: false }),
+      ctx.db.query("connectedAppDeliveries").withIndex("by_app_status", (q: any) => q.eq("appId", args.appId).eq("status", "delivered")).order("desc").take(20),
+      ctx.db.query("connectedAppDeliveries").withIndex("by_app_status", (q: any) => q.eq("appId", args.appId).eq("status", "failed")).order("desc").take(20),
+      ctx.db.query("connectedAppDeliveries").withIndex("by_app_status", (q: any) => q.eq("appId", args.appId).eq("status", "pending")).order("desc").take(20),
     ]);
     if (!app || app.revokedAt !== undefined || String(app.communityId) !== String(args.communityId) || !community) {
       return null;
     }
-    const base = tiers.find((row: any) => row.key === "member");
-    const activeTiers = [
-      { key: "member", name: base?.name ?? "Membership", rank: 0, grants: base?.grants ?? [] },
-      ...tiers
-        .filter((row: any) => row.key !== "member" && !row.archivedAt)
-        .sort((a: any, b: any) => a.rank - b.rank),
-    ];
-    const currentPriceFor = (key: string) =>
-      prices.find((p: any) => p.isCurrent === true && (p.tierKey ?? "member") === key) ?? null;
-    const latestDelivery = [delivered, failed, pending]
-      .filter((row): row is NonNullable<typeof delivered> => Boolean(row))
+    const latestDelivery = [...delivered, ...failed, ...pending]
       .sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt))[0] ?? null;
 
     return {
@@ -650,22 +655,101 @@ export const connectedAppDoctorInternal = internalQuery({
       redirect_urls: Array.isArray(app.redirectUrls) ? app.redirectUrls : [],
       webhook: {
         configured: Boolean(app.webhookUrl),
-        url: app.webhookUrl ?? null,
+        url: sanitizeWebhookUrl(app.webhookUrl),
         last_delivery_status: latestDelivery?.status ?? null,
         last_delivery_at: latestDelivery ? new Date(latestDelivery.updatedAt ?? latestDelivery.createdAt).toISOString() : null,
       },
-      plans: activeTiers.map((tier: any) => {
-        const price = currentPriceFor(tier.key);
-        return {
-          key: tier.key,
-          name: tier.name,
-          grants: ["community", ...(Array.isArray(tier.grants) ? tier.grants : [])],
-          monthly_amount_base_units: price ? price.amountBaseUnits : null,
-          currency: price ? price.currency : "usd",
-        };
-      }),
+      plans: plans.map((plan) => ({
+        key: plan.key,
+        name: plan.name,
+        grants: plan.grants,
+        monthly_amount_base_units: plan.monthly_amount_base_units,
+        currency: plan.currency,
+      })),
       checked_at: new Date().toISOString(),
     };
+  },
+});
+
+export const readConnectedAppWebhookTargetInternal = internalQuery({
+  args: { appId: v.string(), communityId: v.id("communities") },
+  handler: async (ctx, args) => {
+    const app = await ctx.db.query("connectedApps").withIndex("by_appId", (q: any) => q.eq("appId", args.appId)).unique();
+    if (!app || app.revokedAt !== undefined || String(app.communityId) !== String(args.communityId)) {
+      return null;
+    }
+    return {
+      appId: app.appId,
+      webhookUrl: app.webhookUrl ?? null,
+      signingSecret: app.signingSecret ?? null,
+    };
+  },
+});
+
+export const sendConnectedAppDoctorTestEventInternal = internalAction({
+  args: { appId: v.string(), communityId: v.id("communities") },
+  handler: async (ctx, args): Promise<{
+    ok: boolean;
+    delivered: boolean;
+    status: number | null;
+    event_id: string | null;
+    webhook_url: string | null;
+    error?: string;
+  }> => {
+    const target = await ctx.runQuery(internal.connectedApps.readConnectedAppWebhookTargetInternal, args);
+    if (!target || !target.webhookUrl || !target.signingSecret) {
+      return {
+        ok: false,
+        delivered: false,
+        status: null,
+        event_id: null,
+        webhook_url: null,
+        error: "webhook_not_configured",
+      };
+    }
+    const eventId = `evt_test_${crypto.randomUUID().replace(/-/g, "")}`;
+    const timestamp = Math.floor(Date.now() / 1000);
+    const body = JSON.stringify({
+      type: "access.changed",
+      data: { test: true },
+      occurred_at: new Date(timestamp * 1000).toISOString(),
+    });
+    const signature = await signStandardWebhook(target.signingSecret, eventId, timestamp, body);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5_000);
+    try {
+      const response = await fetch(target.webhookUrl, {
+        method: "POST",
+        redirect: "error",
+        signal: controller.signal,
+        headers: {
+          "content-type": "application/json",
+          "webhook-id": eventId,
+          "webhook-timestamp": String(timestamp),
+          "webhook-signature": signature,
+        },
+        body,
+      });
+      return {
+        ok: response.ok,
+        delivered: response.ok,
+        status: response.status,
+        event_id: eventId,
+        webhook_url: sanitizeWebhookUrl(target.webhookUrl),
+        ...(!response.ok ? { error: `webhook_http_${response.status}` } : {}),
+      };
+    } catch {
+      return {
+        ok: false,
+        delivered: false,
+        status: null,
+        event_id: eventId,
+        webhook_url: sanitizeWebhookUrl(target.webhookUrl),
+        error: "webhook_delivery_failed",
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
   },
 });
 
@@ -687,7 +771,9 @@ export const accessForEmailInternal = internalQuery({
       return {
         ...scope, allowed: true, tier: { key: tier.key, name: tier.name }, grants: ["community", ...tier.grants],
         member_id: await pairwiseMemberId(args.checkoutAppId, userId),
-        period_end_ms: held.subscription.periodEnd, cancel_at_period_end: held.subscription.cancelAtPeriodEnd,
+        period_end_ms: held.subscription.periodEnd,
+        access_until_ms: held.subscription.accessUntil,
+        cancel_at_period_end: held.subscription.cancelAtPeriodEnd,
       };
     }
     if (!userId) return { allowed: false, tier: null, grants: [] as string[] };

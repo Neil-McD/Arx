@@ -147,11 +147,49 @@ export const listCommunityTiers = query({
   },
 });
 
+export async function listEffectiveCommunityPlans(ctx: any, communityId: any, options?: { includeArchived?: boolean }) {
+  const rows = await tierRows(ctx, communityId);
+  const base = rows.find((row: any) => row.key === BASE_TIER_KEY);
+  const all = [
+    { key: BASE_TIER_KEY, name: base?.name ?? "Membership", rank: 0, grants: base?.grants ?? [], podChannelIds: base?.podChannelIds ?? [], archivedAt: undefined },
+    ...rows
+      .filter((row: any) => row.key !== BASE_TIER_KEY && (options?.includeArchived || !row.archivedAt))
+      .sort((a: any, b: any) => a.rank - b.rank),
+  ];
+  const plans = [];
+  for (const tier of all) {
+    const price = await currentTierPrice(ctx, communityId, tier.key);
+    const extraGrants = Array.isArray(tier.grants) ? tier.grants : [];
+    plans.push({
+      key: tier.key,
+      name: tier.name,
+      rank: tier.rank,
+      grants: ["community", ...extraGrants],
+      pod_channel_ids: (tier.podChannelIds ?? []).map(String),
+      base: tier.key === BASE_TIER_KEY,
+      archived: Boolean(tier.archivedAt),
+      monthly_amount_base_units: price ? price.amountBaseUnits : null,
+      currency: price ? price.currency : "usd",
+    });
+  }
+  return plans;
+}
+
 export const listCommunityTiersForTrustedManagerInternal = internalQuery({
   args: { userId: v.id("users"), communityId: v.id("communities") },
   handler: async (ctx, args) => {
     await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
-    return await readCommunityTiers(ctx, args.communityId);
+    const [plans, raw] = await Promise.all([
+      listEffectiveCommunityPlans(ctx, args.communityId, { includeArchived: true }),
+      readCommunityTiers(ctx, args.communityId),
+    ]);
+    const countsByKey = new Map(raw.tiers.map((tier: any) => [tier.key, tier.members]));
+    return {
+      tiers: plans.map((plan) => ({
+        ...plan,
+        members: countsByKey.get(plan.key) ?? 0,
+      })),
+    };
   },
 });
 

@@ -538,7 +538,17 @@ describe("@polynet/app-sdk", () => {
           checked_at: "2026-12-17T00:00:00.000Z",
         });
       }
+      if (url.endsWith("/apps/v1/doctor/test-event")) {
+        return Response.json({
+          ok: true,
+          delivered: true,
+          status: 204,
+          event_id: "evt_test_1",
+          webhook_url: "https://de.example.com/wh",
+        });
+      }
       if (url.includes("/apps/v1/access") && url.includes("source=polynet")) {
+        const periodEnd = Date.now() + 86_400_000;
         return Response.json({
           source: "polynet",
           app_id: TEST_APP_ID,
@@ -546,7 +556,8 @@ describe("@polynet/app-sdk", () => {
           tier: { key: "setter", name: "Setter" },
           grants: ["community", "de:setter"],
           member_id: `pusr_${"1".repeat(32)}`,
-          period_end_ms: Date.now() + 86_400_000,
+          period_end_ms: periodEnd,
+          access_until_ms: periodEnd + 48 * 60 * 60_000,
           cancel_at_period_end: false,
         });
       }
@@ -567,11 +578,17 @@ describe("@polynet/app-sdk", () => {
     const doctor = await app.connection.doctor();
     expect(doctor.ok).toBe(true);
     expect(doctor.plans[0]?.grants).toEqual(["community", "de:connect"]);
+    const testWebhook = await app.connection.sendTestWebhook();
+    expect(testWebhook).toMatchObject({ ok: true, delivered: true, status: 204 });
 
     const purchase = await app.purchases.getPolynetPurchase("Buyer@Example.com");
     expect(purchase.allowed).toBe(true);
+    expect(purchase.hasGrant("de:setter")).toBe(true);
+    expect(purchase.hasGrant("de:cris")).toBe(false);
+    expect(typeof purchase.accessUntilMs).toBe("number");
     if (purchase.allowed) {
       expect(purchase.grants).toEqual(["community", "de:setter"]);
+      expect(purchase.accessUntilMs).toBe(purchase.period_end_ms + 48 * 60 * 60_000);
     }
 
     const reported = await app.sales.report({
@@ -581,19 +598,29 @@ describe("@polynet/app-sdk", () => {
       external_ref: "sub_123",
     });
     expect(reported).toEqual({ outcome: "in" });
-    expect(seen.find((s) => s.method === "POST")?.body).toEqual({
+    expect(seen.find((s) => s.url === "/apps/v1/sales")?.body).toEqual({
       email: "buyer@example.com",
       active: true,
       tier: "setter",
       external_ref: "sub_123",
     });
 
-    // Fail-closed if upstream returns a mismatched app_id on source=polynet.
+    // Fail-closed if upstream returns a mismatched app_id or non-boolean allowed ("false") or empty sales outcome.
     fetchMock.mockResolvedValueOnce(
       Response.json({ source: "polynet", app_id: "app_other", allowed: true, tier: null, grants: [] }),
     );
     await expect(app.purchases.getPolynetPurchase("buyer@example.com")).rejects.toMatchObject({
       code: "purchase_binding_invalid",
+    });
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ source: "polynet", app_id: TEST_APP_ID, allowed: "false", grants: ["community", "de:setter"] }),
+    );
+    await expect(app.purchases.getPolynetPurchase("buyer@example.com")).rejects.toMatchObject({
+      code: "purchase_binding_invalid",
+    });
+    fetchMock.mockResolvedValueOnce(Response.json({}));
+    await expect(app.sales.report({ email: "buyer@example.com", active: true })).rejects.toMatchObject({
+      code: "sale_report_unconfirmed",
     });
 
     // Standard Webhooks verification (valid, tampered, expired, and multi-sig).

@@ -20,6 +20,7 @@ const EXACT_ROUTES: Array<{ methods: ReadonlySet<string>; pattern: RegExp }> = [
   { methods: new Set(["GET", "POST"]), pattern: /^\/apps\/v1\/access$/ },
   { methods: new Set(["GET"]), pattern: /^\/apps\/v1\/connection$/ },
   { methods: new Set(["GET"]), pattern: /^\/apps\/v1\/doctor$/ },
+  { methods: new Set(["POST"]), pattern: /^\/apps\/v1\/doctor\/test-event$/ },
   { methods: new Set(["POST"]), pattern: /^\/apps\/v1\/sales$/ },
   { methods: new Set(["POST"]), pattern: /^\/apps\/v1\/milestones$/ },
   { methods: new Set(["GET", "OPTIONS"]), pattern: /^\/apps\/v1\/member\/me$/ },

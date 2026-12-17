@@ -58,7 +58,11 @@
       "/terms",
       "/terms/",
       "/m/terms",
-      "/m/terms/"
+      "/m/terms/",
+      "/llms.txt",
+      "/llms-full.txt",
+      "/docs",
+      "/docs/*"
     ]
   },
   "env": {

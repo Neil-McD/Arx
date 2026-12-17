@@ -892,6 +892,16 @@ describe("Cloudflare Worker community landing, checkout, MCP proxy, source fetch
     expect(browserHtml.headers.get("vary")).toBe("Accept");
     expect(await browserHtml.text()).toContain('<div id="root"></div>');
 
+    // RFC 9110 q=0 explicitly rejects text/markdown; must serve HTML.
+    const rejectedMd = await handleEdgeRequest(
+      new Request("https://www.polynet.ai/docs/guides/build-a-connected-member-app", {
+        headers: { Accept: "text/markdown;q=0, text/html;q=0.9" },
+      }),
+      env,
+    );
+    expect(rejectedMd.status).toBe(200);
+    expect(rejectedMd.headers.get("content-type")).toBe("text/html; charset=utf-8");
+
     const docsIndexMd = await handleEdgeRequest(
       new Request("https://www.polynet.ai/docs", { headers: { Accept: "text/markdown" } }),
       env,

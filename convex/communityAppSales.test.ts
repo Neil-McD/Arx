@@ -113,7 +113,7 @@ test("access is the union: either side ending leaves the other's access in place
   expect(await purchased(t, ids.app.secret, "both@example.com")).toEqual({
     source: "polynet", app_id: ids.app.app_id, member_id: expect.stringMatching(/^pusr_[a-f0-9]{32}$/),
     allowed: true, tier: { key: "member", name: "Connect" }, grants: ["community", "de:connect"],
-    period_end_ms: NOW + 86_400_000, cancel_at_period_end: false,
+    period_end_ms: NOW + 86_400_000, access_until_ms: NOW + 86_400_000 + 48 * 60 * 60_000, cancel_at_period_end: false,
   });
   // The app sale ends: the Polynet subscription still lets them in.
   expect(await (await report(t, ids.app.secret, { email: "both@example.com", active: false })).json()).toEqual({ outcome: "kept_by_other_access" });
@@ -510,6 +510,7 @@ test("auto-renewing Polynet subscriptions survive delayed renewal webhooks withi
     expect(await purchased(t, app.secret, email)).toMatchObject({
       allowed: true,
       period_end_ms: periodEnd,
+      access_until_ms: periodEnd + POLYNET_RENEWAL_WEBHOOK_GRACE_MS,
       cancel_at_period_end: false,
       grants: ["community", "de:connect"],
     });
@@ -614,13 +615,14 @@ test("plain subscription renewals and cancel_at_period_end toggles emit access.c
   });
 });
 
-test("GET /apps/v1/doctor authenticates the server secret and reports community, plans, and webhook readiness without PII", async () => {
+test("GET /apps/v1/doctor redacts webhook query params, reports plans, and POST /apps/v1/doctor/test-event sends a signed zero-PII webhook", async () => {
+  const { verifyPolynetWebhook } = await import("../packages/app-sdk/src/webhooks");
   const t = convexTest(schema, modules);
   const { app, communityId } = await setup(t);
-  await t.withIdentity({ subject: "owner-subject" }).mutation(api.connectedApps.updateConnectedApp, {
+  const updated = await t.withIdentity({ subject: "owner-subject" }).mutation(api.connectedApps.updateConnectedApp, {
     communityId,
     appId: app.app_id,
-    webhookUrl: "https://de.example.com/api/polynet/webhook",
+    webhookUrl: "https://de.example.com/api/polynet/webhook?token=topsecret",
   });
 
   expect((await t.fetch("/apps/v1/doctor")).status).toBe(401);
@@ -647,4 +649,75 @@ test("GET /apps/v1/doctor authenticates the server secret and reports community,
   expect(body.plans.map((p: any) => p.key)).toEqual(["member", "setter", "cris"]);
   expect(body.plans[1].grants).toEqual(["community", "de:setter"]);
   expect(JSON.stringify(body)).not.toContain(app.secret);
+  expect(JSON.stringify(body)).not.toContain("topsecret");
+
+  // POST /apps/v1/doctor/test-event sends a signed Standard Webhooks payload with data.test === true and zero PII.
+  let captured: { url: string; headers: Headers; body: string } | null = null;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      captured = { url: String(input), headers: new Headers(init?.headers), body: String(init?.body ?? "") };
+      return new Response(null, { status: 204 });
+    }),
+  );
+  try {
+    const testRes = await t.fetch("/apps/v1/doctor/test-event", {
+      method: "POST",
+      headers: { authorization: `Bearer ${app.secret}` },
+    });
+    expect(testRes.status).toBe(200);
+    const testBody = await testRes.json();
+    expect(testBody).toMatchObject({
+      ok: true,
+      delivered: true,
+      status: 204,
+      webhook_url: "https://de.example.com/api/polynet/webhook",
+    });
+    expect(captured).not.toBeNull();
+    const verified = await verifyPolynetWebhook({
+      rawBody: captured!.body,
+      headers: captured!.headers,
+      signingSecret: updated?.webhook_signing_secret ?? app.webhook_signing_secret!,
+    });
+    expect(verified).toMatchObject({
+      ok: true,
+      event: { type: "access.changed", data: { test: true } },
+    });
+    expect(captured!.body).not.toContain("@");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("paid member leave immediately emits access.changed to connected apps", async () => {
+  const t = convexTest(schema, modules);
+  const { app, communityId, basePrice } = await setup(t);
+  await t.withIdentity({ subject: "owner-subject" }).mutation(api.connectedApps.updateConnectedApp, {
+    communityId,
+    appId: app.app_id,
+    webhookUrl: "https://de.example.com/api/polynet/webhook",
+  });
+  const leaverId = await newUser(t, "paid_leaver");
+  await t.run(async (ctx) => {
+    const membershipId = await ctx.db.insert("communityMemberships", {
+      communityId, userId: leaverId, role: "member", accessSource: "paid_subscription", pricePointId: basePrice,
+      state: "active", activationSequence: 1, activatedAt: NOW, createdAt: NOW, updatedAt: NOW,
+    });
+    await ctx.db.insert("communitySubscriptions", {
+      communityId, userId: leaverId, membershipId, pricePointId: basePrice, source: "stripe", status: "active",
+      providerSubscriptionId: "sub_leave_1", providerAccountId: "acct_live", currentPeriodEndAt: NOW + 86_400_000,
+      cancelAtPeriodEnd: false, createdAt: NOW, updatedAt: NOW,
+    });
+  });
+
+  const before = (await t.run((ctx) => ctx.db.query("connectedAppDeliveries").collect())).length;
+  await t.withIdentity({ subject: "paid_leaver-subject" }).mutation(api.communityAdmin.leaveCommunity, {
+    communityId,
+  });
+  const after = await t.run((ctx) => ctx.db.query("connectedAppDeliveries").collect());
+  expect(after.length).toBe(before + 1);
+  expect(after[after.length - 1]).toMatchObject({
+    email: "paid_leaver@example.com",
+    type: "access.changed",
+  });
 });

@@ -422,6 +422,15 @@ export type AppDoctorReport = {
   checked_at: string;
 };
 
+export type AppDoctorTestEventResult = {
+  ok: boolean;
+  delivered: boolean;
+  status: number | null;
+  event_id: string | null;
+  webhook_url: string | null;
+  error?: string;
+};
+
 export type PolynetPurchaseAccess =
   | {
       source: "polynet";
@@ -438,8 +447,16 @@ export type PolynetPurchaseAccess =
       grants: string[];
       member_id: string;
       period_end_ms: number;
+      access_until_ms?: number;
       cancel_at_period_end: boolean;
     };
+
+export type PolynetPurchaseResult = PolynetPurchaseAccess & {
+  /** Authoritative end of the current access window (includes Polynet renewal grace when auto-renewing). */
+  accessUntilMs: number | null;
+  /** True when the purchase is allowed and holds the exact named grant. */
+  hasGrant(grant: string): boolean;
+};
 
 export type AppSaleAttribution = {
   de_aid?: string;

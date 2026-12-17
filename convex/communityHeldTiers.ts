@@ -16,7 +16,7 @@ export type HeldTier = { key: string; name: string; rank: number; grants: string
 
 /** Null when they are not in now (no active membership, not entitled, blocked, archived community). */
 export async function heldTiers(ctx: any, communityId: any, userId: any, source?: "polynet"): Promise<{
-  membership: any; tiers: HeldTier[]; subscription?: { periodEnd: number; cancelAtPeriodEnd: boolean };
+  membership: any; tiers: HeldTier[]; subscription?: { periodEnd: number; cancelAtPeriodEnd: boolean; accessUntil: number };
 } | null> {
   const membership = await getUniqueCommunityMembershipByPair({ ctx, communityId, userId });
   if (!membership || !communityMembershipRowIsActive(membership)) return null;
@@ -31,7 +31,7 @@ export async function heldTiers(ctx: any, communityId: any, userId: any, source?
   const polynetPays = membership.accessSource !== "paid_subscription" || active.length > 0;
   // An app checking its *other* sales channel must never get back the grant it
   // reported itself. Require the native price, payer and subscription to agree.
-  let subscription: { periodEnd: number; cancelAtPeriodEnd: boolean } | undefined;
+  let subscription: { periodEnd: number; cancelAtPeriodEnd: boolean; accessUntil: number } | undefined;
   if (source === "polynet") {
     const row = active.length === 1 ? active[0] : null;
     const cancelAtPeriodEnd = Boolean(row?.cancelAtPeriodEnd || row?.status === "cancel_at_period_end");
@@ -44,7 +44,7 @@ export async function heldTiers(ctx: any, communityId: any, userId: any, source?
     if (!row || row.source !== "stripe" || !row.providerSubscriptionId || !row.providerAccountId ||
         row.communityId !== communityId || row.userId !== userId || row.pricePointId !== membership.pricePointId ||
         row.providerCanceled || row.riskAccessState === "revoked" || !(effectiveEndAt > Date.now())) return null;
-    subscription = { periodEnd: row.currentPeriodEndAt, cancelAtPeriodEnd };
+    subscription = { periodEnd: row.currentPeriodEndAt, cancelAtPeriodEnd, accessUntil: effectiveEndAt };
   }
   if (membership.accessSource !== "app_grant" && polynetPays) {
     const price = membership.pricePointId ? await ctx.db.get(membership.pricePointId) as any : null;

@@ -332,6 +332,24 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
       return report ? json(200, report) : json(404, { error: "connected_app_not_found" });
     }),
   });
+  // Send a signed, zero-PII test `access.changed` webhook (`data.test: true`)
+  // so developers and agents can verify their webhook receiver without buying.
+  args.http.route({
+    path: "/apps/v1/doctor/test-event",
+    method: "POST",
+    handler: args.httpAction(async (ctx: any, req: Request) => {
+      const app = await requireApp(ctx, req);
+      if (app instanceof Response) return app;
+      const result = await ctx.runAction(internal.connectedApps.sendConnectedAppDoctorTestEventInternal, {
+        appId: app.appId,
+        communityId: app.communityId,
+      });
+      if (result.error === "webhook_not_configured") {
+        return json(400, result);
+      }
+      return json(200, result);
+    }),
+  });
   // What does this person (by verified email) have in the app's community?
   // { allowed, tier: { key, name } | null, grants: string[] }
   args.http.route({

@@ -23,12 +23,37 @@ const DOTTED_PATH_RE = /^\/.*\..*$/;
 // Vercel sends this on every response by itself; keep it identical after cutover.
 const STRICT_TRANSPORT_SECURITY = "max-age=63072000";
 
+function acceptQuality(acceptHeader: string, targetType: string): number | null {
+  let matched: number | null = null;
+  for (const rawPart of acceptHeader.split(",")) {
+    const [mediaRaw, ...params] = rawPart.trim().toLowerCase().split(";");
+    const media = mediaRaw?.trim();
+    if (media !== targetType) continue;
+    let q = 1;
+    for (const param of params) {
+      const [k, v] = param.trim().split("=");
+      if (k?.trim() === "q" && v !== undefined) {
+        const parsed = Number(v.trim());
+        q = Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0;
+      }
+    }
+    matched = matched === null ? q : Math.max(matched, q);
+  }
+  return matched;
+}
+
 function wantsMarkdown(request: Request, url: URL): boolean {
   if (url.searchParams.get("format") === "md") return true;
-  const accept = (request.headers.get("accept") ?? "").toLowerCase();
-  if (!accept) return false;
-  if (accept.includes("text/markdown")) return true;
-  return accept.includes("text/plain") && !accept.includes("text/html");
+  const accept = request.headers.get("accept") ?? "";
+  if (!accept.trim()) return false;
+  const mdQ = acceptQuality(accept, "text/markdown");
+  const htmlQ = acceptQuality(accept, "text/html");
+  const plainQ = acceptQuality(accept, "text/plain");
+  if (mdQ !== null) {
+    if (mdQ <= 0) return false;
+    return htmlQ === null || mdQ >= htmlQ;
+  }
+  return plainQ !== null && plainQ > 0 && (htmlQ === null || htmlQ <= 0);
 }
 
 function withSecurityHeaders(

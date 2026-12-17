@@ -1,6 +1,7 @@
 import type {
   AppConnectionInfo,
   AppDoctorReport,
+  AppDoctorTestEventResult,
   AppSurfaceContext,
   ChannelListOptions,
   CourseProgressPage,
@@ -31,8 +32,10 @@ import type {
   Page,
   PodJoinResult,
   PolynetPurchaseAccess,
+  PolynetPurchaseResult,
   ReactionResult,
   ReportAppSaleInput,
+  ReportAppSaleOutcome,
   ReportAppSaleResult,
   RequestOptions,
   WaitForTurnOptions,
@@ -170,14 +173,14 @@ export interface PolynetApp {
     }): Promise<IdentityGrant | MemberGrant>;
     revoke(memberToken: string, options?: RequestOptions): Promise<void>;
   };
-  accessByEmail(email: string, options?: RequestOptions): Promise<MemberAccess>;
   connection: {
     verify(options?: RequestOptions): Promise<AppConnectionInfo>;
     doctor(options?: RequestOptions): Promise<AppDoctorReport>;
+    sendTestWebhook(options?: RequestOptions): Promise<AppDoctorTestEventResult>;
   };
   purchases: {
     getAccess(email: string, options?: RequestOptions): Promise<MemberAccess>;
-    getPolynetPurchase(email: string, options?: RequestOptions): Promise<PolynetPurchaseAccess>;
+    getPolynetPurchase(email: string, options?: RequestOptions): Promise<PolynetPurchaseResult>;
   };
   sales: {
     report(input: ReportAppSaleInput, options?: RequestOptions): Promise<ReportAppSaleResult>;
@@ -387,25 +390,6 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
         });
       },
     },
-    async accessByEmail(email, options) {
-      const normalized = String(email ?? "").trim().toLowerCase();
-      if (!normalized || !normalized.includes("@")) {
-        throw new PolynetError({
-          status: 400,
-          code: "email_required",
-          message: "A valid email address is required.",
-        });
-      }
-      return await fetchJsonWithSafeReadRetry<MemberAccess>({
-        url: `${apiOrigin}/apps/v1/access?email=${encodeURIComponent(normalized)}`,
-        headers: {
-          authorization: `Bearer ${appSecret}`,
-          accept: "application/json",
-        },
-        fetchImpl,
-        signal: options?.signal,
-      });
-    },
     connection: {
       async verify(options) {
         const result = await fetchJsonWithSafeReadRetry<AppConnectionInfo>({
@@ -421,7 +405,7 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
           throw new PolynetError({
             status: 502,
             code: "connection_app_mismatch",
-            message: "PolyNet connection check returned an unexpected app_id.",
+            message: "Polynet connection check returned an unexpected app_id.",
           });
         }
         return result;
@@ -440,10 +424,24 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
           throw new PolynetError({
             status: 502,
             code: "connection_app_mismatch",
-            message: "PolyNet doctor check returned an unexpected app_id.",
+            message: "Polynet doctor check returned an unexpected app_id.",
           });
         }
         return result;
+      },
+      async sendTestWebhook(options) {
+        const response = await fetchImpl(`${apiOrigin}/apps/v1/doctor/test-event`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${appSecret}`,
+            accept: "application/json",
+          },
+          ...(options?.signal ? { signal: options.signal } : {}),
+        });
+        if (!response.ok) {
+          throw await parsePolynetError(response);
+        }
+        return (await response.json()) as AppDoctorTestEventResult;
       },
     },
     purchases: {
@@ -475,7 +473,7 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
             message: "A valid email address is required.",
           });
         }
-        const body = await fetchJsonWithSafeReadRetry<PolynetPurchaseAccess>({
+        const raw = await fetchJsonWithSafeReadRetry<Record<string, unknown>>({
           url: `${apiOrigin}/apps/v1/access?email=${encodeURIComponent(normalized)}&source=polynet`,
           headers: {
             authorization: `Bearer ${appSecret}`,
@@ -484,14 +482,61 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
           fetchImpl,
           signal: options?.signal,
         });
-        if (!body || body.source !== "polynet" || body.app_id !== appId) {
+        const validBase =
+          raw &&
+          typeof raw === "object" &&
+          !Array.isArray(raw) &&
+          raw.source === "polynet" &&
+          raw.app_id === appId &&
+          typeof raw.allowed === "boolean" &&
+          Array.isArray(raw.grants) &&
+          raw.grants.every((item): item is string => typeof item === "string");
+        if (!validBase) {
           throw new PolynetError({
             status: 502,
             code: "purchase_binding_invalid",
-            message: "PolyNet purchase response did not match source=polynet and configured app_id.",
+            message: "Polynet purchase response did not match source=polynet and configured app_id.",
           });
         }
-        return body;
+        if (raw.allowed === false) {
+          const denied: PolynetPurchaseAccess = {
+            source: "polynet",
+            app_id: appId,
+            allowed: false,
+            tier: null,
+            grants: [],
+          };
+          return {
+            ...denied,
+            accessUntilMs: null,
+            hasGrant: () => false,
+          };
+        }
+        const validAllowed =
+          typeof raw.member_id === "string" &&
+          /^pusr_[a-f0-9]{32}$/.test(raw.member_id) &&
+          Number.isSafeInteger(raw.period_end_ms) &&
+          typeof raw.cancel_at_period_end === "boolean" &&
+          (raw.access_until_ms === undefined || Number.isSafeInteger(raw.access_until_ms));
+        if (!validAllowed) {
+          throw new PolynetError({
+            status: 502,
+            code: "purchase_binding_invalid",
+            message: "Polynet purchase response was missing required subscription fields.",
+          });
+        }
+        const purchase = raw as unknown as Extract<PolynetPurchaseAccess, { allowed: true }>;
+        const accessUntilMs =
+          typeof purchase.access_until_ms === "number"
+            ? purchase.access_until_ms
+            : purchase.period_end_ms;
+        return {
+          ...purchase,
+          accessUntilMs,
+          hasGrant(grant: string) {
+            return purchase.grants.includes(grant);
+          },
+        };
       },
     },
     sales: {
@@ -525,7 +570,23 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
         if (!response.ok) {
           throw await parsePolynetError(response);
         }
-        return (await response.json()) as ReportAppSaleResult;
+        const body = (await response.json()) as Record<string, unknown> | null;
+        const validOutcomes: ReadonlySet<ReportAppSaleOutcome> = new Set([
+          "in",
+          "waiting_for_account",
+          "kept_out",
+          "ended",
+          "kept_by_other_access",
+        ]);
+        const outcome = typeof body?.outcome === "string" ? body.outcome : "";
+        if (!validOutcomes.has(outcome as ReportAppSaleOutcome)) {
+          throw new PolynetError({
+            status: 502,
+            code: "sale_report_unconfirmed",
+            message: "Polynet sales endpoint returned an unexpected outcome.",
+          });
+        }
+        return { outcome: outcome as ReportAppSaleOutcome };
       },
     },
     webhooks: {

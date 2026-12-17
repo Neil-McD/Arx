@@ -72,6 +72,7 @@ describe("what a person's own AI is told", () => {
       if (skill === "build-with-polynet") {
         expect(text).toMatch(/polynet_connect_app/);
         expect(text).toMatch(/explicit owner approval/);
+        expect(readFileSync("plugins/openai/polynet/skills/build-with-polynet/SKILL.md", "utf8")).toBe(text);
         continue;
       }
       expect(text, skill).toMatch(/rules\.md/);

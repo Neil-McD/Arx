@@ -652,11 +652,15 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   rotate a key or change a registered return URL. Retries recover the public
   app ID. The existing code cleanup also prunes expired setup references.
   `GET /apps/v1/connection` verifies a server credential without reading a
-  member or writing a sale, and `GET /apps/v1/doctor` returns community, plan,
-  and webhook readiness with zero PII. The ordinary manual and public browser
-  paths remain. Through MCP, external harnesses can also read `/docs/` and
-  (as owner/admin) `/communities/<slug>/builder/plans.json` and
-  `/communities/<slug>/builder/apps.json`; on the web edge (`polynet-edge`),
+  member or writing a sale, `GET /apps/v1/doctor` returns community, plan,
+  and webhook readiness with zero PII (redacting webhook query strings), and
+  `POST /apps/v1/doctor/test-event` sends a signed zero-PII `access.changed`
+  (`data.test: true`) to verify webhook receivers. `GET /apps/v1/access?source=polynet`
+  returns authoritative `access_until_ms` (including 48h Stripe renewal grace
+  when `!cancel_at_period_end`, zero grace when canceling). The ordinary manual
+  and public browser paths remain. Through MCP, external harnesses can also
+  read `/docs/` and (as owner/admin) `/communities/<slug>/builder/plans.json`
+  and `/communities/<slug>/builder/apps.json`; on the web edge (`polynet-edge`),
   `/llms.txt`, `/llms-full.txt`, `/docs/<slug>.md`, and `Accept: text/markdown`
   on `/docs/<slug>` serve raw product docs with real 404s for unknown slugs.
 - **Reached by:** `/runtime/mcp`, `/.well-known/oauth-*`.

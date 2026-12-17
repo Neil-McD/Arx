@@ -53,6 +53,7 @@ test("external MCP exposes /docs/ and builder plans.json + apps.json (fail-close
     communityId: ids.communityId,
     name: "DE Backend",
     appUrl: "https://app.example.com",
+    webhookUrl: "https://app.example.com/webhook?token=secret_query",
   });
 
   const call = (subject: string, userId: any, toolName: "polynet_list" | "polynet_read", path: string, principalKind: "external_mcp" | "community_agent" = "external_mcp") =>
@@ -98,11 +99,19 @@ test("external MCP exposes /docs/ and builder plans.json + apps.json (fail-close
   const plansDoc: any = await call("owner-sub", ids.ownerId, "polynet_read", "/communities/eon-mcp/builder/plans.json");
   expect(plansDoc.ok).toBe(true);
   const plansPayload = JSON.parse(plansDoc.value.body);
-  expect(plansPayload.tiers.some((tier: any) => tier.key === "setter" && tier.grants.includes("de:setter"))).toBe(true);
+  expect(
+    plansPayload.tiers.some(
+      (tier: any) =>
+        tier.key === "setter" &&
+        tier.grants.includes("community") &&
+        tier.grants.includes("de:setter"),
+    ),
+  ).toBe(true);
 
   const appsDoc: any = await call("owner-sub", ids.ownerId, "polynet_read", "/communities/eon-mcp/builder/apps.json");
   expect(appsDoc.ok).toBe(true);
   expect(appsDoc.value.body).not.toContain(registered.secret);
+  expect(appsDoc.value.body).not.toContain("secret_query");
   const appsPayload = JSON.parse(appsDoc.value.body);
   expect(appsPayload.apps).toHaveLength(1);
   expect(appsPayload.apps[0]).toMatchObject({
@@ -110,6 +119,7 @@ test("external MCP exposes /docs/ and builder plans.json + apps.json (fail-close
     name: "DE Backend",
     client_kind: "confidential",
     app_url: "https://app.example.com",
+    webhook_url: "https://app.example.com/webhook",
   });
 
   // 3. Regular members fail closed on both builder/plans.json and builder/apps.json.

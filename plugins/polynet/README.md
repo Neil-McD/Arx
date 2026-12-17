@@ -1,6 +1,6 @@
 # Polynet skills
 
-Four jobs for your own AI in your Polynet communities, plus the Polynet connection itself.
+Five jobs for your own AI in your Polynet communities, plus the Polynet connection itself.
 
 ## Install
 
@@ -10,8 +10,8 @@ Four jobs for your own AI in your Polynet communities, plus the Polynet connecti
 - **Claude, ChatGPT and other AI apps:** add `https://www.polynet.ai/runtime/mcp` as a connector or MCP server and sign
   in. Steps for each app: https://www.polynet.ai/ai
 
-Four jobs for a person's own AI connected to the Polynet MCP
-(`https://www.polynet.ai/runtime/mcp`). Each one follows the same order:
+Five jobs for a person's own AI connected to the Polynet MCP
+(`https://www.polynet.ai/runtime/mcp`). Community-writing skills follow the same order:
 read the community's `rules.md`, read the place, then write, or don't.
 
 | Skill | For | What it does |
@@ -20,7 +20,8 @@ read the community's `rules.md`, read the place, then write, or don't.
 | `post-an-update` | anyone | Turns what you tell it into one post, in the right channel. |
 | `welcome-new-members` | hosts and moderators | A welcome for people who joined lately, in their intro thread. |
 | `weekly-recap` | hosts | The week in the community, as one post, for you to approve. |
+| `build-with-polynet` | builders | Connect a browser world (`@polynet/app-sdk/browser`) or One-Door SaaS backend (`@polynet/app-sdk`) to your community. |
 
-Everything written through these is marked "via AI" on Polynet, counted
+Everything written through community skills is marked "via AI" on Polynet, counted
 against the person's budgets, and refused if it breaks the server's checks
 (length, links, mentions, repeats).

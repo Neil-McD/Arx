@@ -1,19 +1,14 @@
 // Your app (one door, slice 2a): connect the builder's own app to this
 // community. The app asks Polynet what someone has here, server to server
 // with its secret, and hears when that changes. Secrets are shown once.
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { readAppInstall } from "../../../../shared/appInstallPrompt";
 import { buildSetupReturnUrl } from "../../../../shared/webAppRouteState";
 import { useAppInstallPrompt } from "./useAppInstallPrompt";
 import { tryCopyTextToClipboard } from "../../../../shared/chatUi";
 import { announceCommunityAppLinksChanged, COMMUNITY_PLANS_CHANGED_EVENT } from "../controllers/communityAppLinks";
-import {
-  buildCommunityPlanCheckoutUrl,
-  buildConnectedAppSetupPrompt,
-} from "../../../../shared/connectedAppSetupPrompt";
+import { buildCommunityPlanCheckoutUrl } from "../../../../shared/connectedAppSetupPrompt";
 import { fetchCloudCommunityTiers, type CloudCommunityTier } from "../../../../shared/cloudCommunityTiersGateway";
-import { getCloudCommunityJourneyStages } from "../../../../shared/cloudCommunityMemberJourneyGateway";
-import type { JourneyStageDefinition } from "../../../../shared/communityMemberJourney";
 import {
   fetchCloudConnectedApps,
   finishCloudAppSetup,
@@ -51,7 +46,6 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tiers, setTiers] = useState<CloudCommunityTier[]>([]);
-  const [stages, setStages] = useState<JourneyStageDefinition[]>([]);
   const [copied, setCopied] = useState<string | null>(null);
 
   const withSession = async <T,>(work: (session: any) => Promise<T>): Promise<T | null> => {
@@ -69,7 +63,6 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
       return;
     }
     try { setTiers((await withSession((session) => fetchCloudCommunityTiers({ session, communityId: props.communityId }))) ?? []); } catch { setTiers([]); }
-    try { setStages((await withSession((session) => getCloudCommunityJourneyStages({ session, communityId: props.communityId })))?.stages ?? []); } catch { setStages([]); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.communityId]);
   useEffect(() => { void load(); }, [load]);
@@ -125,11 +118,6 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
   const origin = apiOrigin();
   const communityUrl = props.communitySlug ? `${window.location.origin}/c/${encodeURIComponent(props.communitySlug)}` : null;
   const activeTiers = tiers.filter((tier) => !tier.archived).map((tier) => ({ key: tier.key, name: tier.name, grants: tier.grants }));
-  const customMilestones = stages.flatMap((stage) =>
-    (stage.checkpoints ?? [])
-      .filter((cp) => cp.kind === "custom")
-      .map((cp) => ({ key: cp.key, label: cp.label, stageName: stage.name })),
-  );
   const copyText = (key: string, text: string, fallbackError = "Couldn't copy. Try again.") => {
     void tryCopyTextToClipboard(text).then((ok) => {
       if (copyTimerRef.current !== null) {
@@ -146,25 +134,6 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
         copyTimerRef.current = null;
       }, 2000);
     });
-  };
-  const copyPrompt = (app: CloudConnectedApp) => {
-    const prompt = buildConnectedAppSetupPrompt({
-      clientKind: app.client_kind === "public" ? "public" : "confidential",
-      communityName: props.communityName ?? "your community",
-      communitySlug: props.communitySlug ?? null,
-      appName: app.name,
-      appId: app.app_id,
-      apiOrigin: window.location.origin,
-      appOrigin: window.location.origin,
-      origin: app.allowed_origins?.[0] ?? app.app_url ?? null,
-      redirectUrls: app.redirect_urls ?? [],
-      hasWebhook: Boolean(app.webhook_url),
-      communityUrl,
-      hasAppLink: Boolean(app.app_url),
-      tiers: activeTiers,
-      milestones: customMilestones,
-    });
-    copyText(app.app_id, prompt, "Couldn't copy. Open the guide instead.");
   };
   const addressRow = (app: CloudConnectedApp, field: "appUrl" | "webhookUrl") => {
     const isApp = field === "appUrl";
@@ -362,7 +331,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
       {!adding && error ? <SettingsNote tone="error">{error}</SettingsNote> : null}
       {!shown && !adding ? (
         <SettingsGroup>
-          <SettingsRow label="Other setup options" help="Connect manually, finish agent setup or build a custom website.">
+          <SettingsRow label="Other setup options" help="Connect manually or finish agent setup.">
             <SettingsButton variant="quiet" aria-expanded={advanced} onClick={() => setAdvanced(value => !value)}>
               {advanced ? "Hide options" : "Show options"}
             </SettingsButton>
@@ -454,23 +423,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
         </SettingsGroup>
       ) : null}
       {apps.length && origin ? (
-        <SettingsGroup label="Integration options">
-          {apps.map((app) => (
-            <Fragment key={app.app_id}>
-              <SettingsRow
-                label={apps.length > 1 ? `Coding-agent prompt (${app.name})` : "Coding-agent setup prompt"}
-                help={
-                  app.client_kind === "public"
-                    ? "Paste into Claude Code, Cursor, or Codex to wire Sign in with Polynet, Forum, Academy, Pods, Events, Call Rooms, and Community Guide with zero secrets."
-                    : "Paste into Claude Code, Cursor, or Codex to connect sales, grant gating, webhooks, milestones, and Sign in with Polynet."
-                }
-              >
-                <SettingsButton variant="primary" onClick={() => copyPrompt(app)}>
-                  {copied === app.app_id ? "Copied" : "Copy setup prompt"}
-                </SettingsButton>
-              </SettingsRow>
-            </Fragment>
-          ))}
+        <SettingsGroup label="Integration details">
           <SettingsRow label="API address"><span className="settings-v1-value is-mono">{origin}</span></SettingsRow>
           {communityUrl ? <SettingsRow label="Link to your community" help="Put it in your app; buyers return here or bounce straight back to your app after checkout."><span className="settings-v1-value is-mono">{communityUrl}</span></SettingsRow> : null}
           {communityUrl && activeTiers.length > 0 ? (() => {

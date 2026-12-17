@@ -1706,6 +1706,7 @@ async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId:
           targets.push({ providerSubscriptionId: String(row.providerSubscriptionId), providerAccountId: row.providerAccountId ?? null });
         }
         await ctx.scheduler.runAfter(0, internal.communityAdmin.cancelCommunitySubscriptionsAtPeriodEndInternal, { targets });
+        await memberAccessChanged(ctx, args.communityId, membership.userId);
         const accessUntil = Math.max(0, ...paidRows.map((row: any) => Number(row.currentPeriodEndAt) || 0));
         return { ok: true, access_until: accessUntil > 0 ? new Date(accessUntil).toISOString() : null };
       }
