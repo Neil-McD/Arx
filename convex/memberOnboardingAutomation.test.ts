@@ -171,7 +171,10 @@ async function seedCommunity(
   });
 }
 
-test("automated Day-0 onboarding runs ONLY on Chief of Staff, never on Free or Guide, and enforces atomic daily cap", async () => {
+test("automated Day-0 onboarding runs ONLY on Chief of Staff, never on Free or Guide, and enforces atomic daily cap", async ({ onTestFinished }) => {
+  // Keep implicit billing checks inside the fixture subscription period.
+  vi.useFakeTimers({ toFake: ["Date"] }).setSystemTime(NOW);
+  onTestFinished(() => { vi.useRealTimers(); });
   for (const tier of ["free", "guide"] as const) {
     const t = convexTest(schema, modules);
     const ids = await seedCommunity(t, tier);
@@ -365,7 +368,10 @@ test("automated Day-0 onboarding runs ONLY on Chief of Staff, never on Free or G
   expect(recovered).not.toBeNull();
 });
 
-test("activateCommunityMembershipCore schedules onboarding only for Chief of Staff members, never Free", async () => {
+test("activateCommunityMembershipCore schedules onboarding only for Chief of Staff members, never Free", async ({ onTestFinished }) => {
+  // Keep implicit billing checks inside the fixture subscription period.
+  vi.useFakeTimers({ toFake: ["Date"] }).setSystemTime(NOW);
+  onTestFinished(() => { vi.useRealTimers(); });
   const tFree = convexTest(schema, modules);
   const freeIds = await seedCommunity(tFree, "free");
   const freeNewUserId = await tFree.run((ctx) =>

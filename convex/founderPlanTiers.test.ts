@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import {
@@ -88,7 +88,10 @@ describe("3-Tier Pricing ($0 Free / $20 Guide / $100 Chief of Staff) — Step 1"
     expect(guideAlert80.threadMarkdown).toContain("[Upgrade to Chief of Staff]");
   });
 
-  test("Guide ($20/$3 AI) admits reactive chats, gates all 5 Chief of Staff engines, and handles mid-cycle upgrade & safe downgrade", async () => {
+  test("Guide ($20/$3 AI) admits reactive chats, gates all 5 Chief of Staff engines, and handles mid-cycle upgrade & safe downgrade", async ({ onTestFinished }) => {
+    // Keep implicit billing checks inside the fixture subscription period.
+    vi.useFakeTimers({ toFake: ["Date"] }).setSystemTime(NOW);
+    onTestFinished(() => { vi.useRealTimers(); });
     const t = convexTest(schema, modules);
     const prevEnv = {
       input: process.env.POLYNET_LUNA_INPUT_COST_MICROS_PER_MILLION_TOKENS,
@@ -457,7 +460,10 @@ describe("3-Tier Pricing ($0 Free / $20 Guide / $100 Chief of Staff) — Step 1"
     }
   });
 
-  test("Step 2: $0.25 Guide reservation headroom, alert re-arming on mid-cycle upgrade, tier-aware billing overview, checkout price binding, and fail-closed tier switches", async () => {
+  test("Step 2: $0.25 Guide reservation headroom, alert re-arming on mid-cycle upgrade, tier-aware billing overview, checkout price binding, and fail-closed tier switches", async ({ onTestFinished }) => {
+    // Keep implicit billing checks inside the fixture subscription period.
+    vi.useFakeTimers({ toFake: ["Date"] }).setSystemTime(NOW);
+    onTestFinished(() => { vi.useRealTimers(); });
     const t = convexTest(schema, modules);
     const prevEnv = {
       input: process.env.POLYNET_LUNA_INPUT_COST_MICROS_PER_MILLION_TOKENS,
