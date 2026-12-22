@@ -566,7 +566,7 @@ function CommunityOffer(props: Props) {
           <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void checkout(chosen)}>
             {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : `Join for ${planPrice(chosen)}`}
           </button>
-          <p className="cl-fine">You pay with Stripe{d.signed_in ? "" : ", then sign in with one tap"}. Cancel anytime.</p>
+          <p className="cl-fine">You pay with Stripe{d.signed_in ? "" : ", then sign in with the same email"}. Cancel anytime.</p>
           {errorLine}
           {footer}
           {signInLine}
@@ -586,7 +586,7 @@ function CommunityOffer(props: Props) {
           <button type="button" className="cl-secondary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void join()}>
             Or join the community free
           </button>
-          <p className="cl-fine">You pay with Stripe{d.signed_in ? "" : ", then sign in with one tap"}. Cancel anytime.</p>
+          <p className="cl-fine">You pay with Stripe{d.signed_in ? "" : ", then sign in with the same email"}. Cancel anytime.</p>
           {errorLine}
           {footer}
           {signInLine}
@@ -599,7 +599,7 @@ function CommunityOffer(props: Props) {
         <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void join()}>
           {phase.kind === "busy" ? (asks ? "Sending…" : "Joining…") : props.sessionCheckPending ? "Checking…" : asks ? (viewer?.state === "denied" ? "Ask again" : "Ask to join") : "Join"}
         </button>
-        {!d.signed_in ? <p className="cl-fine">You'll sign in with one tap.</p> : null}
+        {!d.signed_in ? <p className="cl-fine">Sign in with email or Google.</p> : null}
         {errorLine}
         {footer}
         {signInLine}
@@ -608,10 +608,10 @@ function CommunityOffer(props: Props) {
   }
 
   const steps = data!.gate === "checkout"
-    ? ["Choose a plan and pay with Stripe.", "Sign in with one tap, using the same email.", "You're in. Cancel anytime from Settings."]
+    ? ["Choose a plan and pay with Stripe.", "Sign in with the email you paid with.", "You're in. Cancel anytime from Settings."]
     : data!.gate === "request_access"
-      ? ["Sign in with one tap.", "Ask to join. The host reviews it.", "You're in once they say yes."]
-      : ["Sign in with one tap.", "Join.", "You're in."];
+      ? ["Sign in with email or Google.", "Ask to join. The host reviews it.", "You're in once they say yes."]
+      : ["Sign in with email or Google.", "Join.", "You're in."];
   const hasInside = c.courses.length > 0 || data!.events.length > 0 || Boolean(data!.guide) || Boolean(data!.app);
   const paidPlans = data!.gate === "checkout" ? data!.plans.filter((plan) => plan.billing_period !== "annual") : [];
   const aboutLong = (c.about ?? "").length > 600;

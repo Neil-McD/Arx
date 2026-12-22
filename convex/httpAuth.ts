@@ -489,7 +489,9 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
       authUrl.searchParams.set("code_challenge", codeChallenge);
       authUrl.searchParams.set("code_challenge_method", codeChallengeMethod);
       if (isWorkOsAuth) {
-        authUrl.searchParams.set("provider", "GoogleOAuth");
+        // Let AuthKit complete inbox verification (including Google identities
+        // on third-party domains) before issuing a PKCE code to our callback.
+        authUrl.searchParams.set("provider", "authkit");
       } else {
         authUrl.searchParams.set("scope", resolveOAuthScope());
         const audience = resolveOAuthAudience();

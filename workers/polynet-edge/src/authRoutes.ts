@@ -78,6 +78,12 @@ async function readOptionalJsonBody(request: Request): Promise<Record<string, un
   }
 }
 
+// One opaque correlation id per attempt, independent of OAuth state. Never
+// log URLs, provider payloads, account identifiers, codes or credentials.
+function authEvent(attempt: string, outcome: "started" | "start_failed" | "callback_failed" | "signed_in") {
+  console.info({ event: "polynet_sign_in", attempt, outcome });
+}
+
 export async function handleGoogleAuthStart(request: Request, env: EdgeEnv): Promise<Response> {
   if (request.method !== "GET") {
     return new Response("Method not allowed.", { status: 405 });
@@ -93,10 +99,19 @@ export async function handleGoogleAuthStart(request: Request, env: EdgeEnv): Pro
   const codeVerifier = randomBase64Url(64);
   const codeChallenge = await createCodeChallenge(codeVerifier);
   const state = randomBase64Url(24);
+  const attempt = crypto.randomUUID();
+  authEvent(attempt, "started");
 
-  let response: Response;
+  const startFailed = () => {
+    authEvent(attempt, "start_failed");
+    return redirectResponse(buildRedirectUrl(request, returnTo, {
+      error: "auth_start_failed",
+      error_description: "Unable to start sign-in. Please try again.",
+    }));
+  };
+  let authUrl: string | null;
   try {
-    response = await callRuntimeAuthJson(
+    const response = await callRuntimeAuthJson(
       "/runtime/auth_begin_google_sign_in",
       {
         redirect_to: redirectTo,
@@ -106,41 +121,13 @@ export async function handleGoogleAuthStart(request: Request, env: EdgeEnv): Pro
       },
       env,
     );
-  } catch (error) {
-    return redirectResponse(
-      buildRedirectUrl(request, returnTo, {
-        error: "auth_start_failed",
-        error_description: error instanceof Error ? error.message : "Auth start failed.",
-      }),
-    );
-  }
-
-  if (!response.ok) {
-    return redirectResponse(
-      buildRedirectUrl(request, returnTo, {
-        error: "auth_start_failed",
-        error_description: await readResponseError(response),
-      }),
-    );
-  }
-
-  let authUrl: string | null = null;
-  try {
+    if (!response.ok) return startFailed();
     const payload = (await response.json()) as Record<string, unknown>;
-    authUrl =
-      readString(payload?.auth_url) ?? readString(payload?.authUrl) ?? readString(payload?.url);
+    authUrl = readString(payload?.auth_url) ?? readString(payload?.authUrl) ?? readString(payload?.url);
   } catch {
-    authUrl = null;
+    return startFailed();
   }
-
-  if (!authUrl) {
-    return redirectResponse(
-      buildRedirectUrl(request, returnTo, {
-        error: "auth_start_failed",
-        error_description: "Authorize URL missing from auth runtime response.",
-      }),
-    );
-  }
+  if (!authUrl) return startFailed();
 
   const headers = new Headers();
   await appendAuthFlowCookie(
@@ -148,6 +135,7 @@ export async function handleGoogleAuthStart(request: Request, env: EdgeEnv): Pro
     request,
     {
       state,
+      attempt,
       codeVerifier,
       redirectTo,
       returnTo,
@@ -167,26 +155,29 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
   let pending = null;
   try {
     pending = await readVerifiedAuthFlow(request, env);
-  } catch (error) {
+  } catch {
+    authEvent(crypto.randomUUID(), "callback_failed");
     const headers = new Headers();
     appendClearAuthFlowCookie(headers, request, env);
     return redirectResponse(
       buildRedirectUrl(request, "/", {
         error: "auth_callback_failed",
-        error_description: error instanceof Error ? error.message : "Auth configuration error.",
+        error_description: "Unable to resume sign-in. Please try again.",
       }),
       headers,
     );
   }
 
+  const attempt = pending?.attempt ?? crypto.randomUUID();
   const fallbackReturnTo = pending?.returnTo ?? "/";
   const redirectWithError = (errorDescription: string): Response => {
+    authEvent(attempt, "callback_failed");
     const headers = new Headers();
     appendClearAuthFlowCookie(headers, request, env);
     return redirectResponse(
       buildRedirectUrl(request, fallbackReturnTo, {
         error: "auth_callback_failed",
-        error_description: errorDescription || "Google sign-in failed.",
+        error_description: errorDescription || "Sign-in failed.",
       }),
       headers,
     );
@@ -207,7 +198,7 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
     readString(url.searchParams.get("error")) ??
     readString(url.searchParams.get("error_code"));
   if (oauthError) {
-    return redirectWithError(oauthError);
+    return redirectWithError("Sign-in was not completed. Please try again.");
   }
 
   const authCode = readString(url.searchParams.get("code"));
@@ -226,12 +217,14 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
       },
       env,
     );
-  } catch (error) {
-    return redirectWithError(error instanceof Error ? error.message : "Auth exchange failed.");
+  } catch {
+    return redirectWithError("Sign-in failed. Please try again.");
   }
 
   if (!exchangeResponse.ok) {
-    return redirectWithError(await readResponseError(exchangeResponse));
+    // Never reflect an upstream response (which may include a pending
+    // authentication token) into a redirect.
+    return redirectWithError("Sign-in could not be completed. Please try again.");
   }
 
   let payload: unknown = null;
@@ -257,6 +250,7 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
     );
   }
   appendClearAuthFlowCookie(headers, request, env);
+  authEvent(attempt, "signed_in");
   return redirectResponse(buildRedirectUrl(request, pending.returnTo), headers);
 }
 
@@ -602,5 +596,6 @@ export async function handleAuthLogout(request: Request, env: EdgeEnv): Promise<
 
   const headers = new Headers();
   appendClearAuthSessionCookie(headers, request, env);
+  appendClearAuthFlowCookie(headers, request, env);
   return jsonResponse(200, { ok: true }, headers);
 }

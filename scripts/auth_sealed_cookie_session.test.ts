@@ -4,6 +4,7 @@ import {
   handleAuthRefresh,
   handleAuthSession,
   handleGoogleAuthCallback,
+  handleGoogleAuthStart,
 } from "../workers/polynet-edge/src/authRoutes";
 import {
   appendAuthFlowCookie,
@@ -439,5 +440,87 @@ describe("stateless AES-256-GCM sealed auth session cookie", () => {
       }),
     );
     expect(invalidClient.status).toBe(503);
+  });
+});
+
+describe("hosted sign-in for business email and Google", () => {
+  function setup() {
+    vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", baseEnv.ARX_AUTH_BRIDGE_SECRET!);
+    vi.stubEnv("ARX_AUTH_CLIENT_ID", "client_01TEST");
+    vi.stubEnv("ARX_AUTH_AUTHORIZE_URL", "https://test.authkit.app/oauth2/authorize");
+    vi.stubEnv("ARX_AUTH_TOKEN_URL", "https://test.authkit.app/oauth2/token");
+    const routes = new Map<string, (ctx: unknown, req: Request) => Promise<Response>>();
+    registerRuntimeAuthRoutes({
+      http: { route: ({ path, method, handler }) => routes.set(method + " " + path, handler) },
+      httpAction: fn => fn,
+      buildCorsHeaders: () => new Headers(),
+      jsonResponse: (_req, status, body) => Response.json(body, { status }),
+      optionsResponse: () => new Response(null, { status: 204 }),
+      parseOptionalString: value => typeof value === "string" ? value : null,
+    });
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const workos = vi.fn<(request: Request) => Promise<Response>>();
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const req = new Request(url, init);
+      if (new URL(url).origin === baseEnv.VITE_CONVEX_SITE_URL) {
+        return routes.get("POST " + new URL(url).pathname)!({}, req);
+      }
+      return workos(req);
+    });
+    return { log, workos };
+  }
+
+  const origin = "https://www.polynet.ai";
+  const path = "/c/ai-employee-builders?intent=join&ref=invite";
+  async function start() {
+    const start = await handleGoogleAuthStart(
+      new Request(origin + "/api/auth/google/start?return_to=" + encodeURIComponent(path)), baseEnv,
+    );
+    const url = new URL(start.headers.get("location")!);
+    expect(url.origin + url.pathname).toBe("https://api.workos.com/user_management/authorize");
+    expect(url.searchParams.get("provider")).toBe("authkit");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    const callback = url.searchParams.get("redirect_uri");
+    expect(callback).toBe(origin + "/api/auth/google/callback");
+    const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+    const state = url.searchParams.get("state")!;
+    return { url, state, callback: () => handleGoogleAuthCallback(new Request(
+      callback + "?state=" + state + "&code=hosted_code", { headers: { cookie } },
+    ), baseEnv) };
+  }
+
+  test("uses hosted verification, preserves PKCE and resumes the original gated join", async () => {
+    const { workos, log } = setup();
+    const flow = await start();
+    const token = encodeJwt({ sub: "user_demo", sid: "session_demo", exp: Math.floor(Date.now()/1000) + 300 });
+    workos.mockResolvedValueOnce(Response.json({ access_token: token, refresh_token: "synthetic_refresh",
+      user: { id: "user_demo", email: "person@business.example", email_verified: true } }));
+    const result = await flow.callback();
+    expect(result.headers.get("location")).toBe(origin + path);
+    expect(getSetCookies(result).some(c => c.startsWith("__Secure-arx-auth-session=v2."))).toBe(true);
+    const req = workos.mock.calls[0]![0];
+    expect(req.url).toBe("https://api.workos.com/user_management/authenticate");
+    const body = new URLSearchParams(await req.text());
+    expect(body.get("code")).toBe("hosted_code");
+    expect(body.get("grant_type")).toBe("authorization_code");
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body.get("code_verifier")!));
+    expect(Buffer.from(digest).toString("base64url")).toBe(flow.url.searchParams.get("code_challenge"));
+    const attempt = log.mock.calls[0]![0].attempt;
+    expect(attempt).toBeTruthy();
+    expect(attempt).not.toBe(flow.state);
+    expect(log.mock.calls).toEqual(["started", "signed_in"].map(outcome => [{ event: "polynet_sign_in", attempt, outcome }]));
+  });
+
+  test("a provider challenge is never a session and its contents stay out of redirects and logs", async () => {
+    const { workos, log } = setup();
+    const flow = await start();
+    workos.mockResolvedValueOnce(Response.json({ code: "email_verification_required",
+      pending_authentication_token: "secret_pending", email: "person@business.example" }, {status: 403}));
+    const response = await flow.callback();
+    const location = response.headers.get("location");
+    expect(location).toContain(path + "&error=auth_callback_failed");
+    expect(response.headers.get("set-cookie")).not.toContain("auth-session=");
+    expect(log).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "callback_failed" }));
+    expect(JSON.stringify([location, log.mock.calls])).not.toMatch(/secret_pending|business|hosted_code/);
   });
 });

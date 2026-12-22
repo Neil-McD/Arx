@@ -51,6 +51,7 @@ export type UnsealSessionResult =
   | { status: "ok"; session: SealedAuthSession };
 
 export interface PendingAuthFlow {
+  attempt?: string;
   state: string;
   codeVerifier: string;
   redirectTo: string;
@@ -647,6 +648,7 @@ export async function appendAuthFlowCookie(
   const domain = resolveCookieDomain(request, env);
   const signed = await signValue(
     JSON.stringify({
+      attempt: payload.attempt,
       state: String(payload.state ?? "").trim(),
       codeVerifier: String(payload.codeVerifier ?? "").trim(),
       redirectTo: String(payload.redirectTo ?? "").trim(),
@@ -710,6 +712,7 @@ export async function readVerifiedAuthFlow(
   const redirectTo = String(parsed.redirectTo ?? "").trim();
   if (!state || !codeVerifier || !redirectTo) return null;
   return {
+    attempt: typeof parsed.attempt === "string" ? parsed.attempt : undefined,
     state,
     codeVerifier,
     redirectTo,

@@ -35,7 +35,7 @@ Optional:
 
 Desktop auth is now:
 
-1. browser -> same-origin `/api/auth/google/start`
+1. browser -> same-origin `/api/auth/google/start` -> WorkOS hosted AuthKit (`provider=authkit`, email or Google). Keep the historical callback registered. AuthKit must collect verification codes and support resends before redirecting. Forcing GoogleOAuth skips that UI.
 2. callback -> same-origin `/api/auth/google/callback`
 3. opaque session cookie -> `/api/auth/session` and `/api/auth/refresh`
 4. Convex still verifies the upstream JWT family directly
