@@ -21,6 +21,7 @@ import {
   useCommunityEventsController,
   type CommunityEventsRange,
 } from "../../../../shared/useCommunityEventsController";
+import { RESOURCE_DISPLAY_LIMIT } from "../../../../shared/communityClassroom";
 import { useLiveQuery } from "../../../../shared/liveQuery";
 import { coerceGatewayRows } from "../../../../shared/cloudGateway";
 import { useCommunityResourcesTabLifecycle } from "../../../../shared/useCommunityResourcesTabLifecycle";
@@ -278,7 +279,7 @@ export function useWebCommunityContentController(
   const knowledgeLiveArgs = useMemo(
     () =>
       activePage === "community" && communityTab === "resources" && activeCommunityId && eventsSubject
-        ? { authSubject: eventsSubject, communityId: activeCommunityId, limit: 201 }
+        ? { authSubject: eventsSubject, communityId: activeCommunityId, limit: RESOURCE_DISPLAY_LIMIT + 1 }
         : null,
     [activeCommunityId, activePage, communityTab, eventsSubject],
   );

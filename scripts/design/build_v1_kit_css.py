@@ -292,6 +292,11 @@ css += """
 .app .pal button.opt{width:100%;text-align:left;cursor:pointer}
 .app .pal .opt-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app .pal .opt-label b{font-weight:500;color:var(--ink)}
+.app .pal .pal-status{padding:10px 18px;font-size:13px;color:var(--ink2)}
+.app .pal .opt:has(small){height:56px}
+.app .pal .opt-label small{display:block;overflow:hidden;text-overflow:ellipsis;font-size:12px;color:var(--ink2);margin-top:3px}
+.app .pal .opt em{max-width:38%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+@media (max-width:520px){.app .pal .opt:has(small){position:relative;padding-bottom:18px;height:62px}.app .pal .opt-label small{position:absolute;left:38px;right:10px;bottom:8px}}
 .app .pal .pal-mark{width:20px;height:20px;border-radius:6px;font-size:9px}
 @media (max-width:760px){.app.palette-part .veil{background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none}.app.palette-part .pal{left:0;right:0;top:0;bottom:0;width:100%;height:100dvh;margin-left:0;border:0;border-radius:0;box-shadow:none;display:flex;flex-direction:column}.app .pal .q{height:auto;min-height:54px;padding:calc(8px + env(safe-area-inset-top,0px)) 14px 8px}.app .pal-cancel{display:inline-flex;align-items:center;min-height:36px}.app .pal .res{flex:1;max-height:none;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}.app .pal .foot{display:none}}
 

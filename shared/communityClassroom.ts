@@ -1,6 +1,8 @@
 // The classroom (design v1 Knowledge): courses, their lessons in order, and a
 // member's progress through them. Pure, so the page and the tests agree.
 
+export const RESOURCE_DISPLAY_LIMIT = 200;
+
 type LessonLike = { id: string; module_id: string | null; resource_role: string; title: string; sort_order: number | null; created_at: string };
 
 // A course's lessons: its pages (never sources), in the host's order.

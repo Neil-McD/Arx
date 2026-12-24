@@ -194,6 +194,11 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   reserve, finish, attach on Save, clean up, resolve a download) and
   `httpCommunityLessonFiles` (the signed-in upload and download routes);
   Vercel `api/source-url-fetch.js`.
+- **Knowledge search:** Search or ⌘K uses the same authenticated course and
+  lesson reads as Knowledge while a query is active (`usePaletteKnowledge`).
+  `shared/commandPalette.ts` matches titles, descriptions and lesson text locally,
+  with direct course and lesson links. Free communities can search without a
+  Guide. Sources are excluded and member preview hides drafts.
 - **Lesson files (Nov 18):** under a lesson, beside its links, 12 at most
   together. A host's upload streams through `/runtime/lesson_file_upload` the
   way channel attachments do (type read from the bytes, up to 100 MB each,

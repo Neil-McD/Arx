@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { RESOURCE_DISPLAY_LIMIT } from "./communityClassroom";
 import { resolveUsableSession, type EnsureSessionFn } from "./ensureUsableSession";
 import { resolveAuthSubject, type AuthSessionLike } from "./authSession";
 
@@ -22,7 +23,7 @@ type SessionLike = unknown;
 export type ResourceReadState = { status: "idle" | "pending" | "ready" | "error"; error: string | null; hasData: boolean };
 type ResourceCollection = "resources" | "modules";
 const emptyRead = (): ResourceReadState => ({ status: "idle", error: null, hasData: false });
-const RESOURCE_DISPLAY_LIMIT = 200;
+
 
 type ResourceLike = {
   id: string;

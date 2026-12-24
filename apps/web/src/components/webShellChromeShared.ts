@@ -56,6 +56,7 @@ export type WebDesktopShellHeaderProps = {
 };
 
 export type WebCommunityShellProps = {
+  knowledgeSearch?: import("../v1/usePaletteKnowledge").KnowledgeSearch;
   showMobileShell: boolean;
   showMobileGlobalShell: boolean;
   mobileOverlay: MobileOverlay;

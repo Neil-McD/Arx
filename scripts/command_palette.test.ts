@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchScore, paletteItems, paletteSections, type PalettePlace } from "../shared/commandPalette";
+import { knowledgeEntries, matchScore, paletteItems, paletteSections, type PalettePlace } from "../shared/commandPalette";
 
 const places: PalettePlace[] = [
   { id: "home", label: "Home", icon: "home" },
@@ -119,5 +119,47 @@ describe("command palette", () => {
     expect(desktopShell.onSelectCommunityTab).toHaveBeenNthCalledWith(1, "agent");
     expect(desktopShell.onToggleDirectMessages).toHaveBeenCalledOnce();
     expect(desktopShell.onSelectCommunityTab).toHaveBeenNthCalledWith(2, "pods");
+  });
+});
+
+describe("Knowledge in Search", () => {
+  const course = { community_id: "c", id: "start", module_status: "live" as const, name: "Business Brain", description_md: "A working knowledge base" };
+  const lesson = { community_id: "c", module_id: course.id, id: "first", title: "Build your Business Brain", resource_role: "page" as const, body_md: "Save an example." };
+  const options = { places, suggestions, communities };
+  const knowledge = knowledgeEntries("c", "builders", false, [
+    { ...course, id: "advanced", name: "Business Brain Advanced", description_md: "Advanced workflows" }, course,
+  ], [lesson, { ...lesson, id: "second", title: "Connect your data", body_md: "Find the **Business Brain** inside your workspace." }]);
+  it("opens an exact course ahead of prefixes, lessons and body matches, even on Free", () => {
+    const items = paletteItems(paletteSections({ ...options, query: " business  BRAIN ", ask: false, knowledge }));
+    expect(items).toMatchObject([
+      { kind: "knowledge", path: "/c/builders/knowledge/start", hint: "Course" },
+      { path: "/c/builders/knowledge/advanced" },
+      { path: "/c/builders/knowledge/start/first", hint: "Lesson · Business Brain" },
+      { path: "/c/builders/knowledge/start/second", snippet: "Find the Business Brain inside your workspace." },
+    ]);
+  });
+  it("matches partial words, preserves shortcuts and keeps Guide last", () => {
+    const search = (query: string) => paletteItems(paletteSections({ ...options, query, knowledge }));
+    expect(search("brai")[0].kind).toBe("knowledge");
+    expect(search("brai").at(-1)?.kind).toBe("ask");
+    expect(search("working knowledge")[0]).toMatchObject({ label: "Business Brain", snippet: course.description_md });
+    expect(search("#brain").some(item => item.kind === "knowledge")).toBe(false);
+    expect(search("knowledge")[0]).toMatchObject({ kind: "place" });
+    expect(search("").some(item => item.kind === "knowledge")).toBe(false);
+  });
+  it("excludes sources, drafts, empty member lessons, unassigned pages and other communities", () => {
+    const modules = [course, { ...course, id: "draft", module_status: "draft" as const }, { ...course, id: "else", community_id: "other" }];
+    const rows = [lesson, { ...lesson, id: "hidden", module_id: "draft" }, { ...lesson, id: "private", resource_role: "source" as const },
+      { ...lesson, id: "outside", community_id: "other" }, { ...lesson, id: "orphan", module_id: null }, { ...lesson, id: "blank", body_md: "" }];
+    const ids = (canManage: boolean) => knowledgeEntries("c", "builders", canManage, modules, rows).map(row => row.item.id);
+    expect(ids(false)).toEqual(["course:start", "lesson:first"]);
+    expect(ids(true)).toEqual(["course:start", "course:draft", "lesson:first", "lesson:hidden", "lesson:blank"]);
+  });
+  it("keeps same-name lessons in different courses distinct and caps the list", () => {
+    const modules = Array.from({ length: 9 }, (_, i) => ({ ...course, id: "c" + i, name: "Course " + i }));
+    const entries = knowledgeEntries("c", "builders", false, modules, modules.map(m => ({ ...lesson, module_id: m.id })));
+    const items = paletteItems(paletteSections({ ...options, query: lesson.title, ask: false, knowledge: entries }));
+    expect(items).toHaveLength(6);
+    expect(items[1]).toMatchObject({ hint: "Lesson · Course 1", path: "/c/builders/knowledge/c1/first" });
   });
 });

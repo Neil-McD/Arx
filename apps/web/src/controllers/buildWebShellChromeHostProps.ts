@@ -17,6 +17,7 @@ import type { CommunityShellCommunity } from "../../../../shared/communityTypes"
 type CommunityLike = CommunityShellCommunity;
 
 export function buildWebShellChromeHostProps(params: {
+  knowledgeSearch?: WebShellChromeHostProps["communityShell"]["knowledgeSearch"];
   account?: Omit<WebAccountMenuProps, "onOpenSettings">;
   onToggleDirectMessages: () => void;
   isDirectMessagesOpen: boolean;
@@ -225,6 +226,7 @@ export function buildWebShellChromeHostProps(params: {
       onBackToCommunity: params.handleTopbarBackToCommunity,
     },
     communityShell: {
+      knowledgeSearch: params.knowledgeSearch,
       showMobileShell: params.showMobileShell,
       showMobileGlobalShell: params.showMobileGlobalShell,
       mobileOverlay: params.mobileOverlay,

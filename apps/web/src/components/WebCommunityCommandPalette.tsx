@@ -89,6 +89,6 @@ export function WebCommunityCommandPalette({ communityShell }: { communityShell:
     },
   }), [shell]);
 
-  return <KitCommandPalette places={places} suggestions={isHost ? HOST_SUGGESTIONS : MEMBER_SUGGESTIONS} communities={communities} actions={actions}
+  return <KitCommandPalette knowledgeSearch={shell.knowledgeSearch} places={places} suggestions={isHost ? HOST_SUGGESTIONS : MEMBER_SUGGESTIONS} communities={communities} actions={actions}
     communityId={shell.activeCommunity?.id ?? null} agentOn={agentOn} />;
 }

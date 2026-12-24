@@ -1578,6 +1578,9 @@ export default function App() {
     // enrolled-member experience directly without getting kicked out.
   };
   const shellChromeHostProps = buildWebShellChromeHostProps({
+    knowledgeSearch: shownSession && canViewActiveCommunityPolynet && selectedActiveCommunitySlug && !isLoadingCommunityAccess
+      ? { session: shownSession, slug: selectedActiveCommunitySlug, canManage: canManageResourcesActiveCommunity && !memberPreview.active }
+      : undefined,
     account: buildWebShellAccountProps({
       canonicalSessionUserId,
       displayName,
