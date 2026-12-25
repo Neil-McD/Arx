@@ -1,6 +1,8 @@
 import { internal } from "./_generated/api";
 
 type RuntimeAuthBeginGoogleSignInInput = {
+  // "google" or "email" when the person already chose; otherwise AuthKit asks.
+  method?: unknown;
   redirect_to?: unknown;
   code_challenge?: unknown;
   code_challenge_method?: unknown;
@@ -489,9 +491,11 @@ export function registerRuntimeAuthRoutes(args: RegisterRuntimeAuthRoutesArgs): 
       authUrl.searchParams.set("code_challenge", codeChallenge);
       authUrl.searchParams.set("code_challenge_method", codeChallengeMethod);
       if (isWorkOsAuth) {
-        // Let AuthKit complete inbox verification (including Google identities
-        // on third-party domains) before issuing a PKCE code to our callback.
-        authUrl.searchParams.set("provider", "authkit");
+        // AuthKit completes inbox verification before issuing a PKCE code. Going
+        // straight to Google skips its page; the callback sends the few Google
+        // identities that still need verifying back here without a method.
+        authUrl.searchParams.set("provider", input.method === "google" ? "GoogleOAuth" : "authkit");
+        if (input.method === "email") authUrl.searchParams.set("screen_hint", "sign-up");
       } else {
         authUrl.searchParams.set("scope", resolveOAuthScope());
         const audience = resolveOAuthAudience();

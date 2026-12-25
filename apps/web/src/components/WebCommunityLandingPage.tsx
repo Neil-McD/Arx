@@ -9,6 +9,7 @@ import { ConnectedMemberEntry } from "./ConnectedMemberEntry";
 import { CommunityAvatar } from "../../../../shared/CommunityAvatar";
 import { StableFramedMedia } from "../../../../shared/StableFramedMedia";
 import { UserAvatar } from "../../../../shared/UserAvatar";
+import type { SignInMethod } from "../../../../shared/signInMethod";
 import {
   cancelCommunityJoinRequestFromLanding,
   fetchCommunityLanding,
@@ -99,8 +100,38 @@ function planPrice(plan: CommunityLandingPlan): string {
   return `${plan.price}/${plan.billing_period === "annual" ? "year" : "month"}`;
 }
 
-function loginHref(returnTo: string): string {
-  return `/login?returnTo=${encodeURIComponent(returnTo)}`;
+function loginHref(returnTo: string, method?: SignInMethod): string {
+  return `/login?returnTo=${encodeURIComponent(returnTo)}${method ? `&with=${method}` : ""}`;
+}
+
+// The choice is made here, on the community's own page, so nobody has to make
+// it on a page that doesn't say where they are.
+export function SignInChoices(props: { returnTo: string }) {
+  return (
+    <>
+      <a className="cl-primary cl-google" href={loginHref(props.returnTo, "google")}>
+        <GoogleMark />Continue with Google
+      </a>
+      <a className="cl-secondary cl-email" href={loginHref(props.returnTo, "email")}>Continue with email</a>
+    </>
+  );
+}
+
+function GoogleMark() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+    </svg>
+  );
+}
+
+function joinReturnPath(slug: string): string {
+  const params = new URLSearchParams(window.location.search);
+  params.set("intent", "join");
+  return `/c/${slug}?${params.toString()}`;
 }
 
 export function selectInitialLandingPlanIndex(
@@ -305,9 +336,7 @@ function CommunityOffer(props: Props) {
   const join = useCallback(async () => {
     if (!data || props.sessionCheckPending) return;
     if (!props.session) {
-      const nextParams = new URLSearchParams(window.location.search);
-      nextParams.set("intent", "join");
-      window.location.assign(loginHref(`/c/${slug}?${nextParams.toString()}`));
+      window.location.assign(loginHref(joinReturnPath(slug)));
       return;
     }
     setPhase({ kind: "busy" }); setError(null);
@@ -375,6 +404,7 @@ function CommunityOffer(props: Props) {
   const c = data!.community;
   const viewer = data!.viewer;
   const hereNow = `/c/${slug}${window.location.search}`;
+  const joinReturn = joinReturnPath(slug);
   const joinCard = renderJoinCard();
   const showOwnerNote = data!.is_owner && (!c.about || !c.banner_url || !c.one_liner);
 
@@ -406,7 +436,7 @@ function CommunityOffer(props: Props) {
     if (phase.kind === "paid_signed_out") {
       return (
         <Card title="Almost there" note="Sign in with the email you paid with to finish joining. Your membership starts as soon as Stripe confirms the payment.">
-          <a className="cl-primary" href={loginHref(hereNow)}>Sign in to finish</a>
+          <SignInChoices returnTo={hereNow} />
         </Card>
       );
     }
@@ -594,12 +624,19 @@ function CommunityOffer(props: Props) {
       );
     }
     const asks = d.gate === "request_access";
+    // Signing in is how a visitor joins, so the buttons say how. They come back
+    // to intent=join, which finishes it without another tap. Shown while their
+    // session is still being checked, unless they're on their way back.
+    const visiting = !d.signed_in && !props.session && !(props.sessionCheckPending && intent === "join");
     return (
       <Card title={`Join ${name}`} note={asks ? "The host reviews each request. You'll hear back by email." : `Free to join.${c.member_count > 1 ? ` ${c.member_count.toLocaleString()} members.` : ""}`}>
-        <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void join()}>
-          {phase.kind === "busy" ? (asks ? "Sending…" : "Joining…") : props.sessionCheckPending ? "Checking…" : asks ? (viewer?.state === "denied" ? "Ask again" : "Ask to join") : "Join"}
-        </button>
-        {!d.signed_in ? <p className="cl-fine">Sign in with email or Google.</p> : null}
+        {visiting ? (
+          <SignInChoices returnTo={joinReturn} />
+        ) : (
+          <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void join()}>
+            {phase.kind === "busy" ? (asks ? "Sending…" : "Joining…") : props.sessionCheckPending ? "Checking…" : asks ? (viewer?.state === "denied" ? "Ask again" : "Ask to join") : "Join"}
+          </button>
+        )}
         {errorLine}
         {footer}
         {signInLine}

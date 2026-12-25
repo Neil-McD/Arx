@@ -23,7 +23,7 @@ The system has four jobs:
 - Tab-local sign-in UX state and visibility-gated auto-refresh
 
 ### Same-origin auth bridge (`api/auth/*`)
-- `GET /api/auth/google/start` — starts hosted WorkOS AuthKit with PKCE. The historical path is retained for registered redirects. Email and Google both complete any required inbox verification on AuthKit, including resend, before Polynet receives a code.
+- `GET /api/auth/google/start` — starts hosted WorkOS AuthKit with PKCE. The historical path is retained for registered redirects. Email and Google both complete any required inbox verification on AuthKit, including resend, before a session exists. `with=google` goes straight to Google and falls back to AuthKit only when verification is needed.
 - `GET /api/auth/google/callback` — exchanges PKCE code and seals the first-party session cookie directly
 - `GET /api/auth/session` — unseals the cookie locally; serves fresh tokens with **zero network calls** and refreshes near expiry
 - `POST /api/auth/refresh` — returns fresh tokens directly when non-forced; refreshes with WorkOS when near expiry or forced and re-seals the cookie
@@ -52,6 +52,7 @@ In Cloudflare Workers logs for `polynet-web`, filter structured logs by
 `event = polynet_sign_in` and group by `attempt`. Each start has a random ID
 stored in the signed flow cookie, independent of OAuth state. A `started`
 event should end in `signed_in`, `start_failed` or `callback_failed`.
+`needs_verification` marks a Google attempt that carried on at AuthKit.
 A start without a matching outcome after the 20-minute cookie lifetime
 indicates an incomplete attempt. A lost cookie can leave an unmatched failure.
 Count attempts separately from users. WorkOS events distinguish challenges,

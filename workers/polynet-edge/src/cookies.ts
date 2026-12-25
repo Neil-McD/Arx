@@ -1,3 +1,4 @@
+import { readSignInMethod, type SignInMethod } from "../../../shared/signInMethod";
 import { readEnv, type EdgeEnv } from "./env";
 
 const AUTH_SESSION_COOKIE_NAME_SECURE = "__Secure-arx-auth-session";
@@ -52,6 +53,7 @@ export type UnsealSessionResult =
 
 export interface PendingAuthFlow {
   attempt?: string;
+  method?: SignInMethod;
   state: string;
   codeVerifier: string;
   redirectTo: string;
@@ -649,6 +651,7 @@ export async function appendAuthFlowCookie(
   const signed = await signValue(
     JSON.stringify({
       attempt: payload.attempt,
+      method: payload.method,
       state: String(payload.state ?? "").trim(),
       codeVerifier: String(payload.codeVerifier ?? "").trim(),
       redirectTo: String(payload.redirectTo ?? "").trim(),
@@ -713,6 +716,7 @@ export async function readVerifiedAuthFlow(
   if (!state || !codeVerifier || !redirectTo) return null;
   return {
     attempt: typeof parsed.attempt === "string" ? parsed.attempt : undefined,
+    method: readSignInMethod(parsed.method),
     state,
     codeVerifier,
     redirectTo,

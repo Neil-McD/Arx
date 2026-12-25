@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { beginOAuthSignIn } from "../auth";
 import { WaitScreen } from "../components/WaitScreen";
+import { readSignInMethod } from "../../../../shared/signInMethod";
 import {
   applyShellVariantToAppPath,
   DEFAULT_POST_SIGN_IN_PATH,
@@ -51,6 +52,7 @@ export function LoginTrampolineRoute() {
     console.info("[auth][probe] login_trampoline_entered", { returnTo });
     void beginOAuthSignIn({
       returnTo,
+      method: readSignInMethod(new URLSearchParams(window.location.search).get("with")),
     })
       .then((url) => {
         if (!url.ok) {

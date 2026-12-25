@@ -1,3 +1,4 @@
+import type { SignInMethod } from "./signInMethod";
 import {
   probeConvexAuthenticatedActorSessionDetailed,
   type ConvexAuthenticatedSessionProbeResult,
@@ -340,10 +341,12 @@ export type BeginOAuthSignInUrlResult =
 
 export async function beginOAuthSignIn(params: {
   returnTo?: string;
+  method?: SignInMethod;
 }): Promise<BeginOAuthSignInUrlResult> {
   const authUrl = new URL(buildSameOriginAuthUrl(AUTH_GATEWAY_BEGIN_PATH));
   const returnTo = readString(params.returnTo);
   if (returnTo) authUrl.searchParams.set("return_to", returnTo);
+  if (params.method) authUrl.searchParams.set("with", params.method);
   return { ok: true, authUrl: authUrl.toString() };
 }
 

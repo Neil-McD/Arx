@@ -21,6 +21,7 @@ import {
   toClientSessionPayload,
 } from "./cookies";
 import type { EdgeEnv } from "./env";
+import { readSignInMethod, type SignInMethod } from "../../../shared/signInMethod";
 
 const BOOTSTRAP_FRESH_THRESHOLD_SEC = 60;
 const IDLE_TOUCH_INTERVAL_MS = 15 * 60 * 1000;
@@ -80,7 +81,7 @@ async function readOptionalJsonBody(request: Request): Promise<Record<string, un
 
 // One opaque correlation id per attempt, independent of OAuth state. Never
 // log URLs, provider payloads, account identifiers, codes or credentials.
-function authEvent(attempt: string, outcome: "started" | "start_failed" | "callback_failed" | "signed_in") {
+function authEvent(attempt: string, outcome: "started" | "start_failed" | "needs_verification" | "callback_failed" | "signed_in") {
   console.info({ event: "polynet_sign_in", attempt, outcome });
 }
 
@@ -90,7 +91,21 @@ export async function handleGoogleAuthStart(request: Request, env: EdgeEnv): Pro
   }
 
   const url = new URL(request.url);
-  const returnTo = normalizeReturnToPath(url.searchParams.get("return_to"));
+  const attempt = crypto.randomUUID();
+  authEvent(attempt, "started");
+  return await beginSignIn(request, env, {
+    attempt,
+    returnTo: normalizeReturnToPath(url.searchParams.get("return_to")),
+    method: readSignInMethod(url.searchParams.get("with")),
+  });
+}
+
+// Every pass gets its own PKCE verifier, state and signed cookie.
+async function beginSignIn(
+  request: Request,
+  env: EdgeEnv,
+  { attempt, returnTo, method }: { attempt: string; returnTo: string; method?: SignInMethod },
+): Promise<Response> {
   const origin = getRequestOrigin(request);
   if (!origin) {
     return new Response("Missing host header.", { status: 400 });
@@ -99,8 +114,6 @@ export async function handleGoogleAuthStart(request: Request, env: EdgeEnv): Pro
   const codeVerifier = randomBase64Url(64);
   const codeChallenge = await createCodeChallenge(codeVerifier);
   const state = randomBase64Url(24);
-  const attempt = crypto.randomUUID();
-  authEvent(attempt, "started");
 
   const startFailed = () => {
     authEvent(attempt, "start_failed");
@@ -118,6 +131,7 @@ export async function handleGoogleAuthStart(request: Request, env: EdgeEnv): Pro
         code_challenge: codeChallenge,
         code_challenge_method: "S256",
         state,
+        ...(method ? { method } : null),
       },
       env,
     );
@@ -136,6 +150,7 @@ export async function handleGoogleAuthStart(request: Request, env: EdgeEnv): Pro
     {
       state,
       attempt,
+      method,
       codeVerifier,
       redirectTo,
       returnTo,
@@ -222,6 +237,13 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
   }
 
   if (!exchangeResponse.ok) {
+    // Google vouched for them, but WorkOS still wants to check this inbox. Its
+    // own page can do that, so carry on there to the same place. Only once:
+    // that pass has no method, so a second refusal is an ordinary failure.
+    if (pending.method === "google" && (await readErrorCode(exchangeResponse)) === "email_verification_required") {
+      authEvent(attempt, "needs_verification");
+      return await beginSignIn(request, env, { attempt, returnTo: pending.returnTo });
+    }
     // Never reflect an upstream response (which may include a pending
     // authentication token) into a redirect.
     return redirectWithError("Sign-in could not be completed. Please try again.");

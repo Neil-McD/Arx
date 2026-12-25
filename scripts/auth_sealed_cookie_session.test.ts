@@ -472,13 +472,16 @@ describe("hosted sign-in for business email and Google", () => {
 
   const origin = "https://www.polynet.ai";
   const path = "/c/ai-employee-builders?intent=join&ref=invite";
-  async function start() {
+  async function start(choice = "", provider = "authkit") {
     const start = await handleGoogleAuthStart(
-      new Request(origin + "/api/auth/google/start?return_to=" + encodeURIComponent(path)), baseEnv,
+      new Request(origin + "/api/auth/google/start?return_to=" + encodeURIComponent(path) + choice), baseEnv,
     );
+    return follow(start, provider);
+  }
+  function follow(start: Response, provider: string) {
     const url = new URL(start.headers.get("location")!);
     expect(url.origin + url.pathname).toBe("https://api.workos.com/user_management/authorize");
-    expect(url.searchParams.get("provider")).toBe("authkit");
+    expect(url.searchParams.get("provider")).toBe(provider);
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
     const callback = url.searchParams.get("redirect_uri");
     expect(callback).toBe(origin + "/api/auth/google/callback");
@@ -522,5 +525,49 @@ describe("hosted sign-in for business email and Google", () => {
     expect(response.headers.get("set-cookie")).not.toContain("auth-session=");
     expect(log).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "callback_failed" }));
     expect(JSON.stringify([location, log.mock.calls])).not.toMatch(/secret_pending|business|hosted_code/);
+  });
+
+  test("someone who picked Google goes straight there, and someone who picked email starts at sign-up", async () => {
+    setup();
+    const google = await start("&with=google", "GoogleOAuth");
+    expect(google.url.searchParams.get("screen_hint")).toBeNull();
+    expect((await start("&with=email")).url.searchParams.get("screen_hint")).toBe("sign-up");
+    for (const other of ["", "&with=", "&with=Google", "&with=GitHubOAuth"]) {
+      expect((await start(other)).url.searchParams.get("screen_hint")).toBeNull();
+    }
+  });
+
+  test("a Google address that still needs checking carries on at the hosted page, once, to the same place", async () => {
+    const { workos, log } = setup();
+    const google = await start("&with=google", "GoogleOAuth");
+    const challenge = () => Response.json({ code: "email_verification_required",
+      pending_authentication_token: "secret_pending", email: "person@business.example" }, { status: 403 });
+    workos.mockResolvedValueOnce(challenge());
+    const onward = await google.callback();
+    const hosted = follow(onward, "authkit");
+    // A fresh attempt in every way that matters, under the same log id.
+    expect(hosted.state).not.toBe(google.state);
+    expect(hosted.url.searchParams.get("code_challenge")).not.toBe(google.url.searchParams.get("code_challenge"));
+    expect(getSetCookies(onward).some((c) => c.includes("auth-session="))).toBe(false);
+
+    const token = encodeJwt({ sub: "user_demo", sid: "session_demo", exp: Math.floor(Date.now() / 1000) + 300 });
+    workos.mockResolvedValueOnce(Response.json({ access_token: token, refresh_token: "synthetic_refresh",
+      user: { id: "user_demo", email: "person@business.example", email_verified: true } }));
+    expect((await hosted.callback()).headers.get("location")).toBe(origin + path);
+    expect(log.mock.calls.map(([event]) => event.outcome)).toEqual(["started", "needs_verification", "signed_in"]);
+    expect(new Set(log.mock.calls.map(([event]) => event.attempt)).size).toBe(1);
+
+    // Asked again there, it stops instead of going round and round.
+    workos.mockResolvedValueOnce(challenge()).mockResolvedValueOnce(challenge());
+    const second = await (await follow(await (await start("&with=google", "GoogleOAuth")).callback(), "authkit")).callback();
+    expect(second.headers.get("location")).toContain("error=auth_callback_failed");
+    expect(JSON.stringify([onward.headers.get("location"), second.headers.get("location"), log.mock.calls])).not.toMatch(/secret_pending|business|hosted_code/);
+  });
+
+  test("any other refusal from Google is an ordinary failure", async () => {
+    const { workos } = setup();
+    const google = await start("&with=google", "GoogleOAuth");
+    workos.mockResolvedValueOnce(Response.json({ code: "invalid_grant" }, { status: 400 }));
+    expect((await google.callback()).headers.get("location")).toContain("error=auth_callback_failed");
   });
 });
