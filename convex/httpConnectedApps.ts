@@ -3,6 +3,7 @@
 import { ConvexError } from "convex/values";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 import { internal } from "./_generated/api";
+import { DESKTOP_ORIGIN } from "../shared/connectedAppMemberScopes";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { normalizeCommunityAcquisitionAttribution } from "./distributionAttributionCore";
 
@@ -32,7 +33,7 @@ async function requireApp(ctx: any, req: Request) {
   return app ? { ...app, appSecretHash } : json(401, { error: "app_secret_invalid" });
 }
 
-function opaqueToken(prefix: "pmem_" | "pch_") {
+function opaqueToken(prefix: "pmem_" | "pch_" | "pdesk_") {
   return prefix + Array.from(crypto.getRandomValues(new Uint8Array(32)),
     byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -273,16 +274,36 @@ async function oauthRequest(ctx: any, req: Request, revoke: boolean) {
   const reply = (status: number, payload: unknown) => origin ? withOrigin(json(status, payload), origin) : json(status, payload);
   const auth = server ? { appSecretHash: app.appSecretHash } : { origin };
   if (revoke) {
-    if (typeof body.token !== "string" || !/^pmem_[a-f0-9]{64}$/.test(body.token)) {
+    const refresh = origin === DESKTOP_ORIGIN && typeof body.token === "string" && /^pdesk_[a-f0-9]{64}$/.test(body.token);
+    if (typeof body.token !== "string" || (!refresh && !/^pmem_[a-f0-9]{64}$/.test(body.token))) {
       return server ? json(200, {}) : reply(400, { error: "invalid_request" });
     }
     const result = await ctx.runMutation(internal.connectedApps.revokeConnectedAppMemberSessionInternal, {
-      ...auth, appId: app.appId, tokenHash: await sha256Hex(body.token),
+      ...auth, appId: app.appId, tokenHash: await sha256Hex(body.token), ...(refresh ? { refresh: true } : {}),
     });
     return !server && !result ? json(401, { error: "invalid_client" }) : reply(200, {});
   }
   const field = (value: unknown) => typeof value === "string" ? (server ? value.trim() : value) : "";
   const grantType = field(body.grant_type);
+  if (grantType === "refresh_token" && origin === DESKTOP_ORIGIN) {
+    const previous = field(body.refresh_token);
+    if (!/^pdesk_[a-f0-9]{64}$/.test(previous) ||
+        Object.keys(body).some(key => !["grant_type", "refresh_token", "client_id"].includes(key))) {
+      return reply(400, { error: "invalid_request" });
+    }
+    const member = opaqueToken("pmem_"), refresh = opaqueToken("pdesk_");
+    const result = await ctx.runMutation(internal.connectedApps.rotateDesktopSessionInternal, {
+      appId: app.appId, origin, refreshHash: await sha256Hex(previous),
+      nextRefreshHash: await sha256Hex(refresh), memberTokenHash: await sha256Hex(member),
+    });
+    if (result.error === "too_early") {
+      const response = reply(429, { error: "temporarily_unavailable" });
+      response.headers.set("Retry-After", String(result.retryAfter));
+      return response;
+    }
+    if (result.error) return reply(result.error === "access_denied" ? 403 : 400, { error: result.error });
+    return reply(200, { ...result, member_token: member, token_type: "PolynetMember", refresh_token: refresh });
+  }
   const code = field(body.code);
   const redirectUri = field(body.redirect_uri);
   const codeVerifier = field(body.code_verifier);
@@ -291,13 +312,18 @@ async function oauthRequest(ctx: any, req: Request, revoke: boolean) {
     return reply(400, { error: "invalid_request" });
   }
   const memberToken = opaqueToken("pmem_");
+  const refreshToken = origin === DESKTOP_ORIGIN ? opaqueToken("pdesk_") : null;
   const exchanged = await ctx.runMutation(internal.connectedApps.exchangeConnectedAppAuthCodeInternal, {
     ...auth, appId: app.appId, communityId: app.communityId, codeHash: await sha256Hex(code),
     memberTokenHash: await sha256Hex(memberToken), redirectUri, codeVerifier,
+    ...(refreshToken ? { refreshTokenHash: await sha256Hex(refreshToken) } : {}),
   });
   if (!exchanged.ok) return reply(400, { error: exchanged.error });
   return reply(200, {
     user: exchanged.user, access: exchanged.access,
+    ...(exchanged.refresh_expires_in && refreshToken ? {
+      refresh_token: refreshToken, refresh_expires_in: exchanged.refresh_expires_in,
+    } : {}),
     ...(exchanged.scope ? {
       member_token: memberToken, token_type: "PolynetMember",
       expires_in: exchanged.expires_in, scope: exchanged.scope,

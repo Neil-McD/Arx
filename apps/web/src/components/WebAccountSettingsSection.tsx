@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 
 import type { CloudFounderBillingOverview } from "../../../../shared/cloudFounderBillingGateway";
-import { SettingsGroup, SettingsRow } from "./SettingsRows";
+import { endDesktopSignIn, fetchDesktopSignIns, type DesktopSignIn } from "../../../../shared/cloudConnectedAppsGateway";
+import { SettingsButton, SettingsGroup, SettingsRow, SettingsNote } from "./SettingsRows";
 import { SIGN_OUT_FAILED } from "./WebAccountMenu";
 
 type SessionLike = {
@@ -101,6 +102,53 @@ export function WebAccountSettingsSection(
           </SettingsRow>
         )}
       </SettingsGroup>
+      {props.session && <DesktopSignIns key={props.session.user.id} session={props.session} />}
+    </>
+  );
+}
+
+function DesktopSignIns({ session }: { session: NonNullable<SessionLike> }) {
+  const [rows, setRows] = useState<DesktopSignIn[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void fetchDesktopSignIns(session).then(next => {
+      if (active) { setRows(next); setError(false); }
+    }).catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [session, reload]);
+  const revoke = async (id: string) => {
+    if (busy) return;
+    setBusy(id);
+    try {
+      await endDesktopSignIn(session, id);
+      setRows(current => current.filter(row => row.id !== id));
+      setReload(n => n + 1);
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(null);
+    }
+  };
+  if (!rows.length && !error) return null;
+  return (
+    <>
+      <SettingsGroup label="Desktop sign-ins">
+        {rows.map(row => (
+          <SettingsRow key={row.id} label={`${row.app} · ${row.community}`}
+            help={`Signed in ${new Date(row.createdAt).toLocaleString()} · Expires ${new Date(row.expiresAt).toLocaleDateString()}`}>
+            <SettingsButton disabled={Boolean(busy)} onClick={() => void revoke(row.id)}>
+              {busy === row.id ? "Stopping…" : "Stop updates"}
+            </SettingsButton>
+          </SettingsRow>
+        ))}
+        {error && <SettingsRow label="Couldn’t confirm your desktop sign-ins">
+          <SettingsButton onClick={() => setReload(n => n + 1)}>Retry</SettingsButton>
+        </SettingsRow>}
+      </SettingsGroup>
+      {rows.length > 0 && <SettingsNote>Stopping updates signs the app out. Copies already on that computer stay there.</SettingsNote>}
     </>
   );
 }

@@ -109,6 +109,14 @@ community context, and member interactions and autonomous community-agent author
 
 ### Connected app authority
 
+- A renewable desktop sign-in requires explicit browser consent, S256 PKCE,
+  the registered loopback callback and exactly `member:read`. A code for a
+  short sign-in cannot be upgraded. Recheck the original account, app, seat,
+  community and current permissions for renewal and for each content request.
+- Rotate the bearer and renewal credential together. Store hashes only and
+  keep the original consent deadline. Reuse of a spent renewal or a member
+  stopping their own sign-in ends both credentials for that sign-in. Ending
+  access prevents further reads. It cannot erase an existing offline copy.
 - Managed characters share the community Guide's funding and member permissions.
   The app, member, community and character identify a private conversation.
   Archiving a character blocks approval posts and tool access. Usage already
@@ -121,6 +129,9 @@ community context, and member interactions and autonomous community-agent author
 
 ## Current product rules (configurable, not invariant)
 
+- Public connected apps get at most four hours per bearer. A member can
+  explicitly allow read-only desktop renewals for up to 30 days. Confidential
+  app sessions retain their eight-hour limit.
 - Each connected app can run one queued or running Guide turn per member and
   community. An unanswered approval holds only its own thread.
 - Builders can save up to 12 active characters and 48 total per community.

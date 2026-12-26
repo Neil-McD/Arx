@@ -1,9 +1,27 @@
 import { expect, test } from "vitest";
+import { requestsDesktopRenewal } from "../shared/connectedAppMemberScopes";
 import { selectInitialLandingPlanIndex } from "../apps/web/src/components/WebCommunityLandingPage";
 import {
   buildOAuthRedirectUrl,
   isConnectedAppAuthorizePathname,
 } from "../apps/web/src/components/WebConnectedAppAuthorizePage";
+
+test("the desktop consent choice appears only for the exact loopback callback with one offline request", () => {
+  const params = new URLSearchParams({ redirect_uri: "http://127.0.0.1:47615/connected" });
+  expect(requestsDesktopRenewal(params)).toBe(false);
+  params.set("access_type", "offline");
+  expect(requestsDesktopRenewal(params)).toBe(true);
+  for (const redirect of ["https://other.example/connected", "http://127.0.0.1:47615/", "http://localhost:47615/connected"]) {
+    const other = new URLSearchParams(params);
+    other.set("redirect_uri", redirect);
+    expect(requestsDesktopRenewal(other)).toBe(false);
+  }
+  const duplicate = new URLSearchParams(params);
+  duplicate.append("redirect_uri", "https://other.example/connected");
+  expect(requestsDesktopRenewal(duplicate)).toBe(false);
+  params.append("access_type", "offline");
+  expect(requestsDesktopRenewal(params)).toBe(false);
+});
 
 test("selectInitialLandingPlanIndex pre-selects requested tier or billing period cleanly", () => {
   const plans = [

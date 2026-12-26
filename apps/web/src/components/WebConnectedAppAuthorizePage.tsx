@@ -14,7 +14,7 @@ import {
   sanitizeOAuthAuthorizeReturnPath,
   stripShellVariantFromPathname,
 } from "../../../../shared/webAppRouteState";
-import { parseConnectedAppScopes } from "../../../../shared/connectedAppMemberScopes";
+import { parseConnectedAppScopes, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
 import { bindGlobalAttributionToCommunity } from "../../../../shared/distributionAttribution";
 import "./WebCommunityLandingPage.css";
 
@@ -52,6 +52,9 @@ function errorMessageForCode(code: string): string {
 }
 
 function formatSessionDuration(seconds: number): string {
+  if (seconds >= 86400 && seconds % 86400 === 0) {
+    return seconds === 86400 ? "1 day" : `${seconds / 86400} days`;
+  }
   if (seconds >= 3600 && seconds % 3600 === 0) {
     const hours = seconds / 3600;
     return hours === 1 ? "1 hour" : `${hours} hours`;
@@ -79,6 +82,7 @@ export function WebConnectedAppAuthorizePage() {
       codeChallenge: String(params.get("code_challenge") ?? "").trim(),
       codeChallengeMethod: String(params.get("code_challenge_method") ?? "").trim(),
       scope: params.get("scope") ?? undefined,
+      desktopRenewal: requestsDesktopRenewal(params),
       duplicateScope: params.getAll("scope").length > 1,
       state: params.get("state"),
       prompt: String(params.get("prompt") ?? "").trim().toLowerCase(),
@@ -144,6 +148,7 @@ export function WebConnectedAppAuthorizePage() {
     setLoadingContext(true);
     void fetchConnectedAppAuthorizeContext({
       session,
+      desktopRenewal: query.desktopRenewal,
       clientId: query.clientId,
       redirectUri: query.redirectUri,
       codeChallenge: query.codeChallenge,
@@ -168,7 +173,7 @@ export function WebConnectedAppAuthorizePage() {
     return () => { cancelled = true; };
   }, [session, paramError, query]);
 
-  const handleApprove = async (options?: { joinCommunity?: boolean }) => {
+  const handleApprove = async (options?: { joinCommunity?: boolean; remember?: boolean }) => {
     if (!session || !context || !context.ok || busy) return;
     const inlineJoin = Boolean(options?.joinCommunity && context.can_join_inline);
     if (query.scope !== undefined && !context.access.allowed && !inlineJoin) return;
@@ -177,6 +182,7 @@ export function WebConnectedAppAuthorizePage() {
     try {
       const approved = await approveConnectedAppAuthorization({
         session,
+        desktopRenewal: Boolean(query.desktopRenewal && context.desktop_ttl_seconds && options?.remember),
         clientId: query.clientId,
         redirectUri: context.redirect_uri,
         codeChallenge: query.codeChallenge,
@@ -216,6 +222,7 @@ export function WebConnectedAppAuthorizePage() {
       !context ||
       !context.ok ||
       !context.already_approved ||
+      query.desktopRenewal ||
       query.prompt === "consent" ||
       autoApprovedRef.current
     ) {
@@ -225,7 +232,7 @@ export function WebConnectedAppAuthorizePage() {
     setAutoReturning(true);
     void handleApprove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, context, query.prompt]);
+  }, [session, context, query.prompt, query.desktopRenewal]);
 
   const handleCancel = () => {
     if (!context || !context.ok || busy) return;
@@ -327,13 +334,17 @@ export function WebConnectedAppAuthorizePage() {
     };
 
     const isPublicBrowserApp = context.client_kind === "public";
+    const desktop = query.desktopRenewal && context.desktop_ttl_seconds
+      ? formatSessionDuration(context.desktop_ttl_seconds) : null;
 
     return (
       <div className="cl-card">
         <h1 className="cl-card-title">Sign in to {app.name}</h1>
         <p className="cl-card-note">
           Connected to <strong>{community.name}</strong>.{" "}
-          {isPublicBrowserApp ? (
+          {desktop ? (
+            <>The app gets your display name, an app-specific ID and your membership details. Your email stays private.</>
+          ) : isPublicBrowserApp ? (
             <>
               Continuing shares your Polynet account ID, display name, and membership access in{" "}
               {community.name}. Your email address is not shared.
@@ -349,9 +360,14 @@ export function WebConnectedAppAuthorizePage() {
         {context.scopes?.includes("member:read") ? (
           <div className="cl-tile">
             <div className="cl-tile-label">
-              Allow {app.name} for {formatSessionDuration(context.session_ttl_seconds)}
+              {desktop ? "Read-only access on this Mac" : `Allow ${app.name} for ${formatSessionDuration(context.session_ttl_seconds)}`}
             </div>
-            <p>Read your membership, plan, and visible community content in {community.name}.</p>
+            {desktop ? (
+              <p>
+                This Mac can save posts, replies, courses and events you can see.
+                Stop 30-day access in Settings → Account. Anything already copied stays on the Mac.
+              </p>
+            ) : <p>Read your membership, plan, and visible community content in {community.name}.</p>}
             {context.scopes.includes("member:write") ? (
               <p>
                 Post and reply in channels, add reactions, mark channels read, update your lesson
@@ -364,7 +380,7 @@ export function WebConnectedAppAuthorizePage() {
                 and approve posts you ask it to share.
               </p>
             ) : null}
-            <p className="cl-fine">After approval, you’ll return to {new URL(context.redirect_uri).origin}.</p>
+            <p className="cl-fine">{desktop ? "Returns to this Mac at " : "After approval, you’ll return to "}{new URL(context.redirect_uri).origin}.</p>
           </div>
         ) : null}
         <div className="cl-tile">
@@ -417,15 +433,23 @@ export function WebConnectedAppAuthorizePage() {
             type="button"
             className="cl-primary"
             disabled={busy || cannotApprove}
-            onClick={() => void handleApprove({ joinCommunity: canJoinInline && !access.allowed })}
+            onClick={() => void handleApprove({ joinCommunity: canJoinInline && !access.allowed, remember: Boolean(desktop) })}
           >
             {busy
               ? `Signing in to ${app.name}…`
+              : desktop
+                ? `${canJoinInline && !access.allowed ? "Join & allow" : "Allow"} for ${desktop}`
               : canJoinInline && !access.allowed
                 ? `Join ${community.name} & continue`
                 : `Continue to ${app.name}`}
           </button>
         )}
+        {desktop && !setupRequired && !cannotApprove ? (
+          <button type="button" className="cl-secondary" disabled={busy}
+            onClick={() => void handleApprove({ joinCommunity: canJoinInline && !access.allowed })}>
+            {canJoinInline && !access.allowed ? "Join & allow" : "Allow"} for {formatSessionDuration(context.session_ttl_seconds)} only
+          </button>
+        ) : null}
         <button
           type="button"
           className="cl-secondary"
@@ -443,7 +467,7 @@ export function WebConnectedAppAuthorizePage() {
       <header className="cl-top">
         <a href="/" className="cl-brand">Polynet</a>
       </header>
-      <main style={{ maxWidth: 440, margin: "64px auto 48px", padding: "0 20px" }}>
+      <main style={{ maxWidth: 440, margin: query.desktopRenewal ? "8px auto 24px" : "64px auto 48px", padding: "0 20px" }}>
         {renderCard()}
       </main>
     </div>

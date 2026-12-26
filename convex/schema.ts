@@ -1718,6 +1718,12 @@ export default defineSchema({
   // Short-lived one-time OAuth 2.1 + PKCE authorization codes for connected apps
   // ("Sign in with Polynet", connectedApps.ts). Only the SHA-256 hash is stored.
   connectedAppAuthCodes: defineTable({
+    // A renewable code must still represent the same seat at exchange.
+    desktopRenewal: v.optional(v.object({
+      membershipId: v.optional(v.id("communityMemberships")),
+      membershipActivationSequence: v.optional(v.number()),
+      ownerAtIssue: v.boolean(),
+    })),
     scopes: v.optional(v.array(connectedAppMemberScope)),
     appGeneration: v.optional(v.number()),
     memberGeneration: v.optional(v.number()),
@@ -1737,6 +1743,9 @@ export default defineSchema({
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_expiresAt", ["expiresAt"]),
   connectedAppMemberSessions: defineTable({
+    // Renewable desktop sessions have a fixed final expiry. Their current
+    // bearer is still valid for at most four hours from its own issue time.
+    desktopTokenIssuedAt: v.optional(v.number()),
     clientKind: connectedAppClientKind,
     appId: v.string(),
     communityId: v.id("communities"),
@@ -1760,8 +1769,19 @@ export default defineSchema({
     )),
   })
     .index("by_tokenHash", ["tokenHash"])
+    .index("by_user_desktop", ["userId", "revokedAt", "desktopTokenIssuedAt"])
     .index("by_app_user", ["appId", "userId"])
     .index("by_community_user", ["communityId", "userId"])
+    .index("by_expiresAt", ["expiresAt"]),
+  // Keep used hashes until the grant ends so reusing any one of them stops
+  // renewal and the current bearer, even several rotations later.
+  connectedAppDesktopRefreshTokens: defineTable({
+    sessionId: v.id("connectedAppMemberSessions"),
+    tokenHash: v.string(),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.number()),
+  })
+    .index("by_tokenHash", ["tokenHash"])
     .index("by_expiresAt", ["expiresAt"]),
   connectedAppGuideTurns: defineTable({
     appId: v.string(), userId: v.id("users"), communityId: v.id("communities"),

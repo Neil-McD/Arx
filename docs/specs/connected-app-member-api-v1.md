@@ -213,7 +213,27 @@ Use 32 random bytes per member token. Persist only its SHA-256 hash.
 
 An expired session requires the standard OAuth flow again. Existing PolyNet authentication can make this inexpensive. This avoids introducing a refresh-token family, rotation races and reuse detection before they are necessary.
 
-`grant_type=refresh_token` continues returning `unsupported_grant_type`.
+`grant_type=refresh_token` continues returning `unsupported_grant_type` for
+these confidential clients.
+
+#### Desktop extension for PolyNet for Mac
+
+The public client with the registered `http://127.0.0.1:47615/connected`
+callback can request `access_type=offline` and exactly `scope=member:read`.
+Explicit consent chooses four hours or a fixed 30-day deadline. The shorter
+choice uses the existing exchange. The longer choice adds `refresh_token`
+and `refresh_expires_in` (seconds remaining) to the exchange response.
+
+To renew, send JSON with only `grant_type: "refresh_token"`, `client_id`
+and `refresh_token` to `POST /apps/v1/oauth/token` from the registered
+origin. Renewal opens after three hours. An earlier attempt receives 429 and
+`Retry-After`. A successful response replaces both credentials and includes
+the same app-specific user ID, community slug, scope and remaining lifetimes.
+The bearer lasts at most four hours and cannot outlive the original deadline.
+Reusing a spent renewal credential ends the sign-in. If the replacement is
+lost, return to browser consent. Either current credential can be revoked at
+`POST /apps/v1/oauth/revoke`. Settings → Account can end this sign-in
+independently of the Mac. Offline copies remain readable.
 
 ### Revocation behavior
 

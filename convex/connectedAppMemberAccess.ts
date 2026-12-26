@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
-import { parseConnectedAppScopes, type ConnectedAppMemberScope } from "../shared/connectedAppMemberScopes";
+import { DESKTOP_CALLBACK, DESKTOP_ORIGIN, parseConnectedAppScopes, type ConnectedAppMemberScope } from "../shared/connectedAppMemberScopes";
 import { budgetTakesFor } from "../shared/operationCatalog";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { takeAccessBudgets } from "./accessBudgets";
@@ -15,6 +15,16 @@ import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 
 export const PUBLIC_MEMBER_SESSION_SECONDS = 4 * 60 * 60;
 export const MEMBER_SESSION_SECONDS = 8 * 60 * 60;
+export const DESKTOP_SIGN_IN_SECONDS = 30 * 24 * 60 * 60;
+
+// The loopback address identifies a registered callback, not a trusted
+// device. PKCE, explicit consent and the stored binding are still required.
+export function allowsDesktopRenewal(
+  app: Doc<"connectedApps">, redirect: string, scopes: readonly string[],
+) {
+  return allowsBrowserOrigin(app, DESKTOP_ORIGIN) && redirect === DESKTOP_CALLBACK &&
+    scopes.length === 1 && scopes[0] === "member:read";
+}
 export function memberSessionSeconds(kind?: "public" | "confidential") {
   return kind === "public" ? PUBLIC_MEMBER_SESSION_SECONDS : MEMBER_SESSION_SECONDS;
 }
@@ -98,6 +108,21 @@ export async function resolveConnectedMemberSession(
   ctx: QueryCtx, app: Doc<"connectedApps"> | null, session: Doc<"connectedAppMemberSessions"> | null,
   required: readonly ConnectedAppMemberScope[],
 ) {
+  return resolveBinding(ctx, app, session, required, "bearer");
+}
+
+// Called only inside the refresh mutation after matching a one-use refresh
+// hash. Renewal may outlive the last bearer, never the original consent.
+export async function resolveDesktopRenewal(
+  ctx: QueryCtx, app: Doc<"connectedApps">, session: Doc<"connectedAppMemberSessions">,
+) {
+  return resolveBinding(ctx, app, session, ["member:read"], "renewal");
+}
+
+async function resolveBinding(
+  ctx: QueryCtx, app: Doc<"connectedApps"> | null, session: Doc<"connectedAppMemberSessions"> | null,
+  required: readonly ConnectedAppMemberScope[], use: "bearer" | "renewal",
+) {
   if (!app || app.revokedAt !== undefined || !session || session.appId !== app.appId || session.communityId !== app.communityId ||
       (session.clientKind ?? "confidential") !== (app.clientKind ?? "confidential") ||
       (app.clientKind === "public" && !allowsBrowserOrigin(app, new URL(session.redirectUri).origin)) ||
@@ -106,7 +131,13 @@ export async function resolveConnectedMemberSession(
     return { error: "member_session_invalid" } as const;
   }
   const now = Date.now();
-  if (session.expiresAt <= now || session.createdAt + memberSessionSeconds(session.clientKind) * 1000 <= now) {
+  const issued = session.desktopTokenIssuedAt;
+  if (issued !== undefined && (!allowsDesktopRenewal(app, session.redirectUri, session.scopes) ||
+      issued < session.createdAt || issued > now)) return { error: "member_session_invalid" } as const;
+  if (use === "renewal" && issued === undefined) return { error: "member_session_invalid" } as const;
+  if (session.expiresAt <= now ||
+      (issued !== undefined && session.createdAt + DESKTOP_SIGN_IN_SECONDS * 1000 <= now) ||
+      (use === "bearer" && (issued ?? session.createdAt) + memberSessionSeconds(session.clientKind) * 1000 <= now)) {
     return { error: "member_session_expired" } as const;
   }
   if (!parseConnectedAppScopes(session.scopes.join(" ")) || required.some(scope => !session.scopes.includes(scope))) {

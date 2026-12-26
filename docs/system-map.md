@@ -516,6 +516,17 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   sessions and pending delegated codes, including after a callback is re-added.
   `POST /apps/v1/oauth/revoke` idempotently ends the caller app’s session.
   Expiry is enforced on every request and an hourly job purges expired rows.
+- **PolyNet for Mac** uses the public flow with the registered
+  `http://127.0.0.1:47615/connected` callback, exactly `member:read` and
+  `access_type=offline`. `WebConnectedAppAuthorizePage` offers four hours
+  or 30 days. Only the longer choice binds renewal to the authorization code.
+  `connectedAppDesktop` rotates both token hashes in one mutation, using
+  `connectedAppMemberAccess` for the same authority checks as a read. The
+  bearer expires within four hours. Single-use hashes in
+  `connectedAppDesktopRefreshTokens` expire with the original sign-in and
+  are purged by the hourly session job. Reuse stops that sign-in.
+  `WebAccountSettingsSection` lists a member’s own renewable sign-ins and
+  can stop updates on each independently. Offline content stays on the Mac.
 - **Connected app Member API** under `/apps/v1/member` supports both client kinds.
   `httpConnectedApps` checks headers and returns private, uncached JSON.
   `connectedApps.connectedAppMemberContentInternal` runs each request in a

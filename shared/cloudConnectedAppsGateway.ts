@@ -21,6 +21,7 @@ export type ConnectedAppAuthorizeContext =
       redirect_uri: string;
       client_kind: "public" | "confidential";
       session_ttl_seconds: number;
+      desktop_ttl_seconds?: number;
       can_join_inline?: boolean;
       already_approved?: boolean;
       scopes?: ConnectedAppMemberScope[];
@@ -102,6 +103,7 @@ export async function revokeCloudConnectedApp(params: AppsCall & { appId: string
 }
 
 export async function fetchConnectedAppAuthorizeContext(params: {
+  desktopRenewal?: boolean;
   session: unknown;
   clientId: string;
   redirectUri: string;
@@ -112,6 +114,7 @@ export async function fetchConnectedAppAuthorizeContext(params: {
   const { client: convex, authSubject } = await client(params.session);
   return await convex.query("connectedApps:getConnectedAppAuthorizeContext" as any, {
     authSubject,
+    ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
     clientId: params.clientId,
     redirectUri: params.redirectUri,
     codeChallenge: params.codeChallenge,
@@ -121,6 +124,7 @@ export async function fetchConnectedAppAuthorizeContext(params: {
 }
 
 export async function approveConnectedAppAuthorization(params: {
+  desktopRenewal?: boolean;
   session: unknown;
   clientId: string;
   redirectUri: string;
@@ -132,6 +136,7 @@ export async function approveConnectedAppAuthorization(params: {
   const { client: convex, authSubject } = await client(params.session);
   return await convex.mutation("connectedApps:approveConnectedAppAuthorization" as any, {
     authSubject,
+    ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
     clientId: params.clientId,
     redirectUri: params.redirectUri,
     codeChallenge: params.codeChallenge,
@@ -139,4 +144,25 @@ export async function approveConnectedAppAuthorization(params: {
     ...(params.scope !== undefined ? { scope: params.scope } : {}),
     ...(params.joinCommunity ? { joinCommunity: true } : {}),
   });
+}
+
+export type DesktopSignIn = { id: string; app: string; community: string; createdAt: number; expiresAt: number };
+
+export async function fetchDesktopSignIns(session: unknown): Promise<DesktopSignIn[]> {
+  const { client: convex, authSubject } = await client(session);
+  const rows = new Map<string, DesktopSignIn>();
+  let cursor: string | null = null;
+  do {
+    const page: { signIns: DesktopSignIn[]; next: string | null } = await convex.query(
+      "connectedApps:listMyDesktopSignIns" as any, { authSubject, ...(cursor ? { cursor } : {}) },
+    );
+    for (const row of page.signIns) rows.set(row.id, row);
+    cursor = page.next;
+  } while (cursor);
+  return [...rows.values()];
+}
+
+export async function endDesktopSignIn(session: unknown, sessionId: string): Promise<void> {
+  const { client: convex, authSubject } = await client(session);
+  await convex.mutation("connectedApps:revokeMyDesktopSignIn" as any, { authSubject, sessionId });
 }
