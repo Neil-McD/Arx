@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
-import { DESKTOP_CALLBACK, DESKTOP_ORIGIN, parseConnectedAppScopes, type ConnectedAppMemberScope } from "../shared/connectedAppMemberScopes";
+import { DESKTOP_CALLBACK, DESKTOP_ORIGIN, DESKTOP_POSTING_SCOPE, parseConnectedAppScopes, type ConnectedAppMemberScope } from "../shared/connectedAppMemberScopes";
 import { budgetTakesFor } from "../shared/operationCatalog";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { takeAccessBudgets } from "./accessBudgets";
@@ -19,12 +19,23 @@ export const DESKTOP_SIGN_IN_SECONDS = 30 * 24 * 60 * 60;
 
 // The loopback address identifies a registered callback, not a trusted
 // device. PKCE, explicit consent and the stored binding are still required.
-export function allowsDesktopRenewal(
-  app: Doc<"connectedApps">, redirect: string, scopes: readonly string[],
+export function allowsDesktopGrant(
+  app: Doc<"connectedApps">, redirect: string, scopes: readonly string[], posting = false,
 ) {
   return allowsBrowserOrigin(app, DESKTOP_ORIGIN) && redirect === DESKTOP_CALLBACK &&
-    scopes.length === 1 && scopes[0] === "member:read";
+    scopes.join(" ") === (posting ? DESKTOP_POSTING_SCOPE : "member:read");
 }
+
+// Zero is a valid legacy seat. An inexact number cannot identify which
+// activation approved a send, even if two stored values happen to compare equal.
+export function validPostingSeat(binding: {
+  ownerAtIssue: boolean; membershipId?: string; membershipActivationSequence?: number;
+}) {
+  if (binding.membershipId === undefined) return binding.ownerAtIssue && binding.membershipActivationSequence === undefined;
+  const activation = binding.membershipActivationSequence;
+  return activation !== undefined && Number.isSafeInteger(activation) && activation >= 0;
+}
+
 export function memberSessionSeconds(kind?: "public" | "confidential") {
   return kind === "public" ? PUBLIC_MEMBER_SESSION_SECONDS : MEMBER_SESSION_SECONDS;
 }
@@ -132,7 +143,10 @@ async function resolveBinding(
   }
   const now = Date.now();
   const issued = session.desktopTokenIssuedAt;
-  if (issued !== undefined && (!allowsDesktopRenewal(app, session.redirectUri, session.scopes) ||
+  if (session.desktopPostingId !== undefined && (!session.desktopPostingId || issued === undefined || !validPostingSeat(session))) {
+    return { error: "member_session_invalid" } as const;
+  }
+  if (issued !== undefined && (!allowsDesktopGrant(app, session.redirectUri, session.scopes, !!session.desktopPostingId) ||
       issued < session.createdAt || issued > now)) return { error: "member_session_invalid" } as const;
   if (use === "renewal" && issued === undefined) return { error: "member_session_invalid" } as const;
   if (session.expiresAt <= now ||
@@ -169,7 +183,7 @@ async function resolveBinding(
     appId, sessionId: session._id, userId, communityId, pairwiseUserId, scopes,
     principalKind: "community_app", lens: "member_site", isManager: false,
   };
-  return { actor, community, user, access, app };
+  return { actor, community, user, access, app, desktopPostingId: session.desktopPostingId };
 }
 
 async function projectConnectedMemberMe(

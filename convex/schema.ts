@@ -1718,6 +1718,13 @@ export default defineSchema({
   // Short-lived one-time OAuth 2.1 + PKCE authorization codes for connected apps
   // ("Sign in with Polynet", connectedApps.ts). Only the SHA-256 hash is stored.
   connectedAppAuthCodes: defineTable({
+    // Posting always needs a fresh, seat-bound approval, even for four hours.
+    desktopPosting: v.optional(v.object({
+      membershipId: v.optional(v.id("communityMemberships")),
+      membershipActivationSequence: v.optional(v.number()),
+      ownerAtIssue: v.boolean(),
+      renewable: v.boolean(),
+    })),
     // A renewable code must still represent the same seat at exchange.
     desktopRenewal: v.optional(v.object({
       membershipId: v.optional(v.id("communityMemberships")),
@@ -1743,6 +1750,8 @@ export default defineSchema({
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_expiresAt", ["expiresAt"]),
   connectedAppMemberSessions: defineTable({
+    // Non-secret identifier of this approval. Stable across credential rotation.
+    desktopPostingId: v.optional(v.string()),
     // Renewable desktop sessions have a fixed final expiry. Their current
     // bearer is still valid for at most four hours from its own issue time.
     desktopTokenIssuedAt: v.optional(v.number()),

@@ -14,7 +14,7 @@ import {
   sanitizeOAuthAuthorizeReturnPath,
   stripShellVariantFromPathname,
 } from "../../../../shared/webAppRouteState";
-import { parseConnectedAppScopes, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
+import { parseConnectedAppScopes, requestsDesktopPosting, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
 import { bindGlobalAttributionToCommunity } from "../../../../shared/distributionAttribution";
 import "./WebCommunityLandingPage.css";
 
@@ -83,6 +83,8 @@ export function WebConnectedAppAuthorizePage() {
       codeChallengeMethod: String(params.get("code_challenge_method") ?? "").trim(),
       scope: params.get("scope") ?? undefined,
       desktopRenewal: requestsDesktopRenewal(params),
+      desktopPosting: params.has("desktop_posting"),
+      invalidPosting: params.has("desktop_posting") && !requestsDesktopPosting(params),
       duplicateScope: params.getAll("scope").length > 1,
       state: params.get("state"),
       prompt: String(params.get("prompt") ?? "").trim().toLowerCase(),
@@ -102,7 +104,7 @@ export function WebConnectedAppAuthorizePage() {
 
   const paramError = useMemo(() => {
     if (query.responseType !== "code") return "invalid_response_type";
-    if (query.duplicateScope || !parseConnectedAppScopes(query.scope)) return "invalid_scope";
+    if (query.invalidPosting || query.duplicateScope || !parseConnectedAppScopes(query.scope)) return "invalid_scope";
     if (!query.clientId) return "invalid_client";
     if (!query.redirectUri) return "invalid_redirect_uri";
     if (query.codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(query.codeChallenge)) {
@@ -149,6 +151,7 @@ export function WebConnectedAppAuthorizePage() {
     void fetchConnectedAppAuthorizeContext({
       session,
       desktopRenewal: query.desktopRenewal,
+      desktopPosting: query.desktopPosting,
       clientId: query.clientId,
       redirectUri: query.redirectUri,
       codeChallenge: query.codeChallenge,
@@ -183,6 +186,7 @@ export function WebConnectedAppAuthorizePage() {
       const approved = await approveConnectedAppAuthorization({
         session,
         desktopRenewal: Boolean(query.desktopRenewal && context.desktop_ttl_seconds && options?.remember),
+        desktopPosting: query.desktopPosting,
         clientId: query.clientId,
         redirectUri: context.redirect_uri,
         codeChallenge: query.codeChallenge,
@@ -360,15 +364,16 @@ export function WebConnectedAppAuthorizePage() {
         {context.scopes?.includes("member:read") ? (
           <div className="cl-tile">
             <div className="cl-tile-label">
-              {desktop ? "Read-only access on this Mac" : `Allow ${app.name} for ${formatSessionDuration(context.session_ttl_seconds)}`}
+              {query.desktopPosting ? "Read, post and reply on this Mac" : desktop ? "Read-only access on this Mac" : `Allow ${app.name} for ${formatSessionDuration(context.session_ttl_seconds)}`}
             </div>
             {desktop ? (
               <p>
                 This Mac can save posts, replies, courses and events you can see.
-                Stop 30-day access in Settings → Account. Anything already copied stays on the Mac.
+                {query.desktopPosting ? " It can post and reply as you. Messages you send offline are queued until you reconnect." : null}
+                {" "}Stop {query.desktopPosting ? "access" : "30-day access"} in Settings → Account. Anything already copied stays on the Mac.
               </p>
             ) : <p>Read your membership, plan, and visible community content in {community.name}.</p>}
-            {context.scopes.includes("member:write") ? (
+            {!query.desktopPosting && context.scopes.includes("member:write") ? (
               <p>
                 Post and reply in channels, add reactions, mark channels read, update your lesson
                 progress, request to join pods, and join live call rooms in {community.name}.

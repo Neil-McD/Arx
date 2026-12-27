@@ -54,6 +54,7 @@ const memberErrors = {
   invalid_idempotency_key: [400, "Provide a valid Idempotency-Key header."],
   resource_not_found: [404, "Resource not found."],
   participation_denied: [403, "Participation is unavailable here."],
+  posting_approval_changed: [409, "Review the message and send it again under this sign-in."],
   idempotency_key_conflict: [409, "This key was already used for another request."],
   operation_in_progress: [409, "The operation is already in progress."],
   payload_too_large: [413, "Request body is too large."],
@@ -321,6 +322,7 @@ async function oauthRequest(ctx: any, req: Request, revoke: boolean) {
   if (!exchanged.ok) return reply(400, { error: exchanged.error });
   return reply(200, {
     user: exchanged.user, access: exchanged.access,
+    ...(exchanged.posting_id ? { posting_id: exchanged.posting_id, community: exchanged.community } : {}),
     ...(exchanged.refresh_expires_in && refreshToken ? {
       refresh_token: refreshToken, refresh_expires_in: exchanged.refresh_expires_in,
     } : {}),

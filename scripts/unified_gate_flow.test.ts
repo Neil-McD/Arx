@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { requestsDesktopRenewal } from "../shared/connectedAppMemberScopes";
+import { requestsDesktopPosting, requestsDesktopRenewal } from "../shared/connectedAppMemberScopes";
 import { selectInitialLandingPlanIndex } from "../apps/web/src/components/WebCommunityLandingPage";
 import {
   buildOAuthRedirectUrl,
@@ -21,6 +21,25 @@ test("the desktop consent choice appears only for the exact loopback callback wi
   expect(requestsDesktopRenewal(duplicate)).toBe(false);
   params.append("access_type", "offline");
   expect(requestsDesktopRenewal(params)).toBe(false);
+});
+
+test("Mac posting needs a single explicit consent request with precisely the posting scopes", () => {
+  const fields = {
+    redirect_uri: "http://127.0.0.1:47615/connected", access_type: "offline",
+    scope: "member:read member:write", prompt: "consent", desktop_posting: "1",
+  };
+  expect(requestsDesktopPosting(new URLSearchParams(fields))).toBe(true);
+  for (const [name, value] of Object.entries(fields)) {
+    const params = new URLSearchParams(fields);
+    params.append(name, value);
+    expect(requestsDesktopPosting(params)).toBe(false);
+    params.delete(name);
+    expect(requestsDesktopPosting(params)).toBe(false);
+  }
+  for (const scope of ["member:read", "member:read member:write guide:chat", "member:read member:write member:write"]) {
+    expect(requestsDesktopPosting(new URLSearchParams({ ...fields, scope }))).toBe(false);
+  }
+  expect(requestsDesktopPosting(new URLSearchParams({ ...fields, prompt: "none" }))).toBe(false);
 });
 
 test("selectInitialLandingPlanIndex pre-selects requested tier or billing period cleanly", () => {

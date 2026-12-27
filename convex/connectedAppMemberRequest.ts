@@ -17,7 +17,7 @@ export type MemberRead = {
 export type MemberWrite =
   | { route: "request_join"; target: string }
   | { route: "call_room_join"; target: string; occurrence: number }
-  | { route: "post" | "reply"; target: string; text: string }
+  | { route: "post" | "reply"; target: string; text: string; desktop?: { postingId: string; channelId: string } }
   | { route: "reaction"; target: string; type: "root" | "reply"; emoji: string; on: boolean }
   | { route: "mark"; target: string; through: number | null }
   | { route: "done"; target: string; done: boolean };
@@ -97,11 +97,15 @@ function writeRequest(path: string, target: string, raw: string): MemberWrite | 
     }
     case "post":
     case "reply": {
-      if (!only("text") || typeof body.text !== "string") return null;
+      if (!only("text", "posting_id", "channel_id") || typeof body.text !== "string") return null;
       const text = body.text.replace(/\r\n?/g, "\n").trim();
       if (!text || text.length > MAX_INTERACTION_TEXT_CHARS || textContainsEverybodyMentionToken(text) ||
           /(?:^|[^\p{L}\p{N}_])@[^\s]|<\/?[a-z!][^>]*>|!\[[^\]]*\]\(|\u0000/iu.test(text)) return null;
-      return { route, target, text };
+      if (only("text")) return { route, target, text };
+      const { posting_id: postingId, channel_id: channelId } = body;
+      if (typeof postingId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(postingId) ||
+          typeof channelId !== "string" || !channelId || channelId.length > 128) return null;
+      return { route, target, text, desktop: { postingId, channelId } };
     }
     case "reaction": {
       const { target_type: type, target_id: id, emoji, on } = body;

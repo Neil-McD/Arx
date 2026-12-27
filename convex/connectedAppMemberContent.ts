@@ -161,6 +161,7 @@ async function makeMemberContentReader(ctx: QueryCtx, auth: ResolvedMemberAuth) 
         ]);
         return { id: channel._id, slug: channel.slug, name: channel.name, description: channel.description ?? null,
           section, pod_slug: section === "private" ? channel.slug : null, can_post: writable && caps.canPost,
+          ...(auth.desktopPostingId ? { can_reply: caps.canReply } : {}),
           pinned_root_id: pinnedRootId, unread: (activity.latestFromOthersAt ?? 0) > state.chatSeenThroughAt,
           latest_activity_at_ms: activity.latestAt };
       }));
@@ -218,6 +219,11 @@ export async function executeMemberContent(ctx: MutationCtx,
   const { actor, community, app } = auth;
   const { communityId, userId, appId } = actor;
   const read = "cursor" in request;
+  // This approval is narrower than a normal member:write grant. Both the
+  // channel and the original approval are part of the receipt fingerprint.
+  const desktop = request.route === "post" || request.route === "reply" ? request.desktop : undefined;
+  if (!read && auth.desktopPostingId && !desktop) return { error: "insufficient_scope" };
+  if (desktop && !auth.desktopPostingId) return { error: "invalid_request" };
   const scope = read ? null : await receiptScope({
     connectedAppId: appId, communityId, userId, principalKind: actor.principalKind,
     toolName: "polynet_write" as const, idempotencyKey: input.key,
@@ -228,6 +234,9 @@ export async function executeMemberContent(ctx: MutationCtx,
   if (receipt && (receipt.status !== "completed" || !receipt.result?.data)) return { error: "operation_in_progress" };
   const replay = receipt?.result;
   if (!replay) {
+    // A different sign-in can only recover a confirmed delivery. Never
+    // create a queued message after revocation, sign-out or re-entry.
+    if (desktop && desktop.postingId !== auth.desktopPostingId) return { error: "posting_approval_changed" };
     const budget = await takeAccessBudgets(ctx, {
       userId, connectedAppId: appId,
       takes: read ? [{ budget: "read", scope: "" }] : writeBudgets(request, community.slug),
@@ -282,6 +291,7 @@ export async function executeMemberContent(ctx: MutationCtx,
   }
   const parent = route === "reply" ? await thread(target) : null;
   const channel = parent?.channel ?? await channelFor({ channelSlug: target });
+  if (desktop && desktop.channelId !== channel._id) return notFound();
   if (replay && replay.channelId !== channel._id) return notFound();
   if (route === "mark") {
     if (replay) return complete(replay.data);
@@ -298,9 +308,11 @@ export async function executeMemberContent(ctx: MutationCtx,
     if (parent) {
       const current = await reply(replay.data.id);
       if (current.row.rootId !== parent.root._id || current.row.actorUserId !== userId) return notFound();
+      if (desktop) return complete(await replyDto(current.row));
     } else {
       const current = await thread(replay.data.id);
       if (current.channel._id !== channel._id || current.root.actorUserId !== userId) return notFound();
+      if (desktop) return complete(await threadDto(current.root, channel));
     }
     return complete(replay.data);
   }

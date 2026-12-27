@@ -138,9 +138,9 @@ function DesktopSignIns({ session }: { session: NonNullable<SessionLike> }) {
       <SettingsGroup label="Desktop sign-ins">
         {rows.map(row => (
           <SettingsRow key={row.id} label={`${row.app} · ${row.community}`}
-            help={`Signed in ${new Date(row.createdAt).toLocaleString()} · Expires ${new Date(row.expiresAt).toLocaleDateString()}`}>
+            help={`${row.posting ? "Read, post and reply" : "Read only"} · Signed in ${new Date(row.createdAt).toLocaleString()} · Expires ${new Date(row.expiresAt).toLocaleString()}`}>
             <SettingsButton disabled={Boolean(busy)} onClick={() => void revoke(row.id)}>
-              {busy === row.id ? "Stopping…" : "Stop updates"}
+              {busy === row.id ? "Stopping…" : row.posting ? "Sign out Mac" : "Stop updates"}
             </SettingsButton>
           </SettingsRow>
         ))}
@@ -148,7 +148,7 @@ function DesktopSignIns({ session }: { session: NonNullable<SessionLike> }) {
           <SettingsButton onClick={() => setReload(n => n + 1)}>Retry</SettingsButton>
         </SettingsRow>}
       </SettingsGroup>
-      {rows.length > 0 && <SettingsNote>Stopping updates signs the app out. Copies already on that computer stay there.</SettingsNote>}
+      {rows.length > 0 && <SettingsNote>Signing out stops updates and queued sends. Copies already on that computer stay there.</SettingsNote>}
     </>
   );
 }

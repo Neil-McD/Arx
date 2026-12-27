@@ -219,10 +219,30 @@ these confidential clients.
 #### Desktop extension for PolyNet for Mac
 
 The public client with the registered `http://127.0.0.1:47615/connected`
-callback can request `access_type=offline` and exactly `scope=member:read`.
+callback can request `access_type=offline` and `scope=member:read`.
 Explicit consent chooses four hours or a fixed 30-day deadline. The shorter
 choice uses the existing exchange. The longer choice adds `refresh_token`
 and `refresh_expires_in` (seconds remaining) to the exchange response.
+
+Where public configuration advertises `desktop_posting: true`, a separate
+browser approval with `desktop_posting=1`, `prompt=consent` and exactly
+`scope=member:read member:write` permits text posts and replies only. Neither
+duration allows other member writes or Guide access. Both are revocable under
+Account → Desktop sign-ins. A read-only approval can never be upgraded by
+exchange or refresh. Consent and exchange must identify the same membership.
+
+The posting exchange includes `community.slug` and a non-secret UUID
+`posting_id` identifying this approval. Rotation preserves it. On a deliberate
+send the Mac persists the account, app, channel ID, channel slug, parent if
+any, text, original posting ID and a new operation UUID. It sends
+`{text, channel_id, posting_id}` to the usual thread or reply endpoint with
+that UUID as the `Idempotency-Key`. The server checks the resolved channel ID
+even when the slug was reused. All fields participate in the normal receipt
+fingerprint. A different sign-in can recover the current visible message
+from an exact completed receipt, subject to current permission and authorship.
+Without that receipt, a different approval returns 409
+`posting_approval_changed`. The member must review and send again. Unsent
+drafts stay on the device. Sign-out stops sends and preserves local text.
 
 To renew, send JSON with only `grant_type: "refresh_token"`, `client_id`
 and `refresh_token` to `POST /apps/v1/oauth/token` from the registered

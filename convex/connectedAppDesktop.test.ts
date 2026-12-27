@@ -243,3 +243,184 @@ test.each(["leave", "rejoin", "blocked", "activation", "verification", "archive"
     expect(await response.json()).not.toHaveProperty("member_token");
   },
 );
+
+const postingScopes = "member:read member:write";
+
+async function postingMac() {
+  const f = await desktop();
+  const { t, communityId, member, desktopAuth, oauth, grant } = f;
+  const auth = { ...desktopAuth, scope: postingScopes, desktopPosting: true };
+  const general = await t.run(ctx => ctx.db.insert("communityChannels", {
+    communityId, slug: "general", name: "General", position: 0, systemRole: "general",
+    accessMode: "all_members", status: "active", postingPolicy: "members", createdAt: 100, updatedAt: 100,
+  }));
+  async function signIn(remember = true) {
+    const { code } = await member.mutation(consent, { ...auth, desktopRenewal: remember });
+    const res = await oauth(grant(code));
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+  function write(token: string, body: object, key = "my-first-post", path = "channels/general/threads") {
+    return t.fetch("/apps/v1/member/" + path, { method: "POST", body: JSON.stringify(body), headers: {
+      origin, authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": key,
+    } });
+  }
+  const readChannels = async (token: string) => (await t.fetch("/apps/v1/member/channels", {
+    headers: { origin, authorization: "Bearer " + token },
+  })).json();
+  return { ...f, auth, general, signIn, write, readChannels };
+}
+
+test.each([false, true])("posting consent is explicit, narrowly scoped and revocable (remember %s)", async remember => {
+  const { t, auth, member, begin, signIn, write, readChannels, general, check, refresh, advance } = await postingMac();
+  const config = await t.fetch("/apps/v1/public/config?community=club", { headers: { origin } });
+  expect(await config.json()).toMatchObject({ client_id: auth.clientId, desktop_posting: true });
+  const readOnly = await begin();
+  expect((await readChannels(readOnly.member_token)).items[0].can_post).toBe(false);
+  expect(await member.query(authorize, auth)).toMatchObject({ already_approved: false, scopes: postingScopes.split(" ") });
+  for (const bad of [{ ...auth, scope: read }, { ...auth, scope: postingScopes + " guide:chat" },
+    { ...auth, redirectUri: origin + "/" }]) {
+    expect(await member.query(authorize, bad)).toMatchObject({ ok: false, error: "invalid_scope" });
+    await expect(member.mutation(consent, bad)).rejects.toThrow("oauth_invalid_scope");
+  }
+  const mac = await signIn(remember);
+  expect(mac).toMatchObject({ scope: postingScopes, community: { slug: "club" }, posting_id: expect.any(String) });
+  expect(Boolean(mac.refresh_token)).toBe(remember);
+  expect((await readChannels(mac.member_token)).items[0]).toMatchObject({ can_post: true, can_reply: true });
+  expect(await member.query(authorize, { ...auth, desktopPosting: false, desktopRenewal: false }))
+    .toMatchObject({ already_approved: false });
+  const body = { text: "Hello", posting_id: mac.posting_id, channel_id: general };
+  expect((await write(readOnly.member_token, body)).status).toBe(403);
+  expect((await write(mac.member_token, { text: "Unbound" })).status).toBe(403);
+  expect((await write(mac.member_token, { ...body, channel_id: undefined })).status).toBe(400);
+  expect((await write(mac.member_token, { ...body, posting_id: "invalid" })).status).toBe(400);
+  for (const path of ["channels/general/mark_read", "pods/secret/request_join"]) {
+    expect((await write(mac.member_token, {}, "extra", path)).status).toBe(403);
+  }
+  expect((await write(mac.member_token, { target_type: "root", target_id: "id", on: true, emoji: "👍" },
+    "reaction", "reactions")).status).toBe(403);
+  const row = (await member.query(list, {})).signIns.find(item => item.posting);
+  expect(row?.expiresAt).toBe(Date.now() + (remember ? month : 4 * hour));
+  await member.mutation(stop, { sessionId: row!.id });
+  expect((await write(mac.member_token, body)).status).toBe(401);
+  expect((await check(readOnly.member_token)).status).toBe(200);
+  advance(4 * hour);
+  if (remember) expect((await refresh(mac.refresh_token)).status).toBe(400);
+  expect(await t.run(ctx => ctx.db.query("communityInteractionRoots").collect())).toHaveLength(0);
+});
+
+test("a short posting approval expires after four hours and cannot renew or send on a new grant", async () => {
+  const { t, member, signIn, advance, general, write } = await postingMac();
+  const short = await signIn(false);
+  expect(short.expires_in).toBe(14400);
+  expect(short).not.toHaveProperty("refresh_token");
+  expect(await t.run(ctx => ctx.db.query("connectedAppDesktopRefreshTokens").collect())).toEqual([]);
+  const body = { text: "Draft from before expiry", channel_id: general, posting_id: short.posting_id };
+  advance(4 * hour);
+  expect((await write(short.member_token, body)).status).toBe(401);
+  expect((await member.query(list, {})).signIns).toEqual([]);
+  const again = await signIn();
+  expect((await write(again.member_token, body)).status).toBe(409);
+  expect(await t.run(ctx => ctx.db.query("communityInteractionRoots").collect())).toEqual([]);
+});
+
+test("losing a private channel blocks posting and recovery of a previous desktop receipt", async () => {
+  const { t, communityId, membershipId, userId, ownerId, signIn, write, advance } = await postingMac();
+  const { channel, access } = await t.run(async ctx => {
+    const channel = await ctx.db.insert("communityChannels", {
+      communityId, slug: "crew", name: "Crew", position: 1, accessMode: "restricted",
+      status: "active", postingPolicy: "members", createdAt: 1, updatedAt: 1,
+    });
+    const access = await ctx.db.insert("communityChannelParticipants", {
+      communityId, channelId: channel, principalKey: "user:" + userId, membershipId, membershipActivationSequence: 1,
+      status: "active", createdByUserId: ownerId, createdAt: 1, updatedAt: 1,
+    });
+    return { channel, access };
+  });
+  const first = await signIn();
+  const body = { text: "Private", channel_id: channel, posting_id: first.posting_id };
+  const path = "channels/crew/threads";
+  expect((await write(first.member_token, body, "sent", path)).status).toBe(201);
+  const backoff = await write(first.member_token, body, "queued", path);
+  expect(backoff.status).toBe(429);
+  const wait = Number(backoff.headers.get("retry-after"));
+  expect(wait).toBeGreaterThan(0);
+  await t.run(ctx => ctx.db.patch(access, { status: "revoked" }));
+  advance(wait * 1000);
+  expect((await write(first.member_token, body, "queued", path)).status).toBe(404);
+  const next = await signIn();
+  expect((await write(next.member_token, body, "sent", path)).status).toBe(404);
+  expect(await t.run(ctx => ctx.db.query("communityInteractionRoots").collect())).toHaveLength(1);
+});
+
+test("rotation keeps the approval, retry creates one post and reply, and locks still apply", async () => {
+  const { t, signIn, refresh, advance, general, write } = await postingMac();
+  const first = await signIn();
+  const body = { text: "It worked", posting_id: first.posting_id, channel_id: general };
+  const created = await write(first.member_token, body);
+  expect(created.status).toBe(201);
+  const post = await created.json();
+  expect(post).toMatchObject({ channel_id: general, text: body.text, author: { is_self: true } });
+  advance(5 * hour);
+  const second = await (await refresh(first.refresh_token)).json();
+  expect(second).toMatchObject({ posting_id: first.posting_id, scope: postingScopes });
+  expect(await (await write(second.member_token, body)).json()).toEqual(post);
+  expect((await write(second.member_token, { ...body, text: "Different" })).status).toBe(409);
+  const path = "threads/" + post.id + "/replies";
+  const reply = { ...body, text: "One reply" };
+  const delivered = await Promise.all([1, 2].map(() => write(second.member_token, reply, "reply-id", path)));
+  expect(delivered.map(r => r.status)).toEqual([201, 201]);
+  expect(await delivered[0].json()).toEqual(await delivered[1].json());
+  await t.run(ctx => ctx.db.patch(post.id, { lockedAt: Date.now() }));
+  for (const key of ["reply-id", "new-reply"]) expect((await write(second.member_token, reply, key, path)).status).toBe(403);
+  expect(await t.run(ctx => ctx.db.query("communityInteractionReplies").collect())).toHaveLength(1);
+  expect(await t.run(ctx => ctx.db.query("polynetCanonicalOperationReceipts").collect())).toHaveLength(2);
+});
+
+test("missing legacy counters default to zero, but invalid activation values cannot approve a post", async () => {
+  const { t, member, auth, membershipId, signIn, write, general } = await postingMac();
+  for (const activationSequence of [undefined, Number.MAX_SAFE_INTEGER]) {
+    await t.run(ctx => ctx.db.patch(membershipId, { activationSequence }));
+    expect((await signIn(false)).posting_id).toBeTruthy();
+  }
+  const mac = await signIn();
+  for (const activationSequence of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await t.run(async ctx => {
+      await ctx.db.patch(membershipId, { activationSequence });
+      const session = (await ctx.db.query("connectedAppMemberSessions").collect()).find(s => s.desktopPostingId === mac.posting_id)!;
+      await ctx.db.patch(session._id, { membershipActivationSequence: activationSequence });
+    });
+    await expect(member.mutation(consent, auth)).rejects.toThrow("oauth_member_access_denied");
+    const response = await write(mac.member_token, { channel_id: general, posting_id: mac.posting_id, text: "Stop" });
+    expect(response.status).toBe(401);
+  }
+});
+
+test("re-entry can recover a visible receipt but cannot publish an old send or change channels", async () => {
+  const { t, auth, member, communityId, membershipId, general, signIn, write, advance, grant, oauth } = await postingMac();
+  const old = await signIn();
+  const body = { text: "Before leaving", posting_id: old.posting_id, channel_id: general };
+  const created = await write(old.member_token, body);
+  expect(created.status).toBe(201);
+  const prior = await created.json();
+  const { code } = await member.mutation(consent, { ...auth, desktopRenewal: false });
+  await member.mutation(api.communityAdmin.leaveCommunity, { communityId });
+  expect((await write(old.member_token, body)).ok).toBe(false);
+  await member.mutation(api.communityLanding.joinCommunityFromLanding, { communitySlug: "club", authSubject: "member" });
+  expect((await t.run(ctx => ctx.db.get(membershipId)))?.activationSequence).toBeGreaterThan(1);
+  expect((await oauth(grant(code))).status).toBe(400);
+  expect((await write(old.member_token, body)).status).toBe(401);
+  const next = await signIn();
+  expect(next.posting_id).not.toBe(old.posting_id);
+  expect(await (await write(next.member_token, body)).json()).toEqual(prior);
+  const refused = await write(next.member_token, body, "never-accepted");
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ error: { code: "posting_approval_changed" } });
+  advance(61_000);
+  const fresh = { ...body, posting_id: next.posting_id };
+  expect((await write(next.member_token, { ...fresh, channel_id: "another-channel" }, "new-key")).status).toBe(404);
+  expect((await write(next.member_token, fresh, "approved-again")).status).toBe(201);
+  await t.run(ctx => ctx.db.patch(prior.id, { status: "deleted" }));
+  expect((await write(next.member_token, body)).status).toBe(404);
+  expect(await t.run(ctx => ctx.db.query("communityInteractionRoots").collect())).toHaveLength(2);
+});

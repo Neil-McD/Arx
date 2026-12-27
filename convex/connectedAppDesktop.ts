@@ -1,4 +1,4 @@
-// The read-only desktop grant shares the normal connected-app authorization
+// The desktop grant shares the normal connected-app authorization
 // checks. Only the HTTP handler ever sees the actual credentials.
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -55,7 +55,8 @@ export async function rotateDesktopSession(ctx: MutationCtx, args: Rotation) {
   return {
     user: { id: current.actor.pairwiseUserId },
     community: { slug: current.community.slug },
-    scope: "member:read",
+    scope: current.actor.scopes.join(" "),
+    ...(session.desktopPostingId ? { posting_id: session.desktopPostingId } : {}),
     expires_in: Math.min(PUBLIC_MEMBER_SESSION_SECONDS, remaining),
     refresh_expires_in: remaining,
   };
@@ -75,6 +76,7 @@ export async function listDesktopSignIns(ctx: QueryCtx, args: { authSubject?: st
     const app = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", row.appId)).unique();
     return {
       id: row._id, app: app?.name ?? "Desktop app",
+      ...(row.desktopPostingId ? { posting: true } : {}),
       community: (await ctx.db.get(row.communityId))?.name ?? "Community",
       createdAt: row.createdAt, expiresAt: row.expiresAt,
     };

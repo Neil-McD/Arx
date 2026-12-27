@@ -103,6 +103,7 @@ export async function revokeCloudConnectedApp(params: AppsCall & { appId: string
 }
 
 export async function fetchConnectedAppAuthorizeContext(params: {
+  desktopPosting?: boolean;
   desktopRenewal?: boolean;
   session: unknown;
   clientId: string;
@@ -114,6 +115,7 @@ export async function fetchConnectedAppAuthorizeContext(params: {
   const { client: convex, authSubject } = await client(params.session);
   return await convex.query("connectedApps:getConnectedAppAuthorizeContext" as any, {
     authSubject,
+    ...(params.desktopPosting ? { desktopPosting: true } : {}),
     ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
     clientId: params.clientId,
     redirectUri: params.redirectUri,
@@ -124,6 +126,7 @@ export async function fetchConnectedAppAuthorizeContext(params: {
 }
 
 export async function approveConnectedAppAuthorization(params: {
+  desktopPosting?: boolean;
   desktopRenewal?: boolean;
   session: unknown;
   clientId: string;
@@ -136,6 +139,7 @@ export async function approveConnectedAppAuthorization(params: {
   const { client: convex, authSubject } = await client(params.session);
   return await convex.mutation("connectedApps:approveConnectedAppAuthorization" as any, {
     authSubject,
+    ...(params.desktopPosting ? { desktopPosting: true } : {}),
     ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
     clientId: params.clientId,
     redirectUri: params.redirectUri,
@@ -146,7 +150,7 @@ export async function approveConnectedAppAuthorization(params: {
   });
 }
 
-export type DesktopSignIn = { id: string; app: string; community: string; createdAt: number; expiresAt: number };
+export type DesktopSignIn = { id: string; app: string; community: string; createdAt: number; expiresAt: number; posting?: boolean };
 
 export async function fetchDesktopSignIns(session: unknown): Promise<DesktopSignIn[]> {
   const { client: convex, authSubject } = await client(session);
