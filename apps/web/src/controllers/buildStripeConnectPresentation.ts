@@ -60,7 +60,7 @@ export function buildStripeConnectPresentation(args: {
       return "Your Stripe account was disconnected from Polynet. Reconnect your Stripe account to accept paid memberships again.";
     }
     if (status === "ready" && payoutsOnly) {
-      return "Stripe sets up accounts in your country for payouts only, not card payments, so paid joining is closed for now and your join page says so. Free joining still works.";
+      return "This Stripe account supports payouts only, not card payments. Paid joining is paused. Paid memberships require an eligible Stripe account that supports direct charges. Contact Polynet support to review your options. Your saved price is unchanged.";
     }
     if (status === "ready") {
       return "This connected account can receive transfers, but it cannot create the direct card charges required for paid community subscriptions.";

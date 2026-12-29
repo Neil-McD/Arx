@@ -1,5 +1,7 @@
 import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
+import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
+import { buildCommunityFunnelPrimaryActionView } from "../shared/communityFunnelUi";
 import {
   type CommunityLike,
   type CommunityPricePointLike,
@@ -61,6 +63,21 @@ async function resolvePublicProfileFaceFields(ctx: any, userId: any): Promise<Om
   return await resolveUserProfileDisplayProjection(ctx, userId);
 }
 
+// One payment decision for Discover, link previews and the join page.
+// Never send the connected account or its requirements to a visitor.
+export async function canTakeCommunityPayments(ctx: QueryCtx, community: CommunityLike): Promise<boolean> {
+  if (community.pendingLaunchMonthlyCents != null) return false;
+  const account = await ctx.db.query("userStripeConnectAccounts")
+    .withIndex("by_user", q => q.eq("userId", community.ownerId)).first();
+  return canReceiveCommunityRevenue(account);
+}
+
+async function publicBasePlan(ctx: QueryCtx, community: CommunityLike) {
+  if (resolveCommunityEntryPolicy(community) !== "paid_subscription" ||
+      !await canTakeCommunityPayments(ctx, community)) return null;
+  return pickPreferredActivePlan(await listCurrentCommunitySellablePlans(ctx, community._id));
+}
+
 export async function listCurrentCommunitySellablePlans(ctx: any, communityId: any): Promise<PublicPlanSummaryLike[]> {
   const currentPricePoints = (await ctx.db
     .query("communityPricePoints" as any)
@@ -68,7 +85,9 @@ export async function listCurrentCommunitySellablePlans(ctx: any, communityId: a
     .collect()) as CommunityPricePointLike[];
   // The base membership; tiers are sold from the builder's app (one door).
   const activePricePoints = currentPricePoints.filter((row) => !row.archivedAt && !row.tierKey);
-  return mapActivePlanSummaries(activePricePoints);
+  return mapActivePlanSummaries(activePricePoints).filter(plan =>
+    buildCommunityFunnelPrimaryActionView({ mode: "checkout", plan }).hasValidPaidPlan,
+  );
 }
 
 export const resolvePublicFunnelBySlug = query({
@@ -83,8 +102,7 @@ export const resolvePublicFunnelBySlug = query({
       .first()) as CommunityLike | null;
     if (!community || !communityIsActive(community)) return { ok: false };
 
-    const mappedPlans = await listCurrentCommunitySellablePlans(ctx, community._id);
-    const activePlan = pickPreferredActivePlan(mappedPlans);
+    const activePlan = await publicBasePlan(ctx, community);
     const branding = await resolveCommunityBrandingFields(ctx, community);
     const entryPolicy = resolveCommunityEntryPolicy(community);
     const owner = community.ownerId ? await ctx.db.get(community.ownerId) : null;
@@ -210,7 +228,7 @@ export const listPublicDiscoverCommunities = query({
     const nowMs = Date.now();
     const communities = await Promise.all(
       (await listDiscoverableCommunities(ctx, limit)).map(async (community) => {
-        const mappedPlans = await listCurrentCommunitySellablePlans(ctx, community._id);
+        const activePlan = await publicBasePlan(ctx, community);
         const branding = await resolveCommunityBrandingFields(ctx, community);
         const entryPolicy = resolveCommunityEntryPolicy(community);
         return {
@@ -233,7 +251,7 @@ export const listPublicDiscoverCommunities = query({
           updated_at: toIsoString(community.updatedAt),
           branding_revision: community.brandingRevision ?? community.updatedAt,
           visual_identity: buildCommunityVisualIdentity(community, branding),
-          active_plan: pickPreferredActivePlan(mappedPlans),
+          active_plan: activePlan,
           // For the card (Nov 16): who hosts it, how many are in it, and
           // whether anyone has been there lately.
           host: await discoverHost(ctx, community),

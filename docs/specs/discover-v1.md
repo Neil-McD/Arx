@@ -42,6 +42,10 @@ On the card: a post in the last 24 hours reads "Active today"; otherwise the
 week's count ("9 posts this week"); a quiet week shows nothing. Prices are
 neutral; an approval community reads "Free · ask to join".
 
+A paid community without a sellable base membership shows “Paid joining paused”.
+Discover and the public funnel omit the price until the join page can take direct
+payments again. The saved price, admission rule and existing access do not change.
+
 ## The page
 
 New communities first, three across. The ones you are in are a quiet row

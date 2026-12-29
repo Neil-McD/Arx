@@ -575,6 +575,9 @@ function CommunityMonetizationConfigSection({
             ) : null}
             <SettingsRow label={canManagePayoutAccount && canConnectExistingStripe ? "New payout account" : "Stripe"} help={<>
               {stripeConnectPresentation.statusMessage}
+              {canManagePayoutAccount && accountCommerceStatus?.stripe_connect.service_agreement === "recipient" ? (
+                <><br /><a href={`mailto:support@polynet.ai?subject=${encodeURIComponent("Paid membership setup for " + activeCommunity.name)}`}>Contact Polynet support</a></>
+              ) : null}
               {stripeConnectPresentation.requirementsPreview.length > 0 ? <><br />Stripe still needs: {stripeConnectPresentation.requirementsPreview.join(", ")}.</> : null}
               {canManagePayoutAccount ? null : <><br />The owner must finish Stripe setup first.</>}
             </>}>

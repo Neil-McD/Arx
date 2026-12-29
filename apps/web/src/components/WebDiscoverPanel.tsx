@@ -1,5 +1,6 @@
 import type { ComponentProps } from "react";
 
+import { pausedMembershipLabel } from "../../../../shared/accountCommerce";
 import type { DiscoverCommunitySnapshot } from "../../../../shared/communityTypes";
 import { DiscoverCommunityCard } from "../../../../shared/DiscoverCommunityCard";
 
@@ -34,7 +35,7 @@ function buildDiscoverCommunityCardProps(args: {
     bannerFocusX: community.banner_focus_x,
     bannerFocusY: community.banner_focus_y,
     bannerZoom: community.banner_zoom,
-    priceLabel: args.formatPlanPrice(community.active_plan),
+    priceLabel: pausedMembershipLabel(community) ?? args.formatPlanPrice(community.active_plan),
     clickable: true,
     ariaLabel: `Open ${community.name}`,
     onActivate: () => args.onActivateCommunity(community),

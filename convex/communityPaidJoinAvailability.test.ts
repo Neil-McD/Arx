@@ -2,6 +2,7 @@
 // Paid joining is open only while the owner's Stripe account can take the card
 // payment. A payouts-only account (Stripe's cross-border "recipient" agreement,
 // e.g. Kuwait) looks ready but can't, so its join page closes checkout clearly.
+import { api } from "./_generated/api";
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 
@@ -34,7 +35,7 @@ async function paidCommunity(t: ReturnType<typeof convexTest>, serviceAgreement?
   return await t.run(async (ctx) => {
     const ownerId = await ctx.db.insert("users", { authSubject: "paid-owner", displayName: "Owner", createdAt: NOW, updatedAt: NOW });
     const communityId = await ctx.db.insert("communities", {
-      ownerId, slug: "paid-club", name: "Paid club", lifecycleStatus: "active", visibility: "published",
+      ownerId, oneLiner: "Come swim.", bannerUrl: "https://example.com/banner.webp", slug: "paid-club", name: "Paid club", lifecycleStatus: "active", visibility: "published",
       inferenceFundingPolicy: "managed_required", entryPolicy: "paid_subscription", activeMemberCount: 1, createdAt: NOW, updatedAt: NOW,
     });
     await ctx.db.insert("communityPricePoints", {
@@ -66,4 +67,32 @@ test("a paid community whose owner's account is payouts-only offers no plan, so 
   const page: any = await joinPage(t, await paidCommunity(t, "recipient"));
   expect(page.gate).toBe("checkout");
   expect(page.plans).toEqual([]);
+});
+
+test("Discover and the public funnel only advertise a price while the same checkout can sell it", async () => {
+  const t = convexTest(schema, modules);
+  const communityId = await paidCommunity(t, "recipient");
+  const check = async (ready: boolean) => {
+    const { communities } = await t.query(api.communityPublic.listPublicDiscoverCommunities, {});
+    const card = communities.find(row => row.slug === "paid-club");
+    const funnel = await t.query(api.communityPublic.resolvePublicFunnelBySlug, { communitySlug: "paid-club" });
+    const page = await joinPage(t, communityId);
+    expect(card?.entry_policy).toBe("paid_subscription");
+    expect(page.gate).toBe("checkout");
+    expect(page.plans).toHaveLength(ready ? 1 : 0);
+    expect(card?.active_plan).toEqual(funnel.active_plan);
+    if (ready) expect(Number(card?.active_plan?.amount_base_units)).toBe(2900);
+    else expect(card?.active_plan).toBeNull();
+  };
+  await check(false);
+  await t.run(async ctx => {
+    const account = await ctx.db.query("userStripeConnectAccounts").unique();
+    await ctx.db.patch(account!._id, { serviceAgreement: "full", country: "US" });
+  });
+  await check(true);
+  await t.run(async ctx => {
+    const account = await ctx.db.query("userStripeConnectAccounts").unique();
+    await ctx.db.patch(account!._id, { chargesEnabled: false });
+  });
+  await check(false);
 });

@@ -68,3 +68,7 @@ test("a listed community that isn't showing yet is told what Discover still need
   expect(discoverListingGap({ listed: true, hasBanner: true, oneLiner: "Early climbers." })).toBeNull();
   expect(discoverListingGap({ listed: false, hasBanner: false, oneLiner: "" })).toBeNull();
 });
+
+test("a paused paid community never reads as free", () => {
+  expect(discoverPriceWord({ active_plan: null, entry_policy: "paid_subscription" })).toBe("Paid joining paused");
+});

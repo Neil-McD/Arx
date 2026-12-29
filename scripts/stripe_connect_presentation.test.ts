@@ -17,7 +17,8 @@ test("an owner whose Stripe account is payouts-only is told, in plain words, tha
   expect(presentation.isReady).toBe(false);
   expect(presentation.statusTitle).toBe("Members can't pay to join yet");
   expect(presentation.statusMessage).toMatch(/payouts only, not card payments/);
-  expect(presentation.statusMessage).toMatch(/Free joining still works/);
+  expect(presentation.statusMessage).toMatch(/Contact Polynet support/);
+  expect(presentation.statusMessage).toMatch(/eligible Stripe account that supports direct charges/);
 });
 
 test("a fully set-up account is ready for paid joining", () => {

@@ -1,4 +1,4 @@
-import type { CommunityBillingPeriod } from "./communityTypes";
+import type { CommunityBillingPeriod, DiscoverCommunitySnapshot } from "./communityTypes";
 
 export type StripeConnectReturnAction = "refresh" | "return";
 export type StripeConnectContext = "account" | "community";
@@ -15,6 +15,10 @@ export type PublicPlanSummaryLike = {
   currency_decimals: number | null | undefined;
   billing_period: CommunityBillingPeriod | null | undefined;
 };
+
+export function pausedMembershipLabel(community: Pick<DiscoverCommunitySnapshot, "active_plan" | "entry_policy">): string | null {
+  return community.entry_policy === "paid_subscription" && !community.active_plan ? "Paid joining paused" : null;
+}
 
 export function formatPlanPrice(plan: PublicPlanSummaryLike): string {
   const raw = String(plan.amount_base_units ?? "").trim();

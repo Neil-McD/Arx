@@ -4,7 +4,7 @@
 // the page inside a community (/c/<slug>/discover), the page of someone in
 // no community yet, and the signed-out /discover.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { formatPlanPrice } from "../../../../shared/accountCommerce";
+import { formatPlanPrice, pausedMembershipLabel } from "../../../../shared/accountCommerce";
 import { listCloudDiscoverCommunities } from "../../../../shared/cloudDiscoverGateway";
 import { CommunityAvatar } from "../../../../shared/CommunityAvatar";
 import type { DiscoverCommunitySnapshot } from "../../../../shared/communityTypes";
@@ -40,6 +40,8 @@ export function discoverActivityWord(community: Pick<DiscoverCommunitySnapshot, 
 
 // The price, neutral, with how you get in when that is by asking.
 export function discoverPriceWord(community: Pick<DiscoverCommunitySnapshot, "active_plan" | "entry_policy">): string {
+  const paused = pausedMembershipLabel(community);
+  if (paused) return paused;
   const price = community.active_plan ? formatPlanPrice(community.active_plan) : "Free";
   return community.entry_policy === "approval" ? `${price} · ask to join` : price;
 }

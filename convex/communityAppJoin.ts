@@ -1,4 +1,3 @@
-import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
@@ -20,7 +19,7 @@ import {
   resolveCommunityBrandingFields,
   resolveCommunityEntryPolicy,
 } from "./communityCore";
-import { joinPublicCommunityInternal, listCurrentCommunitySellablePlans, rejoinsOnAppPurchase } from "./communityPublic";
+import { canTakeCommunityPayments, joinPublicCommunityInternal, listCurrentCommunitySellablePlans, rejoinsOnAppPurchase } from "./communityPublic";
 import { loadAccountSetupStatusForUserId } from "./accountSetupCore";
 import { accountSetupBlocksJoining } from "../shared/accountSetup";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
@@ -132,11 +131,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
   const gate: CommunityFunnelAction = rejoinOnApp ? "join" : policyGate;
   // A plan is on sale only while the owner's Stripe account can take the payment;
   // otherwise the join card says checkout is unavailable instead of failing on click.
-  const ownerConnectAccount = await ctx.db
-    .query("userStripeConnectAccounts")
-    .withIndex("by_user", (q: any) => q.eq("userId", community.ownerId))
-    .first();
-  const canTakePayments = canReceiveCommunityRevenue(ownerConnectAccount);
+  const canTakePayments = await canTakeCommunityPayments(ctx, community);
   const selling = gate === "checkout" && canTakePayments;
   const plans = selling ? plansByPeriod(await listCurrentCommunitySellablePlans(ctx, community._id)) : [];
   // The base membership's own name and pods (Manage → Plans), and every other plan on sale.
