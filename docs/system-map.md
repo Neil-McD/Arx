@@ -64,8 +64,10 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   reserves the previous address for the same community ID. `communityAddresses`
   resolves current and historical links in one hop. The edge redirects old
   public links while preserving the query. The landing document uses
-  `no-store` so a release cannot leave a cached page pointing at retired bundles.
-  Every gate reads the current community and checks its lifecycle.
+  `no-store` to avoid caching an entry file across releases. If that file
+  fails before the app starts, the invitation retries once with the full URL
+  intact, then offers a manual reload. Every gate reads the current community
+  and checks its lifecycle.
 - **Code:** `communityLanding` (the landing page: its read, join, cancel,
   checkout, finish and visit count, over `communityAppJoin`'s projection),
   `httpCommunityLanding` (a signed-out buyer's checkout, from the app's server

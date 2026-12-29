@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { proveCommunityEntryRecovery } from "./fixtures/communityEntryRecovery.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(
   new URL("../apps/web/package.json", import.meta.url),
@@ -167,6 +168,7 @@ try {
     (baseline) => window.runLoadingProof(baseline),
     baseline,
   );
+  if (!baseline) results.push(...await proveCommunityEntryRecovery(browser, join(root, "apps/web/index.html")));
   console.log(JSON.stringify({ results, errors }, null, 2));
   await writeFile(
     join(output, baseline ? "baseline.json" : "results.json"),
