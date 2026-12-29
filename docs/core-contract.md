@@ -49,8 +49,12 @@ on this boundary and never move it.
    domain owner with the same authorization and effects. No second source of
    truth.
 4. **Fail closed.** Missing, malformed or ambiguous state denies.
-5. **Provider-verified money.** Webhooks decide payment and entitlement;
-   redirects grant nothing.
+5. **Provider-verified money.** Verified Stripe notices and direct checks
+   establish payment state. Redirects grant nothing. Refunds and disputes
+   must match the charge to its subscription on the charging account.
+   Only settled refunds count toward a fee reversal or loss of paid access.
+   A payment hold can block paid access while a subscription still renews.
+   The payer can stop that renewal without regaining access.
 6. **Archive wins** over payment, role and membership. Restore is
    generation-fenced.
 7. **Private stays private.** DMs, a member's private conversation with the

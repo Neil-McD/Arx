@@ -1,5 +1,5 @@
 import { convexTest } from "convex-test";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { internal } from "./_generated/api";
 import schema from "./schema";
 import { sha256Hex } from "./communityCheckoutBuyer";
@@ -106,25 +106,74 @@ test("the email given to Stripe finds its account: at once if it exists and is v
   void t;
 });
 
-test("someone already paying who pays again before signing in is refunded, not charged twice", async () => {
+test.for(["active", "payment_hold"] as const)("a second guest payment is refunded while the first subscription can renew (%s)", async (stateBefore, { onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   const { t, ids, finish, paid, state } = await fixture();
   await t.run(async (ctx) => {
     const now = Date.now();
     const membershipId = await ctx.db.insert("communityMemberships", {
-      communityId: ids.communityId, userId: ids.buyerId, role: "member", accessSource: "paid_subscription", state: "active",
+      communityId: ids.communityId, userId: ids.buyerId, role: "member", accessSource: "paid_subscription", state: stateBefore,
       createdAt: now, updatedAt: now,
     } as any);
     await ctx.db.insert("communitySubscriptions", {
       communityId: ids.communityId, userId: ids.buyerId, membershipId, pricePointId: ids.pricePointId, source: "stripe",
-      status: "active", cancelAtPeriodEnd: false, providerAccountId: ACCOUNT, providerSubscriptionId: "sub_first", createdAt: now, updatedAt: now,
+      status: stateBefore === "active" ? "active" : "ended", riskAccessState: stateBefore === "active" ? "clear" : "revoked",
+      currentPeriodEndAt: now + 86_400_000,
+      cancelAtPeriodEnd: false, providerAccountId: ACCOUNT, providerSubscriptionId: "sub_first", createdAt: now, updatedAt: now,
     } as any);
   });
   await paid(null, "sub_second");
-  await finish(ids.buyerId, SECRET);
+  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: stateBefore === "active" ? "joined" : "expired" });
   expect((await state()).granted).toBe(false);
+  if (stateBefore === "payment_hold") expect((await state()).members).toEqual([]);
   const refund = (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect()))
     .find((job: any) => job.name === "communityCommerce:refundDuplicateCommunitySubscriptionInternal") as any;
   expect(refund?.args[0]).toMatchObject({ providerSubscriptionId: "sub_second", providerAccountId: ACCOUNT });
+  // A verified checkout response may already be in flight when the original
+  // stops. An earlier decision to refund the duplicate must still stand.
+  await paid(null, "sub_second");
+  await t.run(async ctx => {
+    const first = await ctx.db.query("communitySubscriptions").unique();
+    await ctx.db.patch(first!._id, { status: "ended", providerCanceled: true, cancelRequestState: "confirmed" });
+  });
+  await paid(null, "sub_second");
+  expect((await state()).granted).toBe(false);
+  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: "expired" });
+  expect(await t.run(ctx => ctx.db.query("communitySubscriptions").unique())).toMatchObject({
+    providerSubscriptionId: "sub_first", providerCanceled: true,
+  });
+  const refunds = (await t.run(ctx => ctx.db.system.query("_scheduled_functions").collect()))
+    .filter(job => job.name === "communityCommerce:refundDuplicateCommunitySubscriptionInternal");
+  expect(refunds).toHaveLength(1);
+});
+
+test("a fresh purchase after a confirmed stop can replace a refunded membership", async () => {
+  const { t, ids, finish, paid, state } = await fixture();
+  const priorId = await t.run(async ctx => {
+    const now = Date.now();
+    const membershipId = await ctx.db.insert("communityMemberships", {
+      communityId: ids.communityId, userId: ids.buyerId, role: "member", accessSource: "paid_subscription",
+      state: "payment_hold", createdAt: now, updatedAt: now,
+    });
+    return ctx.db.insert("communitySubscriptions", {
+      communityId: ids.communityId, userId: ids.buyerId, membershipId, pricePointId: ids.pricePointId, source: "stripe",
+      status: "ended", riskAccessState: "revoked", riskStateChangedAt: now, cancelAtPeriodEnd: false,
+      cancelRequestedAt: now, cancelRequestState: "confirmed", providerAccountId: ACCOUNT,
+      providerSubscriptionId: "sub_first", createdAt: now, updatedAt: now,
+    });
+  });
+  await paid(null, "sub_new");
+  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: "joined" });
+  await paid(null, "sub_new");
+  expect(await state()).toEqual({ owner: ids.buyerId, granted: true, members: [ids.buyerId] });
+  const current = await t.run(ctx => ctx.db.query("communitySubscriptions").unique());
+  expect(current).toMatchObject({ _id: priorId, providerSubscriptionId: "sub_new", status: "active", riskAccessState: "clear" });
+  expect(current?.cancelRequestedAt).toBeUndefined();
+  expect(current?.cancelRequestState).toBeUndefined();
+  expect(await t.run(ctx => ctx.db.system.query("_scheduled_functions").collect())).not.toContainEqual(
+    expect.objectContaining({ name: "communityCommerce:refundDuplicateCommunitySubscriptionInternal" }),
+  );
 });
 
 test("one visitor can start only a few guest checkouts, and can't use up a community's for everyone", async () => {

@@ -22,7 +22,7 @@ import { getStripeClient } from "./stripeCore";
 import { ensureCommunityProviderPrice } from "./communityCommerce";
 import { PLAN_KEY_PATTERN as PLAN_KEY, planPodNames as podNames } from "./communityTiers";
 import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
-import { communitySubscriptionIsCurrent } from "./communitySubscriptionLifecycle";
+import { communitySubscriptionBlocksCheckout, communitySubscriptionIsCurrent } from "./communitySubscriptionLifecycle";
 
 const BASE = "member";
 
@@ -137,14 +137,7 @@ export async function canUpgradePlanHere(ctx: any, communityId: any, userId: any
     .query("communitySubscriptions")
     .withIndex("by_community_user", (q: any) => q.eq("communityId", communityId).eq("userId", userId))
     .collect();
-  if (
-    subscriptions.some(
-      (row: any) =>
-        row.source === "stripe" &&
-        communitySubscriptionStatusGrantsAccess(row.status) &&
-        Boolean(String(row.providerSubscriptionId ?? "").trim()),
-    )
-  ) {
+  if (subscriptions.some((row: any) => row.source === "stripe" && communitySubscriptionBlocksCheckout(row))) {
     return false;
   }
   const connectAccount = await ctx.db

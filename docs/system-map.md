@@ -756,6 +756,25 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   at `/settings/billing`. Members open their original invoice or update
   their payment method on the selling account. A direct Stripe status check
   uses the same lifecycle mutations as webhooks. A redirect grants nothing.
+- For a known membership or pod, a past-due subscription update is checked
+  against the selling account before a delayed notice can reopen the bill.
+  Checkout and subscription notices with an invalid pod payment ID are
+  ignored before they can change a membership or pod.
+  Refunds and disputes follow the charge's legacy invoice or one matching
+  paid Stripe InvoicePayment for its PaymentIntent. Both refund and charge
+  notices reconcile the charge's successful refunds. Existing fee claims
+  keep their original amounts when two refunds share a timestamp. A replay
+  of an older refund cannot undo a strictly newer verified restoration.
+- An ended membership payment with a refund or dispute hold can still renew
+  at Stripe. Personal Billing shows the verified payer a cancellation-only
+  row until Stripe ends the subscription. The existing leave path requires
+  that exact selection and keeps paid access off. A hold alone never
+  confirms cancellation. While the held payment can still renew, the
+  invite, plan picker, checkout and guest settlement all prevent a second
+  subscription via `communitySubscriptionBlocksCheckout`. Guest settlement
+  records a duplicate hold in the same transaction that queues the refund.
+  A replay cannot turn that purchase into a grant after the original stops.
+  A fully refunded pod stops automatically.
 - Building a community is free: `startPublicBuilderCheckout` (the anonymous
   $79 Builder purchase) refused from Nov 5 and was deleted Nov 6, with Studio's
   own community checkout and join (`startPublicCommunityCheckout`,

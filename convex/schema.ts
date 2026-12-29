@@ -633,6 +633,7 @@ export default defineSchema({
         v.literal("buyer_blocked"),
         v.literal("approval_required"),
         v.literal("owner_self_checkout"),
+        v.literal("duplicate_subscription"),
       ),
     ),
     ownerUserId: v.optional(v.id("users")),

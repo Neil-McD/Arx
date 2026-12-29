@@ -11,7 +11,8 @@ export type MemberSubscription = {
   decimals: number;
   period: "monthly" | "annual";
   periodEnd: number | null;
-  status: "active" | "past_due" | "cancel_at_period_end";
+  // A payment hold exposes only the stop control. It grants no access.
+  status: "active" | "past_due" | "cancel_at_period_end" | "payment_hold";
   cancellation: "pending" | "confirmed" | "failed" | null;
 };
 

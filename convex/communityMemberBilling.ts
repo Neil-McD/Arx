@@ -20,22 +20,35 @@ type Target = {
   customer: string;
 };
 
-async function describe(ctx: QueryCtx, payment: Payment, userId: Id<"users">): Promise<MemberSubscription | null> {
-  const { communityId, status } = payment;
-  if (payment.userId !== userId || !payment.providerSubscriptionId ||
-      (status !== "active" && status !== "past_due" && status !== "cancel_at_period_end")) return null;
+// Guest checkout may have a verified subscription customer without a saved
+// profile. A conflicting profile must never authorize an action.
+async function customerMatches(ctx: QueryCtx, userId: Id<"users">, account: string, customer: string) {
+  const owner = await ctx.db.query("communityStripeCustomers").withIndex("by_account_customer",
+    q => q.eq("providerAccountId", account).eq("providerCustomerId", customer)).unique();
+  return !owner || owner.userId === userId;
+}
+
+export async function describeMemberSubscription(ctx: QueryCtx, payment: Payment, userId: Id<"users">): Promise<MemberSubscription | null> {
+  const { communityId } = payment;
+  if (payment.userId !== userId || !payment.providerSubscriptionId) return null;
+  // A refund or dispute can end paid access while Stripe still renews the
+  // membership. Let this payer stop renewal without opening a payment portal.
+  const held = !("channelId" in payment) && payment.status === "ended"
+    && payment.riskAccessState === "revoked" && !payment.providerCanceled;
+  const status = held ? "payment_hold" : payment.status;
+  if (status !== "active" && status !== "past_due" && status !== "cancel_at_period_end" && status !== "payment_hold") return null;
   // An expired payment must still be recoverable from personal Billing.
   // Use view (live community, unblocked) plus ownership, never grant chat here.
   const [community, membership] = await Promise.all([
     ctx.db.get(communityId), getUniqueCommunityMembershipByPair({ ctx, communityId, userId }),
   ]);
-  if (!community || !membership || !communityMembershipRowIsActive(membership)) return null;
+  if (!community || !membership || (!communityMembershipRowIsActive(membership) && !(held && membership.state === "payment_hold"))) return null;
   const lens = await resolveCommunityLens({ ctx, community, membership, userId });
   if (!lens.can.view) return null;
   const common = {
     id: payment._id, communityId, updatedAt: payment.updatedAt, status,
     periodEnd: payment.currentPeriodEndAt ?? null,
-  };
+  } as const;
   if ("channelId" in payment) {
     if (!payment.grantedAt || payment.refundDue || payment.cancelDue || !(await podPaymentReachable(ctx, payment))) return null;
     const pod = await ctx.db.get(payment.channelId);
@@ -46,10 +59,14 @@ async function describe(ctx: QueryCtx, payment: Payment, userId: Id<"users">): P
       cancellation: status === "cancel_at_period_end" || payment.cancelAtPeriodEnd ? "confirmed" : null,
     };
   }
-  if (payment.source !== "stripe" || payment.riskAccessState === "revoked" || payment.providerCanceled) return null;
+  if (payment.source !== "stripe" || (!held && payment.riskAccessState === "revoked") || payment.providerCanceled) return null;
   if (membership._id !== payment.membershipId) return null;
   const price = await ctx.db.get(payment.pricePointId);
   if (!price || price.communityId !== communityId || (price.billingPeriod !== "monthly" && price.billingPeriod !== "annual")) return null;
+  if (held) {
+    const { providerAccountId: account, providerCustomerId: customer } = payment;
+    if (!account || !customer || price.providerAccountId !== account || !(await customerMatches(ctx, userId, account, customer))) return null;
+  }
   return {
     ...common, title: community.name, channelId: null,
     amount: price.amountBaseUnits, currency: price.currency, decimals: price.currencyDecimals, period: price.billingPeriod,
@@ -70,7 +87,7 @@ export const listMySubscriptions = query({
       : await ctx.db.query("communitySubscriptions").withIndex("by_user", q => q.eq("userId", userId)).collect();
     const pods = args.communityId ? [] : await ctx.db.query("communityPodPayments")
       .withIndex("by_user", q => q.eq("userId", userId)).collect();
-    const items = await Promise.all([...subscriptions, ...pods].map(row => describe(ctx, row, userId)));
+    const items = await Promise.all([...subscriptions, ...pods].map(row => describeMemberSubscription(ctx, row, userId)));
     return items.filter((row): row is MemberSubscription => row !== null)
       .sort((a, b) => Number(b.status === "past_due") - Number(a.status === "past_due") || a.title.localeCompare(b.title));
   },
@@ -87,16 +104,13 @@ export const billingTargetInternal = internalQuery({
   handler: async (ctx, args): Promise<Target> => {
     const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject });
     const payment = await ctx.db.get(args.id);
-    if (!payment || payment.updatedAt !== args.updatedAt || !(await describe(ctx, payment, userId))) {
+    if (!payment || payment.updatedAt !== args.updatedAt || payment.status === "ended"
+      || !(await describeMemberSubscription(ctx, payment, userId))) {
       throw new Error("member_billing_changed");
     }
     const { providerSubscriptionId: subscription, providerAccountId: account, providerCustomerId: customer } = payment;
     if (!subscription || !account || !customer) throw new Error("member_billing_unavailable");
-    // Guest checkout can have its own verified subscription customer with no
-    // saved billing profile. A conflicting linked profile must never be used.
-    const owner = await ctx.db.query("communityStripeCustomers").withIndex("by_account_customer",
-      q => q.eq("providerAccountId", account).eq("providerCustomerId", customer)).unique();
-    if (owner && owner.userId !== userId) throw new Error("member_billing_unavailable");
+    if (!(await customerMatches(ctx, userId, account, customer))) throw new Error("member_billing_unavailable");
     return { payment, subscription, account, customer };
   },
 });

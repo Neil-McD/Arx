@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
+import { communitySubscriptionBlocksCheckout } from "./communitySubscriptionLifecycle";
 import {
   deriveCommunityFunnelAction,
   derivePublicCommunityAdmissionProjection,
@@ -11,7 +12,6 @@ import {
   type CommunityLike,
   type CommunityMembershipLike,
   type PublicPlanSummaryLike,
-  communitySubscriptionStatusGrantsAccess,
   hasActiveAppGrant,
   mapActivePlanSummaries,
   mapCommunityAccessRow,
@@ -167,12 +167,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
       .query("communitySubscriptions")
       .withIndex("by_community_user", (q: any) => q.eq("communityId", community._id).eq("userId", userId))
       .collect();
-    const hasPaidSubscription = subscriptions.some(
-      (row: any) =>
-        row.source === "stripe" &&
-        communitySubscriptionStatusGrantsAccess(row.status) &&
-        Boolean(String(row.providerSubscriptionId ?? "").trim()),
-    );
+    const hasPaidSubscription = subscriptions.some((row: any) => row.source === "stripe" && communitySubscriptionBlocksCheckout(row));
     // A request (or a manager's reapproval, after a removal) counts unless the
     // community now sells a plan: a community that went paid shows checkout.
     const approvalGate = gate !== "checkout";

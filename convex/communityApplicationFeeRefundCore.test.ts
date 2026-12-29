@@ -63,4 +63,24 @@ describe("application fee refund allocation", () => {
       refunds,
     })).toBe(2);
   });
+
+  it("preserves committed cents for every arrival order, including tiny and same-second refunds", () => {
+    const rows = [1, 701, 48, 750].map((amount, i) => ({
+      id: "re_" + i, status: "succeeded", created: 1, amount,
+    }));
+    function deliver(refunds: typeof rows, claimed: Map<string, number>) {
+      const input = { chargeAmountBaseUnits: 1500, applicationFeeAmountBaseUnits: 43, refunds, claimed };
+      for (const row of refunds) {
+        const cents = calculateApplicationFeeRefundAllocation({ ...input, targetRefundId: row.id });
+        if (claimed.has(row.id)) expect(cents).toBe(claimed.get(row.id));
+        if (cents > 0) claimed.set(row.id, cents);
+      }
+      const total = refunds.reduce((sum, row) => sum + row.amount, 0);
+      expect([...claimed.values()].reduce((a, b) => a + b, 0)).toBe(Math.floor(43 * total / 1500));
+      for (const next of rows) {
+        if (!refunds.includes(next)) deliver([...refunds, next], new Map(claimed));
+      }
+    }
+    deliver([], new Map());
+  });
 });

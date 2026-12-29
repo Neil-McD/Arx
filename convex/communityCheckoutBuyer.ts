@@ -12,9 +12,9 @@ import { normalizeAuthRelinkEmail } from "../shared/authRelinkPolicy";
 import { internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { grantCommunityCheckout } from "./billingCore";
+import { communitySubscriptionBlocksCheckout } from "./communitySubscriptionLifecycle";
 import {
   communityMembershipRowIsActive,
-  communitySubscriptionStatusGrantsAccess,
   getActiveCommunityBlock,
   getUniqueCommunityMembershipByPair,
   requireCommunityUserNotBlocked,
@@ -73,6 +73,7 @@ export async function settleCommunityCheckout(
   evidence: { paymentIntentId: string | null; chargeId: string | null } = { paymentIntentId: null, chargeId: null },
 ): Promise<void> {
   const row = await ctx.db.query("checkoutSessions").withIndex("by_sessionId", (q: any) => q.eq("sessionId", sessionId)).first();
+  if (row?.communityHold === "duplicate_subscription") return;
   if (
     row &&
     (row.communityHold === "buyer_blocked" ||
@@ -100,10 +101,11 @@ export async function settleCommunityCheckout(
       .withIndex("by_community_user", (q: any) => q.eq("communityId", row.communityId).eq("userId", row.ownerUserId))
       .collect();
     const alreadyPaying = others.some((other: any) =>
-      communitySubscriptionStatusGrantsAccess(other.status)
-      && String(other.providerSubscriptionId ?? "").trim()
-      && String(other.providerSubscriptionId).trim() !== newSubscriptionId);
+      communitySubscriptionBlocksCheckout(other) && other.providerSubscriptionId.trim() !== newSubscriptionId);
     if (alreadyPaying && newSubscriptionId) {
+      // Keep the decision and the refund job in one transaction. Another
+      // completion can arrive after the first subscription stops renewing.
+      await ctx.db.patch(row._id, { communityHold: "duplicate_subscription", updatedAt: nowMs });
       await ctx.scheduler.runAfter(0, internal.communityCommerce.refundDuplicateCommunitySubscriptionInternal, {
         providerSubscriptionId: newSubscriptionId, providerAccountId: String(row.providerAccountId ?? ""),
         paymentIntentId: evidence.paymentIntentId,

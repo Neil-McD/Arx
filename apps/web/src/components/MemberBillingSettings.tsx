@@ -17,6 +17,13 @@ type BillingProps = {
 const dateLabel = (value: number) => new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 
 function billingDetail(bill: MemberSubscription, confirming: boolean) {
+  if (bill.status === "payment_hold") {
+    if (confirming) return "Stop future renewals? Paid access will stay on hold.";
+    if (bill.cancellation === "confirmed") return "Renewal stopped. Paid access is on hold.";
+    if (bill.cancellation === "pending") return "Paid access is on hold. Waiting for Stripe to confirm cancellation.";
+    if (bill.cancellation === "failed") return "Paid access is on hold. Stripe hasn’t confirmed cancellation. Try again.";
+    return "Paid access is on hold. Stripe may still renew this membership.";
+  }
   const end = bill.periodEnd ? dateLabel(bill.periodEnd) : null;
   const overdue = bill.periodEnd !== null && bill.periodEnd <= Date.now();
   const balance = bill.status === "past_due" ? "Your last payment failed. " : "";
@@ -78,13 +85,14 @@ export function MemberBillingRow({ bill, session, ensureSession }: BillingProps 
       }
     } catch (failure) {
       const message = String((failure as Error)?.message ?? "");
-      setError(message.includes("member_billing_changed") ? "Your billing details changed. Check status before trying again."
+      setError(message.includes("member_billing_changed") ? "Your billing details changed. Review the latest details before trying again."
         : message.includes("auth_subject_required") ? "Sign in again to manage this payment."
           : mode === "stop" ? "We couldn’t confirm the request. Check your status before trying again."
             : mode === "refresh" ? "We couldn’t verify this subscription. Try again or contact the community host."
               : "We couldn’t open Stripe. Try again or contact the community host.");
     } finally { setBusy(null); }
   };
+  const held = bill.status === "payment_hold";
   const canStop = !bill.cancellation || bill.cancellation === "failed";
   const needsCheck = error || bill.cancellation || bill.status === "past_due" || !bill.periodEnd || bill.periodEnd <= Date.now();
   return (
@@ -99,12 +107,12 @@ export function MemberBillingRow({ bill, session, ensureSession }: BillingProps 
         <SettingsButton disabled={!!busy} onClick={() => { setConfirm(false); setError(null); }}>Keep renewal</SettingsButton>
         <SettingsButton disabled={!!busy} onClick={() => void run("stop")}>{busy === "stop" ? "Sending…" : "Confirm cancellation"}</SettingsButton>
       </> : <>
-        {(!bill.cancellation || bill.status === "past_due") && (
+        {!held && (!bill.cancellation || bill.status === "past_due") && (
           <SettingsButton disabled={!!busy} onClick={() => void run("payment")}>
             {busy === "payment" ? "Opening Stripe…" : bill.status === "past_due" ? "Fix payment" : "Manage payment"}
           </SettingsButton>
         )}
-        {needsCheck && (
+        {!held && needsCheck && (
           <SettingsButton disabled={!!busy} onClick={() => void run("refresh")}>{busy === "refresh" ? "Checking…" : "Check status"}</SettingsButton>
         )}
         {canStop && (

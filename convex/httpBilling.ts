@@ -1,7 +1,7 @@
 import { internal } from "./_generated/api";
 import { endPodPaymentForRisk, POD_PAYMENT_METADATA_KEY, syncPodPaymentFromCheckoutSession, syncPodPaymentFromStripeSubscription } from "./communityPodPayments";
 import { v } from "convex/values";
-import { internalAction } from "./_generated/server";
+import { internalAction, type ActionCtx } from "./_generated/server";
 import {
   getStripeClient,
   readStripeConnectClientIdOptional,
@@ -26,7 +26,7 @@ type HttpRouterLike = {
 };
 
 type HttpActionLike = (
-  handler: (ctx: unknown, req: Request) => Promise<Response>,
+  handler: (ctx: ActionCtx, req: Request) => Promise<Response>,
 ) => PublicHttpAction;
 
 type RegisterRuntimeBillingRoutesArgs = {
@@ -98,15 +98,8 @@ function readStripeLocalSessionIdFromCheckoutSession(
 }
 
 function readStripeInvoiceSubscriptionId(invoice: Stripe.Invoice): string | null {
-  const parentSubscription = (invoice.parent as any)?.subscription_details?.subscription;
-  if (typeof parentSubscription === "string" && parentSubscription.trim()) {
-    return parentSubscription.trim();
-  }
-  const legacySubscription = (invoice as any)?.subscription;
-  if (typeof legacySubscription === "string" && legacySubscription.trim()) {
-    return legacySubscription.trim();
-  }
-  return null;
+  return readStripeObjectId(invoice.parent?.subscription_details?.subscription)
+    ?? readStripeObjectId((invoice as any).subscription);
 }
 
 function readStripeObjectId(value: unknown): string | null {
@@ -239,8 +232,8 @@ async function isConnectedChargePotentiallyPolynet(
   );
 }
 
-async function listStripeRefundsForConnectedCharge(args: {
-  providerAccountId: string;
+async function listStripeRefundsForCharge(args: {
+  providerAccountId: string | null;
   providerChargeId: string;
 }): Promise<Stripe.Refund[]> {
   const stripe = getStripeClient();
@@ -253,7 +246,7 @@ async function listStripeRefundsForConnectedCharge(args: {
         limit: 100,
         ...(startingAfter ? { starting_after: startingAfter } : {}),
       },
-      { stripeAccount: args.providerAccountId },
+      args.providerAccountId ? { stripeAccount: args.providerAccountId } : undefined,
     );
     refunds.push(...page.data);
     if (!page.has_more) return refunds;
@@ -271,14 +264,12 @@ async function reverseCommunityApplicationFeesForRefund(args: {
   ctx: any;
   event: Stripe.Event;
   refund: Stripe.Refund;
-  charge: Stripe.Charge | null;
+  charge: Stripe.Charge;
+  providerSubscriptionId: string;
 }): Promise<Record<string, unknown>> {
   const providerAccountId = readStripeEventAccountId(args.event);
   if (!providerAccountId) {
     return { ok: true, ignored: true, reason: "application_fee_refund_platform_event" };
-  }
-  if (!args.charge || !stripeRefundStatusIsSucceeded(args.refund)) {
-    return { ok: true, ignored: true, reason: "application_fee_refund_not_succeeded" };
   }
   const providerChargeId = readStripeObjectId(args.charge.id);
   const targetProviderRefundId = readStripeObjectId(args.refund.id);
@@ -286,13 +277,7 @@ async function reverseCommunityApplicationFeesForRefund(args: {
   if (!providerChargeId || !targetProviderRefundId || !providerApplicationFeeId) {
     return { ok: true, ignored: true, reason: "application_fee_refund_identity_missing" };
   }
-  const providerSubscriptionId = await resolveStripeSubscriptionIdFromCharge(
-    args.charge,
-    providerAccountId,
-  );
-  if (!providerSubscriptionId) {
-    return { ok: true, ignored: true, reason: "application_fee_refund_subscription_missing" };
-  }
+  const { providerSubscriptionId } = args;
   const communitySubscription = await args.ctx.runQuery(
     internal.communityCommerce.getCommunitySubscriptionByProviderSubscriptionIdInternal as any,
     { providerAccountId, providerSubscriptionId },
@@ -337,11 +322,11 @@ async function reverseCommunityApplicationFeesForRefund(args: {
       0,
       Math.floor(Number(applicationFee.amount ?? 0)),
     );
-    const refunds = (await listStripeRefundsForConnectedCharge({
+    const refunds = (await listStripeRefundsForCharge({
       providerAccountId,
       providerChargeId,
     }))
-      .filter(stripeRefundStatusIsSucceeded)
+      .filter(row => stripeRefundStatusIsSucceeded(row) && readStripeObjectId(row.charge) === providerChargeId)
       .sort((left, right) =>
         Number(left.created ?? 0) - Number(right.created ?? 0) || left.id.localeCompare(right.id),
       );
@@ -349,36 +334,37 @@ async function reverseCommunityApplicationFeesForRefund(args: {
       return { ok: true, ignored: true, reason: "application_fee_target_refund_not_succeeded" };
     }
 
+    const existingRows = await args.ctx.runQuery(
+      internal.communityApplicationFeeRefunds.listCommunityApplicationFeeRefundsInternal,
+      { providerApplicationFeeId },
+    ) as Array<{
+      providerRefundId: string;
+      amountBaseUnits: number;
+      requestedProviderRefundAmountBaseUnits?: number;
+      status: string;
+    }>;
+    const recorded = new Map(existingRows.map(row => [row.providerRefundId, row]));
+    const claimed = new Map(existingRows.map(row => [row.providerRefundId, row.amountBaseUnits]));
+    let accountedRefundAmount = existingRows
+      .filter(row => row.status === "succeeded")
+      .reduce((sum, row) => sum + row.amountBaseUnits, 0);
+    // Settle any interrupted request with its original idempotency key before
+    // comparing Stripe's fee balance against new refund allocations.
+    refunds.sort((a, b) => Number(claimed.has(b.id)) - Number(claimed.has(a.id)));
     const processed: Array<Record<string, unknown>> = [];
     for (const refund of refunds) {
-      const allocationAmountBaseUnits = calculateApplicationFeeRefundAllocation({
-        chargeAmountBaseUnits: Number(args.charge.amount ?? 0),
-        applicationFeeAmountBaseUnits,
-        targetRefundId: refund.id,
-        refunds: refunds.map((row) => ({
-          id: row.id,
-          amount: Number(row.amount ?? 0),
-          created: Number(row.created ?? 0),
-          status: String((row as any)?.status ?? "") || null,
-        })),
-      });
-      if (allocationAmountBaseUnits <= 0) continue;
-
-      const existingRows = await args.ctx.runQuery(
-        (internal as any).communityApplicationFeeRefunds
-          .listCommunityApplicationFeeRefundsInternal,
-        { providerApplicationFeeId },
-      ) as Array<{
-        providerRefundId?: string;
-        amountBaseUnits?: number;
-        requestedProviderRefundAmountBaseUnits?: number;
-        status?: string;
-      }>;
-      const existing = existingRows.find((row) => row.providerRefundId === refund.id);
+      const existing = recorded.get(refund.id);
       if (existing?.status === "succeeded") {
         processed.push({ provider_refund_id: refund.id, duplicate: true });
         continue;
       }
+      const allocationAmountBaseUnits = calculateApplicationFeeRefundAllocation({
+        chargeAmountBaseUnits: args.charge.amount,
+        applicationFeeAmountBaseUnits,
+        targetRefundId: refund.id,
+        refunds, claimed,
+      });
+      if (allocationAmountBaseUnits <= 0) continue;
 
       let requestedProviderRefundAmountBaseUnits = Number(
         existing?.requestedProviderRefundAmountBaseUnits,
@@ -387,9 +373,6 @@ async function reverseCommunityApplicationFeesForRefund(args: {
         const applicationFee = await getStripeClient().applicationFees.retrieve(
           providerApplicationFeeId,
         );
-        const accountedRefundAmount = existingRows
-          .filter((row) => row.status === "succeeded")
-          .reduce((sum, row) => sum + Math.max(0, Math.floor(Number(row.amountBaseUnits ?? 0))), 0);
         const externallyCoveredAmount = Math.max(
           0,
           Math.floor(Number(applicationFee.amount_refunded ?? 0)) - accountedRefundAmount,
@@ -422,6 +405,7 @@ async function reverseCommunityApplicationFeesForRefund(args: {
       );
       if (!claim?.ok) throw new Error(claim?.errorCode ?? "community_application_fee_refund_claim_failed");
       if (claim.completed) {
+        accountedRefundAmount += allocationAmountBaseUnits;
         processed.push({ provider_refund_id: refund.id, duplicate: true });
         continue;
       }
@@ -466,6 +450,7 @@ async function reverseCommunityApplicationFeesForRefund(args: {
         );
         throw error;
       }
+      accountedRefundAmount += allocationAmountBaseUnits;
       processed.push({
         provider_refund_id: refund.id,
         application_fee_refund_id: providerApplicationFeeRefundId ?? null,
@@ -531,15 +516,6 @@ function toIsoStringOrUndefined(ms: number | null): string | undefined {
     : undefined;
 }
 
-function stripeRefundFullyRefundsCharge(refund: Stripe.Refund, charge: Stripe.Charge | null): boolean {
-  const chargeAmount = Number(charge?.amount ?? 0);
-  if (!Number.isFinite(chargeAmount) || chargeAmount <= 0) return false;
-  const totalRefunded = Number((charge as any)?.amount_refunded ?? 0);
-  if (Number.isFinite(totalRefunded) && totalRefunded >= chargeAmount) return true;
-  const refundAmount = Number(refund.amount ?? 0);
-  return Number.isFinite(refundAmount) && refundAmount >= chargeAmount;
-}
-
 async function retrieveStripeSubscriptionForEvidence(
   subscriptionId: string | null,
   providerAccountId?: string | null,
@@ -562,10 +538,37 @@ async function resolveStripeSubscriptionIdFromCharge(
   charge: Stripe.Charge | null,
   providerAccountId?: string | null,
 ): Promise<string | null> {
-  const invoiceId = readStripeObjectId((charge as any)?.invoice);
-  if (!invoiceId) return null;
-  const invoice = await retrieveStripeInvoiceForEvidence(invoiceId, providerAccountId);
-  return invoice ? readStripeInvoiceSubscriptionId(invoice) : null;
+  if (!charge) return null;
+  const legacyInvoiceId = readStripeObjectId((charge as any).invoice);
+  if (legacyInvoiceId) {
+    const invoice = await retrieveStripeInvoiceForEvidence(legacyInvoiceId, providerAccountId);
+    return invoice ? readStripeInvoiceSubscriptionId(invoice) : null;
+  }
+
+  // Since Stripe Basil, a charge no longer names its invoice. Resolve the
+  // payment on the charge's own account. Never guess among split allocations.
+  const intent = readStripeObjectId(charge.payment_intent);
+  const customer = readStripeObjectId(charge.customer);
+  if (!intent || !customer) return null;
+  const matches = await getStripeClient().invoicePayments.list(
+    {
+      payment: { type: "payment_intent", payment_intent: intent },
+      status: "paid", limit: 2, expand: ["data.invoice"],
+    },
+    providerAccountId ? { stripeAccount: providerAccountId } : undefined,
+  );
+  if (matches.has_more || matches.data.length !== 1) return null;
+  const match = matches.data[0];
+  if (match.status !== "paid" || match.payment.type !== "payment_intent"
+    || readStripeObjectId(match.payment.payment_intent) !== intent
+    || match.amount_paid !== charge.amount || match.currency !== charge.currency
+    || match.livemode !== charge.livemode) return null;
+  const invoice = typeof match.invoice === "string"
+    ? await retrieveStripeInvoiceForEvidence(match.invoice, providerAccountId)
+    : match.invoice;
+  if (!invoice || invoice.deleted || readStripeObjectId(invoice.customer) !== customer
+    || invoice.currency !== charge.currency || invoice.livemode !== charge.livemode) return null;
+  return readStripeInvoiceSubscriptionId(invoice);
 }
 
 async function syncCommunitySubscriptionFromStripeSubscription(
@@ -755,7 +758,7 @@ async function syncCommunitySubscriptionRiskStatus(
     return { ok: true, ignored: true, reason: "community_subscription_not_found" };
   }
   const eventCreatedAtMs = readStripeEventCreatedAtMs(event);
-  await ctx.runMutation(
+  const lifecycle = await ctx.runMutation(
     internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal as any,
     {
       communityId: existingCommunitySubscription.communityId,
@@ -771,6 +774,7 @@ async function syncCommunitySubscriptionRiskStatus(
       nowMs: eventCreatedAtMs,
     },
   );
+  if (lifecycle?.ignored) return lifecycle;
   return {
     ok: true,
     provider_subscription_id: providerSubscriptionId,
@@ -780,28 +784,34 @@ async function syncCommunitySubscriptionRiskStatus(
   };
 }
 
-async function syncCommunityAccessForRefund(
+// Either notice can arrive first. A current charge has no embedded refunds
+// by default, and its total may include pending money. Count settled rows only.
+async function reconcileSubscriptionRefund(
   ctx: any,
   event: Stripe.Event,
-  args: {
-    refund: Stripe.Refund;
-    charge: Stripe.Charge | null;
-  },
-): Promise<Record<string, unknown>> {
-  if (!args.charge) return { ok: true, ignored: true, reason: "refund_charge_missing" };
+  charge: Stripe.Charge | null,
+  notification?: Stripe.Refund,
+) {
   const providerAccountId = readStripeEventAccountId(event);
-  const providerSubscriptionId = await resolveStripeSubscriptionIdFromCharge(
-    args.charge,
-    providerAccountId,
-  );
-  if (!stripeRefundFullyRefundsCharge(args.refund, args.charge)) {
-    return {
-      ok: true,
-      ignored: true,
-      reason: "partial_refund_access_retained",
-      provider_subscription_id: providerSubscriptionId,
-    };
-  }
+  const providerSubscriptionId = await resolveStripeSubscriptionIdFromCharge(charge, providerAccountId);
+  if (!charge || !providerSubscriptionId) return { ignored: true, reason: "refund_subscription_missing" };
+  const refunds = (await listStripeRefundsForCharge({ providerAccountId, providerChargeId: charge.id }))
+    .filter(row => stripeRefundStatusIsSucceeded(row) && readStripeObjectId(row.charge) === charge.id);
+  const refund = notification ? refunds.find(row => row.id === notification.id) : refunds[0];
+  if (!refund) return { ignored: true, reason: "refund_not_succeeded" };
+  const total = refunds.reduce((sum, row) => sum + row.amount, 0);
+  const communityAccessResult = charge.amount > 0 && total >= charge.amount
+    ? await revokeFullyRefundedSubscription(ctx, event, providerSubscriptionId)
+    : { ok: true, ignored: true, reason: "partial_refund_access_retained" };
+  // The fee reconciler reads all refunds again under the fee lock. One pass
+  // covers the entire charge, even when Stripe replays every notification.
+  const applicationFeeRefundResult = await reverseCommunityApplicationFeesForRefund({
+    ctx, event, charge, refund, providerSubscriptionId,
+  });
+  return { communityAccessResult, applicationFeeRefundResult };
+}
+
+async function revokeFullyRefundedSubscription(ctx: any, event: Stripe.Event, providerSubscriptionId: string) {
   const founderSubscriptionResult = await syncFounderSubscriptionRiskStatus(ctx, event, {
     providerSubscriptionId,
     status: "ended",
@@ -976,6 +986,22 @@ export function registerRuntimeBillingRoutes(
             : Date.now();
         const providerAccountId = readStripeEventAccountId(event);
 
+        // A connected seller may also use other apps or test environments.
+        // Their metadata is a string, not necessarily a local payment ID.
+        const podPaymentId = event.type === "checkout.session.completed"
+          || event.type === "checkout.session.async_payment_succeeded"
+          || event.type === "customer.subscription.updated"
+          || event.type === "customer.subscription.deleted"
+          ? readStripeMetadataString(event.data.object.metadata, POD_PAYMENT_METADATA_KEY) : null;
+        if (podPaymentId) {
+          if (!providerAccountId) {
+            return processedResponse({ ok: true, ignored: true, event: event.type, reason: "pod_payment_provider_account_required" }, "ignored");
+          }
+          if (!await ctx.runQuery(internal.communityPodPayments.normalizePodPaymentIdInternal, { paymentId: podPaymentId })) {
+            return processedResponse({ ok: true, ignored: true, event: event.type, reason: "pod_payment_id_invalid" }, "ignored");
+          }
+        }
+
         if (
           event.type === "checkout.session.completed" ||
           event.type === "checkout.session.async_payment_succeeded"
@@ -1092,11 +1118,7 @@ export function registerRuntimeBillingRoutes(
         if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
           const session = event.data.object as Stripe.Checkout.Session;
           // A paid pod's checkout (communityPodPayments), never a community join.
-          const podPaymentId = readStripeMetadataString(session.metadata, POD_PAYMENT_METADATA_KEY);
-          if (podPaymentId) {
-            if (!providerAccountId) {
-              return processedResponse({ ok: true, ignored: true, event: event.type, reason: "pod_payment_provider_account_required" }, "ignored");
-            }
+          if (podPaymentId && providerAccountId) {
             const outcome = await syncPodPaymentFromCheckoutSession(ctx, {
               paymentId: podPaymentId, providerAccountId, session, providerEventAt: readStripeEventCreatedAtMs(event),
             });
@@ -1442,23 +1464,13 @@ export function registerRuntimeBillingRoutes(
               });
             }
           }
-          const communityAccessResult = await syncCommunityAccessForRefund(ctx, event, {
-            refund,
-            charge,
-          });
-          const applicationFeeRefundResult = await reverseCommunityApplicationFeesForRefund({
-            ctx,
-            event,
-            refund,
-            charge,
-          });
+          const result = await reconcileSubscriptionRefund(ctx, event, charge, refund);
           return processedResponse({
             ok: true,
             received: true,
             event: event.type,
-            communityAccessResult,
-            applicationFeeRefundResult,
-          });
+            ...result,
+          }, result.ignored ? "ignored" : "succeeded");
         }
 
         if (event.type === "charge.refunded") {
@@ -1498,41 +1510,13 @@ export function registerRuntimeBillingRoutes(
               sourceProviderChargeId: chargeEvidence.sourceProviderChargeId,
             }, "ignored");
           }
-          const refunds = Array.isArray((charge as any)?.refunds?.data)
-            ? (charge as any).refunds.data as Stripe.Refund[]
-            : [];
-          if (refunds.length <= 0) {
-            return processedResponse({
-              ok: true,
-              ignored: true,
-              event: event.type,
-              reason: "charge_refunded_refunds_missing",
-              sourceProviderChargeId: chargeEvidence.sourceProviderChargeId,
-            }, "ignored");
-          }
-          const results = [];
-          for (const refund of refunds) {
-            const communityAccessResult = await syncCommunityAccessForRefund(ctx, event, {
-              refund,
-              charge,
-            });
-            const applicationFeeRefundResult = await reverseCommunityApplicationFeesForRefund({
-              ctx,
-              event,
-              refund,
-              charge,
-            });
-            results.push({
-              communityAccessResult,
-              applicationFeeRefundResult,
-            });
-          }
+          const result = await reconcileSubscriptionRefund(ctx, event, charge);
           return processedResponse({
             ok: true,
             received: true,
             event: event.type,
-            results,
-          });
+            ...result,
+          }, result.ignored ? "ignored" : "succeeded");
         }
 
         if (
@@ -1660,9 +1644,28 @@ export function registerRuntimeBillingRoutes(
           event.type === "customer.subscription.updated" ||
           event.type === "customer.subscription.deleted"
         ) {
-          const subscription = event.data.object as Stripe.Subscription;
+          let subscription = event.data.object as Stripe.Subscription;
+          // A direct status check can see payment before Stripe delivers its
+          // success event. Don't re-open a recovered bill on a delayed failure.
+          // Event times only distinguish seconds, so a timestamp tie alone
+          // cannot tell a replay from a genuine new failure.
+          if (providerAccountId && event.type === "customer.subscription.updated" && subscription.status === "past_due") {
+            const target = { providerAccountId, providerSubscriptionId: subscription.id };
+            const known = podPaymentId
+              ? await ctx.runQuery(internal.communityPodPayments.getPodPaymentByProviderSubscriptionInternal, target)
+              : await ctx.runQuery(internal.communityCommerce.getCommunitySubscriptionByProviderSubscriptionIdInternal, target);
+            if (known) {
+              const current = await retrieveStripeSubscriptionForEvidence(subscription.id, providerAccountId);
+              if (!current || current.status !== "past_due" || current.id !== subscription.id
+                || readStripeObjectId(current.customer) !== readStripeObjectId(subscription.customer)) {
+                return processedResponse({
+                  ok: true, ignored: true, event: event.type, reason: "subscription_failure_superseded",
+                }, "ignored");
+              }
+              subscription = current;
+            }
+          }
           // A paid pod's subscription: its own row, its own grant.
-          const podPaymentId = readStripeMetadataString(subscription.metadata, POD_PAYMENT_METADATA_KEY);
           if (podPaymentId && providerAccountId) {
             const podResult = await syncPodPaymentFromStripeSubscription(ctx, {
               paymentId: podPaymentId, providerAccountId,

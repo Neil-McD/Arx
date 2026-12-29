@@ -38,7 +38,7 @@ import {
   communityMembershipStateAfterSubscriptionUpdate,
   endedCommunityMembershipFields,
 } from "./communityMembershipLifecycle";
-import { communitySubscriptionStatusFields } from "./communitySubscriptionLifecycle";
+import { communitySubscriptionBlocksCheckout, communitySubscriptionStatusFields } from "./communitySubscriptionLifecycle";
 import { enqueueCommunityBillingIssueEmailInternal } from "./emailEvents";
 import { recordCriticalAuditEventBestEffort } from "./criticalAudit";
 import {
@@ -463,6 +463,14 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       providerEventCreatedAt > riskChangedAt,
     );
 
+    // A routine subscription update is never proof a refund was superseded.
+    // Only a strictly newer recorded restoration can beat the old refund.
+    if (sameSubscription && isRiskRevocation && revokedReasonNormalized === "subscription_refunded"
+      && current?.riskAccessState === "clear" && typeof current.riskStateChangedAt === "number"
+      && providerEventCreatedAt !== null && providerEventCreatedAt < current.riskStateChangedAt) {
+      return { ok: true, ignored: true, reason: "community_subscription_refund_superseded" };
+    }
+
     // Out-of-order / replayed Stripe webhook guard (mirrors founderBilling.ts):
     // ignore older events for the same subscription, and never let a routine
     // event resurrect a terminally canceled subscription (while still allowing
@@ -507,9 +515,11 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       }
     }
 
-    // While a refund/dispute payment hold is active, only an authorized newer
-    // payment or won dispute (providerEventCreatedAt > riskChangedAt) may lift
-    // it; delayed/duplicate events from the refunded charge keep the hold.
+    // Capture Stripe's answer before applying the local access hold. An
+    // ended entitlement alone cannot confirm a request to stop renewal.
+    const providerStopping = status === "cancel_at_period_end" || args.cancelAtPeriodEnd === true || isTerminalCancellation;
+    const providerRenewing = status === "active" || status === "past_due";
+    // Only a newer payment or a won dispute can lift a payment hold.
     const preserveRiskRevocation =
       args.preserveRiskRevocation === true ||
       (hasRiskHold && providerEventCreatedAt !== null && !riskRestorationAuthorized && !isRiskRevocation);
@@ -520,8 +530,7 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
 
     // The stored flag also records local intent. Only Stripe's own answer
     // confirms that renewal has stopped. A partial event preserves the request.
-    const providerStopping = status === "cancel_at_period_end" || args.cancelAtPeriodEnd === true || status === "ended";
-    if (cancelRequestedAt !== null && sameSubscription && (status === "active" || status === "past_due") && !providerStopping) {
+    if (cancelRequestedAt !== null && sameSubscription && providerRenewing && !providerStopping) {
       if (status === "active") status = "cancel_at_period_end";
       cancelAtPeriodEnd = true;
       reCancel = args.cancelAtPeriodEnd === false && Boolean(incomingId);
@@ -1676,17 +1685,12 @@ export const getMemberCheckoutUpgradeEligibilityInternal = internalQuery({
       membership && communityMembershipRequiresManagerReapproval(membership),
     );
     const subscriptions = await ctx.db
-      .query("communitySubscriptions" as any)
-      .withIndex("by_community_user", (q: any) =>
+      .query("communitySubscriptions")
+      .withIndex("by_community_user", q =>
         q.eq("communityId", args.communityId).eq("userId", args.userId),
       )
       .collect();
-    const hasActiveStripeSubscription = subscriptions.some(
-      (row: any) =>
-        row.source === "stripe" &&
-        communitySubscriptionStatusGrantsAccess(row.status) &&
-        Boolean(String(row.providerSubscriptionId ?? "").trim()),
-    );
+    const hasActiveStripeSubscription = subscriptions.some(row => row.source === "stripe" && communitySubscriptionBlocksCheckout(row));
     return {
       isOwner,
       hasCommunityAccess,
@@ -1791,7 +1795,9 @@ export async function resolveCheckoutSessionFinalization(ctx: any, userId: any, 
       };
     }
   }
-  if (session.communityHold) {
+  // A duplicate never grants. The original membership can still let its
+  // owner through the existing access check below.
+  if (session.communityHold && session.communityHold !== "duplicate_subscription") {
     return {
       ok: false,
       status: "expired",

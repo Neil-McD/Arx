@@ -34,6 +34,18 @@ type SubscriptionWindow = {
   riskAccessState?: string;
 };
 
+// Checkout and access are different decisions. A refunded membership can
+// still renew until Stripe confirms a stop, even with paid access on hold.
+export function communitySubscriptionBlocksCheckout(row: SubscriptionWindow & {
+  providerSubscriptionId?: string;
+  cancelRequestState?: string;
+}): boolean {
+  if (!row.providerSubscriptionId?.trim()) return false;
+  if (communitySubscriptionStatusGrantsAccess(row.status)) return true;
+  return row.source === "stripe" && row.status === "ended" && row.riskAccessState === "revoked"
+    && !row.providerCanceled && row.cancelRequestState !== "confirmed";
+}
+
 export function stripeAccessUntil(row: SubscriptionWindow): number {
   const end = row.currentPeriodEndAt;
   if (typeof end !== "number" || !Number.isSafeInteger(end) || end <= 0 || end > 8.64e15) return 0;

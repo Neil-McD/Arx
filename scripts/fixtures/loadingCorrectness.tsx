@@ -297,6 +297,30 @@ function useProfileHarness(props: any) {
       await page.update({ ...bill, updatedAt: 10, cancellation: "failed" });
       assert(button("Retry cancellation"), "failed cancellation cannot be retried");
     });
+    await test("member billing · a hold offers only a confirmed stop and never promises access", async () => {
+      const hold: MemberSubscription = { ...bill, status: "payment_hold" };
+      const page = await mountHook(props => props, hold, render);
+      const limited = () => assert(!button("Fix payment") && !button("Manage payment") && !button("Check status")
+        && !document.body.textContent?.includes("2031"), "held payment offered recovery or promised access");
+      limited();
+      assert(document.body.textContent?.includes("may still renew"), "renewal risk was hidden");
+      await click("Stop renewing");
+      assert(!pending.length && document.body.textContent?.includes("stay on hold"), "did not explain the hold");
+      await click("Confirm cancellation");
+      assert(pending.length === 1 && pending[0].kind === "leaveCloudCommunity" && pending[0].args.expectedBilling.id === bill.id,
+        "wrong cancellation target");
+      pending[0].resolve({ ok: true, access_until: null });
+      await tick();
+      await page.update({ ...hold, updatedAt: 8, cancellation: "pending" });
+      limited();
+      assert(!button("Stop renewing") && document.body.textContent?.includes("Waiting for Stripe"), "unconfirmed stop");
+      await page.update({ ...hold, updatedAt: 9, cancellation: "failed" });
+      limited();
+      assert(button("Retry cancellation"), "cannot retry");
+      await page.update({ ...hold, updatedAt: 10, cancellation: "confirmed" });
+      limited();
+      assert(!button("Stop renewing") && document.body.textContent?.includes("Renewal stopped"), "missing confirmation");
+    });
     await test("member billing · leaving the account discards a late Stripe handoff", async () => {
       const page = await mountHook(props => props, { signedIn: true }, props => props.signedIn ? render(bill) : null);
       await click("Manage payment");

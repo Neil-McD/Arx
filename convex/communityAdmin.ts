@@ -11,15 +11,15 @@ import {
 } from "./communityMemberSearch";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
+import { describeMemberSubscription } from "./communityMemberBilling";
 import { communitySubscriptionStatusFields, endCommunitySubscription } from "./communitySubscriptionLifecycle";
 import {
   type CommunityBlockLike,
   type CommunityLike,
   type CommunityMemberSettingsLike,
   type CommunityMembershipLike,
-  type CommunitySubscriptionLike,
   adjustCommunityActiveMemberCountForMembershipTransition,
   communityMembershipRowIsActive,
   communityMembershipState,
@@ -142,13 +142,10 @@ async function endCommunitySubscriptionsForMembership(args: {
 async function listCommunitySubscriptionRowsForMembership(args: {
   ctx: any;
   membershipId: any;
-}): Promise<CommunitySubscriptionLike[]> {
-  return (await args.ctx.db
-    .query("communitySubscriptions" as any)
-    .withIndex("by_membership", (q: any) =>
-      q.eq("membershipId", args.membershipId),
-    )
-    .collect()) as CommunitySubscriptionLike[];
+}): Promise<Doc<"communitySubscriptions">[]> {
+  return args.ctx.db.query("communitySubscriptions")
+    .withIndex("by_membership", (q: any) => q.eq("membershipId", args.membershipId))
+    .collect();
 }
 
 function isCommunityOwnerUser(community: CommunityLike, userId: any): boolean {
@@ -1486,7 +1483,8 @@ export const recordLeaveCancellationInternal = internalMutation({
     if (!target.providerAccountId) return;
     const row = await ctx.db.query("communitySubscriptions").withIndex("by_providerAccount_subscription", q =>
       q.eq("providerAccountId", target.providerAccountId!).eq("providerSubscriptionId", target.providerSubscriptionId)).unique();
-    if (!row || !row.cancelRequestedAt || row.status === "ended" || row.cancelRequestState === "confirmed") return;
+    if (!row || !row.cancelRequestedAt || row.providerCanceled || row.cancelRequestState === "confirmed"
+      || (row.status === "ended" && row.riskAccessState !== "revoked")) return;
     await ctx.db.patch(row._id, { cancelRequestState: confirmed ? "confirmed" : "failed", updatedAt: Date.now() });
   },
 });
@@ -1705,12 +1703,16 @@ async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId:
       // Paid: Stripe stops renewing and the member keeps access until the paid
       // period ends (the subscription reads "cancel_at_period_end", which still
       // grants access); Stripe's notice at the end ends it. Nothing else changes now.
-      const paidRows = membership
-        ? (await listCommunitySubscriptionRowsForMembership({ ctx, membershipId: membership._id }))
-          .filter((row: any) => String(row.providerSubscriptionId ?? "").trim() && communitySubscriptionStatusGrantsAccess(row.status))
-        : [];
-      // A stale free Leave must never cancel a new purchase, or vice versa.
+      const subscriptions = membership ? await listCommunitySubscriptionRowsForMembership({ ctx, membershipId: membership._id }) : [];
+      const paidRows = subscriptions.filter(row => row.providerSubscriptionId?.trim() && communitySubscriptionStatusGrantsAccess(row.status));
       const expected = args.expectedBilling;
+      // Only the explicit, current billing selection can stop a held payment.
+      // A free Leave or a generic leave request cannot select it.
+      const held = expected && subscriptions.find(row => row._id === expected.id && row.status === "ended");
+      if (held && (await describeMemberSubscription(ctx, held, args.userId))?.status === "payment_hold") {
+        paidRows.push(held);
+      }
+      // A stale free Leave must never cancel a new purchase, or vice versa.
       if ((expected === null && paidRows.length > 0) || (expected && (paidRows.length !== 1
         || paidRows[0]._id !== expected.id || paidRows[0].updatedAt !== expected.updatedAt
         || paidRows[0].userId !== args.userId || paidRows[0].communityId !== args.communityId
@@ -1719,14 +1721,14 @@ async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId:
       }
       if (membership && paidRows.length > 0) {
         const targets: Array<{ providerSubscriptionId: string; providerAccountId: string | null }> = [];
-        for (const row of paidRows as any[]) {
+        for (const row of paidRows) {
           if (row.cancelRequestState === "pending" || row.cancelRequestState === "confirmed"
             || (row.status === "cancel_at_period_end" && !row.cancelRequestedAt)) continue;
           await ctx.db.patch(row._id, {
-            ...communitySubscriptionStatusFields({
+            ...(row.status === "ended" ? {} : communitySubscriptionStatusFields({
               status: row.status === "past_due" ? "past_due" : "cancel_at_period_end",
               cancelAtPeriodEnd: true, current: row, nowMs,
-            }),
+            })),
             cancelRequestedAt: row.cancelRequestedAt ?? nowMs,
             cancelRequestState: "pending",
             updatedAt: nowMs,
@@ -1735,9 +1737,9 @@ async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId:
         }
         if (targets.length) {
           await ctx.scheduler.runAfter(0, internal.communityAdmin.cancelCommunitySubscriptionsAtPeriodEndInternal, { targets });
-          await memberAccessChanged(ctx, args.communityId, membership.userId);
+          if (!held) await memberAccessChanged(ctx, args.communityId, membership.userId);
         }
-        const accessUntil = Math.max(0, ...paidRows.map((row: any) => Number(row.currentPeriodEndAt) || 0));
+        const accessUntil = held ? 0 : Math.max(0, ...paidRows.map(row => Number(row.currentPeriodEndAt) || 0));
         return { ok: true, access_until: accessUntil > 0 ? new Date(accessUntil).toISOString() : null };
       }
       if (membership) {
