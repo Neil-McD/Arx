@@ -29,7 +29,11 @@ import {
   buildPolynetOutboundAppUrl,
   captureDistributionAttributionFromLocation,
 } from "../../../../shared/distributionAttribution";
+import { APP_THEME_STORAGE_KEY, parseAppTheme } from "../../../../shared/theme";
+import { Icon, KitApp } from "../v1/kit";
+import { CourseCatalog, MembershipHighlights, publicAbout } from "./CommunityOfferContent";
 import "./WebCommunityLandingPage.css";
+import "./CommunityOffer.css";
 
 type Props = {
   communitySlug: string;
@@ -176,6 +180,9 @@ function CommunityOffer(props: Props) {
   const [error, setError] = useState<string | null>(null);
   const [planIndex, setPlanIndex] = useState(0);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [light, setLight] = useState(() =>
+    (parseAppTheme(readStored("polynet.public-theme")) ?? parseAppTheme(readStored(APP_THEME_STORAGE_KEY)) ?? "light") === "light"
+  );
   // Bumped by "Check again" to re-run the finish after a slow confirmation.
   const [finishAttempt, setFinishAttempt] = useState(0);
   const autoActed = useRef(false);
@@ -585,10 +592,14 @@ function CommunityOffer(props: Props) {
     }
 
     if (d.gate === "checkout") {
-      if (d.plans.length === 0) return <Card title={`Join ${name}`} note={`${name} isn't taking payments right now. Check back soon.`} />;
+      if (d.plans.length === 0) return (
+        <Card title="Paid joining paused" note="New memberships are unavailable right now. Existing members can still sign in.">
+          {signInLine}
+        </Card>
+      );
       const chosen = d.plans[planIndex] ?? d.plans[0];
       return (
-        <Card title={`Join ${name}`} note={null}>
+        <Card title="Paid membership" note={null}>
           {d.plans.length > 1 ? (
             <fieldset className="cl-plans">
               <legend>Choose a plan</legend>
@@ -603,6 +614,7 @@ function CommunityOffer(props: Props) {
           ) : (
             <div className="cl-price">{chosen.price}<span>/{chosen.billing_period === "annual" ? "year" : "month"}</span></div>
           )}
+          <MembershipHighlights page={d} plan={chosen} />
           <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void checkout(chosen)}>
             {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : `Join for ${planPrice(chosen)}`}
           </button>
@@ -634,17 +646,17 @@ function CommunityOffer(props: Props) {
       );
     }
     const asks = d.gate === "request_access";
-    // Signing in is how a visitor joins, so the buttons say how. They come back
-    // to intent=join, which finishes it without another tap. Shown while their
-    // session is still being checked, unless they're on their way back.
+    const action = asks ? (viewer?.state === "denied" ? "Ask again" : "Request access") : "Join community";
     const visiting = !d.signed_in && !props.session && !(props.sessionCheckPending && intent === "join");
     return (
-      <Card title={`Join ${name}`} note={asks ? "The host reviews each request. You'll hear back by email." : `Free to join.${c.member_count > 1 ? ` ${c.member_count.toLocaleString()} members.` : ""}`}>
+      <Card title={asks ? "By request" : "Free membership"} note={asks ? "The host reviews each request. You'll hear back by email." : "No payment required."}>
+        <MembershipHighlights page={d} />
         {visiting ? (
-          <SignInChoices returnTo={joinReturn} />
+          <a className="cl-primary" href={loginHref(joinReturn)}>{action}<Icon name="arrow" /></a>
         ) : (
           <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void join()}>
-            {phase.kind === "busy" ? (asks ? "Sending…" : "Joining…") : props.sessionCheckPending ? "Checking…" : asks ? (viewer?.state === "denied" ? "Ask again" : "Ask to join") : "Join"}
+            {phase.kind === "busy" ? (asks ? "Sending…" : "Joining…") : props.sessionCheckPending ? "Checking…" : action}
+            <Icon name="arrow" />
           </button>
         )}
         {errorLine}
@@ -654,104 +666,88 @@ function CommunityOffer(props: Props) {
     );
   }
 
-  const steps = data!.gate === "checkout"
-    ? ["Choose a plan and pay with Stripe.", "Sign in with the email you paid with.", "You're in. Cancel anytime from Settings."]
-    : data!.gate === "request_access"
-      ? ["Sign in with email or Google.", "Ask to join. The host reviews it.", "You're in once they say yes."]
-      : ["Sign in with email or Google.", "Join.", "You're in."];
-  const hasInside = c.courses.length > 0 || data!.events.length > 0 || Boolean(data!.guide) || Boolean(data!.app);
+  const about = publicAbout(data!);
+  const intro = about.split(/\n\s*\n/)[0];
+  const aboutLong = intro !== about || about.length > 480;
   const paidPlans = data!.gate === "checkout" ? data!.plans.filter((plan) => plan.billing_period !== "annual") : [];
-  const aboutLong = (c.about ?? "").length > 600;
 
   return (
-    <div className="cl-page">
-      <header className="cl-top">
-        <a href="/" className="cl-brand">Polynet</a>
-        {!data!.signed_in ? <a href={loginHref(hereNow)} className="cl-top-signin">Sign in</a> : null}
-      </header>
-
-      <section className="cl-cover">
+    <KitApp view="home" part="flow" light={light} className="offer-frame">
+      <div className="cl-page cl-offer" data-light={light || undefined}>
+        <header className="offer-top">
+          <div className="offer-name">
+            <CommunityAvatar
+              communityId={c.id}
+              name={c.name}
+              imageUrl={c.avatar_url}
+              focusX={c.avatar_focus_x}
+              focusY={c.avatar_focus_y}
+              zoom={c.avatar_zoom}
+              className="offer-logo"
+              fallbackClassName="offer-initials"
+              alt=""
+              aria-hidden
+            />
+            <strong>{c.name}</strong>
+          </div>
+          <button type="button" className="offer-theme" onClick={() => {
+            writeStored("polynet.public-theme", light ? "dark" : "light");
+            setLight(!light);
+          }}>{light ? "Dark" : "Light"} mode</button>
+          {!data!.signed_in ? <a href={loginHref(hereNow)} className="cl-top-signin">Sign in</a> : null}
+        </header>
         {c.banner_url ? (
           <StableFramedMedia
-            className="cl-banner"
+            className="offer-banner"
             imageUrl={c.banner_url}
             frame={{ focusX: c.banner_focus_x, focusY: c.banner_focus_y, zoom: c.banner_zoom }}
             alt=""
             aria-hidden
           />
-        ) : (
-          <div className="cl-banner is-plain" aria-hidden="true" />
-        )}
-        <CommunityAvatar
-          communityId={c.id}
-          name={c.name}
-          imageUrl={c.avatar_url}
-          focusX={c.avatar_focus_x}
-          focusY={c.avatar_focus_y}
-          zoom={c.avatar_zoom}
-          className="cl-logo"
-          fallbackClassName="cl-logo-fallback"
-          alt=""
-          aria-hidden
-        />
-      </section>
-
-      <main className="cl-main">
-          <div className="cl-head">
+        ) : null}
+        <main className={c.banner_url ? "offer-grid with-banner" : "offer-grid"}>
+          <div className="offer-head">
             <h1>{c.name}</h1>
-            {c.one_liner ? <p className="cl-oneliner">{c.one_liner}</p> : null}
-            <div className="cl-facts">
-              {data!.host ? (
-                <span className="cl-fact">
-                  <UserAvatar
-                    className="cl-face"
-                    name={data!.host.name}
-                    imageUrl={data!.host.avatar_url}
-                    focusX={data!.host.avatar_focus_x}
-                    focusY={data!.host.avatar_focus_y}
-                    zoom={data!.host.avatar_zoom}
-                    alt=""
-                    aria-hidden
-                  />
-                  Hosted by {data!.host.name}
-                </span>
-              ) : null}
-              <span className="cl-fact">{c.member_count > 1 ? `${c.member_count.toLocaleString()} members` : "Just started"}</span>
-              {data!.guide ? <span className="cl-fact is-guide">Has a guide</span> : null}
-            </div>
+            {c.one_liner ? <p className="offer-tag">{c.one_liner}</p> : null}
+            {data!.host || c.member_count > 1 ? (
+              <div className="offer-facts">
+                {data!.host ? <>
+                  <UserAvatar className="cl-face" name={data!.host.name} imageUrl={data!.host.avatar_url}
+                    focusX={data!.host.avatar_focus_x} focusY={data!.host.avatar_focus_y} zoom={data!.host.avatar_zoom}
+                    alt="" aria-hidden />
+                  {data!.host.bio ? (
+                    <details>
+                      <summary>Hosted by <strong>{data!.host.name}</strong></summary>
+                      <p>{data!.host.bio}</p>
+                    </details>
+                  ) : <span>Hosted by <strong>{data!.host.name}</strong></span>}
+                </> : null}
+                {c.member_count > 1 ? <span>{data!.host ? "·  " : ""}{c.member_count.toLocaleString()} members</span> : null}
+              </div>
+            ) : null}
           </div>
+          <aside className="offer-membership" aria-label="Membership">{joinCard}</aside>
+          <div className="offer-about">
+            {showOwnerNote ? (
+              <div className="cl-owner-note">
+                <strong>Only you see this</strong>
+                <p>Your page fills in as your community grows. Add a one-liner, an about and a banner in Settings; courses, events and your guide show up here on their own.</p>
+                <a href={`/c/${slug}/settings`}>Open Settings</a>
+              </div>
+            ) : null}
 
-          <aside className="cl-card-slot" aria-label="Join">{joinCard}</aside>
-
-        <div className="cl-body">
-          {showOwnerNote ? (
-            <div className="cl-owner-note">
-              <strong>Only you see this</strong>
-              <p>Your page fills in as your community grows. Add a one-liner, an about and a banner in Settings; courses, events and your guide show up here on their own.</p>
-              <a href={`/c/${slug}/settings`}>Open Settings</a>
-            </div>
-          ) : null}
-
-          {c.about ? (
-            <section className="cl-section">
-              <h2>About</h2>
-              <p className={`cl-about${aboutLong && !aboutOpen ? " is-clipped" : ""}`}>{c.about}</p>
-              {aboutLong ? <button type="button" className="cl-link" onClick={() => setAboutOpen((open) => !open)}>{aboutOpen ? "Show less" : "Read more"}</button> : null}
-            </section>
-          ) : null}
-
-          {hasInside ? (
-            <section className="cl-section">
-              <h2>What's inside</h2>
+            {about ? (
+              <section className="cl-section">
+                <h2>About the community</h2>
+                <p className="cl-about">{aboutOpen ? about : intro.length > 480 ? intro.slice(0, 477).trimEnd() + "…" : intro}</p>
+                {aboutLong ? <button type="button" className="cl-link" aria-expanded={aboutOpen} onClick={() => setAboutOpen((open) => !open)}>{aboutOpen ? "Show less ↑" : "Read more ↓"}</button> : null}
+              </section>
+            ) : null}
+          </div>
+          <div className="offer-wide">
+            <CourseCatalog courses={c.courses} />
+            {data!.events.length || data!.app ? (
               <div className="cl-tiles">
-                {c.courses.length ? (
-                  <div className="cl-tile">
-                    <div className="cl-tile-label">Courses</div>
-                    {c.courses.map((course) => (
-                      <div key={course.title} className="cl-row"><span>{course.title}</span><span className="cl-dim">{course.lessons} {course.lessons === 1 ? "lesson" : "lessons"}</span></div>
-                    ))}
-                  </div>
-                ) : null}
                 {data!.events.length ? (
                   <div className="cl-tile">
                     <div className="cl-tile-label">Coming up</div>
@@ -766,12 +762,6 @@ function CommunityOffer(props: Props) {
                     })}
                   </div>
                 ) : null}
-                {data!.guide ? (
-                  <div className="cl-tile is-guide">
-                    <div className="cl-tile-label">The guide</div>
-                    <p>Members can ask the community's guide anything it knows, from its courses and what the host has taught it.</p>
-                  </div>
-                ) : null}
                 {data!.app ? (
                   <a className="cl-tile is-app" href={buildPolynetOutboundAppUrl(data!.app.url, slug)} target="_blank" rel="noreferrer">
                     <span className="cl-app-mark" aria-hidden="true">{initials(data!.app.name)}</span>
@@ -780,63 +770,37 @@ function CommunityOffer(props: Props) {
                   </a>
                 ) : null}
               </div>
-            </section>
-          ) : null}
+            ) : null}
+            {paidPlans.length > 1 ? (
+              <section className="cl-section">
+                <h2>Plans</h2>
+                <div className="cl-plan-cards">
+                  {paidPlans.map((plan) => (
+                    <div key={plan.plan ?? "base"} className="cl-plan-card">
+                      <div className="cl-plan-title">{plan.title}</div>
+                      <div className="cl-price">{plan.price}<span>/month</span></div>
+                      {plan.includes.length ? <div className="cl-dim">Includes {plan.includes.join(", ")}</div> : null}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ) : null}
 
-          {data!.host ? (
-            <section className="cl-section">
-              <h2>Your host</h2>
-              <div className="cl-host">
-                <UserAvatar
-                  className="cl-face is-big"
-                  name={data!.host.name}
-                  imageUrl={data!.host.avatar_url}
-                  focusX={data!.host.avatar_focus_x}
-                  focusY={data!.host.avatar_focus_y}
-                  zoom={data!.host.avatar_zoom}
-                  alt=""
-                  aria-hidden
-                />
-                <div><div className="cl-host-name">{data!.host.name}</div>{data!.host.bio ? <p>{data!.host.bio}</p> : null}</div>
-              </div>
-            </section>
-          ) : null}
-
-          {paidPlans.length > 1 ? (
-            <section className="cl-section">
-              <h2>Plans</h2>
-              <div className="cl-plan-cards">
-                {paidPlans.map((plan) => (
-                  <div key={plan.plan ?? "base"} className="cl-plan-card">
-                    <div className="cl-plan-title">{plan.title}</div>
-                    <div className="cl-price">{plan.price}<span>/month</span></div>
-                    {plan.includes.length ? <div className="cl-dim">Includes {plan.includes.join(", ")}</div> : null}
-                  </div>
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {!returnSessionId && data!.available && viewer?.state !== "member" ? (
-            <section className="cl-section">
-              <h2>How joining works</h2>
-              <ol className="cl-steps">{steps.map((step, index) => <li key={step}><span>{index + 1}</span>{step}</li>)}</ol>
-            </section>
-          ) : null}
-        </div>
-      </main>
-
-      <footer className="cl-foot">
-        <span>A community on Polynet</span>
-        <span>{data!.terms_url ? <a href={data!.terms_url}>Terms</a> : null}{data!.privacy_url ? <a href={data!.privacy_url}>Privacy</a> : null}</span>
-      </footer>
-    </div>
+          </div>
+        </main>
+        <footer className="cl-foot">
+          <span>Powered by <a href="/">Polynet</a></span>
+          <span>{data!.terms_url ? <a href={data!.terms_url}>Terms</a> : null}{data!.privacy_url ? <a href={data!.privacy_url}>Privacy</a> : null}</span>
+        </footer>
+      </div>
+    </KitApp>
   );
 }
 
 function Card(props: { title: React.ReactNode; note: string | null; children?: React.ReactNode }) {
   return (
     <div className="cl-card">
+      <div className="offer-label"><Icon name="users" />Membership</div>
       <div className="cl-card-title">{props.title}</div>
       {props.note ? <p className="cl-card-note">{props.note}</p> : null}
       {props.children}

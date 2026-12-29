@@ -52,3 +52,21 @@ New communities first, three across. The ones you are in are a quiet row
 last ("You're in"), each opening the community. Then "Don't see yours? Start
 a community". Search appears past eight communities. On a phone: one card per
 row. A card opens the community's landing page (`/c/<slug>`).
+
+## Public community page
+
+The shared link and Discover both open the same responsive offer. The header
+uses the community's avatar and name. A saved public theme takes precedence
+over the app theme and defaults to light when neither has been set. Toggling
+the public page does not overwrite the member's workspace preference.
+
+The membership card overlaps a real banner on desktop and follows the community
+name on small screens. It uses public counts and available capabilities for
+free communities, and the selected plan's inclusions for paid offers. Empty
+sections are omitted. Course tiles expand only the public summary. A paused
+paid offer keeps sign-in available and hides standalone membership price lines.
+
+Join community and Request access take signed-out visitors through the sign-in
+gateway with the original query and join intent. Existing member sign-in does
+not add join intent. Paid checkout, post-payment sign-in, recovery, direct
+tier links and connected-app returns continue through the existing gate.

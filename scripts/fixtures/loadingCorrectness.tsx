@@ -1119,6 +1119,51 @@ function useProfileHarness(props: any) {
     }
     assert(!pending.some(p => p.kind === "recordCommunityLandingVisit"), "founder verification counted as a visitor");
   });
+  for (const gate of ["join", "request_access", "checkout"] as const) {
+    await test(`community page · ${gate} uses the public offer in both themes`, async () => {
+      const before = location.href;
+      const key = "polynet.public-theme";
+      const saved = localStorage.getItem(key);
+      try {
+        history.replaceState(null, "", "/c/swim?ref=invite");
+        localStorage.setItem(key, "light");
+        flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={null} />));
+        await tick();
+        pending.find(p => p.kind === "fetchCommunityLanding")!.resolve({
+          ok: true, available: true, signed_in: false, gate, events: [], plans: [], guide: {},
+          community: {
+            name: "Swim", slug: "swim", member_count: 12,
+            about: "Swim together.\n\nMembership is $29 a month.",
+            courses: [{ title: "Start here", lessons: 3, summary: "First session" }],
+          },
+        });
+        await tick();
+        const offer = document.querySelector<HTMLElement>(".cl-offer")!;
+        const card = offer.querySelector(".cl-card")!;
+        assert(offer.hasAttribute("data-light"), "ignored public light preference");
+        offer.querySelector<HTMLButtonElement>(".offer-theme")!.click();
+        await tick();
+        assert(!offer.hasAttribute("data-light") && localStorage.getItem(key) === "dark", "theme did not switch");
+        const join = card.querySelector<HTMLAnchorElement>("a.cl-primary");
+        if (gate === "checkout") {
+          assert(!join && card.textContent?.includes("Paid joining paused"), "paused checkout offered a purchase");
+          assert(!offer.textContent?.includes("$29"), "paused price appeared in about");
+        } else {
+          assert(join?.textContent === (gate === "join" ? "Join community" : "Request access"), "wrong visitor action");
+          assert(new URL(join!.href).searchParams.get("returnTo") === "/c/swim?ref=invite&intent=join", "join lost return path");
+          assert(card.textContent?.includes("1 course · 3 lessons"), "course total missing");
+          assert(!offer.textContent?.includes("Coming up"), "empty events section");
+        }
+        offer.querySelector<HTMLElement>(".offer-courses summary")!.click();
+        assert(offer.querySelector("details[open] p")?.textContent === "First session", "course summary missing");
+        assert(!pending.some(p => p.kind === "startCommunityLandingCheckout" || p.kind === "joinCommunityFromLanding"), "preview changed membership");
+      } finally {
+        if (saved === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, saved);
+        history.replaceState(null, "", before);
+      }
+    });
+  }
   for (const status of ["not_found", "expired"] as const) {
     await test(`checkout return · ${status} has a distinct recovery path`, async () => {
       const before = location.href;
