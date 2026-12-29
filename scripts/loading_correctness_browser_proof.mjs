@@ -70,6 +70,10 @@ const mocks = {
     "countCloudCommunityMembershipRows",
   ]),
   "shared/cloudProfilesGateway.ts": gateway([
+    "checkCloudProfileHandleAvailability",
+    "loadCloudAccountSetupStatus",
+    "resolveCloudOnboardingProfileDetail",
+    "recordMemberTimezoneRpc",
     "fetchCloudProfileDetailByUserId",
     "prepareCloudProfileAvatarField",
     "upsertCloudProfileDetail",

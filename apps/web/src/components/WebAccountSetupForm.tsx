@@ -1,7 +1,7 @@
 import { lazy, Suspense, useId, useRef, useState } from "react";
 import { Camera } from "lucide-react";
 
-import type { AccountSetupStatus } from "../../../../shared/accountSetup";
+import { getAccountSetupIdentityMissingFields, type AccountSetupStatus } from "../../../../shared/accountSetup";
 import { normalizeProfileHandle } from "../../../../shared/profileHandle";
 import { PROFILE_DISPLAY_NAME_MAX_CHARS } from "../../../../shared/profileText";
 import { UserAvatar } from "../../../../shared/UserAvatar";
@@ -75,11 +75,15 @@ export function WebAccountSetupForm(props: WebAccountSetupFormProps) {
   const platformLegalMissing =
     props.accountSetupStatus?.missing.includes("platform_legal") !== false;
   const platformLegalReady = !platformLegalMissing || hasConfirmedLegal;
+  const required = getAccountSetupIdentityMissingFields({
+    displayName: identity.displayName,
+    handle: identity.handle,
+    hasAcceptedPlatformLegal: platformLegalReady,
+  });
   const missing: MissingField[] = [];
-  // A photo is optional (initials stand in): never required to continue.
-  if (!identity.displayName.trim()) missing.push("name");
-  if (!handleReady) missing.push("handle");
-  if (!platformLegalReady) missing.push("terms");
+  if (required.includes("display_name")) missing.push("name");
+  if (required.includes("handle") || !handleReady) missing.push("handle");
+  if (required.includes("platform_legal")) missing.push("terms");
   const isReady = missing.length === 0 && !submission.isSaving;
 
   const submit = async () => {
@@ -109,7 +113,7 @@ export function WebAccountSetupForm(props: WebAccountSetupFormProps) {
           <button
             className={`account-setup-avatar-trigger${identity.avatarUrl ? " has-image" : ""}${isAvatarDragOver ? " is-drag-over" : ""}`}
             type="button"
-            aria-label={identity.avatarUrl ? "Change profile photo" : "Add a profile photo"}
+            aria-label={identity.avatarUrl ? "Change profile photo" : "Add a profile photo (optional)"}
             disabled={submission.isSaving}
             onClick={() => avatarInputRef.current?.click()}
             onDragOver={(event) => {
@@ -152,7 +156,7 @@ export function WebAccountSetupForm(props: WebAccountSetupFormProps) {
               disabled={submission.isSaving}
               onClick={() => avatarInputRef.current?.click()}
             >
-              {identity.avatarUrl ? "Change photo" : "Add photo"}
+              {identity.avatarUrl ? "Change photo" : "Add photo (optional)"}
             </button>
             {identity.avatarUrl ? (
               <>

@@ -10,6 +10,7 @@ import {
 } from "../../../../shared/cloudProfilesGateway";
 import {
   formatAccountSetupMissingGuidance,
+  getAccountSetupIdentityMissingFields,
   isAccountSetupStatusIdentityComplete,
   type AccountSetupResolution,
   type AccountSetupStatus,
@@ -289,21 +290,18 @@ export function useWebOnboardingProfileController(params: {
 
   const validateProfileInputs = useCallback(
     (legalAcceptance: LegalAcceptance): boolean => {
-      const displayName = profile.profileName.trim();
-      const handle = profile.profileHandle.trim() || null;
-      const avatarUrl = profile.profileAvatarUrl?.trim() || null;
-      if (!displayName || !handle || !avatarUrl) {
-        setOnboardingError(
-          "Add your display name, handle, and profile photo to continue.",
-        );
+      const missing = getAccountSetupIdentityMissingFields({
+        displayName: profile.profileName,
+        handle: profile.profileHandle,
+        hasAcceptedPlatformLegal:
+          effectiveAccountSetupStatus?.missing.includes("platform_legal") === false ||
+          Boolean(legalAcceptance),
+      });
+      if (missing.includes("display_name") || missing.includes("handle")) {
+        setOnboardingError("Add a display name and a valid handle to continue.");
         return false;
       }
-      const currentSetup =
-        accountSetupStatus ?? cloudProfile?.account_setup ?? null;
-      if (
-        currentSetup?.missing.includes("platform_legal") !== false &&
-        !legalAcceptance
-      ) {
+      if (missing.includes("platform_legal")) {
         setOnboardingError(
           "Agree to the Terms of Service and acknowledge the Privacy & AI Data Policy to continue.",
         );
@@ -311,7 +309,7 @@ export function useWebOnboardingProfileController(params: {
       }
       return true;
     },
-    [accountSetupStatus, cloudProfile?.account_setup, profile],
+    [effectiveAccountSetupStatus, profile.profileName, profile.profileHandle],
   );
 
   const completeAccountSetup = useCallback(

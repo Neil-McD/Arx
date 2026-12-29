@@ -6,6 +6,11 @@ import { useWebCommunitySettingsController } from "../../apps/web/src/controller
 import { useWebCommunitySettingsUiController } from "../../apps/web/src/controllers/useWebCommunitySettingsUiController";
 import { useWebCommunityAdminUiController } from "../../apps/web/src/controllers/useWebCommunityAdminUiController";
 import { buildWebCommunitySettingsProjectionBindings } from "../../apps/web/src/controllers/buildWebCommunitySettingsBindings";
+import { WebOnboardingPage } from "../../apps/web/src/components/WebOnboardingPage";
+import { WebPlatformBridgePage } from "../../apps/web/src/components/WebPlatformBridgePage";
+import { useWebAccountSetupSurfaceController } from "../../apps/web/src/controllers/useWebAccountSetupSurfaceController";
+import { useWebOnboardingProfileController } from "../../apps/web/src/controllers/useWebOnboardingProfileController";
+import { buildAccountSetupStatus } from "../../shared/accountSetup";
 import { WebCommunityLaunchStep } from "../../apps/web/src/components/WebCommunityLaunchStep";
 import { WebCommunityLandingPage } from "../../apps/web/src/components/WebCommunityLandingPage";
 import { MemberBillingRow } from "../../apps/web/src/components/MemberBillingSettings";
@@ -1330,6 +1335,73 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       "StrictMode left a stale in-flight lock",
     );
   });
+  for (const bridge of [false, true]) {
+    await test(`account setup · ${bridge ? "bridge" : "onboarding"} retries without a photo and continues once`, async () => {
+      const user = { ...session(bridge ? "bridge-member" : "new-member"), access_token: "fixture", expires_at: 4102444800 };
+      const getSession = () => user;
+      let entries = 0;
+      const hook = await mountHook(() => {
+        const controller = useWebOnboardingProfileController({
+          session: user, getSession, ensureSession: async () => user, requireSignIn: () => {},
+          profileStorageUserId: user.user.id, activePage: "onboarding", publicRouteKind: "app",
+          shouldHydrateAccountSetup: false, isAuthBootstrapComplete: false, resumeEpoch: 0,
+        });
+        controller.actionsRef.current.enterDefaultDestination = async () => { entries++; return true; };
+        const { model } = useWebAccountSetupSurfaceController({
+          session: user, getSession, profile: controller.profile, isSaving: controller.isSavingOnboarding,
+          error: controller.onboardingError, onAvatarUpload: () => {},
+        });
+        return { controller, model };
+      }, {}, ({ controller, model }) => {
+        const props = { accountSetupStatus: controller.effectiveAccountSetupStatus, setup: model };
+        const submit = controller.completeAccountSetupAndContinue;
+        return bridge
+          ? <WebPlatformBridgePage bridge={{ ...props, variant: "platform", communityName: "Polynet", communityAvatarUrl: null,
+              paidReceiptLabel: null, enterLabel: "Enter Polynet", onEnter: submit }} />
+          : <WebOnboardingPage {...props} onCompleteAccountSetup={submit} />;
+      });
+      flushSync(() => {
+        hook.value.controller.profile.applyLoadedProfileToLocal(profile);
+        hook.value.controller.setAccountSetupStatus(buildAccountSetupStatus({ hasAcceptedPlatformLegal: bridge }));
+      });
+      const request = async (kind: string) => {
+        const deadline = performance.now() + 2000;
+        while (!pending.length && performance.now() < deadline) await tick();
+        const next = pending.shift();
+        if (next?.kind !== kind) throw new Error(`Expected ${kind}, got ${next?.kind ?? hook.value.controller.onboardingError}`);
+        return next;
+      };
+      (await request("checkCloudProfileHandleAvailability")).resolve({
+        available: true, status: "available", handle: "ada", normalized_handle: "ada",
+      });
+      await tick();
+      const submit = document.querySelector<HTMLButtonElement>(".account-setup-primary")!;
+      if (!bridge) {
+        submit.click();
+        await tick();
+        assert(!pending.length && document.querySelector(".account-setup-guidance")?.textContent?.includes("terms"), "consent skipped");
+        document.querySelector<HTMLInputElement>(".account-setup-legal input")!.click();
+        await tick();
+      }
+      for (const retry of [false, true]) {
+        submit.click();
+        submit.click();
+        const avatar = await request("prepareCloudProfileAvatarField");
+        assert(avatar.args.nextValue === null, "photo required");
+        avatar.resolve({ url: null, storageId: null });
+        const save = await request("upsertCloudProfileDetail");
+        assert(save.args.displayName === "Ada" && save.args.handle === "ada" && save.args.bio === profile.bio, "profile lost");
+        assert(save.args.avatarUrl === null && save.args.avatarStorageId === null, "unexpected photo");
+        assert(Boolean(save.args.termsOfServiceVersion && save.args.privacyPolicyVersion) === !bridge, "wrong consent");
+        if (!retry) save.reject(new Error("offline"));
+        else save.resolve({ ...profile, user_id: user.user.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          account_setup: buildAccountSetupStatus({ displayName: "Ada", handle: "ada", hasAcceptedPlatformLegal: true }) });
+        await tick();
+        assert(!pending.length && entries === Number(retry), "duplicate save or wrong continuation");
+        if (!retry) assert(!submit.disabled && hook.value.controller.onboardingError, "no recovery after failed save");
+      }
+    });
+  }
   await test("founder invite waits for matching saved and public offers, including after a retry", async () => {
     const invite = () => document.querySelector('input[aria-label="Your invite link"]');
     const retry = async () => {
