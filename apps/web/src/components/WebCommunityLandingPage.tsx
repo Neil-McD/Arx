@@ -47,7 +47,8 @@ type Phase =
   // through, so nothing is promised; they can check again.
   | { kind: "still_confirming" }
   // Stripe says this checkout didn't complete (expired or not paid).
-  | { kind: "checkout_expired" };
+  | { kind: "checkout_expired" }
+  | { kind: "checkout_unmatched" };
 
 const CHECKOUT_SECRET_KEY = (sessionId: string) => `polynet.checkout.${sessionId}`;
 const VISITOR_KEY = "polynet.visitor";
@@ -319,7 +320,7 @@ function CommunityOffer(props: Props) {
           setPhase({ kind: "still_confirming" });
           return;
         }
-        setPhase({ kind: "checkout_expired" });
+        setPhase({ kind: result.status === "expired" ? "checkout_expired" : "checkout_unmatched" });
       } catch {
         if (cancelled) return;
         if (attempt < 30) window.setTimeout(() => { if (!cancelled) void tryFinish(attempt + 1); }, 2000);
@@ -381,12 +382,12 @@ function CommunityOffer(props: Props) {
 
   // Signed in to join (intent=join): do it once they're back.
   useEffect(() => {
-    if (autoActed.current || intent !== "join" || !data || !props.session) return;
+    if (initialCheckoutParam || autoActed.current || intent !== "join" || !data || !props.session) return;
     if (data.viewer?.state !== "visitor" || data.viewer.setup_required) return;
     if (data.gate !== "join" && data.gate !== "request_access") return;
     autoActed.current = true;
     void join();
-  }, [intent, data, props.session, join]);
+  }, [initialCheckoutParam, intent, data, props.session, join]);
 
   if (page === null) return <div className="cl-page cl-loading" aria-busy="true" />;
   if (page === "missing" || page === "unreachable") {
@@ -432,7 +433,7 @@ function CommunityOffer(props: Props) {
         </Card>
       );
     }
-    if (phase.kind === "finishing") return <Card title={<><span className="cl-spin" aria-hidden="true" />Finishing your membership…</>} note="This takes a few seconds. You'll go straight in." />;
+    if (phase.kind === "finishing" || (returnSessionId && phase.kind === "idle")) return <Card title={<><span className="cl-spin" aria-hidden="true" />Finishing your membership…</>} note="This takes a few seconds. You'll go straight in." />;
     if (phase.kind === "paid_signed_out") {
       return (
         <Card title="Almost there" note="Sign in with the email you paid with to finish joining. Your membership starts as soon as Stripe confirms the payment.">
@@ -444,6 +445,15 @@ function CommunityOffer(props: Props) {
       return (
         <Card title="Still confirming your payment" note="Stripe hasn't confirmed it yet. Your membership starts as soon as it does; your email receipt is the record.">
           <button type="button" className="cl-primary" onClick={() => setFinishAttempt((n) => n + 1)}>Check again</button>
+        </Card>
+      );
+    }
+    if (phase.kind === "checkout_unmatched") {
+      return (
+        <Card title="We couldn’t match this checkout" note="Your payment may have gone through. Don’t pay again. Sign in with the email you used at checkout or contact support with your receipt.">
+          <a className="cl-primary" href={loginHref(hereNow, "email")}>Sign in with another email</a>
+          <button type="button" className="cl-secondary" onClick={() => setFinishAttempt((n) => n + 1)}>Check again</button>
+          <a className="cl-link" href="mailto:support@polynet.ai">Contact support</a>
         </Card>
       );
     }
@@ -807,7 +817,7 @@ function CommunityOffer(props: Props) {
             </section>
           ) : null}
 
-          {data!.available && viewer?.state !== "member" ? (
+          {!returnSessionId && data!.available && viewer?.state !== "member" ? (
             <section className="cl-section">
               <h2>How joining works</h2>
               <ol className="cl-steps">{steps.map((step, index) => <li key={step}><span>{index + 1}</span>{step}</li>)}</ol>

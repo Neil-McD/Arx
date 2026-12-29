@@ -905,6 +905,8 @@ export default defineSchema({
     lifecycleGeneration: v.optional(v.number()),
     ownerConnectedAppGeneration: v.optional(v.number()),
     builderKnowledgeSetupPending: v.optional(v.boolean()),
+    pendingLaunchMonthlyCents: v.optional(v.number()),
+    launchListingRequested: v.optional(v.boolean()),
     builderKnowledgeBuildStage: v.optional(
       v.union(v.literal("architecture"), v.literal("content")),
     ),

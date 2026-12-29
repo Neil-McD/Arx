@@ -3,6 +3,8 @@ import { useCallback, useRef, useState } from "react";
 export type CommunityPricingMode = "free" | "monthly" | "annual";
 
 export type CommunitySettingsSavedSnapshot = {
+  pendingMonthlyCents?: number | null;
+  listingRequested?: boolean;
   communityId: string;
   settingsRevision: number;
   updatedAt: string;

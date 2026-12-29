@@ -43,8 +43,8 @@ test("step 1 is the name, address and pictures; step 2 is the offer; the communi
   expect(first).not.toContain("Who it's for, in one line</span>");
   expect(first).toMatch(/editingAddress \|\| \(props\.slug\.length > 0 && !slugOk\)/);
   for (const field of ["<span>Who it's for, in one line</span>", "<span>What members get <em>· optional</em></span>", "<span>Price</span>", "<span>List it in Discover</span>"]) expect(second).toContain(field);
-  // What step 2 asks for beyond the one-liner is saved once the community exists.
-  expect(form).toMatch(/stashStartExtras\(props\.slug, \{ about: about\.trim\(\), listed, monthlyCents \}\);\s*void props\.onCreate\(\);/);
+  expect(form).toContain("props.onCreate({ about: about.trim(), listed, monthlyCents })");
+  expect(form).not.toContain("stashStartExtras");
   // Every step: three dots, and the same card Discover draws.
   expect(form).toContain("{[1, 2, 3].map((dot) => <i key={dot} className={cx(dot === props.step && \"on\")} />)}");
   expect(form).toContain("<DiscoverCard now={Date.now()} community={startCardCommunity(props.card)} />");
@@ -142,4 +142,12 @@ test("step 3 launch renders the AI harness logos, universal copy prompt button, 
   expect(connectedHtml).toContain("psk_test_secret");
   expect(connectedHtml).toContain("whsec_test_signing");
   expect(connectedHtml).toContain("Webhook signing secret");
+});
+
+test.each([[false, false], [true, false], [true, true], [false, true]])("saving=%s, ready=%s controls invitation", (saving, shareReady) => {
+  const html = renderToStaticMarkup(React.createElement(KitStartLaunch, {
+    titleId: "launch", card: { slug: "kiln", name: "Kiln", oneLiner: "Clay", avatarUrl: null, bannerUrl: null, monthlyCents: 2900, hostName: null, hostAvatarUrl: null },
+    listed: false, saving, shareReady, note: null, error: null, opening: false, copied: false, onCopy() {}, onOpen() {},
+  }));
+  expect(html.includes("Your invite link")).toBe(shareReady && !saving);
 });

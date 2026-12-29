@@ -84,3 +84,12 @@ describe("auth resume state consumption", () => {
     expect(readAuthResumeState(3_000)?.created_at_ms).toBe(3_001);
   });
 });
+
+test("the founder offer survives the pre-creation sign-in round trip", () => {
+  const draft = {
+    name: "Swim", slug: "swim", slug_edited: true, visibility: "unlisted" as const, one_liner: "Meet weekly",
+    launch: { about: "Morning swims", monthlyCents: 2950, listed: true },
+  };
+  storeAuthResumeState({ intent: { reason: "create_community", payload: { draft } } }, 1000);
+  expect(readAuthResumeState(1001)?.intent).toEqual({ reason: "create_community", payload: { draft } });
+});

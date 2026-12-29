@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { expect, test } from "vitest";
 
-import { monthlyCentsFromText, startExtrasNeedSaving } from "../apps/web/src/v1/startCommunityExtras";
+import { monthlyCentsFromText } from "../apps/web/src/v1/startCommunityExtras";
 
 // Starting a community ends on a launch step (the invite link, and the way
 // in), shown for a community that was created and not opened yet. It replaced
@@ -38,15 +38,12 @@ test("opening the community is the one completion, with no resource build", () =
   expect(appSource).toContain('const launchTab = "agent" as const;');
 });
 
-test("a failure to save step 2's answers cannot trap the founder in setup", () => {
-  // Open community stays available: saving always ends, whatever happened.
-  expect(step).toMatch(/catch \{[\s\S]*?setError\("What you wrote on the last step couldn't be saved\. You can add it in Settings\."\);\s*\} finally \{\s*setSaving\(false\);/);
-  // A price with no payouts, or a listing that isn't ready, is dropped and the rest saved.
-  expect(step).toMatch(/if \(ask\.cents && isPayoutsError\(message\)\) \{\s*ask\.cents = null;/);
-  expect(step).toMatch(/else if \(ask\.listed && isNotReadyToListError\(message\)\) \{\s*ask\.listed = false;/);
-  // The save starts once, and what was typed is cleared only once it is saved.
-  expect(step).toContain("if (startedForRef.current === communityId) return;");
-  expect(step).toMatch(/if \(!saved\) throw new Error\("save"\);\s*clearStartExtras\(slug\);/);
+test("launch verifies the persisted offer against the visitor page without writing a fallback", () => {
+  expect(step).toContain("fetchCloudCommunitySettings({ session, communityId })");
+  expect(step).toContain("fetchCommunityLanding(null, slug)");
+  expect(step).not.toContain("saveCloudCommunitySettings");
+  expect(step).not.toContain("sessionStorage");
+  expect(step).toContain("if (shareReady && !saving)");
 });
 
 test("the launch step is projected through the canonical global overlay host", () => {
@@ -68,12 +65,4 @@ test("a price is dollars a month; anything else is not a price", () => {
   expect(monthlyCentsFromText("$29.50")).toBe(2950);
   expect(monthlyCentsFromText(" 9.9 ")).toBe(990);
   for (const bad of ["", "0", "free", "29.999", "-5", "1e3"]) expect(monthlyCentsFromText(bad)).toBeNull();
-});
-
-test("step 2's answers are saved only when there is something to save", () => {
-  expect(startExtrasNeedSaving(null)).toBe(false);
-  expect(startExtrasNeedSaving({ about: "", listed: false, monthlyCents: null })).toBe(false);
-  expect(startExtrasNeedSaving({ about: "Weekly calls.", listed: false, monthlyCents: null })).toBe(true);
-  expect(startExtrasNeedSaving({ about: "", listed: true, monthlyCents: null })).toBe(true);
-  expect(startExtrasNeedSaving({ about: "", listed: false, monthlyCents: 2900 })).toBe(true);
 });

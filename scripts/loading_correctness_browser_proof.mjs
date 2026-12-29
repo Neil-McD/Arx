@@ -18,8 +18,13 @@ const gateway = (names) =>
     )
     .join("\n");
 const mocks = {
+  "shared/cloudCommunityLandingGateway.ts": gateway([
+    "fetchCommunityLanding", "joinCommunityFromLanding", "startCommunityLandingCheckout",
+    "finishCommunityLandingCheckout", "recordCommunityLandingVisit", "cancelCommunityJoinRequestFromLanding",
+  ]),
   "shared/cloudFounderBillingGateway.ts": `export const EMPTY_FOUNDER_BILLING_OVERVIEW = { communities: [] };\n${gateway(["loadCloudFounderBillingOverview", "startCloudFounderBillingPortal", "startCloudFounderSubscriptionCheckout", "switchCloudFounderSubscriptionTier"])}`,
   "shared/cloudCommunityAdminGateway.ts": gateway([
+    "fetchCloudCommunitySettings",
     "archiveCloudCommunity",
     "restoreCloudCommunityWithoutPayment",
     "banCloudCommunityMember",

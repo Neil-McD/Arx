@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { WebCommunityLaunchStep } from "../../apps/web/src/components/WebCommunityLaunchStep";
+import { WebCommunityLandingPage } from "../../apps/web/src/components/WebCommunityLandingPage";
 import { WebCommunityRail } from "../../apps/web/src/components/WebCommunityRail";
 import { useWebCommunityNavigationActions } from "../../apps/web/src/controllers/useWebCommunityNavigationActions";
 import { useWebCommunityRouteController } from "../../apps/web/src/controllers/useWebCommunityRouteController";
@@ -1083,6 +1085,81 @@ function useProfileHarness(props: any) {
       "StrictMode left a stale in-flight lock",
     );
   });
+  await test("founder invite waits for matching saved and public offers, including after a retry", async () => {
+    const invite = () => document.querySelector('input[aria-label="Your invite link"]');
+    const retry = async () => {
+      Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Check again")!.click();
+      await tick();
+    };
+    const latest = (kind: string) => pending.filter(p => p.kind === kind).at(-1)!;
+    const saved = {
+      community_id: "swim", slug: "swim", visibility: "unlisted", entry_policy: "paid_subscription",
+      pricing: { mode: "monthly", monthly_amount_base_units: 2900 },
+    };
+    flushSync(() => root.render(<WebCommunityLaunchStep community={{ id: "swim", slug: "swim", name: "Swim" }}
+      hostName="Ada" hostAvatarUrl={null} ensureSession={async () => session("owner")} onComplete={async () => true} />));
+    await tick();
+    assert(!invite(), "invite visible during read");
+    latest("fetchCloudCommunitySettings").reject(new Error("offline"));
+    await tick();
+    assert(!invite(), "invite visible after failed read");
+    await retry();
+    latest("fetchCloudCommunitySettings").resolve({ ...saved, pending_monthly_cents: 2900 });
+    await tick();
+    assert(!invite() && document.body.textContent?.includes("Joining is paused"), "paused launch exposed sharing");
+    for (const price of ["$19", "$29"]) {
+      await retry();
+      latest("fetchCloudCommunitySettings").resolve(saved);
+      await tick();
+      assert(!invite(), "invite visible before visitor check");
+      latest("fetchCommunityLanding").resolve({ available: true, community: { id: "swim" }, gate: "checkout",
+        listed: false, plans: [{ plan: null, billing_period: "monthly", price }] });
+      await tick();
+      assert(Boolean(invite()) === (price === "$29"), "invitation disagreed with public price");
+    }
+    assert(!pending.some(p => p.kind === "recordCommunityLandingVisit"), "founder verification counted as a visitor");
+  });
+  for (const status of ["not_found", "expired"] as const) {
+    await test(`checkout return · ${status} has a distinct recovery path`, async () => {
+      const before = location.href;
+      const checkout = "chk_" + "a".repeat(32);
+      const path = `/c/swim?checkout=${checkout}&plan=pro&intent=join`;
+      try {
+        history.replaceState(null, "", path);
+        flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={session("buyer")} />));
+        await tick();
+        pending.find(p => p.kind === "fetchCommunityLanding")!.resolve({
+          ok: true, community: { name: "Swim", slug: "swim", courses: [], member_count: 1 },
+          plans: [], events: [], gate: "join", available: true, signed_in: true, viewer: { state: "visitor" },
+        });
+        await tick();
+        const checks = () => pending.filter(p => p.kind === "finishCommunityLandingCheckout");
+        assert(!document.querySelector(".cl-card button"), "offered another action while checking");
+        checks()[0].resolve({ status });
+        await tick();
+        const card = document.querySelector(".cl-card")!;
+        if (status === "not_found") {
+          assert(card.textContent?.includes("Don’t pay again") && !card.textContent?.includes("Try again"), "unmatched purchase suggested repayment");
+          const signIn = card.querySelector<HTMLAnchorElement>("a.cl-primary")!;
+          assert(new URL(signIn.href).searchParams.get("returnTo") === path, "lost purchase on account change");
+          card.querySelector<HTMLButtonElement>("button")!.click();
+          await tick();
+          assert(checks().length === 2, "recheck did not retry finalization");
+          checks()[1].resolve({ status: "joined" });
+          await tick();
+          assert(document.body.textContent?.includes("You're in"), "verified checkout did not finish");
+        } else {
+          assert(card.textContent?.includes("Try again"), "expired checkout cannot restart");
+          card.querySelector<HTMLButtonElement>("button")!.click();
+          await tick();
+          assert(location.search.includes("plan=pro") && !location.search.includes("checkout="), "restart lost offer");
+        }
+        assert(!pending.some(p => ["joinCommunityFromLanding", "startCommunityLandingCheckout"].includes(p.kind)), "return started a second join");
+      } finally {
+        history.replaceState(null, "", before);
+      }
+    });
+  }
   return results;
 };
 

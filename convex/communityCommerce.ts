@@ -772,6 +772,7 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
     const lifecycle = normalizeCommunityLifecycle(community);
     if (lifecycle.status !== "active") throw new Error("community_archived");
     const entryPolicy = resolveCommunityEntryPolicy(community as any);
+    if (community.pendingLaunchMonthlyCents != null) throw new Error("community_launch_pending");
     // Base membership checkout requires a paid community door; named paid tiers
     // may be sold on free/open and approval communities as well (approval still
     // requires existing approved membership before checkout starts).

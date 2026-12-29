@@ -6,7 +6,7 @@ import {
   type DragEvent,
   type SetStateAction,
 } from "react";
-import { type CreateCommunityIntentDraft } from "./createCommunityIntent";
+import { type CommunityLaunchOffer, type CreateCommunityIntentDraft } from "./createCommunityIntent";
 import { resolveUsableSession, type EnsureSessionFn } from "./ensureUsableSession";
 
 import {
@@ -195,7 +195,7 @@ export function useCommunityCreateController<
     };
   }, []);
 
-  const handleCreateCommunity = useCallback(async () => {
+  const handleCreateCommunity = useCallback(async (launch?: CommunityLaunchOffer) => {
     if (createInFlightRef.current) return;
     createInFlightRef.current = true;
     const current = argsRef.current;
@@ -207,7 +207,7 @@ export function useCommunityCreateController<
         const draft = buildCreateCommunityIntentFromState();
         if (!draft) return;
         if (current.onCreateUnauthenticated) {
-          await current.onCreateUnauthenticated(draft);
+          await current.onCreateUnauthenticated({ ...draft, launch });
         } else {
           current.setCreateCommunityError(current.createUnauthenticatedErrorMessage);
         }
@@ -256,6 +256,7 @@ export function useCommunityCreateController<
         name,
         slug,
         visibility: "unlisted",
+        launch,
         avatarStorageId: avatarField.storageId ?? null,
         avatarUrl: avatarField.url ?? null,
         avatarFocusX: 0.5,
@@ -314,14 +315,14 @@ export function useCommunityCreateController<
     }
   }, [buildCreateCommunityIntentFromState, resetCreateCommunityForm]);
 
-  const handleCreateCommunityPrimaryAction = useCallback(async (): Promise<void> => {
+  const handleCreateCommunityPrimaryAction = useCallback(async (launch?: CommunityLaunchOffer): Promise<void> => {
     const current = argsRef.current;
     const session = await resolveUsableSession(current.session, current.ensureSession);
     if (!session) {
       const draft = buildCreateCommunityIntentFromState();
       if (!draft) return;
       closeCreateCommunityModal();
-      await current.onPrimaryUnauthenticated(draft);
+      await current.onPrimaryUnauthenticated({ ...draft, launch });
       return;
     }
     if (!current.isAccountSetupResolved) {
@@ -336,7 +337,7 @@ export function useCommunityCreateController<
       return;
     }
 
-    await handleCreateCommunity();
+    await handleCreateCommunity(launch);
   }, [buildCreateCommunityIntentFromState, closeCreateCommunityModal, handleCreateCommunity]);
 
   const handleCreateCommunityAvatarUpload = useCallback(async (file: File | null) => {

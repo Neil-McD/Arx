@@ -133,3 +133,72 @@ test("free dashboard: a founder at the cap still creates a community that brings
   }
 });
 
+
+test("paid launch without payouts survives reload, remains unavailable and cannot silently become free", async () => {
+  const t = convexTest(schema, modules);
+  await founder(t);
+  await founder(t, "visitor");
+  const owner = t.withIdentity({ subject: "free-founder-subject" });
+  const visitor = t.withIdentity({ subject: "visitor-subject" });
+  const created = await owner.mutation(api.communityLifecycle.createCommunity, {
+    slug: "night-club", name: "Night Club", oneLiner: "After dark",
+    launch: { about: "Weekly swims", listed: true, monthlyCents: 2900 },
+  });
+  const communityId = created.id as any;
+  const read = () => owner.query(api.communityLifecycle.getCommunitySettings, { communityId });
+  const page = () => t.query(api.communityLanding.getCommunityLandingPage, { communitySlug: "night-club" });
+  const first = await read();
+  expect(first).toMatchObject({ visibility: "unlisted", about: "Weekly swims", pending_monthly_cents: 2900, listing_requested: true });
+  expect(await page()).toMatchObject({ available: false, plans: [] });
+  await expect(visitor.mutation(api.communityLanding.joinCommunityFromLanding, { communitySlug: "night-club" })).rejects.toThrow();
+  const edit = { communityId, slug: "night-club", name: "Night Club", about: "Edited", visibility: "unlisted",
+    expectedSettingsRevision: first.settings_revision };
+  const saved = await owner.mutation(api.communityLifecycle.saveCommunitySettings, edit);
+  expect(saved.pending_monthly_cents).toBe(2900);
+  expect(await page()).toMatchObject({ available: false });
+  await expect(owner.mutation(api.communityLifecycle.saveCommunitySettings, { ...edit, switchLaunchToFree: true })).rejects.toThrow(/conflict/);
+  const latest = { ...edit, expectedSettingsRevision: saved.settings_revision };
+  await expect(owner.mutation(api.communityLifecycle.saveCommunitySettings, { ...latest, monthlyAmountBaseUnits: 2900 })).rejects.toThrow(/payout|connect/);
+  await owner.mutation(api.communityLifecycle.saveCommunitySettings, { ...latest, switchLaunchToFree: true });
+  expect((await read()).pending_monthly_cents).toBeNull();
+  expect(await page()).toMatchObject({ available: true, gate: "request_access" });
+});
+
+test("free launch saves the offer atomically and keeps incomplete Discover listing unlisted", async () => {
+  const t = convexTest(schema, modules);
+  await founder(t);
+  const owner = t.withIdentity({ subject: "free-founder-subject" });
+  const created = await owner.mutation(api.communityLifecycle.createCommunity, {
+    name: "First light", slug: "first-light", launch: { about: "First swim", listed: true, monthlyCents: null },
+  });
+  expect(await owner.query(api.communityLifecycle.getCommunitySettings, { communityId: created.id as any }))
+    .toMatchObject({ about: "First swim", visibility: "unlisted", listing_requested: true, pending_monthly_cents: null });
+});
+
+test("a ready Stripe account supports immediate launch and explicit activation after onboarding", async () => {
+  const t = convexTest(schema, modules);
+  const userId = await founder(t);
+  const owner = t.withIdentity({ subject: "free-founder-subject" });
+  const offer = { name: "First light", oneLiner: "Early swims", avatarUrl: "https://example.com/p.png", bannerUrl: "https://example.com/b.png",
+    launch: { about: "Weekly", listed: true, monthlyCents: 2950 } };
+  const paused = await owner.mutation(api.communityLifecycle.createCommunity, { ...offer, slug: "early-swim" });
+  await t.run(async ctx => {
+    await ctx.db.insert("userStripeConnectAccounts", {
+      userId, stripeAccountId: "acct_swim", accountType: "express", country: "US", transfersEnabled: true,
+      status: "ready", detailsSubmitted: true, chargesEnabled: true, payoutsEnabled: true,
+      requirementsCurrentlyDue: [], requirementsEventuallyDue: [], createdAt: NOW, updatedAt: NOW,
+    });
+  });
+  const settings = await owner.query(api.communityLifecycle.getCommunitySettings, { communityId: paused.id as any });
+  expect(settings.pending_monthly_cents).toBe(2950);
+  const activate = { communityId: paused.id as any, expectedSettingsRevision: settings.settings_revision,
+    slug: settings.slug, name: settings.name, monthlyAmountBaseUnits: 2950 };
+  const saved = await owner.mutation(api.communityLifecycle.saveCommunitySettings, activate);
+  expect(saved.pending_monthly_cents).toBeNull();
+  await expect(owner.mutation(api.communityLifecycle.saveCommunitySettings, activate)).rejects.toThrow(/conflict/);
+  await owner.mutation(api.communityLifecycle.createCommunity, { ...offer, slug: "ready-swim" });
+  for (const communitySlug of ["early-swim", "ready-swim"]) {
+    expect(await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug }))
+      .toMatchObject({ available: true, listed: communitySlug === "ready-swim", gate: "checkout", plans: [{ price: "$29.50", billing_period: "monthly" }] });
+  }
+});

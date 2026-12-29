@@ -27,6 +27,7 @@ import {
 } from "../shared/communityLifecycle";
 
 export type CommunityLike = {
+  pendingLaunchMonthlyCents?: number;
   _id: any;
   ownerId?: any;
   slug: string;

@@ -12,6 +12,7 @@ import {
 } from "./cloudCommunityAdminGateway";
 
 type CommunitySettingsBaseline = {
+  pendingMonthlyCents?: number | null;
   communityId: string;
   settingsRevision: number;
   name: string;
@@ -188,7 +189,7 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
     }
   }, []);
 
-  const handleSaveCommunitySettings = useCallback(async () => {
+  const handleSaveCommunitySettings = useCallback(async (launchChoice?: "paid" | "free") => {
     if (communitySettingsSaveInFlightRef.current) return;
     communitySettingsSaveInFlightRef.current = true;
     const current = argsRef.current;
@@ -278,7 +279,8 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
     try {
       const monthlyEnabled = current.communitySettingsPricingMode === "monthly";
       const annualEnabled = current.communitySettingsPricingMode === "annual";
-      const monthlyAmount = monthlyEnabled ? parsePriceBaseUnits(current.communitySettingsPriceUsdMonthly) : null;
+      if (launchChoice && !baseline.pendingMonthlyCents) throw new Error("Reload your saved offer before continuing.");
+      const monthlyAmount = launchChoice === "paid" ? baseline.pendingMonthlyCents! : monthlyEnabled ? parsePriceBaseUnits(current.communitySettingsPriceUsdMonthly) : null;
       const annualAmount = annualEnabled ? parsePriceBaseUnits(current.communitySettingsPriceUsdAnnual) : null;
       if (monthlyEnabled && monthlyAmount == null) throw new Error("Enter a monthly price.");
       if (annualEnabled && annualAmount == null) throw new Error("Enter an annual price.");
@@ -303,6 +305,7 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
         session,
         communityId,
         expectedSettingsRevision: baseline.settingsRevision,
+        switchLaunchToFree: launchChoice === "free" || undefined,
         name,
         slug,
         oneLiner: current.communitySettingsOneLiner.trim() || null,

@@ -1,3 +1,4 @@
+import type { CommunityLaunchOffer } from "../../../../shared/createCommunityIntent";
 import { useCallback, useState, type DragEvent } from "react";
 
 import { type CreateCommunityIntentDraft } from "../../../../shared/createCommunityIntent";
@@ -59,7 +60,8 @@ type CommunityCreateModalHostProps = {
   isProcessingCreateAvatar: boolean;
   isProcessingCreateBanner: boolean;
   onClose: () => void;
-  onPrimaryAction: () => Promise<void>;
+  initialLaunch?: CommunityLaunchOffer;
+  onPrimaryAction: (launch: CommunityLaunchOffer) => Promise<void>;
   onSetAvatarDragOver: (value: boolean) => void;
   onSetBannerDragOver: (value: boolean) => void;
   onAvatarDrop: (event: DragEvent<HTMLDivElement>) => void;
@@ -112,6 +114,7 @@ export function useWebCommunityUiController<
   const [createCommunityAvatarUrl, setCreateCommunityAvatarUrl] = useState<string | null>(null);
   const [createCommunityOneLiner, setCreateCommunityOneLiner] = useState("");
   const [createCommunityBannerUrl, setCreateCommunityBannerUrl] = useState<string | null>(null);
+  const [initialLaunch, setInitialLaunch] = useState<CommunityLaunchOffer>();
   const [createCommunityError, setCreateCommunityError] = useState<string | null>(null);
   const [isCreatingCommunity, setIsCreatingCommunity] = useState(false);
   const [isCreateAvatarDragOver, setIsCreateAvatarDragOver] = useState(false);
@@ -122,7 +125,6 @@ export function useWebCommunityUiController<
   const {
     openCreateCommunityModal: openBaseCreateCommunityModal,
     closeCreateCommunityModal,
-    resumeCreateCommunityIntent,
     handleCreateCommunityPrimaryAction,
     handleCreateCommunityAvatarUpload,
     handleCreateCommunityBannerUpload,
@@ -182,6 +184,7 @@ export function useWebCommunityUiController<
 
   const openCreateCommunityModal = useCallback((draft: CreateCommunityIntentDraft | null = null) => {
     setFounderSubscriptionId(null);
+    setInitialLaunch(draft?.launch);
     openBaseCreateCommunityModal(draft);
   }, [openBaseCreateCommunityModal]);
 
@@ -191,6 +194,7 @@ export function useWebCommunityUiController<
   ) => {
     const normalizedSubscriptionId = subscriptionId.trim();
     if (!normalizedSubscriptionId) return;
+    setInitialLaunch(draft?.launch);
     setFounderSubscriptionId(normalizedSubscriptionId);
     openBaseCreateCommunityModal(draft);
   }, [openBaseCreateCommunityModal]);
@@ -207,7 +211,7 @@ export function useWebCommunityUiController<
     openRequiredCreateCommunityModal,
     closeRequiredCreateCommunityModal,
     requiredFounderSubscriptionId: founderSubscriptionId,
-    resumeCreateCommunityIntent,
+    resumeCreateCommunityIntent: openCreateCommunityModal,
     modalHostProps: {
       createModal: {
         isOpen: showCreateCommunityModal,
@@ -226,6 +230,7 @@ export function useWebCommunityUiController<
         isProcessingCreateAvatar,
         isProcessingCreateBanner,
         onClose: closeCreateCommunityModal,
+        initialLaunch,
         onPrimaryAction: handleCreateCommunityPrimaryAction,
         onSetAvatarDragOver: setIsCreateAvatarDragOver,
         onSetBannerDragOver: setIsCreateBannerDragOver,

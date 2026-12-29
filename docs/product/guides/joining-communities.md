@@ -31,3 +31,10 @@ A community may be public to view, but gated to join or use. Access can depend o
 - `join-page`
 - `entitlement`
 - `access-model`
+
+## Recover a checkout
+
+If Polynet cannot match a checkout to your account, keep the return page open.
+Check again or sign in with the email you used to pay. Do not pay again while the result
+is unclear. If needed, contact support@polynet.ai with your receipt. A confirmed expired
+checkout offers a fresh attempt. A pending payment can be checked again.

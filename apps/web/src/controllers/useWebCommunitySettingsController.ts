@@ -37,6 +37,8 @@ function toSavedSnapshot(
 ): CommunitySettingsSavedSnapshot {
   return {
     communityId: result.community_id,
+    pendingMonthlyCents: result.pending_monthly_cents,
+    listingRequested: result.listing_requested,
     settingsRevision: result.settings_revision,
     updatedAt: result.updated_at,
     brandingRevision: result.branding_revision ?? null,
@@ -232,6 +234,7 @@ export function useWebCommunitySettingsController(params: {
           community.id === result.community_id
             ? {
                 ...community,
+                entry_policy: result.entry_policy ?? community.entry_policy,
                 name: result.name,
                 slug: result.slug,
                 one_liner: result.one_liner,
@@ -297,7 +300,10 @@ export function useWebCommunitySettingsController(params: {
     }
   };
 
+  const savedOffer = settingsUi.getSavedCommunitySettingsSnapshot(params.activeCommunityId);
   return {
+    pendingMonthlyCents: savedOffer?.pendingMonthlyCents,
+    listingRequested: savedOffer?.listingRequested,
     resetCommunitySettingsSelection,
     loadCommunitySettings,
     loadCommunityMemberSettings,

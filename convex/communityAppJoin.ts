@@ -254,7 +254,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
       page,
     },
     gate,
-    available: communityIsActive(community),
+    available: communityIsActive(community) && community.pendingLaunchMonthlyCents == null,
     action_label: action.label,
     // Only plans Studio would sell (a valid price); each with Studio's "Join $10/month".
     // Each with what the card needs: a title (the plan's name), the price on its own ("$29"), Studio's "Join $10/month",

@@ -38,6 +38,7 @@ import {
   requireProfileSetupCompleteForUser,
 } from "./accountSetupCore";
 import {
+  getCommunityPublishReadinessMissingFields,
   getCommunityPublishReadinessBlockingFields,
   type CommunityPublishReadinessInput,
 } from "../shared/communityPublishReadiness";
@@ -230,6 +231,9 @@ async function mapCommunitySettingsSnapshot(
   updated_at: string;
   branding_revision: number;
   settings_revision: number;
+  pending_monthly_cents: number | null;
+  listing_requested: boolean;
+  entry_policy: ReturnType<typeof resolveCommunityEntryPolicy>;
   visual_identity: ReturnType<typeof buildCommunityVisualIdentity>;
   pricing: {
     mode: "free" | "monthly" | "annual";
@@ -266,6 +270,9 @@ async function mapCommunitySettingsSnapshot(
     updated_at: record.updated_at,
     branding_revision: record.branding_revision,
     settings_revision: record.settings_revision,
+    pending_monthly_cents: community.pendingLaunchMonthlyCents ?? null,
+    listing_requested: community.launchListingRequested === true,
+    entry_policy: resolveCommunityEntryPolicy(community),
     visual_identity: record.visual_identity,
     pricing: {
       mode,
@@ -382,32 +389,32 @@ function resolveCommunitySettingsState(args: any, community: CommunityLike, curr
   };
 }
 
-async function requirePaidCommunityPricingReady(args: {
-  ctx: any;
-  community: CommunityLike;
+async function paidCommunityPricingBlocker(args: {
+  ctx: MutationCtx;
+  ownerId: Id<"users">;
   nowMs: number;
 }) {
   const ownerBilling = (await args.ctx.runQuery(
     internal.auth.getAccountCommerceAccessForUserInternal as any,
     {
-      userId: args.community.ownerId,
+      userId: args.ownerId,
       nowMs: args.nowMs,
     },
   )) as { has_payouts?: unknown } | null;
   if (ownerBilling?.has_payouts !== true) {
-    throw new Error("community_payout_access_required");
+    return "community_payout_access_required";
   }
   const connectAccount = (await args.ctx.runQuery(
     internal.creatorCommerce.getUserStripeConnectAccountInternal as any,
     {
-      userId: args.community.ownerId,
+      userId: args.ownerId,
     },
   )) as StripeConnectRevenueDestinationLike | null;
   if (!connectAccount) {
-    throw new Error("community_stripe_connect_required");
+    return "community_stripe_connect_required";
   }
   if (!canReceiveCommunityRevenue(connectAccount)) {
-    throw new Error("community_stripe_connect_not_ready");
+    return "community_stripe_connect_not_ready";
   }
 }
 
@@ -461,11 +468,12 @@ async function requireCommunitySettingsPermissions(args: {
     },
   });
   if (args.state.monetizationChanged && (args.state.monthlyAmount !== null || args.state.annualAmount !== null)) {
-    await requirePaidCommunityPricingReady({
+    const blocker = await paidCommunityPricingBlocker({
       ctx: args.ctx,
-      community: args.community,
+      ownerId: args.community.ownerId,
       nowMs: args.nowMs,
     });
+    if (blocker) throw new Error(blocker);
   }
 }
 
@@ -583,6 +591,7 @@ async function upsertCommunitySettingsPricePoints(args: {
 }
 
 const createCommunityArgs = v.object({
+    launch: v.optional(v.object({ about: v.string(), listed: v.boolean(), monthlyCents: v.union(v.number(), v.null()) })),
     ownerId: v.optional(v.id("users")),
     authSubject: v.optional(v.string()),
     name: v.string(),
@@ -666,10 +675,15 @@ export async function createCommunityForOwner(
       .first();
     if (existing) throw new Error("community_slug_taken");
 
-    const requestedVisibility = args.visibility === undefined
-      ? "unlisted"
-      : normalizeVisibility(args.visibility);
-    const entryPolicy = normalizeEntryPolicy(args.entryPolicy, "approval");
+    const launch = args.launch;
+    const cents = launch?.monthlyCents;
+    if (cents != null && (!Number.isSafeInteger(cents) || cents <= 0 || cents > 9_999_999)) {
+      throw new Error("community_price_invalid");
+    }
+    const blocked = cents != null && await paidCommunityPricingBlocker({ ctx, ownerId, nowMs });
+    const entryPolicy = launch
+      ? (cents != null ? "paid_subscription" : "approval")
+      : normalizeEntryPolicy(args.entryPolicy, "approval");
     const avatarStorageId = args.avatarStorageId
       ? await assertUnclaimedPublicImageStorageId(ctx, args.avatarStorageId, "community_avatar_invalid")
       : undefined;
@@ -680,18 +694,15 @@ export async function createCommunityForOwner(
     const oneLiner = normalizeOptionalText(args.oneLiner);
     const avatarUrl = avatarStorageId ? undefined : normalizeOptionalCommunityImageUrl(args.avatarUrl);
     const bannerUrl = bannerStorageId ? undefined : normalizeOptionalCommunityImageUrl(args.bannerUrl);
+    const identity = { name, oneLiner, avatarUrl, avatarStorageId, bannerUrl, bannerStorageId };
+    const requestedVisibility = launch
+      ? (launch.listed && !blocked && !getCommunityPublishReadinessMissingFields(identity).length ? "published" : "unlisted")
+      : args.visibility === undefined ? "unlisted" : normalizeVisibility(args.visibility);
     requireCommunityPublishReadinessTransition({
       currentVisibility: "unlisted",
       nextVisibility: requestedVisibility,
       current: {},
-      next: {
-        name,
-        oneLiner,
-        avatarUrl,
-        avatarStorageId,
-        bannerUrl,
-        bannerStorageId,
-      },
+      next: identity,
     });
     const communityId = await ctx.db.insert("communities", {
       ownerId,
@@ -700,6 +711,9 @@ export async function createCommunityForOwner(
       lifecycleStatus: "active",
       lifecycleGeneration: 0,
       builderKnowledgeSetupPending: true,
+      about: normalizeOptionalText(launch?.about, 4000),
+      launchListingRequested: launch?.listed && requestedVisibility === "unlisted" ? true : undefined,
+      pendingLaunchMonthlyCents: blocked ? cents : undefined,
       oneLiner,
       avatarUrl,
       avatarStorageId,
@@ -789,6 +803,13 @@ export async function createCommunityForOwner(
         founderBootstrap: true,
       },
     );
+    // A blocked price is a draft, never a sellable price or free admission.
+    if (cents != null && !blocked) {
+      await upsertCommunityPricePoint({
+        ctx, communityId, billingPeriod: "monthly", amountBaseUnits: cents,
+        name, description: oneLiner, currency: "usd", currencyDecimals: 2, nowMs,
+      });
+    }
     const created = await ctx.db.get(communityId);
     if (!created) throw new Error("community_create_failed");
     return created;
@@ -851,6 +872,18 @@ async function saveCommunitySettingsCore(ctx: any, args: any) {
   );
   const currentPricing = await getCurrentCommunityPriceAmounts(ctx, args.communityId);
   const settingsState = resolveCommunitySettingsState(args, community, currentPricing);
+  const pending = community.pendingLaunchMonthlyCents != null;
+  const activate = settingsState.monthlyAmount !== null || settingsState.annualAmount !== null;
+  if (args.switchLaunchToFree && (!pending || activate)) throw new Error("community_settings_conflict");
+  if (pending && (activate || args.switchLaunchToFree)) {
+    await requireCommunityOwner({ ctx, communityId: args.communityId, userId });
+    if (args.expectedSettingsRevision === undefined ||
+        (activate && settingsState.monthlyAmount !== community.pendingLaunchMonthlyCents)) {
+      throw new Error("community_settings_conflict");
+    }
+  }
+  const paused = pending && !activate && !args.switchLaunchToFree;
+  if (paused && settingsState.nextVisibility === "published") throw new Error("community_launch_pending");
   const existingBySlug = (await ctx.db
     .query("communities")
     .withIndex("by_slug", (q: any) => q.eq("slug", settingsState.normalizedSlug))
@@ -900,7 +933,9 @@ async function saveCommunitySettingsCore(ctx: any, args: any) {
     bannerFocusY: settingsState.nextBannerFocusY,
     bannerZoom: settingsState.nextBannerZoom,
     visibility: settingsState.nextVisibility,
-    entryPolicy: settingsState.nextEntryPolicy,
+    entryPolicy: paused ? "paid_subscription" : args.switchLaunchToFree ? "approval" : settingsState.nextEntryPolicy,
+    pendingLaunchMonthlyCents: paused ? community.pendingLaunchMonthlyCents : undefined,
+    launchListingRequested: settingsState.nextVisibility === "published" ? undefined : community.launchListingRequested,
     ...(
       settingsState.identityChanged || settingsState.brandingChanged
         ? { brandingRevision: nextCommunityBrandingRevision(community) }
@@ -931,6 +966,7 @@ export const saveCommunitySettings = mutation({
     userId: v.optional(v.id("users")),
     authSubject: v.optional(v.string()),
     communityId: v.id("communities"),
+    switchLaunchToFree: v.optional(v.boolean()),
     expectedSettingsRevision: v.optional(v.number()),
     name: v.string(),
     slug: v.string(),

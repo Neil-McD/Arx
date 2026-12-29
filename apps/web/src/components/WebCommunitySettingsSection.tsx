@@ -164,6 +164,8 @@ type WebCommunitySettingsSectionProps = {
     communitySettingsOneLiner: string;
     communitySettingsAbout: string;
     communitySettingsVisibility: string;
+    pendingMonthlyCents?: number | null;
+    listingRequested?: boolean;
     communitySettingsPricingMode: CommunityPricingMode;
     communitySettingsPriceUsdMonthly: string;
     communitySettingsPriceUsdAnnual: string;
@@ -213,7 +215,7 @@ type WebCommunitySettingsSectionProps = {
     setCommunitySettingsPriceUsdAnnual: (value: string) => void;
     handleCancelCommunitySettings: () => void;
     handleReloadLatestCommunitySettings: () => Promise<void> | void;
-    handleSaveCommunitySettings: () => Promise<void> | void;
+    handleSaveCommunitySettings: (launchChoice?: "paid" | "free") => Promise<void> | void;
     handleToggleCommunityMute: (value: boolean) => Promise<void> | void;
     handleLeaveCommunity: () => Promise<void> | void;
     handleArchiveCommunity: () => Promise<void> | void;
@@ -345,11 +347,15 @@ function CommunityGeneralSettingsV1({
       </SettingsGroup>
       {isOwner ? (
         <SettingsGroup label="Visibility">
-          <SettingsRow label="Listed in Discover" help={discoverGap
+          {state.listingRequested ? <SettingsNote>Listing requested. Once your offer and artwork are ready, turn on Discover here.</SettingsNote> : null}
+          <SettingsRow label="Listed in Discover" help={state.pendingMonthlyCents != null
+            ? "Finish your offer in Plans and pricing before listing."
+            : discoverGap
             ? <>Anyone can find it. Joining still goes through your plans or approval. <span style={{ display: "block", marginTop: 4, color: "var(--text-ink)" }}>{discoverGap}</span></>
             : "Anyone can find it. Joining still goes through your plans or approval."}>
             <SettingsSwitch
               label="Listed in Discover"
+              disabled={state.pendingMonthlyCents != null}
               checked={state.communitySettingsVisibility === "published"}
               onChange={(checked) => { actions.setCommunitySettingsVisibility(checked ? "published" : "unlisted"); actions.markCommunitySettingsDirty(); }}
             />
@@ -495,18 +501,32 @@ function CommunityMonetizationConfigSection({
   const feeLine = `Paid memberships: ${platformFeePercent.toFixed(1)}% Polynet fee, plus Stripe's.`;
   return (
     <>
-      <SettingsGroup label="Base price">
-        <SettingsRow label="Price" help={needsStripeConnect ? "Connect Stripe below to charge." : "What the base membership costs."}>
-          <SettingsSegmented
-            label="Pricing options"
-            value={state.communitySettingsPricingMode}
-            options={pricingOptions.map((opt) => ({ id: opt.key, label: opt.label, disabled: opt.key !== "free" && needsStripeConnect }))}
-            onChange={(value) => { actions.setCommunitySettingsPricingMode(value); actions.markCommunitySettingsDirty(); }}
-          />
-        </SettingsRow>
-        {state.communitySettingsPricingMode === "monthly" ? priceRow("monthly") : null}
-        {state.communitySettingsPricingMode === "annual" ? priceRow("annual") : null}
-      </SettingsGroup>
+      {state.pendingMonthlyCents != null && !canManagePayoutAccount ? (
+        <SettingsNote>Joining is paused until the owner finishes payment setup.</SettingsNote>
+      ) : state.pendingMonthlyCents != null ? (
+        <SettingsGroup label="Joining paused">
+          <SettingsRow stacked label={`Saved offer · $${(state.pendingMonthlyCents / 100).toFixed(2)}/month`}
+            help={needsStripeConnect ? "Finish payment setup below to activate your price. You can also accept free applications instead." : "Activate the saved price or accept free applications. Your page stays unlisted."}>
+            <SettingsButton disabled={needsStripeConnect || state.isSavingCommunitySettings || state.isCommunitySettingsDirty}
+              onClick={() => void actions.handleSaveCommunitySettings("paid")}>Activate paid membership</SettingsButton>
+            <SettingsButton disabled={state.isSavingCommunitySettings || state.isCommunitySettingsDirty}
+              onClick={() => void actions.handleSaveCommunitySettings("free")}>Switch to free with approval</SettingsButton>
+          </SettingsRow>
+        </SettingsGroup>
+      ) : (
+        <SettingsGroup label="Base price">
+          <SettingsRow label="Price" help={needsStripeConnect ? "Connect Stripe below to charge." : "What the base membership costs."}>
+            <SettingsSegmented
+              label="Pricing options"
+              value={state.communitySettingsPricingMode}
+              options={pricingOptions.map((opt) => ({ id: opt.key, label: opt.label, disabled: opt.key !== "free" && needsStripeConnect }))}
+              onChange={(value) => { actions.setCommunitySettingsPricingMode(value); actions.markCommunitySettingsDirty(); }}
+            />
+          </SettingsRow>
+          {state.communitySettingsPricingMode === "monthly" ? priceRow("monthly") : null}
+          {state.communitySettingsPricingMode === "annual" ? priceRow("annual") : null}
+        </SettingsGroup>
+      )}
       <SettingsGroup label="Payments">
         {!canMonetizeCommunities ? (
           <SettingsRow label="Stripe" help="Paid memberships aren't available for this account yet." />
@@ -815,7 +835,7 @@ export function WebCommunitySettingsSection(props: WebCommunitySettingsSectionPr
               <div className="community-general-settings">
                 <div className="community-general-settings-grid without-branding">
                   <div className="community-general-settings-secondary">
-                    {isOwnerSettingsLayer && selectedSettingsPane === "plans" ? (
+                    {isOwnerSettingsLayer && selectedSettingsPane === "plans" && state.pendingMonthlyCents == null ? (
                       <CommunityPlansSection
                         communityId={resolvedActiveCommunity.id}
                         session={props.session}

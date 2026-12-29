@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 
+import { formatPlanPrice } from "../../../../shared/accountCommerce";
+import { fetchCommunityLanding } from "../../../../shared/cloudCommunityLandingGateway";
 import { tryCopyTextToClipboard } from "../../../../shared/chatUi";
-import { fetchCloudCommunitySettings, saveCloudCommunitySettings } from "../../../../shared/cloudCommunityAdminGateway";
+import { fetchCloudCommunitySettings } from "../../../../shared/cloudCommunityAdminGateway";
 import { registerCloudConnectedApp } from "../../../../shared/cloudConnectedAppsGateway";
 import { communityPageAddress } from "../../../../shared/communitySlug";
 import { buildConnectedAppSetupPrompt } from "../../../../shared/connectedAppSetupPrompt";
 import { buildPolynetMcpSetupForOrigin } from "../../../../shared/polynetMcpSetup";
 import { announceCommunityAppLinksChanged } from "../controllers/communityAppLinks";
 import { KitStartLaunch, type LaunchConnectedAppResult } from "../v1/KitStartCommunity";
-import { clearStartExtras, readStartExtras, startExtrasNeedSaving } from "../v1/startCommunityExtras";
 import { WebBlockingSetupModal } from "./WebBlockingSetupModal";
 import { useAppInstallPrompt } from "./useAppInstallPrompt";
 
@@ -39,20 +40,15 @@ export type WebCommunityLaunchStepProps = {
   onComplete: () => Promise<boolean>;
 };
 
-// A price can't be charged until the host's payouts are connected, and a
-// community can't be listed until it looks finished. Either is left for
-// later; the rest of what was typed is still saved.
-const isPayoutsError = (message: string) => /community_payout_access_required|community_stripe_connect/.test(message);
-const isNotReadyToListError = (message: string) => /community_publish_ready_required/.test(message);
-
-// The last step of starting a community, shown for one that was just created
-// (and again after a refresh, until it is opened): it saves what step 2 asked
-// for, then gives the invite link and the way in.
+// Creation persists the offer. Always re-read it, including when resuming on another device.
 export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState(true);
+  const [shareReady, setShareReady] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [listed, setListed] = useState(false);
+  const [annualCents, setAnnualCents] = useState<number | null>(null);
   const [monthlyCents, setMonthlyCents] = useState<number | null>(null);
   const [opening, setOpening] = useState(false);
   const [copiedKey, setCopiedKey] = useState<"invite" | "ai" | "appSecret" | "webhookSecret" | "appPrompt" | null>(null);
@@ -100,82 +96,52 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
     }
   };
 
-  // Started once per community, even if the effect runs again (a remount in
-  // development): the run that started is the one that finishes.
-  const startedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (startedForRef.current === communityId) return;
-    const extras = readStartExtras(slug);
-    if (!startExtrasNeedSaving(extras)) return;
-    startedForRef.current = communityId;
+    let cancelled = false;
     setSaving(true);
+    setShareReady(false);
+    setError(null);
+    setNote(null);
     void (async () => {
       try {
         const session = await ensureSessionRef.current();
         if (!session) throw new Error("session");
-        const now = await fetchCloudCommunitySettings({ session, communityId });
-        if (!now) throw new Error("settings");
-        const save = (ask: { cents: number | null; listed: boolean }) => saveCloudCommunitySettings({
-          session,
-          communityId,
-          expectedSettingsRevision: now.settings_revision,
-          name: now.name,
-          slug: now.slug,
-          oneLiner: now.one_liner,
-          about: extras.about || now.about,
-          avatarStorageId: now.avatar_storage_id,
-          avatarUrl: now.avatar_url,
-          avatarFocusX: now.avatar_focus_x,
-          avatarFocusY: now.avatar_focus_y,
-          avatarZoom: now.avatar_zoom,
-          bannerStorageId: now.banner_storage_id,
-          bannerUrl: now.banner_url,
-          bannerFocusX: now.banner_focus_x,
-          bannerFocusY: now.banner_focus_y,
-          bannerZoom: now.banner_zoom,
-          visibility: ask.listed ? "published" : now.visibility,
-          monthlyAmountBaseUnits: ask.cents,
-          annualAmountBaseUnits: null,
-        });
-        // Asked for in full first; what can't be had yet is dropped and the
-        // rest saved (at most two retries: the price, the listing).
-        const ask = { cents: extras.monthlyCents, listed: extras.listed };
-        const notes: string[] = [];
-        let saved = null;
-        for (;;) {
-          try {
-            saved = await save(ask);
-            break;
-          } catch (failure) {
-            const message = failure instanceof Error ? failure.message : String(failure ?? "");
-            if (ask.cents && isPayoutsError(message)) {
-              ask.cents = null;
-              notes.push("It's free to join for now. Connect payouts in Settings to set your price.");
-            } else if (ask.listed && isNotReadyToListError(message)) {
-              ask.listed = false;
-              notes.push("It stays unlisted until it has a picture, a banner and a one-liner. Switch on listing in Settings once it does.");
-            } else {
-              throw failure;
-            }
-          }
-        }
-        if (!saved) throw new Error("save");
-        clearStartExtras(slug);
+        const saved = await fetchCloudCommunitySettings({ session, communityId });
+        if (!saved || saved.community_id !== communityId || saved.slug !== slug || !saved.entry_policy) throw new Error("settings");
+        if (cancelled) return;
         setListed(saved.visibility === "published");
-        setMonthlyCents(saved.pricing.monthly_amount_base_units);
-        if (notes.length) setNote(notes.join(" "));
+        setAnnualCents(saved.pricing.annual_amount_base_units);
+        setMonthlyCents(saved.pending_monthly_cents ?? saved.pricing.monthly_amount_base_units);
+        if (saved.pending_monthly_cents != null) {
+          setNote(`Your $${(saved.pending_monthly_cents / 100).toFixed(2)} monthly price is saved. Joining is paused. Open your community, then go to Settings → Plans and pricing to finish payouts and activate your price or choose free approval.`);
+          return;
+        }
+        const paid = saved.entry_policy === "paid_subscription";
+        if (paid !== (saved.pricing.mode !== "free")) throw new Error("price");
+        const page = await fetchCommunityLanding(null, slug);
+        if (cancelled) return;
+        const gate = paid ? "checkout" : saved.entry_policy === "approval" ? "request_access" : "join";
+        const amount = saved.pricing.monthly_amount_base_units ?? saved.pricing.annual_amount_base_units;
+        const price = formatPlanPrice({ amount_base_units: amount, currency: "usd", currency_decimals: 2, billing_period: null });
+        if (!page?.available || page.community.id !== communityId || page.gate !== gate ||
+          page.listed !== (saved.visibility === "published") ||
+          (paid && !page.plans.some(plan => plan.plan === null && plan.billing_period === saved.pricing.mode && plan.price === price))) {
+          throw new Error("offer_unavailable");
+        }
+        const admission = paid ? `${price} per ${saved.pricing.mode === "annual" ? "year" : "month"}.` : saved.entry_policy === "approval" ? "Free with host approval." : "Free to join.";
+        setNote(admission + (saved.listing_requested ? " Link only. Finish your Discover listing in Settings → General." : saved.visibility === "published" ? " Listed in Discover." : " Available by link only."));
+        setShareReady(true);
       } catch {
-        // Kept in the tab: a refresh tries again.
-        startedForRef.current = null;
-        setError("What you wrote on the last step couldn't be saved. You can add it in Settings.");
+        if (!cancelled) setError("We couldn’t verify your offer. Check again before sharing.");
       } finally {
-        setSaving(false);
+        if (!cancelled) setSaving(false);
       }
     })();
-  }, [communityId, slug]);
+    return () => { cancelled = true; };
+  }, [communityId, slug, attempt]);
 
   const copy = () => {
-    void copyValue("invite", `https://${communityPageAddress(slug)}`);
+    if (shareReady && !saving) void copyValue("invite", `https://${communityPageAddress(slug)}`);
   };
   const copyAiSetup = async () => {
     const setup = buildPolynetMcpSetupForOrigin(window.location.origin, {
@@ -240,7 +206,7 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
       hasAppLink: Boolean(connectedApp.appUrl),
       tiers:
         monthlyCents && monthlyCents > 0
-          ? [{ key: "member", name: `Member ($${Math.round(monthlyCents / 100)}/mo)`, grants: [] }]
+          ? [{ key: "member", name: `Member ($${(monthlyCents / 100).toFixed(2)}/mo)`, grants: [] }]
           : [],
     });
     await copyValue("appPrompt", prompt);
@@ -275,6 +241,7 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
           bannerFocusY: props.community.banner_focus_y ?? null,
           bannerZoom: props.community.banner_zoom ?? null,
           monthlyCents,
+          annualCents,
           hostName: props.hostName,
           hostAvatarUrl: props.hostAvatarUrl,
           hostAvatarFocusX: props.hostAvatarFocusX ?? null,
@@ -283,6 +250,8 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
         }}
         listed={listed}
         saving={saving}
+        shareReady={shareReady}
+        onRetry={() => setAttempt(value => value + 1)}
         note={note}
         error={error}
         opening={opening}
@@ -300,7 +269,7 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
         onConnectApp={connectApp}
         onCopyAppSecret={() => void copyAppSecret()}
         onCopyWebhookSecret={() => void copyWebhookSecret()}
-        onCopyAppPrompt={apiOrigin && !saving ? () => void copyAppPrompt() : undefined}
+        onCopyAppPrompt={apiOrigin && shareReady && !saving ? () => void copyAppPrompt() : undefined}
         onOpen={() => void open()}
       />
     </WebBlockingSetupModal>

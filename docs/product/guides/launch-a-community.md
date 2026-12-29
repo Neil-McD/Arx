@@ -140,3 +140,17 @@ Before sharing the join page, test:
 - `entitlement`
 - `role`
 - `billing-entitlements`
+
+## If your launch is interrupted
+
+The web form saves your description, listing request and offer when it creates the community.
+Free communities start with host approval. You can change that in Members → Who can join.
+
+If you choose a monthly price before payouts are ready, joining stays paused and the community
+remains unlisted. Open the community and go to Settings → Plans and pricing. Finish payout
+setup and activate the saved price, or explicitly switch to free membership with approval.
+Once ready, enable Discover in Settings → General if you want a listing.
+
+The launch screen checks the saved offer against the public page before showing the invite.
+Use Check again if it cannot verify the price or admission rule. Opening your community
+to continue setup does not discard a pending price.

@@ -1,3 +1,4 @@
+import type { CommunityLaunchOffer } from "./createCommunityIntent";
 import { bootstrapConvexAuthenticatedClient } from "./convexAuthenticatedClient";
 import {
   coerceGatewayRows,
@@ -50,6 +51,9 @@ export type CloudCommunityMemberBillingHistory = {
 };
 
 export type CloudCommunitySettingsSaveResult = {
+  pending_monthly_cents?: number | null;
+  listing_requested?: boolean;
+  entry_policy?: "open" | "approval" | "paid_subscription";
   community_id: string;
   name: string;
   slug: string;
@@ -166,6 +170,10 @@ export function parseCloudCommunitySettingsSnapshot(
     updated_at: updatedAt,
     branding_revision: brandingRevision,
     settings_revision: Math.floor(Number(settingsRevision)),
+    pending_monthly_cents: row.pending_monthly_cents == null ? null : nullableAmount(row.pending_monthly_cents, "pending_monthly_cents"),
+    listing_requested: row.listing_requested === true,
+    entry_policy: row.entry_policy === "open" || row.entry_policy === "approval" || row.entry_policy === "paid_subscription"
+      ? row.entry_policy : undefined,
     pricing: {
       mode: pricingMode as "free" | "monthly" | "annual",
       monthly_amount_base_units: nullableAmount(
@@ -931,6 +939,7 @@ export async function createCloudCommunity<SessionT, TCommunity = unknown>(
     bannerFocusX?: number | null;
     bannerFocusY?: number | null;
     bannerZoom?: number | null;
+    launch?: CommunityLaunchOffer;
     founderSubscriptionId?: string | null;
   },
 ): Promise<TCommunity | null> {
@@ -951,6 +960,7 @@ export async function createCloudCommunity<SessionT, TCommunity = unknown>(
     bannerFocusX: params.bannerFocusX ?? 0.5,
     bannerFocusY: params.bannerFocusY ?? 0.5,
     bannerZoom: params.bannerZoom ?? 1,
+    launch: params.launch,
     founderSubscriptionId: params.founderSubscriptionId ?? undefined,
   });
   return firstGatewayRow<TCommunity>(payload);
@@ -1068,6 +1078,7 @@ export async function saveCloudCommunitySettings<SessionT>(
     bannerFocusY?: number | null;
     bannerZoom?: number | null;
     visibility: string;
+    switchLaunchToFree?: boolean;
     monthlyAmountBaseUnits: number | null;
     annualAmountBaseUnits: number | null;
   },
@@ -1094,6 +1105,7 @@ export async function saveCloudCommunitySettings<SessionT>(
     bannerFocusY: params.bannerFocusY ?? 0.5,
     bannerZoom: params.bannerZoom ?? 1,
     visibility: params.visibility,
+    switchLaunchToFree: params.switchLaunchToFree,
     monthlyAmountBaseUnits: params.monthlyAmountBaseUnits,
     annualAmountBaseUnits: params.annualAmountBaseUnits,
     currency: "usd",

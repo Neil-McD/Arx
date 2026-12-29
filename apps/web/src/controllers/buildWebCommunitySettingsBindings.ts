@@ -113,6 +113,8 @@ export function buildWebCommunitySettingsProjectionBindings(params: {
       communitySettingsOneLiner: settingsUi.communitySettingsOneLiner,
       communitySettingsAbout: settingsUi.communitySettingsAbout,
       communitySettingsVisibility: settingsUi.communitySettingsVisibility,
+      pendingMonthlyCents: settingsController.pendingMonthlyCents,
+      listingRequested: settingsController.listingRequested,
       communitySettingsPricingMode: settingsUi.communitySettingsPricingMode,
       communitySettingsPriceUsdMonthly: settingsUi.communitySettingsPriceUsdMonthly,
       communitySettingsPriceUsdAnnual: settingsUi.communitySettingsPriceUsdAnnual,

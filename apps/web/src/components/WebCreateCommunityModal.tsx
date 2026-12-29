@@ -1,3 +1,4 @@
+import type { CommunityLaunchOffer } from "../../../../shared/createCommunityIntent";
 import type { DragEvent } from "react";
 
 import { WebBlockingSetupModal } from "./WebBlockingSetupModal";
@@ -20,7 +21,8 @@ type WebCreateCommunityModalProps = {
   isProcessingCreateAvatar: boolean;
   isProcessingCreateBanner: boolean;
   onClose: () => void;
-  onPrimaryAction: () => Promise<void> | void;
+  initialLaunch?: CommunityLaunchOffer;
+  onPrimaryAction: (launch: CommunityLaunchOffer) => Promise<void> | void;
   onSetAvatarDragOver: (value: boolean) => void;
   onSetBannerDragOver: (value: boolean) => void;
   onAvatarDrop: (event: DragEvent<HTMLDivElement>) => void;
@@ -72,6 +74,7 @@ export function WebCreateCommunityModal(props: WebCreateCommunityModalProps) {
         isProcessingAvatar={props.isProcessingCreateAvatar}
         isProcessingBanner={props.isProcessingCreateBanner}
         onClose={props.onClose}
+        initialLaunch={props.initialLaunch}
         onCreate={props.onPrimaryAction}
         onUploadAvatar={props.onUploadAvatar}
         onUploadBanner={props.onUploadBanner}

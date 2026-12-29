@@ -1,3 +1,4 @@
+import type { CommunityLaunchOffer } from "../../../../shared/createCommunityIntent";
 // Start a community (design v1), three steps in one window:
 //   1. Set up: name, address, picture, banner.
 //   2. The offer: who it's for, what members get, price, listed or not.
@@ -11,7 +12,7 @@ import type { DiscoverCommunitySnapshot } from "../../../../shared/communityType
 import { Btn, cx, Icon, KitApp } from "./kit";
 import { KitAiHarnessLogos } from "./KitAiHarnessLogos";
 import { DiscoverCard } from "./KitDiscover";
-import { monthlyCentsFromText, stashStartExtras } from "./startCommunityExtras";
+import { monthlyCentsFromText } from "./startCommunityExtras";
 
 export type KitStartCommunityProps = {
   titleId: string;
@@ -33,7 +34,8 @@ export type KitStartCommunityProps = {
   isProcessingAvatar: boolean;
   isProcessingBanner: boolean;
   onClose: () => void;
-  onCreate: () => Promise<void> | void;
+  initialLaunch?: CommunityLaunchOffer;
+  onCreate: (launch: CommunityLaunchOffer) => Promise<void> | void;
   onUploadAvatar: (file: File | null) => Promise<void> | void;
   onUploadBanner: (file: File | null) => Promise<void> | void;
   onRemoveAvatar: () => void;
@@ -59,7 +61,7 @@ export type StartCardFacts = {
   slug: string; name: string; oneLiner: string; avatarUrl: string | null; bannerUrl: string | null;
   avatarFocusX?: number | null; avatarFocusY?: number | null; avatarZoom?: number | null;
   bannerFocusX?: number | null; bannerFocusY?: number | null; bannerZoom?: number | null;
-  monthlyCents: number | null; hostName: string | null; hostAvatarUrl: string | null;
+  monthlyCents: number | null; annualCents?: number | null; hostName: string | null; hostAvatarUrl: string | null;
   hostAvatarFocusX?: number | null; hostAvatarFocusY?: number | null; hostAvatarZoom?: number | null;
 };
 
@@ -80,8 +82,8 @@ export function startCardCommunity(facts: StartCardFacts): DiscoverCommunitySnap
     visibility: "published",
     created_at: "",
     updated_at: "",
-    active_plan: facts.monthlyCents
-      ? { name: "Membership", description: null, amount_base_units: String(facts.monthlyCents), currency: "usd", currency_decimals: 2, billing_period: "monthly" }
+    active_plan: facts.monthlyCents || facts.annualCents
+      ? { name: "Membership", description: null, amount_base_units: String(facts.monthlyCents ?? facts.annualCents), currency: "usd", currency_decimals: 2, billing_period: facts.monthlyCents ? "monthly" : "annual" }
       : null,
     host: facts.hostName
       ? {
@@ -127,10 +129,10 @@ export function StartStepFrame(props: { step: 1 | 2 | 3; card: StartCardFacts; c
 export function KitStartCommunity(props: KitStartCommunityProps) {
   const [step, setStep] = useState<1 | 2>(1);
   const [editingAddress, setEditingAddress] = useState(false);
-  const [about, setAbout] = useState("");
-  const [listed, setListed] = useState(false);
-  const [paid, setPaid] = useState(false);
-  const [priceText, setPriceText] = useState("");
+  const [about, setAbout] = useState(props.initialLaunch?.about ?? "");
+  const [listed, setListed] = useState(props.initialLaunch?.listed ?? false);
+  const [paid, setPaid] = useState(props.initialLaunch?.monthlyCents != null);
+  const [priceText, setPriceText] = useState(props.initialLaunch?.monthlyCents ? String(props.initialLaunch.monthlyCents / 100) : "");
   const slugOk = isValidCommunitySlug(props.slug);
   const busy = props.isCreating || props.isProcessingAvatar || props.isProcessingBanner;
   const canGoOn = !busy && props.name.trim().length > 0 && slugOk;
@@ -145,9 +147,7 @@ export function KitStartCommunity(props: KitStartCommunityProps) {
     </label>
   );
   const create = () => {
-    // Saved right after the community exists (WebCommunityLaunchStep).
-    stashStartExtras(props.slug, { about: about.trim(), listed, monthlyCents });
-    void props.onCreate();
+    void props.onCreate({ about: about.trim(), listed, monthlyCents });
   };
   const card: StartCardFacts = {
     slug: props.slug, name: props.name, oneLiner: props.oneLiner, avatarUrl: props.avatarUrl, bannerUrl: props.bannerUrl,
@@ -231,7 +231,9 @@ export function KitStartCommunity(props: KitStartCommunityProps) {
                 </label>
               ) : null}
             </div>
-            {paid ? <span className={cx("startc-addr")}>Charging starts once payouts are connected in Settings. Until then it is free to join.</span> : null}
+            <span className={cx("startc-addr")}>{paid
+            ? "If payouts aren’t ready, your price is saved and joining stays paused until you activate it in Settings."
+            : "You approve free members. You can change this in Members."}</span>
           </div>
           <label className={cx("startc-check")}>
             <input type="checkbox" checked={listed} onChange={(event) => setListed(event.target.checked)} />
@@ -259,6 +261,8 @@ export function KitStartLaunch(props: {
   listed: boolean;
   // Finishing what step 2 asked for (about, listing, price).
   saving: boolean;
+  shareReady?: boolean;
+  onRetry?: () => void;
   note: string | null;
   error: string | null;
   opening: boolean;
@@ -296,16 +300,20 @@ export function KitStartLaunch(props: {
       forward={<Btn go disabled={props.saving || props.opening} onClick={props.onOpen}>{props.opening ? "Opening…" : <>Open community <Icon name="arrow" /></>}</Btn>}
       cardLine={startCommunityListingLine({ listed: props.listed, hasPicture: Boolean(props.card.avatarUrl), hasBanner: Boolean(props.card.bannerUrl), oneLiner: props.card.oneLiner })}>
       <div>
-        <h2 id={props.titleId}>{props.card.name.trim() || "Your community"} is ready</h2>
-        <p className={cx("startc-sub")}>{props.saving ? "Saving what you wrote…" : "Share your link, or connect your AI to set everything up in minutes."}</p>
+        <h2 id={props.titleId}>{props.card.name.trim() || "Your community"}{props.shareReady && !props.saving ? " is ready" : ""}</h2>
+        <p className={cx("startc-sub")}>{props.saving ? "Checking your offer…" : props.note}</p>
+        {props.error ? <p className={cx("startc-err")} role="alert">{props.error}</p> : null}
+        {!props.saving && !props.shareReady && props.onRetry ? <Btn small onClick={props.onRetry}>Check again</Btn> : null}
       </div>
-      <div className={cx("startc-field")}>
-        <span>Your invite link</span>
-        <div className={cx("startc-link")}>
-          <input type="text" readOnly value={link} aria-label="Your invite link" onFocus={(event) => event.target.select()} />
-          <Btn small onClick={props.onCopy}>{props.copied ? "Copied" : "Copy"}</Btn>
+      {props.shareReady && !props.saving ? (
+        <div className={cx("startc-field")}>
+          <span>Your invite link</span>
+          <div className={cx("startc-link")}>
+            <input type="text" readOnly value={link} aria-label="Your invite link" onFocus={(event) => event.target.select()} />
+            <Btn small onClick={props.onCopy}>{props.copied ? "Copied" : "Copy"}</Btn>
+          </div>
         </div>
-      </div>
+      ) : null}
       {props.onCopyAiSetup ? (
         <div className={cx("startc-ai")}>
           <div className={cx("startc-ai-head")}>
@@ -422,8 +430,7 @@ export function KitStartLaunch(props: {
           ) : null}
         </div>
       ) : null}
-      {props.note ? <p className={cx("startc-sub")} role="status">{props.note}</p> : null}
-      {props.error ? <p className={cx("startc-err")} role="alert">{props.error}</p> : null}
+
     </StartStepFrame>
   );
 }

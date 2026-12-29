@@ -36,6 +36,8 @@ export type CommunityLike = {
   lifecycleStatus?: CommunityLifecycleStatus;
   lifecycleGeneration?: number;
   builderKnowledgeSetupPending?: boolean;
+  pendingLaunchMonthlyCents?: number;
+  launchListingRequested?: boolean;
   builderKnowledgeBuildStage?: "architecture" | "content";
   builderKnowledgeBuildLeaseToken?: string;
   builderKnowledgeBuildLeaseExpiresAt?: number;

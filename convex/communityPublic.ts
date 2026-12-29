@@ -406,6 +406,7 @@ export async function joinPublicCommunityInternal(args: {
       community_id: String(args.community._id),
     };
   }
+  if (args.community.pendingLaunchMonthlyCents != null) throw new Error("community_launch_pending");
   await requireCommunityUserNotBlocked({
     ctx: args.ctx,
     communityId: args.community._id,
