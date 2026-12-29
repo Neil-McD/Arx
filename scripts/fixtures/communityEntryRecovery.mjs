@@ -47,8 +47,11 @@ export async function proveCommunityEntryRecovery(browser, indexFile) {
           await retry.waitFor();
           assert.equal(scripts, failures);
           assert.equal(await page.getByRole("alert").isVisible(), true);
-          assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
-            noHistory ? "rgb(15, 16, 17)" : "rgb(255, 255, 255)");
+          // The initial CSS can leave the document dark below a short body.
+          // Recovery must paint the whole phone, even without app styles.
+          const background = noHistory ? "rgb(15, 16, 17)" : "rgb(255, 255, 255)";
+          assert.deepEqual(await page.evaluate(() => [document.documentElement, document.body]
+            .map(node => getComputedStyle(node).backgroundColor)), [background, background]);
           await retry.click();
         }
         await page.getByText("Welcome", { exact: true }).waitFor();

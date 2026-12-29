@@ -60,7 +60,11 @@
             if (!root || root.hasChildNodes()) return;
             let dark = false;
             try { dark = (localStorage.getItem("polynet.public-theme") ?? localStorage.getItem("polynet-theme")) === "dark"; } catch {}
-            document.body.style.background = dark ? "#0f1011" : "#fff";
+            const background = dark ? "#0f1011" : "#fff";
+            document.documentElement.dataset.theme = dark ? "dark" : "light";
+            document.documentElement.style.background = background;
+            document.body.style.background = background;
+            document.querySelector('meta[name="theme-color"]')?.setAttribute("content", background);
             document.body.style.color = dark ? "#e6e7e9" : "#16171a";
             root.style.overflow = "auto";
             root.append(document.getElementById("community-retry").content.cloneNode(true));
