@@ -3,7 +3,7 @@ type OperatorRoleRow = {
   active?: unknown;
 };
 
-export async function hasPlatformOwnerComplimentaryAccess(
+export async function isActivePlatformOwner(
   ctx: any,
   userId: any,
 ): Promise<boolean> {
@@ -14,3 +14,7 @@ export async function hasPlatformOwnerComplimentaryAccess(
   const activeRows = rows.filter((row) => row.active === true);
   return activeRows.length === 1 && activeRows[0]?.role === "owner";
 }
+
+// The complimentary plan follows ownership. Receiving a plan is never
+// itself evidence of ownership.
+export const hasPlatformOwnerComplimentaryAccess = isActivePlatformOwner;

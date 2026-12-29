@@ -10,6 +10,7 @@ import { basename, join } from "node:path";
 const root = join(import.meta.dirname, "..");
 
 const ALLOWED = new Map<string, string>([
+  ["privateCheckoutEvidence:reviewSeller", "operator tool: confirm the platform owner's masked Express payout destination before private checkout"],
   ["privateCheckoutEvidence:initialPayments", "operator tool: compare private checkout receipts with the originating app, read-only"],
   ["communityMemoryReview:requestMemoryReviewNowInternal", "operator tool: run a community's memory review now (staging acceptance), by hand"],
   ["communityBrain:readBrainMapInternal", "operator diagnostic: a community's map as a given person sees it (staging acceptance), by hand"],

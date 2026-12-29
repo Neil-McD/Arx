@@ -7,8 +7,58 @@ import type { Doc } from "./_generated/dataModel";
 import { internalAction, internalQuery } from "./_generated/server";
 import { getStripeClient, readStripeExpectsLiveMode } from "./stripeCore";
 import { sha256Hex } from "./communityCheckoutBuyer";
+import { setupApp } from "./communityCheckoutApproval";
+import { isActivePlatformOwner } from "./operatorEntitlementsCore";
+import { buildStripeConnectAccountSnapshot, canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
 
 const scope = { slug: v.string() };
+// One first-party setup at a time. Only the operator's own community,
+// before cutover, with its configured confidential app. No caller-supplied
+// account number and no Stripe objects, identity documents or banking data
+// beyond the masked destination in the operator report.
+export const setupSeller = internalQuery({
+  args: scope,
+  handler: async (ctx, { slug }): Promise<string | null> => {
+    const community = await ctx.db.query("communities").withIndex("by_slug", q => q.eq("slug", slug)).unique();
+    if (!community || !await setupApp(ctx, community) ||
+        !await isActivePlatformOwner(ctx, community.ownerId)) return null;
+    const seller = await ctx.db.query("userStripeConnectAccounts")
+      .withIndex("by_user", q => q.eq("userId", community.ownerId)).unique();
+    return seller?.accountType === "express" && canReceiveCommunityRevenue(seller) ? seller.stripeAccountId : null;
+  },
+});
+
+type SellerReview = {
+  live: boolean; business: string | null; company: string | null; currency: string;
+  payout: { bank: string | null; last4: string; status: string } | null;
+};
+
+export const reviewSeller = internalAction({
+  args: scope,
+  handler: async (ctx, args): Promise<SellerReview> => {
+    const accountId: string | null = await ctx.runQuery(internal.privateCheckoutEvidence.setupSeller, args);
+    if (!accountId) throw new Error("seller_review_unavailable");
+    const live = readStripeExpectsLiveMode();
+    const stripe = getStripeClient();
+    const account = await stripe.accounts.retrieve(accountId).catch(() => null);
+    if (!account || account.id !== accountId || account.type !== "express" || !account.default_currency ||
+        account.capabilities?.card_payments !== "active" || !canReceiveCommunityRevenue(buildStripeConnectAccountSnapshot(account)))
+      throw new Error("seller_review_unavailable");
+    const destinations = account.external_accounts ?? await stripe.accounts.listExternalAccounts(accountId, { limit: 10 })
+      .catch(() => null);
+    const defaults = destinations?.has_more === false ? destinations.data.filter(
+      d => d.currency === account.default_currency && d.default_for_currency === true) : [];
+    const bank = defaults.length === 1 ? defaults[0] : null;
+    const payout = bank?.object === "bank_account" && (!bank.account || bank.account === accountId) &&
+      !bank.customer && /^\d{4}$/.test(bank.last4)
+      ? { bank: bank.bank_name ?? null, last4: bank.last4, status: bank.status } : null;
+    if (accountId !== await ctx.runQuery(internal.privateCheckoutEvidence.setupSeller, args))
+      throw new Error("seller_review_changed");
+    return { live, business: account.business_profile?.name ?? null, company: account.company?.name ?? null,
+      currency: account.default_currency, payout };
+  },
+});
+
 type Session = Doc<"checkoutSessions">;
 type Report = { appId: string; tier: string; rows: Array<Session | null> };
 

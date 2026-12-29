@@ -9,6 +9,7 @@ import schema from "./schema";
 // outbound Stripe operations are simulated. Nothing leaves this test database.
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 const stripe = vi.hoisted(() => ({
+  accounts: { retrieve: vi.fn(), listExternalAccounts: vi.fn() },
   products: { create: vi.fn() },
   customers: { create: vi.fn(), retrieve: vi.fn() },
   prices: { create: vi.fn() },
@@ -459,6 +460,58 @@ test("a split payment is never attributed by guessing and old direct invoice ref
   await access(false);
   expect(stripe.invoicePayments.list).toHaveBeenCalledTimes(1);
   expect(stripe.invoices.retrieve).toHaveBeenCalledWith("in_0", {}, { stripeAccount: account });
+});
+
+test("private setup checks only the platform owner's selected Express seller and returns a masked default bank", async () => {
+  const { t, communityId, communitySlug, app } = await setup(true);
+  const review = () => t.action(internal.privateCheckoutEvidence.reviewSeller, { slug: communitySlug });
+  vi.stubEnv("PRIVATE_CHECKOUT_APP_ID", app.app_id);
+  await expect(review()).rejects.toThrow("seller_review_unavailable");
+  const connection = await t.run(async ctx => {
+    const ownerId = (await ctx.db.get(communityId) as any).ownerId;
+    await ctx.db.insert("operatorRoles", { userId: ownerId, active: true, role: "owner", createdAt: start, updatedAt: start });
+    return (await ctx.db.query("userStripeConnectAccounts").unique())!._id;
+  });
+  vi.stubEnv("PRIVATE_CHECKOUT_APP_ID", "other");
+  await expect(review()).rejects.toThrow("seller_review_unavailable");
+  expect(stripe.accounts.retrieve).not.toHaveBeenCalled();
+  vi.stubEnv("PRIVATE_CHECKOUT_APP_ID", app.app_id);
+  const bank = { object: "bank_account", account, last4: "1234", bank_name: "Example", currency: "usd",
+    status: "verified", default_for_currency: true, routing_number: "sensitive", account_holder_name: "private" };
+  const seller = { id: account, type: "express", default_currency: "usd", business_profile: { name: "Studio" },
+    company: { name: "Studio LLC", address: "private" }, country: "US", charges_enabled: true, payouts_enabled: true,
+    capabilities: { card_payments: "active" }, external_accounts: { has_more: false,
+      data: [{ ...bank, currency: "eur" }, { ...bank, default_for_currency: false }, bank] } };
+  stripe.accounts.retrieve.mockResolvedValue(seller);
+  const expected = { live: false, business: "Studio", company: "Studio LLC", currency: "usd",
+    payout: { bank: "Example", status: "verified", last4: "1234" } };
+  expect(await review()).toEqual(expected);
+  expect(stripe.accounts.retrieve).toHaveBeenCalledWith(account);
+  for (const external_accounts of [
+    { data: [bank, bank], has_more: false }, { data: [bank], has_more: true }, { data: [bank] },
+    ...[{ customer: "customer" }, { account: "other" }, { last4: "12345678" }, { currency: "eur" }, { object: "card" }]
+      .map(patch => ({ data: [{ ...bank, ...patch }], has_more: false })),
+  ]) {
+    stripe.accounts.retrieve.mockResolvedValueOnce({ ...seller, external_accounts });
+    expect(await review()).toEqual({ ...expected, payout: null });
+  }
+  stripe.accounts.retrieve.mockResolvedValueOnce({ ...seller, external_accounts: undefined });
+  stripe.accounts.listExternalAccounts.mockResolvedValueOnce({ data: [bank], has_more: false });
+  expect(await review()).toEqual(expected);
+  expect(stripe.accounts.listExternalAccounts).toHaveBeenCalledWith(account, { limit: 10 });
+  for (const change of [{ id: "different" }, { type: "standard" }, { charges_enabled: false },
+    { payouts_enabled: false }, { capabilities: { card_payments: "pending" } }]) {
+    stripe.accounts.retrieve.mockResolvedValueOnce({ ...seller, ...change });
+    await expect(review()).rejects.toThrow("seller_review_unavailable");
+  }
+  stripe.accounts.retrieve.mockRejectedValueOnce(new Error("private"));
+  await expect(review()).rejects.toThrow("seller_review_unavailable");
+  stripe.accounts.retrieve.mockImplementationOnce(async () => {
+    await t.run(ctx => ctx.db.patch(connection, { deauthorizedAt: start }));
+    return seller;
+  });
+  await expect(review()).rejects.toThrow("seller_review_changed");
+  await expect(review()).rejects.toThrow("seller_review_unavailable");
 });
 
 test("the private checkout switch reconciles only a still-matching, verified Stripe expiry", async () => {
