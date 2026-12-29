@@ -75,6 +75,8 @@ This is opt-in for a paid community. Setting `PRIVATE_CHECKOUT_APP_ID` on Convex
 - Authenticated `source=polynet` responses can include `monthly_funding` for a verified monthly subscription. Its start and app-scoped reference identify one funded period. Use `period_end_ms` for funding and `access_until_ms` for access. Grace never issues another allowance. The reference excludes provider IDs from the response.
 - Operators can use `communityCheckoutApproval:reviewPrior` for read-only setup checks and `privateCheckoutEvidence:initialPayments` for a bounded review of gross first invoices and matched referral evidence. These internal operations provide no billing or access authority. Keep individual results private.
 
+For signed-in destination-charge joins created before August 2026, the original Stripe session belongs to the platform. Prior-session review requires the same accountless historical price, community, period and provider price plus matching Stripe metadata. A current checkout with a missing seller or a failed connected-account read stays unresolved. It cannot fall back to the platform. The historical check never starts or resumes checkout.
+
 ## 5) Canonical Files
 
 - Builder constants and compatibility class: `shared/founderPlan.ts`

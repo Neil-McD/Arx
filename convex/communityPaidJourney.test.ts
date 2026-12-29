@@ -504,6 +504,52 @@ test("the private checkout switch reconciles only a still-matching, verified Str
   expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
 });
 
+test("historical platform joins require their original platform price, member and Stripe metadata before reconciliation", async () => {
+  const { t, owner, app, communityId, initialSession } = await setup(true);
+  vi.stubEnv("PRIVATE_CHECKOUT_APP_ID", app.app_id);
+  const createdAt = Date.UTC(2026, 6, 25);
+  const { ownerId, id, pricePointId } = await t.run(async ctx => {
+    const ownerId = (await ctx.db.get(communityId) as any).ownerId;
+    const buyer = await ctx.db.query("users").filter(q => q.eq(q.field("authSubject"), "member")).unique();
+    const terms = { communityId, providerPriceId: "price_early", billingPeriod: "monthly",
+      amountBaseUnits: 2700, currency: "usd", currencyDecimals: 2, createdAt, updatedAt: createdAt };
+    const pricePointId = await ctx.db.insert("communityPricePoints", {
+      ...terms, name: "Prior", isCurrent: false, archivedAt: start - day,
+    });
+    const id = await ctx.db.insert("checkoutSessions", {
+      ...terms, ownerUserId: buyer!._id, mode: "community_join", provider: "stripe", status: "pending", pricePointId,
+      sessionId: "earlier", providerCheckoutSessionId: initialSession.id, expiresAt: createdAt + day,
+    });
+    return { ownerId, id, pricePointId };
+  });
+  const metadata = { local_session_id: "earlier", community_id: communityId, community_price_point_id: pricePointId, billing_period: "monthly" };
+  const expired = { ...initialSession, status: "expired", client_reference_id: "earlier", metadata };
+  const review = () => t.action(internal.communityCheckoutApproval.reviewPrior, { communityId, ownerId });
+  const status = () => t.run(async ctx => (await ctx.db.get(id))?.status);
+  for (const delta of [{ metadata: { ...metadata, community_id: "elsewhere" } },
+    { metadata: { ...metadata, community_price_point_id: "other" } }, { metadata: { ...metadata, billing_period: "annual" } },
+    { subscription }, { payment_status: "paid" }, { livemode: true }]) {
+    stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ ...expired, ...delta });
+    expect(await review()).toMatchObject({ unresolved: 1, expired: [] });
+  }
+  stripe.checkout.sessions.retrieve.mockResolvedValue(expired);
+  const verified = await review();
+  expect(verified.expired).toHaveLength(1);
+  expect(stripe.checkout.sessions.retrieve).toHaveBeenLastCalledWith(initialSession.id);
+  expect(await status()).toBe("pending");
+  stripe.checkout.sessions.retrieve.mockClear();
+  await t.run(ctx => ctx.db.patch(id, { createdAt: start }));
+  expect(await review()).toMatchObject({ unresolved: 1, expired: [] });
+  await t.run(ctx => ctx.db.patch(id, { createdAt, providerPriceId: "different" }));
+  expect(await review()).toMatchObject({ unresolved: 1, expired: [] });
+  expect(stripe.checkout.sessions.retrieve).not.toHaveBeenCalled();
+  await t.run(ctx => ctx.db.patch(id, { providerPriceId: "price_early", ownerUserId: ownerId }));
+  await t.mutation(internal.communityCheckoutApproval.reconcileVerified, { communityId, ownerId, expired: verified.expired });
+  expect(await status()).toBe("pending");
+  await owner.action(api.communityCheckoutApproval.reconcilePrior, { communityId });
+  expect(await status()).toBe("expired");
+});
+
 async function privateOffer() {
   const fixture = await setup(true);
   const { t, owner, member, communityId, communitySlug, app } = fixture;

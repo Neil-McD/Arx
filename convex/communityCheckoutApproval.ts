@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -15,15 +15,25 @@ type Community = Doc<"communities">;
 type User = Id<"users">;
 const receiptFields = { sessionId: v.string(), account: v.string(), providerId: v.string() };
 type Receipt = { sessionId: string; providerId: string; account: string };
+const priorReceiptValidator = v.union(v.object(receiptFields), v.object({
+  sessionId: v.string(), providerId: v.string(), account: v.null(), communityId: v.id("communities"),
+  pricePointId: v.id("communityPricePoints"), price: v.string(), owner: v.id("users"), period: v.string(),
+}));
+type PriorReceipt = Infer<typeof priorReceiptValidator>;
 
 // The approval API never returns the Stripe URL. Only the authenticated
 // native buyer can resume an open session after passing the join checks.
-export async function inspectCheckout(receipt: Receipt) {
-  const session = await getStripeClient().checkout.sessions.retrieve(receipt.providerId, {}, { stripeAccount: receipt.account });
+export async function inspectCheckout(receipt: PriorReceipt) {
+  const sessions = getStripeClient().checkout.sessions;
+  const session = receipt.account === null ? await sessions.retrieve(receipt.providerId)
+    : await sessions.retrieve(receipt.providerId, {}, { stripeAccount: receipt.account });
   if (session.id !== receipt.providerId || session.mode !== "subscription" || session.livemode !== readStripeExpectsLiveMode() ||
       session.client_reference_id !== receipt.sessionId ||
       session.metadata?.local_session_id !== receipt.sessionId || session.subscription ||
       session.payment_status !== "unpaid") return null;
+  if (receipt.account === null && (session.metadata.community_id !== receipt.communityId ||
+      session.metadata.community_price_point_id !== receipt.pricePointId ||
+      session.metadata.billing_period !== receipt.period)) return null;
   if (session.status === "expired") return { status: "expired" as const };
   if (session.status === "open" && session.url && new URL(session.url).origin === "https://checkout.stripe.com")
     return { status: "open" as const, url: session.url };
@@ -41,10 +51,30 @@ async function requireOwner(ctx: QueryCtx, args: { communityId: Id<"communities"
     throw new Error("community_checkout_app_unavailable");
 }
 
+function unresolvedJoin(row: Doc<"checkoutSessions">) {
+  return row.mode === "community_join" && row.status === "pending" && !row.communityHold && row.membershipGrantedAt === undefined &&
+    !row.providerSubscriptionId && !row.communitySubscriptionStatus;
+}
+
 function unpaidReceipt(row: Doc<"checkoutSessions">): Receipt | null {
-  if (row.mode !== "community_join" || row.status !== "pending" || row.communityHold || row.membershipGrantedAt !== undefined ||
-      row.providerSubscriptionId || row.communitySubscriptionStatus || !row.providerAccountId || !row.providerCheckoutSessionId) return null;
+  if (!unresolvedJoin(row) || !row.providerAccountId || !row.providerCheckoutSessionId) return null;
   return { sessionId: row.sessionId, providerId: row.providerCheckoutSessionId, account: row.providerAccountId };
+}
+
+// Prior to the August 2026 Connect cutover, Stripe hosted destination-charge
+// sessions on the platform. Only these historical joins can use a platform
+// lookup, never a modern session missing its account or a failed Connect read.
+async function priorReceipt(ctx: QueryCtx, row: Doc<"checkoutSessions">): Promise<PriorReceipt | null> {
+  if (row.providerAccountId !== undefined) return unpaidReceipt(row);
+  if (!unresolvedJoin(row) || row.provider !== "stripe" || row.createdAt >= Date.UTC(2026, 7, 1) ||
+      !row.ownerUserId || !row.communityId || !row.providerCheckoutSessionId || !row.pricePointId ||
+      !row.providerPriceId || !row.billingPeriod) return null;
+  const price = await ctx.db.get(row.pricePointId);
+  if (!price || price.communityId !== row.communityId || price.providerAccountId !== undefined ||
+      price.providerPriceId !== row.providerPriceId || price.billingPeriod !== row.billingPeriod ||
+      price.currency !== row.currency || price.amountBaseUnits !== row.amountBaseUnits) return null;
+  return { sessionId: row.sessionId, providerId: row.providerCheckoutSessionId, account: null, communityId: row.communityId,
+    pricePointId: price._id, price: row.providerPriceId, owner: row.ownerUserId, period: row.billingPeriod };
 }
 
 export const priorSessions = internalQuery({
@@ -53,15 +83,15 @@ export const priorSessions = internalQuery({
     await requireOwner(ctx, args);
     const pending = await ctx.db.query("checkoutSessions").withIndex("by_community_status",
       q => q.eq("communityId", args.communityId).eq("status", "pending")).filter(q => q.eq(q.field("mode"), "community_join")).take(11);
-    return pending.map(unpaidReceipt);
+    return Promise.all(pending.map(row => priorReceipt(ctx, row)));
   },
 });
 
 export const reviewPrior = internalAction({
   args: ownerFields,
-  handler: async (ctx, args): Promise<{ checked: number; expired: Receipt[]; open: number; unresolved: number }> => {
-    const rows: (Receipt | null)[] = await ctx.runQuery(internal.communityCheckoutApproval.priorSessions, args);
-    const expired: Receipt[] = [];
+  handler: async (ctx, args): Promise<{ checked: number; expired: PriorReceipt[]; open: number; unresolved: number }> => {
+    const rows: (PriorReceipt | null)[] = await ctx.runQuery(internal.communityCheckoutApproval.priorSessions, args);
+    const expired: PriorReceipt[] = [];
     let open = 0;
     for (const row of rows.slice(0, 10)) {
       if (!row) continue;
@@ -74,7 +104,7 @@ export const reviewPrior = internalAction({
 });
 
 export const reconcileVerified = internalMutation({
-  args: { ...ownerFields, expired: v.array(v.object(receiptFields)) },
+  args: { ...ownerFields, expired: v.array(priorReceiptValidator) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args);
     const community = await ctx.db.get(args.communityId);
@@ -82,9 +112,12 @@ export const reconcileVerified = internalMutation({
     for (const proof of args.expired) {
       const row = await ctx.db.query("checkoutSessions").withIndex("by_sessionId", q => q.eq("sessionId", proof.sessionId)).unique();
       if (!row || row.communityId !== args.communityId) continue;
-      const current = unpaidReceipt(row);
-      if (current && current.account === proof.account && current.providerId === proof.providerId)
-        await ctx.db.patch(row._id, { status: "expired", updatedAt: Date.now() });
+      const current = await priorReceipt(ctx, row);
+      if (!current || current.account !== proof.account || current.providerId !== proof.providerId) continue;
+      if (proof.account === null && (current.account !== null || current.owner !== proof.owner ||
+          current.communityId !== proof.communityId || current.period !== proof.period ||
+          current.pricePointId !== proof.pricePointId || current.price !== proof.price)) continue;
+      await ctx.db.patch(row._id, { status: "expired", updatedAt: Date.now() });
     }
   },
 });
