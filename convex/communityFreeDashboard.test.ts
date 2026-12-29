@@ -2,8 +2,9 @@
 import { convexTest } from "convex-test";
 import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
-import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
+import { PLATFORM_LEGAL_DOCUMENTS, PRIVACY_AI_DATA_POLICY_DOCUMENT, TERMS_OF_SERVICE_DOCUMENT } from "../shared/legalDocuments";
 import { getCommunityAndMembership, requireCommunityChatAccess, resolveCommunityLens } from "./communityCore";
 import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
 import { FREE_COMMUNITIES_PER_OWNER } from "./communityCore";
@@ -162,6 +163,75 @@ test("paid launch without payouts survives reload, remains unavailable and canno
   await owner.mutation(api.communityLifecycle.saveCommunitySettings, { ...latest, switchLaunchToFree: true });
   expect((await read()).pending_monthly_cents).toBeNull();
   expect(await page()).toMatchObject({ available: true, gate: "request_access" });
+});
+
+test("a new member can ask to join a free launch, get approved and return to the founder's reply", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");
+  onTestFinished(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+  const t = convexTest(schema, modules);
+  const host = t.withIdentity({ subject: "first-host", name: "First host", email: "host@example.com", emailVerified: true });
+  await host.mutation(api.auth.bootstrapActor, { authState: "authenticated", authSubject: "first-host" });
+  await host.mutation(api.profiles.upsertProfileDetail, {
+    displayName: "First host", handle: "first-host",
+    termsOfServiceVersion: TERMS_OF_SERVICE_DOCUMENT.version,
+    privacyPolicyVersion: PRIVACY_AI_DATA_POLICY_DOCUMENT.version,
+  });
+  const authSubject = "first-member";
+  const identity = { subject: authSubject, name: "First member", email: "first@example.com", emailVerified: true };
+  const member = t.withIdentity(identity);
+  const communitySlug = "early-swimmers";
+  const created = await host.mutation(api.communityLifecycle.createCommunity, {
+    name: "Early Swimmers", slug: communitySlug, oneLiner: "Swim before work",
+    launch: { about: "Which beach this week?", listed: false, monthlyCents: null },
+  });
+  const communityId = created.id as Id<"communities">;
+  const invite = { communitySlug, authSubject };
+  const landing = api.communityLanding.getCommunityLandingPage;
+  const access = api.communityAccessQueries.getMyCommunityAccessBySlug;
+  expect(await t.query(landing, { communitySlug })).toMatchObject({
+    community: { id: communityId, slug: communitySlug }, listed: false, signed_in: false,
+    available: true, gate: "request_access", plans: [],
+  });
+  const signIn = { authState: "authenticated" as const, authSubject };
+  await member.mutation(api.auth.bootstrapActor, signIn);
+  expect(await member.query(landing, invite)).toMatchObject({ viewer: { state: "visitor", setup_required: false } });
+  expect(await member.mutation(api.communityLanding.joinCommunityFromLanding, invite)).toMatchObject({ outcome: "approval_pending" });
+  expect(await member.query(landing, invite)).toMatchObject({ viewer: { state: "pending" } });
+  expect(await member.query(access, invite)).toMatchObject({ join_request_status: "pending", can_enter_community: false });
+  await expect(member.query(api.communityChannels.listCommunityChannels, { communityId })).rejects.toThrow();
+  const requests = () => host.query(api.communityAdmin.listCommunityJoinRequests, { communityId });
+  const pending = await requests();
+  expect(pending).toHaveLength(1);
+  const decision = { requestId: pending[0].id as Id<"communityJoinRequests"> };
+  await host.mutation(api.communityAdmin.approveCommunityJoinRequest, decision);
+  await host.mutation(api.communityAdmin.approveCommunityJoinRequest, decision);
+  expect(await requests()).toHaveLength(0);
+  const emails = await t.run(ctx => ctx.db.query("emailOutbox").collect());
+  expect(emails.filter(row => row.kind === "community_access_granted")).toMatchObject([
+    { payload: { actionUrl: "https://polynet.test/c/early-swimmers/chat" } },
+  ]);
+  expect(await member.query(access, invite)).toMatchObject({ can_enter_community: true });
+  expect(await member.query(landing, invite)).toMatchObject({ viewer: { state: "member" }, community: { member_count: 2 } });
+  const { channels } = await member.query(api.communityChannels.listCommunityChannels, { communityId });
+  const channelId = channels.find(row => row.is_general)!.id as Id<"communityChannels">;
+  const send = api.communityInteractions.createCommunityInteractionComposerMessage;
+  const question = await member.mutation(send, {
+    communityId, channelId, idempotencyKey: "first-question", text: "Which beach tomorrow?",
+  });
+  const rootId = question.interaction.root_id as Id<"communityInteractionRoots">;
+  const answer = { communityId, channelId, rootId, idempotencyKey: "first-answer", text: "North beach at seven." };
+  await host.mutation(send, answer);
+  expect((await host.mutation(send, answer)).interaction.deduped).toBe(true);
+  vi.setSystemTime(Date.now() + 24 * 3_600_000);
+  const returning = t.withIdentity(identity);
+  await returning.mutation(api.auth.bootstrapActor, signIn);
+  const roots = await returning.query(api.communityInteractions.listCommunityInteractionRoots, { communityId, channelId });
+  expect(roots.roots.some(row => row.root.id === rootId)).toBe(true);
+  const thread = await returning.query(api.communityInteractions.listCommunityInteractionReplies, { rootId });
+  expect(thread.replies).toHaveLength(1);
+  expect(thread.replies[0].content_blocks[0].text).toBe(answer.text);
+  expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toHaveLength(0);
 });
 
 test("free launch saves the offer atomically and keeps incomplete Discover listing unlisted", async () => {

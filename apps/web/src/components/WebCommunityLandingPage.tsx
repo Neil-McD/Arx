@@ -7,6 +7,10 @@ import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
 // out. The join card is the only thing that acts: Join (open), Ask to join
 // (approval), or a plan, paid cash first (Stripe, then one sign-in).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { APP_ADMISSION_TIMEOUT_MS, withAsyncDeadline } from "../../../../shared/asyncDeadline";
+import { resolveAuthSubject, type AuthSessionLike } from "../../../../shared/authSession";
+import type { CommunityAccess } from "../../../../shared/communityTypes";
+import { useLiveQuery } from "../../../../shared/liveQuery";
 import { ConnectedMemberEntry } from "./ConnectedMemberEntry";
 import { CommunityAvatar } from "../../../../shared/CommunityAvatar";
 import { OfferGallery, offerSlides } from "./CommunityOfferMedia";
@@ -173,10 +177,11 @@ export function WebCommunityLandingPage(props: Props) {
   if (search.getAll("intent").includes("member")) {
     return <ConnectedMemberEntry {...props} search={search} />;
   }
-  return <CommunityOffer {...props} />;
+  const subject = resolveAuthSubject(props.session as AuthSessionLike);
+  return <CommunityOffer key={JSON.stringify([props.communitySlug, subject])} {...props} subject={subject} />;
 }
 
-function CommunityOffer(props: Props) {
+function CommunityOffer(props: Props & { subject: string | null }) {
   const slug = props.communitySlug.toLowerCase();
   const [page, setPage] = useState<CommunityLandingPage | null | "missing" | "unreachable">(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -234,9 +239,17 @@ function CommunityOffer(props: Props) {
     }
   }, []);
 
-  const load = useCallback(async () => {
+  const latestRead = useRef(0);
+  const [requestCheck, setRequestCheck] = useState<"idle" | "checking" | "pending">("idle");
+  const load = useCallback(async (reason: "offer" | "request" = "offer") => {
+    const read = ++latestRead.current;
+    setRequestCheck(reason === "request" ? "checking" : "idle");
+    if (reason === "request") setError(null);
     try {
-      const next = await fetchCommunityLanding(props.session, slug, { appId: requestedAppId });
+      const next = await withAsyncDeadline(fetchCommunityLanding(props.session, slug, { appId: requestedAppId }), {
+        timeoutMs: APP_ADMISSION_TIMEOUT_MS, code: "community_landing_timeout",
+      });
+      if (read !== latestRead.current) return null;
       // The edge may have timed out and served the plain app shell.
       const current = next?.community.slug;
       if (current && current !== slug && isValidCommunitySlug(current) &&
@@ -245,8 +258,12 @@ function CommunityOffer(props: Props) {
         return null;
       }
       setPage(next ?? "missing");
+      setRequestCheck(reason === "request" && next?.viewer?.state === "pending" ? "pending" : "idle");
       return next;
     } catch {
+      if (read !== latestRead.current) return null;
+      setRequestCheck("idle");
+      if (reason === "request") setError("Couldn’t check your request. Try again.");
       setPage((current) => (current && typeof current === "object" ? current : "unreachable"));
       return null;
     }
@@ -256,9 +273,24 @@ function CommunityOffer(props: Props) {
     captureDistributionAttributionFromLocation(slug);
   }, [slug]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => { latestRead.current++; };
+  }, [load]);
 
   const data = page && typeof page === "object" ? page : null;
+
+  // Watch only while an applicant is waiting. A change (including the first
+  // live answer) prompts a fresh offer read. A cached signal never grants entry.
+  const waiting = data?.viewer?.state === "pending" && data.signed_in && !props.sessionCheckPending && !returnSessionId;
+  const access = useLiveQuery<CommunityAccess | null>(props.session, "communityAccessQueries:getMyCommunityAccessBySlug",
+    waiting && props.subject ? { authSubject: props.subject, communitySlug: slug } : null);
+  useEffect(() => {
+    if (!waiting || phase.kind !== "idle" || access.data === undefined) return;
+    if (access.data?.join_request_status !== "pending" || access.data.entry_policy === "paid_subscription") {
+      void load("request");
+    }
+  }, [waiting, access.data, phase.kind, load]);
 
   useEffect(() => {
     initializedPlanSelection.current = false;
@@ -359,7 +391,14 @@ function CommunityOffer(props: Props) {
     }
     setPhase({ kind: "busy" }); setError(null);
     try {
-      await joinCommunityFromLanding(props.session, slug);
+      const result = await joinCommunityFromLanding(props.session, slug);
+      if (result.outcome === "approval_pending" && data.viewer) {
+        latestRead.current++;
+        setRequestCheck("idle");
+        setPage({ ...data, viewer: { ...data.viewer, state: "pending" } });
+        setPhase({ kind: "idle" });
+        return;
+      }
       const next = await load();
       if (next?.viewer?.state === "member") { setPhase({ kind: "joined" }); scheduleOpenAfterJoin(600); return; }
       setPhase({ kind: "idle" });
@@ -372,7 +411,7 @@ function CommunityOffer(props: Props) {
   const cancelRequest = useCallback(async () => {
     if (!props.session) return;
     setPhase({ kind: "busy" }); setError(null);
-    try { await cancelCommunityJoinRequestFromLanding(props.session, slug); await load(); }
+    try { await cancelCommunityJoinRequestFromLanding(props.session, slug); await load("request"); }
     catch (cancelError) { setError(joinErrorText(cancelError, data?.community.name ?? "")); }
     setPhase({ kind: "idle" });
   }, [props.session, slug, load, data?.community.name]);
@@ -397,14 +436,19 @@ function CommunityOffer(props: Props) {
     }
   }, [data, planIndex, props.session, props.sessionCheckPending, slug, requestedAppId]);
 
-  // Signed in to join (intent=join): do it once they're back.
+  // Consume the sign-in intent once, even if a request is already pending.
+  // Otherwise withdrawing it changes the viewer to a visitor and submits again.
   useEffect(() => {
-    if (initialCheckoutParam || autoActed.current || intent !== "join" || !data || !props.session) return;
-    if (data.viewer?.state !== "visitor" || data.viewer.setup_required || data.viewer.has_paid_subscription) return;
-    if (data.gate !== "join" && data.gate !== "request_access") return;
+    if (initialCheckoutParam || autoActed.current || intent !== "join" || props.sessionCheckPending ||
+      !props.session || !data?.signed_in || !data.viewer || data.viewer.setup_required) return;
     autoActed.current = true;
+    const clean = new URL(window.location.href);
+    clean.searchParams.delete("intent");
+    window.history.replaceState(window.history.state, "", clean);
+    if (data.viewer.state !== "visitor" || data.viewer.has_paid_subscription || !data.available) return;
+    if (data.gate !== "join" && data.gate !== "request_access") return;
     void join();
-  }, [initialCheckoutParam, intent, data, props.session, join]);
+  }, [initialCheckoutParam, intent, data, props.session, props.sessionCheckPending, join]);
 
   if (page === null) return <div className="cl-page cl-loading" aria-busy="true" />;
   if (page === "missing" || page === "unreachable") {
@@ -596,9 +640,11 @@ function CommunityOffer(props: Props) {
       return <Card title={`Join ${name}`} note={`Finish setting up your Polynet account to join ${name}.`}><a className="cl-primary" href={onboardingHref}>Finish setup</a></Card>;
     }
     if (viewer?.state === "pending") {
+      const disabled = phase.kind === "busy" || requestCheck === "checking" || props.sessionCheckPending;
       return (
-        <Card title={<><span className="cl-dot is-wait" aria-hidden="true" />Request sent</>} note="You're waiting for the host to let you in. We'll email you when they do.">
-          <button type="button" className="cl-secondary" disabled={phase.kind === "busy"} onClick={() => void cancelRequest()}>{phase.kind === "busy" ? "Cancelling…" : "Cancel request"}</button>
+        <Card title={<><span className="cl-dot is-wait" aria-hidden="true" />{requestCheck === "pending" ? "Still waiting for approval" : "Request sent"}</>} note="The host reviews each request. We’ll email you when you’re in.">
+          <button type="button" className="cl-primary" disabled={disabled} onClick={() => void load("request")}>{requestCheck === "checking" ? "Checking…" : "Check status"}</button>
+          <button type="button" className="cl-secondary" disabled={disabled} onClick={() => void cancelRequest()}>{phase.kind === "busy" ? "Cancelling…" : "Cancel request"}</button>
           {errorLine}
         </Card>
       );
@@ -828,7 +874,7 @@ function Card(props: { compact?: boolean; title: React.ReactNode; note: string |
   return (
     <div className={props.compact ? "cl-card offer-compact" : "cl-card"}>
       <div className="offer-label"><Icon name="users" />Membership</div>
-      <div className="cl-card-title">{props.title}</div>
+      <div className="cl-card-title" role="status">{props.title}</div>
       {props.note ? <p className="cl-card-note">{props.note}</p> : null}
       {props.children}
     </div>

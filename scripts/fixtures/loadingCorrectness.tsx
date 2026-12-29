@@ -1364,6 +1364,138 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
     }
     assert(!pending.some(p => p.kind === "recordCommunityLandingVisit"), "founder verification counted as a visitor");
   });
+  for (const outcome of ["sign-in", "approval", "withdrawal", "manual", "race", "declined", "switch", "paid"] as const) {
+    await test(`community request · ${outcome} while waiting on an invite`, async () => {
+      const before = location.href;
+      const globals = window as any;
+      const runtime = globals.__ARX_RUNTIME__;
+      const member = session("request-" + outcome);
+      const reads = () => pending.filter(p => p.kind === "fetchCommunityLanding");
+      const offer = (state: string) => ({
+        ok: true, available: true, signed_in: true, gate: "request_access", events: [], plans: [],
+        community: { name: "Swim", slug: "swim", id: "swim", member_count: 1, courses: [] },
+        viewer: { state, can_request_again: false },
+      });
+      const button = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(".cl-card button"))
+        .find(b => b.textContent === label);
+      let emit: (() => void) | undefined;
+      let result: unknown = { join_request_status: "pending", can_enter_community: false };
+      globals.__ARX_RUNTIME__ = { VITE_CONVEX_URL: "https://fixture.invalid" };
+      globals.fixtureWatch = (name: string, args: any) => {
+        assert(name === "communityAccessQueries:getMyCommunityAccessBySlug" && args.authSubject === member.user.id
+          && args.communitySlug === "swim", "watch was not scoped to this member and group");
+        return { localQueryResult: () => result, onUpdate: (fn: () => void) => { emit = fn; return () => {}; } };
+      };
+      try {
+        if (outcome === "sign-in") {
+          history.replaceState(null, "", "/c/swim?ref=invite");
+          flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={null} />));
+          await tick();
+          reads()[0].resolve({ ...offer("visitor"), signed_in: false, viewer: null });
+          await tick();
+          const link = document.querySelector<HTMLAnchorElement>(".cl-card a.cl-primary");
+          const login = new URL(link!.href);
+          const back = login.searchParams.get("returnTo");
+          assert(login.pathname === "/login" && back === "/c/swim?ref=invite&intent=join", "sign-in lost the request destination");
+          history.replaceState(null, "", back!);
+          flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={member} sessionCheckPending />));
+          await tick();
+          reads()[1].resolve(offer("visitor"));
+          await tick();
+          const joins = () => pending.filter(p => p.kind === "joinCommunityFromLanding");
+          assert(!joins().length && !emit, "request started before sign-in finished");
+          flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={member} />));
+          await tick();
+          assert(joins().length === 1 && joins()[0].args === member, "missing or misdirected request");
+          assert(location.search === "?ref=invite", "join intent remained after sign-in");
+          result = { can_enter_community: true };
+          joins()[0].resolve({ outcome: "approval_pending" });
+          await tick();
+          assert(emit && reads().length === 3 && !button("Open community"), "missed the first live decision");
+          reads()[2].resolve(offer("member"));
+          await tick();
+          assert(button("Open community") && joins().length === 1, "first approval did not resolve exactly one request");
+          return;
+        }
+        history.replaceState(null, "", "/c/swim?ref=invite&intent=join#details");
+        flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={member} />));
+        await tick();
+        reads()[0].resolve(offer("pending"));
+        await tick();
+        assert(button("Cancel request") && reads().length === 1, "pending request was not stable");
+        if (outcome === "withdrawal") {
+          button("Cancel request")!.click();
+          await tick();
+          pending.find(p => p.kind === "cancelCommunityJoinRequestFromLanding")!.resolve({});
+          await tick();
+          reads().at(-1)!.resolve(offer("visitor"));
+          await tick();
+          assert(!pending.some(p => p.kind === "joinCommunityFromLanding"), "withdrawing a request automatically submitted it again");
+          assert(button("Request access"), "cancel did not restore the request button");
+          assert(location.search === "?ref=invite" && location.hash === "#details", "reload can repeat the join");
+        } else if (outcome === "manual") {
+          button("Check status")!.click();
+          await tick();
+          reads().at(-1)!.resolve(offer("pending"));
+          await tick();
+          assert(document.querySelector(".cl-card [role=status]")?.textContent?.includes("Still waiting"), "unchanged status was silent");
+          button("Check status")!.click();
+          await tick();
+          reads().at(-1)!.reject(new Error("offline"));
+          await tick();
+          assert(document.querySelector(".cl-card [role=alert]") && button("Check status"), "no retry on read failure");
+          button("Check status")!.click();
+          await tick();
+          reads().at(-1)!.resolve(offer("member"));
+          await tick();
+          assert(button("Open community"), "manual status check did not open an approved invite");
+        } else if (outcome === "race") {
+          button("Check status")!.click();
+          await tick();
+          result = { can_enter_community: true };
+          emit!();
+          await tick();
+          assert(reads().length === 3, "decision lost behind a manual check");
+          reads()[1].reject(new Error("stale"));
+          await tick();
+          assert(!document.querySelector(".cl-card [role=alert]") && button("Checking…")?.disabled, "stale check overrode a fresh check");
+          reads()[2].resolve(offer("member"));
+          await tick();
+          assert(button("Open community"), "fresh decision lost");
+        } else if (outcome === "paid") {
+          result = { join_request_status: "pending", entry_policy: "paid_subscription" };
+          emit!();
+          await tick();
+          assert(reads().length === 2, "missed the new entry policy");
+          reads()[1].resolve({ ...offer("visitor"), gate: "checkout" });
+          await tick();
+          assert(document.body.textContent?.includes("Paid joining paused") && !button("Cancel request"), "stale free request");
+        } else {
+          assert(emit, "no live decision while the member waits");
+          result = outcome === "declined" ? { join_request_status: "denied" } : { can_enter_community: true };
+          emit!();
+          await tick();
+          assert(reads().length === 2 && !button("Open community"), "decision must recheck the current offer");
+          if (outcome === "switch") {
+            flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={session("other")} />));
+            await tick();
+            reads().at(-1)!.resolve(offer("visitor"));
+            await tick();
+          }
+          reads()[1].resolve(offer(outcome === "declined" ? "denied" : "member"));
+          await tick();
+          if (outcome === "switch") assert(!button("Open community") && button("Request access"), "wrong account opened");
+          else if (outcome === "declined") assert(document.body.textContent?.includes("Not this time"), "decline missing");
+          else assert(button("Open community"), "approved applicant still waiting");
+        }
+        assert(!pending.some(p => ["joinCommunityFromLanding", "startCommunityLandingCheckout"].includes(p.kind)), "automatic resubmission");
+      } finally {
+        delete globals.fixtureWatch;
+        globals.__ARX_RUNTIME__ = runtime;
+        history.replaceState(null, "", before);
+      }
+    });
+  }
   for (const gate of ["join", "request_access", "checkout"] as const) {
     await test(`community page · ${gate} uses the public offer in both themes`, async () => {
       const before = location.href;

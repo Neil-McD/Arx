@@ -19,6 +19,15 @@ const gateway = (names) =>
     )
     .join("\n");
 const mocks = {
+  // Keep the real live-query hook. Tests can publish an access change on
+  // a local watch without opening a network connection.
+  "shared/convexRealtimeAuth.ts": `
+    export * from "./convexRealtimeAuth.ts?real";
+    import { acquireAuthenticatedConvexRealtimeClient as acquire } from "./convexRealtimeAuth.ts?real";
+    export function acquireAuthenticatedConvexRealtimeClient(params) {
+      if (!window.fixtureWatch) return acquire(params);
+      return { client: { watchQuery: window.fixtureWatch }, close() {} };
+    }`,
   "shared/cloudCommunityLandingGateway.ts": gateway([
     "fetchCommunityLanding", "joinCommunityFromLanding", "startCommunityLandingCheckout",
     "finishCommunityLandingCheckout", "recordCommunityLandingVisit", "cancelCommunityJoinRequestFromLanding",

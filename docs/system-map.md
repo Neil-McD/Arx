@@ -92,7 +92,11 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `communityMemberProfiles` (Members for members: who is here, and the one profile of a person that channels and Members both open, `apps/web/src/v1/KitProfile.tsx`),
   `memberEntryDestination`, `platformHomeCommunity`, `communityPeople` (one person, one action, from someone's
   own AI).
-- **Reached by:** community sites' `/join` (their private twin); Studio's `/c/<slug>` hands over to it.
+- **Reached by:** the shared `/c/<slug>` link. On the [join page](product/primitives/join-page.md),
+  `WebCommunityLandingPage` consumes the sign-in join intent once. While the
+  signed-in visitor has a pending request, a live `getMyCommunityAccessBySlug`
+  decision or **Check status** refreshes `getCommunityLandingPage`. Only that
+  fresh response changes the offer. Withdrawing never triggers a new request.
 - **Rules:** a membership has one `state`: `active`, `left`, `removed`,
   `lapsed` or `payment_hold`. Only `communityMembershipLifecycle` changes it
   (granting is the only way back to `active`); `revokedReason` explains a change

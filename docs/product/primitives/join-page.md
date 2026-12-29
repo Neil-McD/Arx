@@ -3,7 +3,7 @@ id: product.join_page
 title: Join Page
 audience: builder, member, llm
 status: alpha-current
-last_verified: 2026-10-28
+last_verified: 2026-12-29
 ---
 
 # Join Page
@@ -29,6 +29,20 @@ to it.
 
 For members, a Discover card or a shared link opens the join page, which says
 what they need to do to get in.
+
+## When a host reviews requests
+
+Choose **Request access** and sign in if prompted. **Request sent** means
+the host still needs to approve you. You can leave the page and return to
+the same link. Polynet queues a confirmation email when the host approves.
+
+If you keep the page open, it checks for the host’s decision. You can also
+choose **Check status** after reconnecting. Once approved, choose
+**Open community**. If the host declines, the page tells you whether you
+can ask again and when.
+
+Choose **Cancel request** to withdraw a pending request. Reloading the
+page after you cancel won’t submit another one.
 
 ## System Mental Model
 
