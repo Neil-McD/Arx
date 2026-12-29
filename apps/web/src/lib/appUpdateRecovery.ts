@@ -3,13 +3,13 @@ import { isLikelyModuleLoadFailure, readErrorMessage, setResilientImportSkipRetr
 
 declare global {
   interface Window {
-    // Installed by index.html before the entry script on community checkout returns.
-    polynetCheckoutRecovery?: { markRetry: () => boolean; reload: () => Promise<void> };
+    // Installed by index.html before the entry script on community invitations and checkout returns.
+    polynetCommunityRecovery?: { markRetry: () => boolean; reload: () => Promise<void> };
   }
 }
 
 export function reloadCurrentPage(): void {
-  if (window.polynetCheckoutRecovery) void window.polynetCheckoutRecovery.reload();
+  if (window.polynetCommunityRecovery) void window.polynetCommunityRecovery.reload();
   else window.location.reload();
 }
 
@@ -219,7 +219,7 @@ export function attemptModuleLoadRecovery(
   if (!canAttemptModuleReload()) return false;
   // Share one retry with the HTML boot loader, including when sessionStorage
   // is blocked or the failed import takes longer than the marker timeout.
-  if (window.polynetCheckoutRecovery && !window.polynetCheckoutRecovery.markRetry()) return false;
+  if (window.polynetCommunityRecovery && !window.polynetCommunityRecovery.markRetry()) return false;
   reloadScheduled = true;
   markModuleReloadAttempt();
   const reload = options?.reloadImpl ?? reloadCurrentPage;

@@ -147,7 +147,7 @@ class ErrorBoundary extends React.Component<
           fullScreen
           line={line}
           buttonLabel="Refresh"
-          onAction={() => window.location.reload()}
+          onAction={reloadCurrentPage}
         />
       );
     }
@@ -215,8 +215,8 @@ if (typeof window !== "undefined") {
         extras: buildModuleLoadRecoveryExtras(recoveryError),
       });
       // Canceling this event makes Vite resolve the failed import to undefined.
-      // Let React.lazy see the original error while the checkout reload runs.
-      if (!window.polynetCheckoutRecovery) preloadEvent.preventDefault?.();
+      // Let React.lazy see the original error while the community page reloads.
+      if (!window.polynetCommunityRecovery) preloadEvent.preventDefault?.();
     }
   });
 

@@ -8,7 +8,9 @@ import { chromium, devices, webkit } from "playwright";
 const dist = join(import.meta.dirname, "../apps/web/dist");
 const origin = "https://invitation.invalid";
 const id = "chk_" + "1".repeat(32);
-const destination = "/c/test?checkout=" + id + "&app=app_" + "2".repeat(20) + "&utm_source=hello%20there#about";
+const attribution = "app=app_" + "2".repeat(20) + "&utm_source=hello%20there#about";
+const invitation = "/c/test?" + attribution;
+const destination = "/c/test?checkout=" + id + "&" + attribution;
 const safari = process.argv.includes("--webkit");
 const browser = await (safari ? webkit : chromium).launch();
 
@@ -58,7 +60,8 @@ async function check(path, expected, missing = "App", blockStorage = false) {
         offers.push(args[0]);
         value = {
           ok: true, community: { name: "Test group", slug: "test", courses: [], member_count: 3 },
-          gate: "checkout", available: true, plans: [], events: [], signed_in: false,
+          gate: "checkout", available: true, events: [], signed_in: false,
+          plans: [{ billing_period: "monthly", name: "Member", price: "$5", label: "Member", title: "Member", plan: null, includes: [] }],
         };
       } else if (path !== "probe:health" && path !== "communityLanding:recordCommunityLandingVisit") {
         writes.push(path);
@@ -101,24 +104,34 @@ async function check(path, expected, missing = "App", blockStorage = false) {
       assert.equal(starts[0].searchParams.get("return_to"), new URL(origin + path).searchParams.get("returnTo"));
       assert.equal(documents.length, 1);
     } else {
-      const retry = page.getByRole("button", { name: "Check again" });
+      const offer = path === invitation;
+      const retry = page.getByRole("button", { name: offer ? "Refresh" : "Check again", exact: true });
       if (expected === "refresh") {
         await page.getByText("Polynet just updated. Refresh to get the latest.").waitFor();
         assert.equal(await retry.count(), 0);
-        assert.deepEqual(refreshes, []);
+        // A canceled checkout gets normal community recovery. The unrelated
+        // Billing page keeps its own refresh behavior.
+        assert.equal(refreshes.length, path.startsWith("/c/") ? 1 : 0);
       } else {
         if (expected === "manual") {
           await retry.waitFor();
-          assert.match(await page.locator("body").innerText(), /Don’t pay again/);
+          assert.equal((await page.locator("body").innerText()).includes("Don’t pay again"), !offer);
           assert.equal(documents.length, 2);
           assert.equal(offers.length, 0);
           available = true;
           await retry.click();
         }
         const card = page.locator(".offer-membership .cl-card").first();
-        await card.getByText("Almost there", { exact: true }).waitFor();
-        assert.match(await card.innerText(), /Sign in with the email you paid with/);
-        assert.equal(await card.getByText("Continue with email").count(), 1);
+        if (offer) {
+          const join = card.getByRole("button", { name: "Join for $5/month", exact: true });
+          await join.waitFor();
+          assert(await join.isEnabled());
+        } else {
+          await card.getByText("Almost there", { exact: true }).waitFor();
+          assert.match(await card.innerText(), /Sign in with the email you paid with/);
+          assert.equal(await card.getByText("Continue with email").count(), 1);
+          assert.equal(await card.getByRole("button", { name: /Join for/ }).count(), 0);
+        }
         assert.equal(context.pages().length, 1);
         assert.deepEqual(offers, [{ communitySlug: "test", appId: "app_" + "2".repeat(20) }]);
         assert.deepEqual(crashes, []);
@@ -130,7 +143,7 @@ async function check(path, expected, missing = "App", blockStorage = false) {
       assert.equal(starts.length, 0);
       // The healthy app selects the mobile shell via history.replaceState.
       // Every network navigation retains the exact original path and search.
-      const finalPath = expected === "refresh" ? path : "/m" + destination;
+      const finalPath = expected === "refresh" || offer ? path : "/m" + destination;
       await page.waitForURL(origin + finalPath);
       assert.equal(page.url(), origin + finalPath);
       assert.deepEqual(documents, Array(expected === "manual" ? 3 : 2).fill((origin + path).split("#")[0]));
@@ -146,6 +159,9 @@ async function check(path, expected, missing = "App", blockStorage = false) {
 try {
   await check("/login?with=email&returnTo=" + encodeURIComponent(destination), "login");
   await check("/m/login?returnTo=" + encodeURIComponent("/m" + destination), "login");
+  await check(invitation, "auto", "WebPublicVisitorShell");
+  await check(invitation, "manual", "WebPublicVisitorShell");
+  await check(invitation, "auto", "WebCommunityLandingPage");
   await check(destination, "auto");
   await check("/m" + destination, "auto", "WebAccountMenu");
   await check(destination, "auto", "index");

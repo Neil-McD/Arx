@@ -52,48 +52,44 @@
             return true;
           } catch { return false; }
         };
-        const reload = () => location.reload();
-        if (checkout) {
-          // WebKit can reuse failed imports across reloads and even new tabs.
-          // Capture failed files before the entry script and its imports run.
-          const failed = new Set();
-          window.addEventListener("error", ({ target }) => {
-            if (failed.size >= 4 || !(target instanceof Element)) return;
-            const url = target.matches('link[rel="modulepreload"], link[rel="stylesheet"]')
-              ? target.href : target.matches('script[type="module"]') ? target.src : "";
-            if (!url) return;
-            const asset = new URL(url);
-            if (asset.origin === location.origin && /^\/assets\/[\w.-]+-[\w-]+\.(js|css)$/.test(asset.pathname)
-                && !asset.search && !asset.hash) failed.add(asset.pathname);
-          }, true);
-          let pending = false;
-          const refreshAndReload = async () => {
-            if (pending) return;
-            pending = true;
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 1500);
-            try {
-              await Promise.allSettled([...failed].map(async path => {
-                const response = await fetch(path, {
-                  cache: "reload", credentials: "omit", redirect: "error",
-                  referrerPolicy: "no-referrer", signal: controller.signal,
-                });
-                if (response.ok) await response.arrayBuffer();
-              }));
-            } finally {
-              clearTimeout(timer);
-              reload();
-            }
-          };
-          window.polynetCheckoutRecovery = { markRetry, reload: refreshAndReload };
-        }
+        // WebKit can reuse failed imports across reloads and even new tabs.
+        // Capture failed files before the entry script and its imports run.
+        const failed = new Set();
+        window.addEventListener("error", ({ target }) => {
+          if (failed.size >= 4 || !(target instanceof Element)) return;
+          const url = target.matches('link[rel="modulepreload"], link[rel="stylesheet"]')
+            ? target.href : target.matches('script[type="module"]') ? target.src : "";
+          if (!url) return;
+          const asset = new URL(url);
+          if (asset.origin === location.origin && /^\/assets\/[\w.-]+-[\w-]+\.(js|css)$/.test(asset.pathname)
+              && !asset.search && !asset.hash) failed.add(asset.pathname);
+        }, true);
+        let pending = false;
+        const refreshAndReload = async () => {
+          if (pending) return;
+          pending = true;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 1500);
+          try {
+            await Promise.allSettled([...failed].map(async path => {
+              const response = await fetch(path, {
+                cache: "reload", credentials: "omit", redirect: "error",
+                referrerPolicy: "no-referrer", signal: controller.signal,
+              });
+              if (response.ok) await response.arrayBuffer();
+            }));
+          } finally {
+            clearTimeout(timer);
+            location.reload();
+          }
+        };
+        window.polynetCommunityRecovery = { markRetry, reload: refreshAndReload };
         const onEntryError = ({ target }) => {
           if (!(target instanceof HTMLScriptElement) ||
               !target.matches('script[type="module"][src^="/assets/index-"]')) return;
           window.removeEventListener("error", onEntryError, true);
-          const retry = window.polynetCheckoutRecovery?.reload ?? reload;
           if (markRetry()) {
-            retry();
+            void refreshAndReload();
             return;
           }
           const showRetry = () => {
@@ -116,7 +112,7 @@
               root.querySelector('[role="alert"]').textContent = "Don’t pay again. Check your connection and try again.";
               button.textContent = "Check again";
             }
-            button.onclick = retry;
+            button.onclick = refreshAndReload;
           };
           if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", showRetry, { once: true });
           else showRetry();
