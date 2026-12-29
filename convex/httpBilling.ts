@@ -14,6 +14,7 @@ import { buildStripeConnectAccountSnapshot } from "./stripeConnectAccountCore";
 import { normalizeStripeCommunitySubscriptionStatus, readStripeSubscriptionCycle } from "./billingCore";
 import { requireCommunityProviderAccountMatch } from "./communityCommerceCore";
 import { calculateApplicationFeeRefundAllocation } from "./communityApplicationFeeRefundCore";
+import { cancelStripeSubscriptionIfActive } from "./stripeSubscriptionCancellation";
 
 type HttpRouteMethod = "GET" | "POST" | "DELETE" | "OPTIONS" | "PUT" | "PATCH";
 
@@ -547,6 +548,9 @@ async function resolveStripeSubscriptionIdFromCharge(
   const legacyInvoiceId = readStripeObjectId((charge as any).invoice);
   if (legacyInvoiceId) {
     const invoice = await retrieveStripeInvoiceForEvidence(legacyInvoiceId, providerAccountId);
+    if (invoice?.customer && charge.customer && readStripeObjectId(invoice.customer) !== readStripeObjectId(charge.customer)) {
+      return null;
+    }
     return invoice ? readStripeInvoiceSubscriptionId(invoice) : null;
   }
 
@@ -808,6 +812,18 @@ async function reconcileSubscriptionRefund(
   const communityAccessResult = charge.amount > 0 && total >= charge.amount
     ? await revokeFullyRefundedSubscription(ctx, event, providerSubscriptionId)
     : { ok: true, ignored: true, reason: "partial_refund_access_retained" };
+  // A guest with no grant has no subscription in personal Billing to stop.
+  // The full-refund hold is permanent. Confirm the exact checkout on this
+  // seller before stopping renewal. A failed call leaves the hold in place
+  // and fails the webhook so delivery can retry the idempotent stop.
+  const providerCustomerId = readStripeObjectId(charge.customer);
+  if (communityAccessResult.checkout_revoked && providerAccountId && providerCustomerId &&
+    await ctx.runQuery(internal.communityCheckoutBuyer.hasCompletedGuestPaymentInternal, {
+      providerAccountId, providerSubscriptionId, providerCustomerId, requireUngrantedRefund: true,
+    })) {
+    const stopped = await cancelStripeSubscriptionIfActive({ providerAccountId, providerSubscriptionId });
+    if (stopped === "missing") throw new Error("refunded_guest_subscription_missing");
+  }
   // The fee reconciler reads all refunds again under the fee lock. One pass
   // covers the entire charge, even when Stripe replays every notification.
   const applicationFeeRefundResult = await reverseCommunityApplicationFeesForRefund({

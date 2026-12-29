@@ -54,6 +54,7 @@
     "smoke:polynet-workspace-mcp-acceptance": "node --experimental-strip-types --experimental-specifier-resolution=node scripts/polynet_workspace_mcp_external_smoke.ts --mode=acceptance",
     "generate:product-docs-index": "node --experimental-strip-types --experimental-specifier-resolution=node scripts/generate_product_docs_index.ts",
     "test:unit": "vitest run",
+    "check:stripe-sandbox": "vitest run --config scripts/stripe-sandbox/vitest.config.ts --reporter=verbose",
     "check:no-orphan-modules": "node --experimental-strip-types --experimental-specifier-resolution=node scripts/no_orphan_modules_proof.ts",
     "check:no-missing-module-refs": "node --experimental-strip-types --experimental-specifier-resolution=node scripts/no_missing_module_refs_proof.ts",
     "check:no-uncalled-functions": "node --experimental-strip-types --experimental-specifier-resolution=node scripts/no_uncalled_functions_proof.ts",

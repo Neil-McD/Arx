@@ -12,7 +12,7 @@ const stripe = vi.hoisted(() => ({
   products: { create: vi.fn() },
   prices: { create: vi.fn() },
   checkout: { sessions: { create: vi.fn(), retrieve: vi.fn() } },
-  subscriptions: { retrieve: vi.fn(), update: vi.fn() },
+  subscriptions: { retrieve: vi.fn(), update: vi.fn(), cancel: vi.fn() },
   charges: { retrieve: vi.fn() },
   invoices: { retrieve: vi.fn() },
   invoicePayments: { list: vi.fn() },
@@ -106,7 +106,7 @@ async function paidCheckout(deferSignIn = false) {
       .toMatchObject({ allowed });
     expect((await member.query(api.communityAccessQueries.getMyCommunityAccessBySlug, { communitySlug }))?.can_read_chat).toBe(allowed);
   };
-  const event = async (type: string, object: object, id = type) => {
+  const event = async (type: string, object: object, id = type, expectedStatus = 200) => {
     const payload = JSON.stringify({
       id: "evt_" + id, object: "event", account, type, created: Date.now() / 1000, livemode: false, data: { object },
     });
@@ -115,7 +115,7 @@ async function paidCheckout(deferSignIn = false) {
       method: "POST", body: payload, headers: { "stripe-signature": signature, "content-type": "application/json" },
     });
     const result = await res.json();
-    expect(res.status, JSON.stringify(result)).toBe(200);
+    expect(res.status, JSON.stringify(result)).toBe(expectedStatus);
     return result;
   };
   stripe.products.create.mockResolvedValue({ id: "prod_pilot" });
@@ -236,7 +236,7 @@ test("an unclaimed checkout proves the exact seller, customer and subscription t
   expect(await lookup({ providerSubscriptionId: "sub_other" })).toBe(false);
 });
 
-test("a guest refunded before signing in never gains access and the seller gets the application fee back", async () => {
+test("a refund before sign-in stops the exact guest subscription once, closes access and returns the fee", async () => {
   const { t, access, event, finish } = await paidCheckout(true);
   const sessions = () => t.run(ctx => ctx.db.query("checkoutSessions").first());
   expect((await sessions())?.ownerUserId).toBeUndefined();
@@ -245,14 +245,48 @@ test("a guest refunded before signing in never gains access and the seller gets 
   charge.amount_refunded = charge.amount;
   const full = { ...partial, amount: charge.amount };
   stripe.refunds.list.mockResolvedValue({ data: [full], has_more: false });
+  stripe.subscriptions.cancel.mockImplementation(async () => {
+    const canceled = { ...providerRecord(0, true), status: "canceled" };
+    stripe.subscriptions.retrieve.mockResolvedValue(canceled);
+    return canceled;
+  });
   await event("refund.created", full);
   await event("charge.refunded", charge);
+  expect(stripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+  expect(stripe.subscriptions.cancel).toHaveBeenCalledWith(subscription, {}, { stripeAccount: account });
   expect((await sessions())?.communityHold).toBe("refunded");
   expect((await finish()).status).not.toBe("joined");
   await access(false);
   expect(await t.run(ctx => ctx.db.query("communitySubscriptions").collect())).toEqual([]);
   expect(fee.amount_refunded).toBe(86);
   expect(stripe.applicationFees.createRefund).toHaveBeenCalledTimes(1);
+});
+
+test("a failed stop keeps the guest blocked and a Stripe retry finishes it without a second fee refund", async () => {
+  const { t, event, access } = await paidCheckout(true);
+  const { charge, partial, fee } = prepareRefund();
+  const full = { ...partial, amount: charge.amount };
+  charge.amount_refunded = charge.amount;
+  stripe.refunds.list.mockResolvedValue({ data: [full], has_more: false });
+  stripe.subscriptions.cancel.mockRejectedValueOnce(new Error("synthetic_stop_failure")).mockResolvedValueOnce({ status: "canceled" });
+  await event("charge.refunded", charge, "stop-retry", 400);
+  expect((await t.run(ctx => ctx.db.query("checkoutSessions").unique()))?.communityHold).toBe("refunded");
+  await access(false);
+  await event("charge.refunded", charge, "stop-retry");
+  expect(stripe.subscriptions.cancel).toHaveBeenCalledTimes(2);
+  expect(fee.amount_refunded).toBe(86);
+  expect(stripe.applicationFees.createRefund).toHaveBeenCalledTimes(1);
+});
+
+test("neither partial refunds nor a legacy invoice with a different customer can stop an unclaimed subscription", async () => {
+  const { event, access } = await paidCheckout(true);
+  const { charge, partial } = prepareRefund();
+  await event("refund.created", partial);
+  expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+  stripe.refunds.list.mockResolvedValue({ data: [{ ...partial, amount: charge.amount }], has_more: false });
+  await event("charge.refunded", { ...charge, amount_refunded: charge.amount, customer: "cus_elsewhere", invoice: "in_0" });
+  expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+  await access(false);
 });
 
 test("modern Stripe refunds retain partial access, reverse fees once, and close both doors on full refund", async () => {
@@ -277,6 +311,7 @@ test("modern Stripe refunds retain partial access, reverse fees once, and close 
   await event("refund.updated", rest);
   expect(fee.amount_refunded).toBe(86);
   expect(stripe.applicationFees.createRefund).toHaveBeenCalledTimes(2);
+  expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
   expect(stripe.invoicePayments.list).toHaveBeenCalledWith(expect.objectContaining({
     payment: { type: "payment_intent", payment_intent: charge.payment_intent },
   }), { stripeAccount: account });

@@ -809,7 +809,12 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   continue to use Stripe's actual capabilities.
 - Before a guest signs in, fee reconciliation can match a complete community
   checkout to its Stripe account, subscription and customer. The checkout
-  remains on hold after a full refund. This check never grants membership.
+  remains on hold after a full refund. Because an ungranted guest has no
+  subscription in personal Billing, a settled full refund also stops that
+  exact Stripe subscription once the checkout, seller, customer and hold
+  match. A failed stop leaves the hold in place and the webhook retries.
+  A partial refund or dispute does not trigger this stop. An already granted
+  membership retains its cancellation control in Billing.
 - A checkout is a `community_join` or a `founder_subscription`. A join paid
   before signing in can carry a typed `communityHold` (refunded, disputed,
   buyer_blocked) and never grants while held; only a won dispute lifts one.
