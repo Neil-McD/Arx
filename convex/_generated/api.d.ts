@@ -93,6 +93,7 @@ import type * as communityLessonFiles from "../communityLessonFiles.js";
 import type * as communityLessonProgress from "../communityLessonProgress.js";
 import type * as communityLifecycle from "../communityLifecycle.js";
 import type * as communityMaintenance from "../communityMaintenance.js";
+import type * as communityMemberBilling from "../communityMemberBilling.js";
 import type * as communityMemberCoach from "../communityMemberCoach.js";
 import type * as communityMemberJourney from "../communityMemberJourney.js";
 import type * as communityMemberProfiles from "../communityMemberProfiles.js";
@@ -354,6 +355,7 @@ declare const fullApi: ApiFromModules<{
   communityLessonProgress: typeof communityLessonProgress;
   communityLifecycle: typeof communityLifecycle;
   communityMaintenance: typeof communityMaintenance;
+  communityMemberBilling: typeof communityMemberBilling;
   communityMemberCoach: typeof communityMemberCoach;
   communityMemberJourney: typeof communityMemberJourney;
   communityMemberProfiles: typeof communityMemberProfiles;

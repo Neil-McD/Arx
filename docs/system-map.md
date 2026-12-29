@@ -746,12 +746,16 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Does:** founder plan, paid memberships through Stripe Connect, the 2.9%
   application fee, refunds, payouts, usage and cost receipts.
 - **Code:** `founderBilling`, `founderPlanCore`, `founderPlanPricing`,
-  `billingCore`,
+  `billingCore`, `communityMemberBilling`, `communityPodPayments`,
   `communityCommerce*`, `communityCheckoutBuyer` (who a paid join belongs to, and settling it), `creatorCommerce`, `stripe*`, `httpBilling`,
   `communityApplicationFeeRefundCore`, `founderPaidTool*`, `providerCostCore`,
   `voiceProviderCostAccounting`.
 - **Reached by:** `/billing/stripe_webhook` (authoritative), Studio's founder
-  plan checkout, and community sites' join checkout (section 4).
+  plan checkout, community sites' join checkout (section 4), and personal
+  [Settings → Billing](product/reference/billing-entitlements.md#managing-a-membership-or-paid-pod)
+  at `/settings/billing`. Members open their original invoice or update
+  their payment method on the selling account. A direct Stripe status check
+  uses the same lifecycle mutations as webhooks. A redirect grants nothing.
 - Building a community is free: `startPublicBuilderCheckout` (the anonymous
   $79 Builder purchase) refused from Nov 5 and was deleted Nov 6, with Studio's
   own community checkout and join (`startPublicCommunityCheckout`,
@@ -763,7 +767,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   or `ended` (Stripe's `canceled` is stored as `ended`). Only
   `communitySubscriptionLifecycle` writes its status, `cancelAtPeriodEnd` and
   `endedAt`, so they can't disagree; the membership follows through
-  `communityMembershipLifecycle`.
+  `communityMembershipLifecycle`. Cancellation intent is tracked separately
+  from provider confirmation. Chat and connected-app tiers share a 48-hour
+  renewal window after term end, with no grace on a scheduled stop.
 - A checkout is a `community_join` or a `founder_subscription`. A join paid
   before signing in can carry a typed `communityHold` (refunded, disputed,
   buyer_blocked) and never grants while held; only a won dispute lifts one.

@@ -1,0 +1,18 @@
+// Customer-facing information only. Stripe identifiers and links are never in
+// the live subscription list. An action mints a link only on a member's click.
+export type MemberSubscription = {
+  id: string;
+  updatedAt: number;
+  communityId: string;
+  channelId: string | null;
+  title: string;
+  amount: number;
+  currency: string;
+  decimals: number;
+  period: "monthly" | "annual";
+  periodEnd: number | null;
+  status: "active" | "past_due" | "cancel_at_period_end";
+  cancellation: "pending" | "confirmed" | "failed" | null;
+};
+
+export const MEMBER_BILLING_PATH = "/settings/billing";

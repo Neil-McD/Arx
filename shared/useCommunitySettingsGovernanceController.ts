@@ -170,10 +170,12 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
     current.setCommunityMemberSettingsError(null);
     current.setIsLeavingCommunity(true);
     try {
-      await leaveCloudCommunity({
+      const result = await leaveCloudCommunity({
         session,
         communityId,
+        expectedBilling: null,
       });
+      if ("access_until" in result) return;
       current.onLeaveCommunityLocalState(communityId);
       await current.loadCommunities(session);
     } catch (error) {
@@ -183,7 +185,8 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
           : error instanceof Error
             ? error.message
             : "Failed to leave community.";
-      current.setCommunityMemberSettingsError(message);
+      current.setCommunityMemberSettingsError(message.includes("member_billing_changed")
+        ? "Your membership changed. Check Billing before leaving." : "Couldn't leave the community. Try again.");
     } finally {
       current.setIsLeavingCommunity(false);
     }

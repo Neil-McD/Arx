@@ -1,3 +1,4 @@
+import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
 // A community's landing page, /c/<slug> (Neil, Nov 13; mock: "Community
 // landing page"). It replaces sending visitors to the community's site: the
 // page sells the community and lets people in, right here in the app. Every
@@ -390,7 +391,7 @@ function CommunityOffer(props: Props) {
   // Signed in to join (intent=join): do it once they're back.
   useEffect(() => {
     if (initialCheckoutParam || autoActed.current || intent !== "join" || !data || !props.session) return;
-    if (data.viewer?.state !== "visitor" || data.viewer.setup_required) return;
+    if (data.viewer?.state !== "visitor" || data.viewer.setup_required || data.viewer.has_paid_subscription) return;
     if (data.gate !== "join" && data.gate !== "request_access") return;
     autoActed.current = true;
     void join();
@@ -568,6 +569,13 @@ function CommunityOffer(props: Props) {
       );
     }
     if (viewer?.state === "blocked") return <Card title={`You can't join ${name}`} note={null} />;
+    if (viewer?.has_paid_subscription) {
+      return (
+        <Card title="Check your membership" note="You already have a subscription here. Check your payment before trying to join again.">
+          <a className="cl-primary" href={MEMBER_BILLING_PATH}>Open Billing</a>
+        </Card>
+      );
+    }
     if (!d.available) return <Card title={`Join ${name}`} note={`${name} isn't taking new members right now.`} />;
     if (viewer?.setup_required) {
       const onboardingHref = buildOnboardingUrlForCommunityReturn({

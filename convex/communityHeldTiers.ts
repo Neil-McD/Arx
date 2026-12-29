@@ -3,14 +3,11 @@
 // the community's app reports selling them. Read by the grants a connected app
 // sees (communityTiers.resolveMemberGrants) and by the pods plans include
 // (communityPlanPods.ts), so the two can't disagree.
-import { activeAppGrantsForMember, communityMembershipRowIsActive, communitySubscriptionStatusGrantsAccess, getUniqueCommunityMembershipByPair, resolveCommunityLens } from "./communityCore";
+import { activeAppGrantsForMember, communityMembershipRowIsActive, getUniqueCommunityMembershipByPair, resolveCommunityLens } from "./communityCore";
+import { communitySubscriptionIsCurrent, stripeAccessUntil } from "./communitySubscriptionLifecycle";
+export { POLYNET_RENEWAL_WEBHOOK_GRACE_MS } from "./communitySubscriptionLifecycle";
 
 export const BASE_TIER_KEY = "member";
-// Auto-renewing Stripe subscriptions can receive invoice.paid / subscription.updated
-// webhooks minutes to hours after currentPeriodEndAt. Keep source="polynet" access
-// continuous through that grace window while ending canceled subscriptions strictly
-// at currentPeriodEndAt.
-export const POLYNET_RENEWAL_WEBHOOK_GRACE_MS = 48 * 60 * 60 * 1000;
 
 export type HeldTier = { key: string; name: string; rank: number; grants: string[]; podChannelIds: any[] };
 
@@ -27,7 +24,8 @@ export async function heldTiers(ctx: any, communityId: any, userId: any, source?
   const subscriptions = membership.accessSource === "paid_subscription"
     ? await ctx.db.query("communitySubscriptions").withIndex("by_membership", (q: any) => q.eq("membershipId", membership._id)).collect()
     : [];
-  const active = subscriptions.filter((row: any) => communitySubscriptionStatusGrantsAccess(row.status));
+  const now = Date.now();
+  const active = subscriptions.filter((row: any) => communitySubscriptionIsCurrent(row, now));
   const polynetPays = membership.accessSource !== "paid_subscription" || active.length > 0;
   // An app checking its *other* sales channel must never get back the grant it
   // reported itself. Require the native price, payer and subscription to agree.
@@ -35,16 +33,9 @@ export async function heldTiers(ctx: any, communityId: any, userId: any, source?
   if (source === "polynet") {
     const row = active.length === 1 ? active[0] : null;
     const cancelAtPeriodEnd = Boolean(row?.cancelAtPeriodEnd || row?.status === "cancel_at_period_end");
-    const effectiveEndAt =
-      typeof row?.currentPeriodEndAt === "number"
-        ? cancelAtPeriodEnd
-          ? row.currentPeriodEndAt
-          : row.currentPeriodEndAt + POLYNET_RENEWAL_WEBHOOK_GRACE_MS
-        : 0;
     if (!row || row.source !== "stripe" || !row.providerSubscriptionId || !row.providerAccountId ||
-        row.communityId !== communityId || row.userId !== userId || row.pricePointId !== membership.pricePointId ||
-        row.providerCanceled || row.riskAccessState === "revoked" || !(effectiveEndAt > Date.now())) return null;
-    subscription = { periodEnd: row.currentPeriodEndAt, cancelAtPeriodEnd, accessUntil: effectiveEndAt };
+        row.communityId !== communityId || row.userId !== userId || row.pricePointId !== membership.pricePointId) return null;
+    subscription = { periodEnd: row.currentPeriodEndAt, cancelAtPeriodEnd, accessUntil: stripeAccessUntil(row) };
   }
   if (membership.accessSource !== "app_grant" && polynetPays) {
     const price = membership.pricePointId ? await ctx.db.get(membership.pricePointId) as any : null;

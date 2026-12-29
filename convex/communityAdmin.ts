@@ -1480,6 +1480,16 @@ async function saveCommunityMemberSettingsForUser(
 // Stripe reports later is re-cancelled (syncCommunitySubscriptionLifecycleInternal).
 export const LEAVE_CANCEL_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 3_600_000, 6 * 3_600_000, 12 * 3_600_000];
 const leaveCancelTarget = v.object({ providerSubscriptionId: v.string(), providerAccountId: v.union(v.string(), v.null()) });
+export const recordLeaveCancellationInternal = internalMutation({
+  args: { target: leaveCancelTarget, confirmed: v.boolean() },
+  handler: async (ctx, { target, confirmed }) => {
+    if (!target.providerAccountId) return;
+    const row = await ctx.db.query("communitySubscriptions").withIndex("by_providerAccount_subscription", q =>
+      q.eq("providerAccountId", target.providerAccountId!).eq("providerSubscriptionId", target.providerSubscriptionId)).unique();
+    if (!row || !row.cancelRequestedAt || row.status === "ended" || row.cancelRequestState === "confirmed") return;
+    await ctx.db.patch(row._id, { cancelRequestState: confirmed ? "confirmed" : "failed", updatedAt: Date.now() });
+  },
+});
 export const cancelCommunitySubscriptionsAtPeriodEndInternal = internalAction({
   args: { targets: v.array(leaveCancelTarget), attempt: v.optional(v.number()) },
   handler: async (ctx, args) => {
@@ -1487,7 +1497,9 @@ export const cancelCommunitySubscriptionsAtPeriodEndInternal = internalAction({
     const failed: typeof args.targets = [];
     for (const target of args.targets) {
       try {
-        await cancelStripeSubscriptionAtPeriodEnd(target);
+        const result = await cancelStripeSubscriptionAtPeriodEnd(target);
+        if (result === "missing") throw new Error("stripe_subscription_missing");
+        await ctx.runMutation(internal.communityAdmin.recordLeaveCancellationInternal, { target, confirmed: true });
       } catch (error) {
         failed.push(target);
         console.error("community_leave_stripe_cancel_failed", {
@@ -1499,6 +1511,9 @@ export const cancelCommunitySubscriptionsAtPeriodEndInternal = internalAction({
     if (!failed.length) return { ok: true };
     const delay = LEAVE_CANCEL_RETRY_DELAYS_MS[attempt];
     if (delay === undefined) {
+      for (const target of failed) {
+        await ctx.runMutation(internal.communityAdmin.recordLeaveCancellationInternal, { target, confirmed: false });
+      }
       // Out of retries: loud, and the next Stripe notice for it re-cancels.
       console.error("community_leave_stripe_cancel_gave_up", { providerSubscriptionIds: failed.map((target) => target.providerSubscriptionId) });
       return { ok: false };
@@ -1652,6 +1667,7 @@ export const leaveCommunity = mutation({
     userId: v.optional(v.id("users")),
     authSubject: v.optional(v.string()),
     communityId: v.id("communities"),
+    expectedBilling: v.optional(v.union(v.null(), v.object({ id: v.id("communitySubscriptions"), updatedAt: v.number() }))),
   },
   handler: async (ctx, args) => {
     const userId = await resolveUserIdForAuthenticatedRequest({
@@ -1659,13 +1675,13 @@ export const leaveCommunity = mutation({
       userId: args.userId,
       authSubject: args.authSubject ?? null,
     });
-    return await leaveCommunityForUser(ctx, { communityId: args.communityId, userId });
+    return await leaveCommunityForUser(ctx, { communityId: args.communityId, userId, expectedBilling: args.expectedBilling });
   },
 });
 
 // The one way a member leaves, for Studio's signed-in user and a community
 // site's private twin. The owner can't.
-async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId: any }) {
+async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId: any; expectedBilling?: { id: string; updatedAt: number } | null }) {
   return await runLoggedCommunityAdminMutation({
     operation: "leave_community",
     context: {
@@ -1693,20 +1709,34 @@ async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId:
         ? (await listCommunitySubscriptionRowsForMembership({ ctx, membershipId: membership._id }))
           .filter((row: any) => String(row.providerSubscriptionId ?? "").trim() && communitySubscriptionStatusGrantsAccess(row.status))
         : [];
+      // A stale free Leave must never cancel a new purchase, or vice versa.
+      const expected = args.expectedBilling;
+      if ((expected === null && paidRows.length > 0) || (expected && (paidRows.length !== 1
+        || paidRows[0]._id !== expected.id || paidRows[0].updatedAt !== expected.updatedAt
+        || paidRows[0].userId !== args.userId || paidRows[0].communityId !== args.communityId
+        || paidRows[0].source !== "stripe" || !paidRows[0].providerAccountId))) {
+        throw new Error("member_billing_changed");
+      }
       if (membership && paidRows.length > 0) {
         const targets: Array<{ providerSubscriptionId: string; providerAccountId: string | null }> = [];
         for (const row of paidRows as any[]) {
-          if (row.status !== "cancel_at_period_end") {
-            await ctx.db.patch(row._id, {
-              ...communitySubscriptionStatusFields({ status: "cancel_at_period_end", current: row, nowMs }),
-              cancelRequestedAt: nowMs,
-              updatedAt: nowMs,
-            });
-          }
+          if (row.cancelRequestState === "pending" || row.cancelRequestState === "confirmed"
+            || (row.status === "cancel_at_period_end" && !row.cancelRequestedAt)) continue;
+          await ctx.db.patch(row._id, {
+            ...communitySubscriptionStatusFields({
+              status: row.status === "past_due" ? "past_due" : "cancel_at_period_end",
+              cancelAtPeriodEnd: true, current: row, nowMs,
+            }),
+            cancelRequestedAt: row.cancelRequestedAt ?? nowMs,
+            cancelRequestState: "pending",
+            updatedAt: nowMs,
+          });
           targets.push({ providerSubscriptionId: String(row.providerSubscriptionId), providerAccountId: row.providerAccountId ?? null });
         }
-        await ctx.scheduler.runAfter(0, internal.communityAdmin.cancelCommunitySubscriptionsAtPeriodEndInternal, { targets });
-        await memberAccessChanged(ctx, args.communityId, membership.userId);
+        if (targets.length) {
+          await ctx.scheduler.runAfter(0, internal.communityAdmin.cancelCommunitySubscriptionsAtPeriodEndInternal, { targets });
+          await memberAccessChanged(ctx, args.communityId, membership.userId);
+        }
         const accessUntil = Math.max(0, ...paidRows.map((row: any) => Number(row.currentPeriodEndAt) || 0));
         return { ok: true, access_until: accessUntil > 0 ? new Date(accessUntil).toISOString() : null };
       }

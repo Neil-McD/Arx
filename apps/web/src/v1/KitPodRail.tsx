@@ -1,3 +1,4 @@
+import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
 // Pods (docs/specs/pods-v0.md): a pod's own right column, in place of a
 // channel's. In order: who is asking to join (hosts); the guide's brief; the
 // next call; what the pod knows; who is in it (Manage opens how each person
@@ -175,7 +176,7 @@ export function KitPodRail(props: { session: unknown; communityId: string; pod: 
         <p className={cx("sub")}>
           {mine.state === "added" ? "You're in."
             : mine.state === "leaving" ? `Leaving · access until ${formatPodDate(mine.until) || "the end of this period"}.`
-              : mine.state === "payment_problem" ? "Your last payment didn't go through. Update your card in Settings → Billing to keep your place."
+              : mine.state === "payment_problem" ? <>Your last payment failed. <a href={MEMBER_BILLING_PATH}>Fix payment in Billing</a>.</>
                 : `${formatPodPrice({ amount_base_units: mine.amount_base_units, currency: mine.currency })} · renews ${formatPodDate(mine.until) || "monthly"}.`}
         </p>
         {mine.state === "leaving" ? null : confirmLeave ? (

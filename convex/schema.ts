@@ -1070,6 +1070,8 @@ export default defineSchema({
     providerCustomerId: v.optional(v.string()),
     providerSubscriptionId: v.optional(v.string()),
     currentPeriodEndAt: v.optional(v.number()),
+    // Stripe can stop renewal while the current invoice is still past due.
+    cancelAtPeriodEnd: v.optional(v.boolean()),
     // When this payment put the member on the pod's list (so ending it takes
     // them off, and a host's own grant is never touched).
     grantedAt: v.optional(v.number()),
@@ -1973,6 +1975,8 @@ export default defineSchema({
     // cancellation, Polynet keeps asking; a renewal Stripe reports after this
     // time is re-cancelled instead of reopening billing.
     cancelRequestedAt: v.optional(v.number()),
+    // Distinguish a local request from a provider-confirmed stop.
+    cancelRequestState: v.optional(v.union(v.literal("pending"), v.literal("confirmed"), v.literal("failed"))),
     // Latest Stripe event timestamp applied to this subscription so older
     // out-of-order webhooks cannot overwrite newer states or reopen ended rows.
     lastProviderEventCreatedAt: v.optional(v.number()),

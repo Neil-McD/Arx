@@ -8,6 +8,7 @@
 // the right column. Picking a pod is a step to its address. On a narrow
 // screen there is no right column: a card opens the pod's room, and
 // /pods/<pod> is the pod's page.
+import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
 import { useCallback, useEffect, useState } from "react";
 import { CommunityPageHeader, CommunityPageRail } from "./CommunityPageHeader";
 import { PanelBlockSkeleton, PodGridSkeleton } from "./WebLoadingSkeleton";
@@ -173,7 +174,7 @@ function PodPitch(props: WebCommunityPodsSectionProps & { podSlug: string; inlin
   const [page, setPage] = useState<CloudPodPage | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<React.ReactNode>(null);
   // The builder or a host asked to see the page as members do.
   const preview = props.preview;
   const load = useCallback(async () => {
@@ -235,7 +236,7 @@ function PodPitch(props: WebCommunityPodsSectionProps & { podSlug: string; inlin
       if (!session) return;
       const result = await changeCloudMyCommunityPlan({ session, communityId: props.communityId, plan: plan.key });
       setNote(result.status === "payment_problem"
-        ? "Your payment didn't go through, so your plan hasn't changed. Update your card and try again."
+        ? <>Your plan hasn’t changed. <a href={MEMBER_BILLING_PATH}>Review the payment in Billing</a>.</>
         : `Moving you to ${plan.name}. Once the payment is confirmed, you're in ${page.name}.`);
     } catch (failure) {
       setError(String((failure as Error)?.message ?? "").includes("already_on_plan") ? "You're already on that plan." : "Couldn't change your plan just now. Try again.");

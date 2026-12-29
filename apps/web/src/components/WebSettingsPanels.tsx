@@ -1,3 +1,4 @@
+import { MemberBillingSettings } from "./MemberBillingSettings";
 import type { DragEvent } from "react";
 
 import type { SettingsGroup } from "../../../../shared/appShellNavigation";
@@ -91,17 +92,13 @@ export function WebSettingsPanels(props: WebSettingsPanelsProps) {
     saveProfileToCloud: props.profile.saveProfileToCloud,
   };
 
-  // Each community's Agent plan lives on its Guide settings pane; legacy
-  // /settings/billing links open Account.
-  const effectiveGroup: Exclude<SettingsGroup, "billing"> =
-    props.settingsGroup === "billing" ? "account" : props.settingsGroup;
   const p = profileSectionProps;
   const isInitialProfileLoad = Boolean(
     p.session &&
       !p.cloudProfile &&
       (p.profileLoadStatus === "idle" || p.profileLoadStatus === "loading"),
   );
-  const status = effectiveGroup === "profile" && p.session ? (
+  const status = props.settingsGroup === "profile" && p.session ? (
     <SettingsSaveStatus
       loading={isInitialProfileLoad}
       saving={p.isSavingProfile}
@@ -115,10 +112,9 @@ export function WebSettingsPanels(props: WebSettingsPanelsProps) {
 
   return (
     <>
-      <SettingsPageHead title={settingsGroupLabel(effectiveGroup)} status={status} />
+      <SettingsPageHead title={settingsGroupLabel(props.settingsGroup)} status={status} />
       <WebSettingsPanelBody
         {...props}
-        settingsGroup={effectiveGroup}
         profileSectionProps={profileSectionProps}
       />
     </>
@@ -126,14 +122,15 @@ export function WebSettingsPanels(props: WebSettingsPanelsProps) {
 }
 
 function WebSettingsPanelBody(
-  props: Omit<WebSettingsPanelsProps, "settingsGroup"> & {
-    settingsGroup: Exclude<SettingsGroup, "billing">;
+  props: WebSettingsPanelsProps & {
     profileSectionProps: Parameters<typeof WebProfileSettingsSection>[0];
   },
 ) {
   switch (props.settingsGroup) {
     case "profile":
       return <WebProfileSettingsSection {...props.profileSectionProps} />;
+    case "billing":
+      return <MemberBillingSettings session={props.account.session} ensureSession={props.ensureSession} />;
     case "account":
       return (
         <>

@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { WebCommunityLaunchStep } from "../../apps/web/src/components/WebCommunityLaunchStep";
 import { WebCommunityLandingPage } from "../../apps/web/src/components/WebCommunityLandingPage";
+import { MemberBillingRow } from "../../apps/web/src/components/MemberBillingSettings";
+import type { MemberSubscription } from "../../shared/memberBilling";
 import { WebCommunityRail } from "../../apps/web/src/components/WebCommunityRail";
 import { useWebCommunityNavigationActions } from "../../apps/web/src/controllers/useWebCommunityNavigationActions";
 import { useWebCommunityRouteController } from "../../apps/web/src/controllers/useWebCommunityRouteController";
@@ -257,6 +259,89 @@ function useProfileHarness(props: any) {
     } finally {
       flushSync(() => root.render(null));
       await tick();
+    }
+  }
+  if (!baseline) {
+    const bill: MemberSubscription = {
+      id: "b1", updatedAt: 7, communityId: "c1", channelId: null, title: "Book club",
+      amount: 4800, decimals: 2, currency: "usd", period: "annual", periodEnd: new Date(2031, 6, 17, 12).getTime(),
+      status: "active", cancellation: null,
+    };
+    const render = (row: MemberSubscription) => <div className="settings-page-v1">
+      <MemberBillingRow session={session("payer")} bill={row} key={row.updatedAt} />
+    </div>;
+    const button = (label: string) => [...document.querySelectorAll("button")].find(item => item.textContent === label);
+    const click = async (label: string) => {
+      const target = button(label);
+      assert(target && !target.disabled, "missing enabled " + label);
+      target!.click();
+      await tick();
+    };
+    await test("member billing · annual stop requires one explicit confirmation and keeps the recorded term", async () => {
+      const page = await mountHook(props => props, bill, render);
+      assert(document.body.textContent?.includes("/year"), "annual price was lost");
+      await click("Stop renewing");
+      assert(!pending.length && document.body.textContent?.includes("2031"), "no term or canceled without asking");
+      await click("Keep renewal");
+      assert(!pending.length, "backing out sent a cancellation");
+      await click("Stop renewing");
+      await click("Confirm cancellation");
+      assert(pending.length === 1 && pending[0].kind === "leaveCloudCommunity" && pending[0].args.expectedBilling.id === "b1"
+        && pending[0].args.expectedBilling.updatedAt === 7 && button("Sending…")?.disabled, "wrong or repeatable cancellation");
+      pending[0].resolve({ ok: true, access_until: new Date(bill.periodEnd!).toISOString() });
+      await tick();
+      await page.update({ ...bill, updatedAt: 8, cancellation: "pending" });
+      assert(!button("Stop renewing") && document.body.textContent?.includes("Waiting for Stripe"), "request treated as confirmed");
+      await page.update({ ...bill, updatedAt: 9, cancellation: "confirmed" });
+      assert(!button("Stop renewing") && document.body.textContent?.includes("Renewal stopped") && document.body.textContent?.includes("2031"), "term missing after confirmation");
+      await page.update({ ...bill, updatedAt: 10, cancellation: "failed" });
+      assert(button("Retry cancellation"), "failed cancellation cannot be retried");
+    });
+    await test("member billing · leaving the account discards a late Stripe handoff", async () => {
+      const page = await mountHook(props => props, { signedIn: true }, props => props.signedIn ? render(bill) : null);
+      await click("Manage payment");
+      assert(pending.length === 1 && pending[0].args.mode === "payment", "payment did not start");
+      await page.update({ signedIn: false });
+      const before = window.location.href;
+      pending[0].resolve({ url: "#stale-payment" });
+      await tick();
+      assert(window.location.href === before, "another account's payment link was followed");
+    });
+    await test("member billing · a failed pod invoice targets its own payment, surfaces errors and can retry", async () => {
+      const pod = { ...bill, id: "p1", channelId: "writers", title: "Writers · Book club", status: "past_due", period: "monthly" };
+      await mountHook(props => props, pod, render);
+      await click("Fix payment");
+      assert(pending[0]?.kind === "openCloudMemberBilling" && pending[0].args.id === "p1" && pending[0].args.mode === "payment", "wrong invoice");
+      pending[0].reject(new Error("provider unavailable"));
+      await tick();
+      assert(document.querySelector('[role="alert"]') && !button("Fix payment")?.disabled, "payment error hidden or stuck");
+      await click("Check status");
+      assert(pending[1]?.args.mode === "refresh" && pending[1].args.id === "p1", "wrong status target");
+      pending[1].resolve({ url: null });
+      await tick();
+      assert(!document.querySelector('[role="alert"]'), "retry error stayed");
+    });
+    for (const phone of [false, true]) {
+      await test("member billing · controls fit " + (phone ? "phone" : "desktop"), async () => {
+        const html = document.documentElement;
+        const previous = html.getAttribute("data-layout");
+        html.setAttribute("data-layout", phone ? "phone" : "desktop");
+        try {
+          await mountHook(props => props, bill, () =>
+            <div className="settings-page-v1" style={{ width: phone ? 320 : 720, padding: 16 }}>
+              <SettingsPageHead title="Billing" />
+              <MemberBillingRow session={session("payer")} bill={{ ...bill, title: "Writers · Book club", status: "past_due", channelId: "writers", amount: 500, period: "monthly" }} />
+              <MemberBillingRow session={session("payer")} bill={bill} />
+            </div>);
+          for (const item of document.querySelectorAll(".settings-v1-row-control")) {
+            assert(item.scrollWidth <= item.clientWidth + 1, "payment controls overflow");
+          }
+          await (window as any).captureLoadingProofState(phone ? "member-billing-phone" : "member-billing");
+        } finally {
+          if (previous) html.setAttribute("data-layout", previous);
+          else html.removeAttribute("data-layout");
+        }
+      });
     }
   }
   for (const kind of ["global_settings", "discover", "community_events"] as const) {
@@ -1160,6 +1245,26 @@ function useProfileHarness(props: any) {
       } finally {
         if (saved === null) localStorage.removeItem(key);
         else localStorage.setItem(key, saved);
+        history.replaceState(null, "", before);
+      }
+    });
+  }
+  for (const gate of ["join", "checkout"] as const) {
+    await test(`member billing · existing payment on a ${gate} offer goes to recovery after sign-in`, async () => {
+      const before = location.href;
+      try {
+        history.replaceState(null, "", "/c/swim?intent=join");
+        flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={session("buyer")} />));
+        await tick();
+        pending.find(p => p.kind === "fetchCommunityLanding")!.resolve({
+          ok: true, community: { name: "Swim", slug: "swim", courses: [], member_count: 1 },
+          plans: [], events: [], gate, available: true, signed_in: true, viewer: { state: "visitor", has_paid_subscription: true },
+        });
+        await tick();
+        const recovery = document.querySelector<HTMLAnchorElement>(".cl-card a.cl-primary");
+        assert(recovery?.pathname === "/settings/billing", "no way to recover the original subscription");
+        assert(!pending.some(p => ["joinCommunityFromLanding", "startCommunityLandingCheckout"].includes(p.kind)), "a returning payer started a new join");
+      } finally {
         history.replaceState(null, "", before);
       }
     });

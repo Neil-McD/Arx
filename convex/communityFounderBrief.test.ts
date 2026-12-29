@@ -1077,7 +1077,9 @@ describe("pods", () => {
     await sync("past_due", 2500);
     expect(await mine()).toMatchObject({ state: "payment_problem" });
     const emails = await t.run((ctx) => ctx.db.query("emailOutbox" as any).collect());
-    expect((emails as any[]).filter((row: any) => String(row.dedupeKey ?? "").startsWith("pod_billing_issue:")).length).toBe(1);
+    const overdue = (emails as any[]).filter(row => String(row.dedupeKey ?? "").startsWith("pod_billing_issue:"));
+    expect(overdue).toHaveLength(1);
+    expect(new URL(overdue[0].payload.actionUrl).pathname).toBe("/settings/billing");
     // Leaving a paid pod: Stripe stops renewing; shown as leaving, access kept.
     await sync("active", 3000);
     await expect(t.query(internalRefs.communityPodPayments.podLeavePlanInternal, { userId: ids.ben, communityId: f.communityId, channelId: ids.channelId }))

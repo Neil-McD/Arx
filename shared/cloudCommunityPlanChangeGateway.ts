@@ -15,9 +15,11 @@ export type CloudMyPlan = {
   plans: CloudMyPlanOption[];
 };
 
-export async function fetchCloudMyCommunityPlan(params: { session: unknown; communityId: string }): Promise<CloudMyPlan> {
+export async function openCloudMemberBilling(params: { session: unknown; id: string; updatedAt: number; mode: "payment" | "refresh" }): Promise<{ url: string | null }> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session as any);
-  return await client.query("communityPlanChange:getMyCommunityPlan" as any, { authSubject, communityId: params.communityId });
+  return await client.action("communityMemberBilling:openMyBilling" as any, {
+    authSubject, id: params.id, updatedAt: params.updatedAt, mode: params.mode,
+  });
 }
 
 export async function changeCloudMyCommunityPlan(params: { session: unknown; communityId: string; plan: string | null }): Promise<{ status: "changing" | "payment_problem" }> {

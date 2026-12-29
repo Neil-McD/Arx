@@ -1050,12 +1050,14 @@ export async function setCloudCommunityFreeAccessMode<SessionT>(
 export async function leaveCloudCommunity<SessionT>(
   params: CloudCommunityAdminGatewayParams<SessionT> & {
     communityId: string;
+    expectedBilling: { id: string; updatedAt: number } | null;
   },
-): Promise<void> {
+): Promise<{ ok: boolean; access_until?: string | null }> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
-  await client.mutation("communityAdmin:leaveCommunity" as any, {
+  return await client.mutation("communityAdmin:leaveCommunity" as any, {
     authSubject,
     communityId: params.communityId,
+    expectedBilling: params.expectedBilling,
   });
 }
 

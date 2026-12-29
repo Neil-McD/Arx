@@ -24,6 +24,7 @@ const mocks = {
   ]),
   "shared/cloudFounderBillingGateway.ts": `export const EMPTY_FOUNDER_BILLING_OVERVIEW = { communities: [] };\n${gateway(["loadCloudFounderBillingOverview", "startCloudFounderBillingPortal", "startCloudFounderSubscriptionCheckout", "switchCloudFounderSubscriptionTier"])}`,
   "shared/cloudCommunityAdminGateway.ts": gateway([
+    "leaveCloudCommunity",
     "fetchCloudCommunitySettings",
     "archiveCloudCommunity",
     "restoreCloudCommunityWithoutPayment",
@@ -45,6 +46,7 @@ const mocks = {
     "saveCloudCommunityResourceModule",
     "uploadCloudCommunityResourceSourceFile",
   ]),
+  "shared/cloudCommunityPlanChangeGateway.ts": gateway(["openCloudMemberBilling", "changeCloudMyCommunityPlan"]),
   "shared/cloudCommunityEventsGateway.ts": gateway([
     "listCloudCommunityEvents",
     "saveCloudCommunityEvent",
@@ -155,7 +157,7 @@ try {
   const output = join(root, "artifacts/loading-correctness");
   await mkdir(output, { recursive: true });
   await page.exposeFunction("captureLoadingProofState", async (name) => {
-    assert(["events-session-error", "profile-session-error", "events-ongoing", "events-history", "events-agenda", "events-agenda-history"].includes(name));
+    assert(["events-session-error", "profile-session-error", "events-ongoing", "events-history", "events-agenda", "events-agenda-history", "member-billing", "member-billing-phone"].includes(name));
     await page.screenshot({ path: join(output, `${name}.png`) });
   });
   const results = await page.evaluate(

@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import { requireCommunityChatAccess } from "./communityCore";
+import { POLYNET_RENEWAL_WEBHOOK_GRACE_MS } from "./communitySubscriptionLifecycle";
 import { attachPaidCheckoutsForVerifiedEmail, sha256Hex } from "./communityCheckoutBuyer";
 
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
@@ -305,6 +306,15 @@ test("access is the union: either side ending leaves the other's access in place
   expect((await access(t, ids.app.secret, "both@example.com")).grants).toEqual(["community", "de:connect"]);
   // The other way round: an app sale again, then the Polynet subscription ends.
   await report(t, ids.app.secret, { email: "both@example.com", active: true, tier: "setter" });
+  // Expiry can precede the final webhook. The independent sale must retain
+  // its own grants without inheriting the expired Polynet plan.
+  await t.run(async ctx => {
+    const payment = await ctx.db.query("communitySubscriptions").unique();
+    await ctx.db.patch(payment!._id, { currentPeriodEndAt: NOW - POLYNET_RENEWAL_WEBHOOK_GRACE_MS - 1 });
+  });
+  expect(await canEnter(t, ids.communityId, both)).toBe(true);
+  expect((await access(t, ids.app.secret, "both@example.com")).grants).toEqual(["community", "de:setter"]);
+  expect(await purchased(t, ids.app.secret, "both@example.com")).toMatchObject({ allowed: false, grants: [] });
   await t.mutation(internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal, {
     communityId: ids.communityId, userId: both, source: "stripe", status: "canceled", providerAccountId: "acct_de", providerSubscriptionId: "sub_polynet",
   });
@@ -667,7 +677,6 @@ test("the subscription-only check never echoes free, unverified, expired, refund
 });
 
 test("auto-renewing Polynet subscriptions survive delayed renewal webhooks within grace while canceled ones end at period end", async () => {
-  const { POLYNET_RENEWAL_WEBHOOK_GRACE_MS } = await import("./communityHeldTiers");
   const baseNow = Date.UTC(2026, 5, 1, 12, 0, 0);
   const dateNowSpy = vi.spyOn(Date, "now");
   try {
@@ -689,8 +698,11 @@ test("auto-renewing Polynet subscriptions survive delayed renewal webhooks withi
       });
     });
 
+    const nativeAccess = () => t.run(async ctx =>
+      requireCommunityChatAccess({ ctx, communityId, userId }).then(() => true, () => false));
     // 1 hour past periodEnd before Stripe's renewal webhook lands: still allowed for auto-renewing sub.
     dateNowSpy.mockReturnValue(periodEnd + 60 * 60_000);
+    expect(await nativeAccess()).toBe(true);
     expect(await purchased(t, app.secret, email)).toMatchObject({
       allowed: true,
       period_end_ms: periodEnd,
@@ -701,6 +713,7 @@ test("auto-renewing Polynet subscriptions survive delayed renewal webhooks withi
 
     // If the member had scheduled cancellation at period end, access ends immediately past periodEnd (zero grace).
     await t.run((ctx) => ctx.db.patch(subId, { cancelAtPeriodEnd: true, status: "cancel_at_period_end" }));
+    expect(await nativeAccess()).toBe(false);
     expect(await purchased(t, app.secret, email)).toEqual({
       source: "polynet", app_id: app.app_id, allowed: false, tier: null, grants: [],
     });
@@ -708,9 +721,21 @@ test("auto-renewing Polynet subscriptions survive delayed renewal webhooks withi
     // Restore auto-renewing state, then advance past the 48h grace window: fails closed.
     await t.run((ctx) => ctx.db.patch(subId, { cancelAtPeriodEnd: false, status: "active" }));
     dateNowSpy.mockReturnValue(periodEnd + POLYNET_RENEWAL_WEBHOOK_GRACE_MS + 1);
+    expect(await nativeAccess()).toBe(false);
     expect(await purchased(t, app.secret, email)).toEqual({
       source: "polynet", app_id: app.app_id, allowed: false, tier: null, grants: [],
     });
+    // A new paid period restores access. The boundary itself is exclusive.
+    const newEnd = periodEnd + 30 * 86_400_000;
+    await t.run(ctx => ctx.db.patch(subId, { currentPeriodEndAt: newEnd, status: "past_due" }));
+    expect(await nativeAccess()).toBe(true);
+    await t.run(ctx => ctx.db.patch(subId, { cancelAtPeriodEnd: true }));
+    dateNowSpy.mockReturnValue(newEnd);
+    expect(await nativeAccess()).toBe(false);
+    expect(await purchased(t, app.secret, email)).toMatchObject({ allowed: false });
+    await t.run(ctx => ctx.db.patch(subId, { currentPeriodEndAt: undefined, status: "active", cancelAtPeriodEnd: false }));
+    expect(await nativeAccess()).toBe(false);
+    expect(await purchased(t, app.secret, email)).toMatchObject({ allowed: false });
   } finally {
     dateNowSpy.mockRestore();
   }

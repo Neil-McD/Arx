@@ -166,7 +166,9 @@ test("a duplicate whose notice named no payment refunds every invoice it was pai
 
 test("leaving schedules Stripe to stop renewing at period end, on the founder's connected account", async () => {
   const calls: unknown[] = [];
-  const stripe = { subscriptions: { update: async (...args: unknown[]) => { calls.push(args); return { status: "active" }; } } } as any;
+  const stripe = { subscriptions: { update: async (...args: unknown[]) => { calls.push(args); return { status: "active", cancel_at_period_end: true }; } } } as any;
+  const unchanged = { subscriptions: { update: async () => ({ status: "active", cancel_at_period_end: false }) } } as any;
+  await expect(cancelStripeSubscriptionAtPeriodEnd({ providerSubscriptionId: "sub_1" }, unchanged)).rejects.toThrow("stripe_cancellation_unconfirmed");
   expect(await cancelStripeSubscriptionAtPeriodEnd({ providerSubscriptionId: "sub_1", providerAccountId: "acct_1" }, stripe)).toBe("scheduled");
   expect(calls).toEqual([["sub_1", { cancel_at_period_end: true }, { stripeAccount: "acct_1" }]]);
   const missing = { subscriptions: { update: async () => { throw Object.assign(new Error("gone"), { statusCode: 404 }); } } } as any;

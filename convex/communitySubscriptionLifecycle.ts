@@ -1,9 +1,9 @@
 // A community subscription is in one of four states, and every write of that
 // state goes through here, so status, cancelAtPeriodEnd and endedAt can't
 // disagree:
-//   active                renewing, grants access
-//   past_due              a payment failed; still grants access while Stripe retries
-//   cancel_at_period_end  won't renew; grants access until the paid period ends
+//   active                renewing, subject to the paid-through window
+//   past_due              a payment failed, subject to the same window
+//   cancel_at_period_end  stop requested or confirmed, access until term end
 //   ended                 no longer grants access (Stripe's "canceled" is stored as ended)
 // What the membership does in response lives in communityMembershipLifecycle.
 
@@ -18,6 +18,32 @@ export function normalizeCommunitySubscriptionStatus(raw: unknown): CommunitySub
 
 export function communitySubscriptionStatusGrantsAccess(status: string | null | undefined): boolean {
   return status === "active" || status === "past_due" || status === "cancel_at_period_end";
+}
+
+// The same paid-through boundary applies to chat, plan grants and a connected
+// app's proof of purchase. An open subscription still blocks duplicate checkout
+// while its renewal is being reconciled, even when it no longer grants access.
+export const POLYNET_RENEWAL_WEBHOOK_GRACE_MS = 48 * 60 * 60 * 1000;
+
+type SubscriptionWindow = {
+  status: string;
+  source?: string;
+  currentPeriodEndAt?: number;
+  cancelAtPeriodEnd: boolean;
+  providerCanceled?: boolean;
+  riskAccessState?: string;
+};
+
+export function stripeAccessUntil(row: SubscriptionWindow): number {
+  const end = row.currentPeriodEndAt;
+  if (typeof end !== "number" || !Number.isSafeInteger(end) || end <= 0 || end > 8.64e15) return 0;
+  return row.cancelAtPeriodEnd || row.status === "cancel_at_period_end"
+    ? end : end + POLYNET_RENEWAL_WEBHOOK_GRACE_MS;
+}
+
+export function communitySubscriptionIsCurrent(row: SubscriptionWindow, nowMs: number): boolean {
+  if (!communitySubscriptionStatusGrantsAccess(row.status) || row.providerCanceled || row.riskAccessState === "revoked") return false;
+  return row.source !== "stripe" || stripeAccessUntil(row) > nowMs;
 }
 
 // The fields that move together with the status. cancelAtPeriodEnd is always

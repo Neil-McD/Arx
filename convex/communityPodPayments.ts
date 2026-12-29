@@ -342,19 +342,29 @@ export const syncPodPaymentInternal = internalMutation({
     subscriptionStatus: v.string(),
     cancelAtPeriodEnd: v.optional(v.boolean()),
     currentPeriodEndAt: v.optional(v.union(v.number(), v.null())),
-    providerEventAt: v.number(),
+    providerEventAt: v.union(v.number(), v.null()),
+    expectedUpdatedAt: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.paymentId);
     if (!row) return { ignored: true, reason: "pod_payment_not_found" };
     if (row.providerAccountId !== args.providerAccountId) throw new Error("community_subscription_provider_account_mismatch");
     if (row.providerSubscriptionId && row.providerSubscriptionId !== args.providerSubscriptionId) return { ignored: true, reason: "pod_payment_subscription_mismatch" };
-    if (typeof row.lastProviderEventAt === "number" && args.providerEventAt < row.lastProviderEventAt) return { ignored: true, reason: "stale_event" };
+    // A member's direct read has no Stripe event timestamp. Keep the webhook
+    // cursor intact, and discard the read if anything changed while it ran.
+    if (args.providerEventAt === null) {
+      if (row.updatedAt !== args.expectedUpdatedAt || row.providerCustomerId !== args.providerCustomerId
+        || !row.grantedAt || row.refundDue || row.cancelDue || !GRANTING.includes(row.status)
+        || !(await podPaymentReachable(ctx, row))) throw new Error("member_billing_changed");
+    } else if (typeof row.lastProviderEventAt === "number" && args.providerEventAt < row.lastProviderEventAt) {
+      return { ignored: true, reason: "stale_event" };
+    }
     if (row.status === "ended") return { ignored: true, reason: "pod_payment_ended" };
     const normalized = normalizeStripeCommunitySubscriptionStatus({ subscriptionStatus: args.subscriptionStatus, cancelAtPeriodEnd: args.cancelAtPeriodEnd });
     const status: PodPaymentStatus = normalized === "canceled" ? "ended" : normalized;
-    const nowMs = Date.now();
+    const nowMs = Math.max(Date.now(), row.updatedAt + 1);
     const grants = communitySubscriptionStatusGrantsAccess(status);
+    const lastProviderEventAt = args.providerEventAt ?? row.lastProviderEventAt;
     let grantedAt: number | undefined = row.grantedAt;
     if (grants && !grantedAt) {
       const community = await ctx.db.get(row.communityId) as any;
@@ -383,7 +393,7 @@ export const syncPodPaymentInternal = internalMutation({
         await ctx.db.patch(row._id, {
           status: "ended", refundDue: true, providerSubscriptionId: args.providerSubscriptionId,
           ...(args.providerCustomerId ? { providerCustomerId: args.providerCustomerId } : {}),
-          lastProviderEventAt: args.providerEventAt, updatedAt: nowMs,
+          lastProviderEventAt, updatedAt: nowMs,
         });
         await ctx.scheduler.runAfter(0, internal.communityPodPayments.processPodRefundsInternal, {});
         return { ok: true, status: "ended" as PodPaymentStatus, granted: false };
@@ -412,7 +422,8 @@ export const syncPodPaymentInternal = internalMutation({
       ...(args.providerCustomerId ? { providerCustomerId: args.providerCustomerId } : {}),
       ...(typeof args.currentPeriodEndAt === "number" ? { currentPeriodEndAt: args.currentPeriodEndAt } : {}),
       grantedAt,
-      lastProviderEventAt: args.providerEventAt,
+      cancelAtPeriodEnd: status === "cancel_at_period_end" || (grants && (args.cancelAtPeriodEnd ?? row.cancelAtPeriodEnd)),
+      lastProviderEventAt,
       updatedAt: nowMs,
     });
     return { ok: true, status, granted: Boolean(grantedAt) };
@@ -431,8 +442,8 @@ function periodEndOf(subscription: any): number | null {
 
 // From a Stripe subscription (a notice, or a fresh read) to the payment row.
 export async function syncPodPaymentFromStripeSubscription(ctx: any, args: {
-  paymentId: string; providerAccountId: string; subscription: any; providerEventAt: number;
-}) {
+  paymentId: string; providerAccountId: string; subscription: any;
+} & ({ providerEventAt: number } | { providerEventAt: null; expectedUpdatedAt: number })) {
   return await ctx.runMutation(internal.communityPodPayments.syncPodPaymentInternal, {
     paymentId: args.paymentId as any,
     providerAccountId: args.providerAccountId,
@@ -442,6 +453,7 @@ export async function syncPodPaymentFromStripeSubscription(ctx: any, args: {
     cancelAtPeriodEnd: Boolean(args.subscription.cancel_at_period_end),
     currentPeriodEndAt: periodEndOf(args.subscription),
     providerEventAt: args.providerEventAt,
+    ...(args.providerEventAt === null ? { expectedUpdatedAt: args.expectedUpdatedAt } : {}),
   });
 }
 
@@ -541,7 +553,7 @@ export const getPodPaymentByProviderSubscriptionInternal = internalQuery({
 // member is an active member, the pod's room is open, and they are on its
 // list under their current membership. Anything else means paying for a pod
 // they can't reach.
-async function reachable(ctx: any, row: any): Promise<boolean> {
+export async function podPaymentReachable(ctx: any, row: any): Promise<boolean> {
   const community = await ctx.db.get(row.communityId) as any;
   if (!community || !communityIsActive(community)) return false;
   const room = await ctx.db.get(row.channelId) as any;
@@ -560,7 +572,7 @@ async function unreachableTargets(ctx: any, rows: any[]): Promise<SweepTarget[]>
   const found: SweepTarget[] = [];
   for (const row of rows) {
     if (!GRANTING.includes(row.status) || !row.providerSubscriptionId) continue;
-    if (await reachable(ctx, row)) continue;
+    if (await podPaymentReachable(ctx, row)) continue;
     // Never let in (paid as they left): refunded in full. Let in, then off:
     // what was already paid stays paid.
     found.push({ paymentId: row._id, providerAccountId: row.providerAccountId, providerSubscriptionId: row.providerSubscriptionId, refund: !row.grantedAt });
@@ -622,7 +634,7 @@ export const endUnreachablePodPaymentInternal = internalMutation({
     const row = await ctx.db.get(args.paymentId);
     if (!row || row.status === "ended") return { ended: false };
     // Checked again inside the write: re-added meanwhile means keep billing.
-    if (await reachable(ctx, row)) return { ended: false };
+    if (await podPaymentReachable(ctx, row)) return { ended: false };
     await endPodPayment(ctx, row, Date.now());
     if (args.refundDue || args.cancelDue) {
       await ctx.db.patch(row._id, {
@@ -814,7 +826,7 @@ export function podPaymentStateOf(rows: any[]): { state: "paying" | "leaving" | 
     .sort((a, b) => Number(b.updatedAt) - Number(a.updatedAt))[0];
   if (!row) return null;
   return {
-    state: row.status === "cancel_at_period_end" ? "leaving" : row.status === "past_due" ? "payment_problem" : "paying",
+    state: row.status === "cancel_at_period_end" || row.cancelAtPeriodEnd ? "leaving" : row.status === "past_due" ? "payment_problem" : "paying",
     until: typeof row.currentPeriodEndAt === "number" ? new Date(row.currentPeriodEndAt).toISOString() : null,
     amount_base_units: row.amountBaseUnits,
     currency: row.currency,
@@ -834,9 +846,9 @@ export const podLeavePlanInternal = internalQuery({
     const fromPlan = seatReasons(seat).includes("plan");
     const rows = await ctx.db.query("communityPodPayments")
       .withIndex("by_channel_user", (q: any) => q.eq("channelId", args.channelId).eq("userId", args.userId)).collect();
-    const renewing = rows.filter((row: any) => row.grantedAt && (row.status === "active" || row.status === "past_due") && row.providerSubscriptionId)
+    const renewing = rows.filter((row: any) => row.grantedAt && !row.cancelAtPeriodEnd && (row.status === "active" || row.status === "past_due") && row.providerSubscriptionId)
       .map((row: any) => ({ paymentId: row._id, providerAccountId: row.providerAccountId, providerSubscriptionId: row.providerSubscriptionId }));
-    const leaving = rows.some((row: any) => row.grantedAt && row.status === "cancel_at_period_end");
+    const leaving = rows.some((row: any) => row.grantedAt && (row.status === "cancel_at_period_end" || row.cancelAtPeriodEnd));
     return { renewing, leaving, fromPlan };
   },
 });
@@ -846,7 +858,12 @@ export const markPodPaymentLeavingInternal = internalMutation({
   args: { paymentId: v.id("communityPodPayments") },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.paymentId);
-    if (row && (row.status === "active" || row.status === "past_due")) await ctx.db.patch(row._id, { status: "cancel_at_period_end", updatedAt: Date.now() });
+    if (row && (row.status === "active" || row.status === "past_due")) {
+      await ctx.db.patch(row._id, {
+        status: row.status === "past_due" ? "past_due" : "cancel_at_period_end",
+        cancelAtPeriodEnd: true, updatedAt: Math.max(Date.now(), row.updatedAt + 1),
+      });
+    }
     return null;
   },
 });
@@ -868,13 +885,17 @@ export const leavePodNowInternal = internalMutation({
 // Leave a pod. Paying: Stripe stops renewing and access lasts to the end of
 // the period already paid (its notice then ends it). Not paying: out now.
 export const leavePod = action({
-  args: { authSubject: v.optional(v.string()), communityId: v.id("communities"), channelId: v.id("communityChannels") },
+  args: { authSubject: v.optional(v.string()), communityId: v.id("communities"), channelId: v.id("communityChannels"),
+    expectedPaymentId: v.optional(v.id("communityPodPayments")) },
   handler: async (ctx, args): Promise<{ left: "now" | "at_period_end" }> => {
     const actor = await ctx.runQuery(internal.authActor.resolveAuthenticatedActorInternal as any, { authSubject: args.authSubject }) as { dbUserId?: any } | null;
     const userId = actor?.dbUserId;
     if (!userId) throw new Error("auth_subject_required");
     const plan: { renewing: Array<{ paymentId: any; providerAccountId: string; providerSubscriptionId: string }>; leaving: boolean; fromPlan: boolean } =
       await ctx.runQuery(internal.communityPodPayments.podLeavePlanInternal, { userId, communityId: args.communityId, channelId: args.channelId });
+    if (args.expectedPaymentId && (plan.renewing.length !== 1 || plan.renewing[0].paymentId !== args.expectedPaymentId)) {
+      throw new Error("member_billing_changed");
+    }
     // Nothing of their own to stop, and the seat comes with their plan: it ends when the plan does.
     if (plan.fromPlan && plan.renewing.length === 0) throw new Error("community_pod_seat_from_plan");
     if (plan.renewing.length === 0 && plan.leaving) return { left: "at_period_end" };
@@ -883,7 +904,8 @@ export const leavePod = action({
       return { left: "now" };
     }
     for (const payment of plan.renewing) {
-      await cancelStripeSubscriptionAtPeriodEnd({ providerAccountId: payment.providerAccountId, providerSubscriptionId: payment.providerSubscriptionId });
+      const result = await cancelStripeSubscriptionAtPeriodEnd({ providerAccountId: payment.providerAccountId, providerSubscriptionId: payment.providerSubscriptionId });
+      if (result === "missing") throw new Error("stripe_subscription_missing");
       await ctx.runMutation(internal.communityPodPayments.markPodPaymentLeavingInternal, { paymentId: payment.paymentId });
     }
     return { left: "at_period_end" };

@@ -1,6 +1,7 @@
 import { CommunityMyPlanSection } from "./CommunityMyPlanSection";
 import { CommunityConnectedAppsSection } from "./CommunityConnectedAppsSection";
 import { CommunityPlansSection } from "./CommunityPlansSection";
+import { MemberBillingSettings } from "./MemberBillingSettings";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { SettingsButton, SettingsGroup, SettingsNote, SettingsPageHead, SettingsRow, SettingsSaveStatus, SettingsSegmented, SettingsSelect, SettingsSwitch } from "./SettingsRows";
 import { STRIPE_CONNECT_COUNTRIES, formatStripeConnectCountry } from "../../../../shared/stripeConnectCountries";
@@ -630,7 +631,6 @@ function CommunityMemberSettingsSection({
   session: unknown;
   ensureSession: (session: any) => Promise<any | null>;
 }) {
-  const [confirmLeave, setConfirmLeave] = useState(false);
   return (
     <div className="create-community-form community-settings-form settings-page-v1">
       <SettingsPageHead title="Membership" />
@@ -657,20 +657,15 @@ function CommunityMemberSettingsSection({
       </Suspense>
       <GuideAllowedSettings communityId={activeCommunity.id} session={session} />
       <CommunityMyPlanSection communityId={activeCommunity.id} session={session} ensureSession={ensureSession} />
-      <SettingsGroup label="Danger zone" tone="danger">
-        <SettingsRow label={`Leave ${activeCommunity.name}`} help="You lose access to it. You can join again later.">
-          {confirmLeave ? (
-            <>
-              <SettingsButton variant="quiet" disabled={state.isLeavingCommunity} onClick={() => setConfirmLeave(false)}>Cancel</SettingsButton>
-              <SettingsButton variant="danger" disabled={state.isLeavingCommunity} onClick={() => void actions.handleLeaveCommunity()}>
-                {state.isLeavingCommunity ? "Leaving…" : "Confirm leave"}
-              </SettingsButton>
-            </>
-          ) : (
-            <SettingsButton variant="danger" onClick={() => setConfirmLeave(true)}>Leave</SettingsButton>
-          )}
-        </SettingsRow>
-      </SettingsGroup>
+      <MemberBillingSettings session={session} ensureSession={ensureSession} communityId={activeCommunity.id} freeLeave={
+        <SettingsGroup label="Leave community" tone="danger">
+          <SettingsRow label={activeCommunity.name} help="Leaving ends your access immediately.">
+            <SettingsButton variant="danger" disabled={state.isLeavingCommunity} onClick={() => void actions.handleLeaveCommunity()}>
+              {state.isLeavingCommunity ? "Leaving…" : "Leave"}
+            </SettingsButton>
+          </SettingsRow>
+        </SettingsGroup>
+      } />
     </div>
   );
 }

@@ -2520,6 +2520,16 @@ While the owner's account can't take card payments, the community can't set a pr
 
 Stripe processing fees are separate from Polynet's 2.9% application fee. A community can collect member revenue while hosted AI is off. An archived community cannot start new member checkout. Full refunds revoke paid access; partial refunds retain access unless subscription state says otherwise. Each successful refund reverses the cumulative proportional share of Polynet's application fee idempotently.
 
+### Managing a membership or paid pod
+
+In **Settings → Billing**, members can see each subscription, its price and its last recorded billing period. Payment emails link to this page. A member can still check an expired payment while their membership is active. Opening Billing never grants access to community content. Founder AI plans have separate controls.
+
+- **Fix payment** opens the original unpaid invoice on the community's Stripe account. **Manage payment** opens the Stripe payment method form when there is no open balance and the account supports it. Neither action creates a subscription. If Stripe is unavailable, check the status before trying again.
+- **Check status** reads the subscription directly from Stripe. The server verifies ownership, the connected account and the current subscription. A changed payment or refund takes precedence over an earlier read. Returning to the app alone never restores access.
+- **Stop renewing** asks for confirmation. A community cancellation stays pending until Stripe confirms it. After failed retries the member can try again. A paid pod has its own cancellation and invoice. Stopping renewal does not settle a balance. Leaving a free community takes effect immediately.
+
+For Stripe community memberships, the community and connected apps use the same end date. Renewing active and past-due subscriptions allow up to 48 hours after the recorded term for delayed renewal notices. A scheduled stop ends access at the recorded end, with no extra time. Missing dates, terminal cancellations and revoked payments grant no paid access. An independent valid grant can still allow entry. An open subscription continues to block duplicate checkout while its status is checked.
+
 ## Legal Acceptance
 
 New and returning users must accept the current Terms of Service and Privacy & AI Data Policy before protected platform use. Prior acceptances remain immutable historical evidence.

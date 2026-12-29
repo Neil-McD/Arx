@@ -22,6 +22,7 @@ import { getStripeClient } from "./stripeCore";
 import { ensureCommunityProviderPrice } from "./communityCommerce";
 import { PLAN_KEY_PATTERN as PLAN_KEY, planPodNames as podNames } from "./communityTiers";
 import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
+import { communitySubscriptionIsCurrent } from "./communitySubscriptionLifecycle";
 
 const BASE = "member";
 
@@ -54,10 +55,11 @@ async function payingNow(ctx: any, communityId: any, userId: any) {
   if (!membership || !communityMembershipRowIsActive(membership)) return { membership: null, subscription: null, price: null, reason: "not_member" as const };
   if (membership.accessSource !== "paid_subscription") return { membership, subscription: null, price: null, reason: "not_paying_polynet" as const };
   const subscription = (await ctx.db.query("communitySubscriptions").withIndex("by_membership", (q: any) => q.eq("membershipId", membership._id)).collect())
-    .find((row: any) => row.status === "active" && row.source === "stripe" && row.providerSubscriptionId && row.providerAccountId) ?? null;
+    .find((row: any) => communitySubscriptionStatusGrantsAccess(row.status) && row.source === "stripe" && row.providerSubscriptionId && row.providerAccountId) ?? null;
   if (!subscription) return { membership, subscription: null, price: null, reason: "not_changeable_now" as const };
   const price = await ctx.db.get(subscription.pricePointId) as any;
-  if (!price || price.billingPeriod !== "monthly") return { membership, subscription, price, reason: "not_changeable_now" as const };
+  if (!price || price.billingPeriod !== "monthly" || subscription.status !== "active" || subscription.cancelAtPeriodEnd
+    || !communitySubscriptionIsCurrent(subscription, Date.now())) return { membership, subscription, price, reason: "not_changeable_now" as const };
   return { membership, subscription, price, reason: null };
 }
 
@@ -170,7 +172,7 @@ export const getMyCommunityPlan = query({
       };
     }
     const community = (await ctx.db.get(args.communityId)) as any;
-    const plans = await plansOnSale(ctx, args.communityId);
+    const plans = now.price && now.price.billingPeriod !== "monthly" ? [] : await plansOnSale(ctx, args.communityId);
     const heldKey = now.price ? (now.price.tierKey ?? null) : null;
     const current = now.price ? (plans.find((plan) => plan.key === heldKey) ?? null) : null;
     const canUpgrade =

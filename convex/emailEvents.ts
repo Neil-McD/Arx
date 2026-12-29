@@ -1,5 +1,6 @@
 import { internal } from "./_generated/api";
 import { buildCommunityTabPath } from "../shared/webAppRouteState";
+import { MEMBER_BILLING_PATH } from "../shared/memberBilling";
 
 function readEnv(name: string): string {
   try {
@@ -89,11 +90,6 @@ export async function enqueueCommunityBillingIssueEmailInternal(params: {
     }
     const communityName =
       String(community.name ?? community.slug ?? "").trim() || "your community";
-    const communitySlug = String(community.slug ?? "").trim();
-    const actionPath =
-      buildCommunityTabPath(communitySlug || null, "settings") ||
-      buildCommunityTabPath(communitySlug || null, "chat") ||
-      "/discover";
     return await params.ctx.runMutation(
       (internal as any).email.enqueueEmailJobInternal,
       {
@@ -102,7 +98,7 @@ export async function enqueueCommunityBillingIssueEmailInternal(params: {
         templateKey: "billing_issue",
         payload: {
           communityName: params.podName ? `${params.podName} in ${communityName}` : communityName,
-          actionUrl: buildAppUrl(params.podName ? "/settings/billing" : actionPath),
+          actionUrl: buildAppUrl(MEMBER_BILLING_PATH),
         },
         dedupeKey: `${params.podName ? "pod" : "community"}_billing_issue:${String(params.communityId)}:${String(params.userId)}:${params.issueMarker}`,
         nowMs: params.nowMs,

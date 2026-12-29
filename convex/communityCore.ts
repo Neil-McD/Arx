@@ -1,5 +1,6 @@
 import {
   type CommunitySubscriptionStatus,
+  communitySubscriptionIsCurrent,
   communitySubscriptionStatusGrantsAccess,
   normalizeCommunitySubscriptionStatus,
 } from "./communitySubscriptionLifecycle";
@@ -1235,14 +1236,13 @@ async function resolveMostRelevantCommunitySubscription(args: {
     .query("communitySubscriptions" as any)
     .withIndex("by_membership", (q: any) => q.eq("membershipId", args.membershipId))
     .collect()) as CommunitySubscriptionLike[];
+  const now = Date.now();
   return (
     rows
       .slice()
       .sort((a, b) => {
-        const aStatus = normalizeCommunitySubscriptionStatus(a.status);
-        const bStatus = normalizeCommunitySubscriptionStatus(b.status);
-        if (communitySubscriptionStatusGrantsAccess(aStatus) !== communitySubscriptionStatusGrantsAccess(bStatus)) {
-          return communitySubscriptionStatusGrantsAccess(aStatus) ? -1 : 1;
+        if (communitySubscriptionIsCurrent(a, now) !== communitySubscriptionIsCurrent(b, now)) {
+          return communitySubscriptionIsCurrent(a, now) ? -1 : 1;
         }
         return b.updatedAt - a.updatedAt;
       })[0] ?? null
@@ -1296,7 +1296,7 @@ export async function resolveCommunityMembershipEntitlementState(args: {
   });
   const subscriptionStatus = normalizeCommunitySubscriptionStatus(subscription?.status);
   return {
-    isEntitled: communitySubscriptionStatusGrantsAccess(subscriptionStatus),
+    isEntitled: Boolean(subscription && communitySubscriptionIsCurrent(subscription, Date.now())),
     accessSource: accessSource || null,
     subscriptionStatus,
     subscriptionCurrentPeriodEndAt:

@@ -275,6 +275,8 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     providerEventCreatedAt: v.optional(v.number()),
     isRiskRevocation: v.optional(v.boolean()),
     isTerminalCancellation: v.optional(v.boolean()),
+    // A member's fresh Stripe read must never overwrite a later notice or a repurchase.
+    expectedSnapshot: v.optional(v.object({ id: v.id("communitySubscriptions"), updatedAt: v.number() })),
     allowRiskRestoration: v.optional(v.boolean()),
     nowMs: v.optional(v.number()),
   },
@@ -410,9 +412,25 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     const cancelRequestedAt = typeof current?.cancelRequestedAt === "number" ? current.cancelRequestedAt : null;
     let reCancel = false;
     // Only for the very subscription they left: a later purchase is a new subscription.
-    const sameSubscription = String(args.providerSubscriptionId ?? "").trim() !== ""
-      && String(args.providerSubscriptionId).trim() === String(current?.providerSubscriptionId ?? "").trim();
+    const incomingId = String(args.providerSubscriptionId ?? "").trim();
+    const sameSubscription = Boolean(current?.providerSubscriptionId)
+      && (!incomingId || incomingId === String(current?.providerSubscriptionId).trim());
 
+    if (args.expectedSnapshot) {
+      if (!incomingId || !sameSubscription || current?._id !== args.expectedSnapshot.id
+        || current?.updatedAt !== args.expectedSnapshot.updatedAt || current?.providerCanceled
+        || current?.providerCustomerId !== args.providerCustomerId || current?.riskAccessState === "revoked"
+        || !communityMembershipRowIsActive(membership) || !communitySubscriptionStatusGrantsAccess(current.status)) {
+        throw new Error("member_billing_changed");
+      }
+      if (communitySubscriptionStatusGrantsAccess(status)) {
+        const price = await ctx.db.get(pricePointId) as CommunityPricePointLike | null;
+        if (!price || price.communityId !== args.communityId || !providerPriceId
+          || price.providerPriceId !== providerPriceId || price.providerAccountId !== providerAccountId) {
+          throw new Error("member_billing_unavailable");
+        }
+      }
+    }
     const before = communityMembershipState(membership)!;
     const providerEventCreatedAt =
       typeof args.providerEventCreatedAt === "number" && Number.isFinite(args.providerEventCreatedAt)
@@ -500,10 +518,13 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       cancelAtPeriodEnd = false;
     }
 
-    if (cancelRequestedAt !== null && sameSubscription && status === "active" && !cancelAtPeriodEnd) {
-      status = "cancel_at_period_end";
+    // The stored flag also records local intent. Only Stripe's own answer
+    // confirms that renewal has stopped. A partial event preserves the request.
+    const providerStopping = status === "cancel_at_period_end" || args.cancelAtPeriodEnd === true || status === "ended";
+    if (cancelRequestedAt !== null && sameSubscription && (status === "active" || status === "past_due") && !providerStopping) {
+      if (status === "active") status = "cancel_at_period_end";
       cancelAtPeriodEnd = true;
-      reCancel = Boolean(String(args.providerSubscriptionId ?? current?.providerSubscriptionId ?? "").trim());
+      reCancel = args.cancelAtPeriodEnd === false && Boolean(incomingId);
     }
     const statusFields = communitySubscriptionStatusFields({ status, cancelAtPeriodEnd, current: current as any, nowMs });
     const nextProviderSubscriptionId =
@@ -563,6 +584,10 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
           : current?.currentPeriodEndAt,
       lastProviderEventCreatedAt: nextLastProviderEventCreatedAt,
       providerCanceled: nextProviderCanceled,
+      cancelRequestedAt: sameSubscription ? current?.cancelRequestedAt : undefined,
+      cancelRequestState: sameSubscription && cancelRequestedAt !== null
+        ? providerStopping ? "confirmed" as const : reCancel ? "pending" as const : current?.cancelRequestState
+        : undefined,
       riskAccessState: nextRiskAccessState,
       riskStateChangedAt: nextRiskStateChangedAt,
       ...statusFields,

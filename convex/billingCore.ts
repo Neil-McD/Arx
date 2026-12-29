@@ -1,4 +1,4 @@
-
+import type Stripe from "stripe";
 export { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { communitySubscriptionStatusFields } from "./communitySubscriptionLifecycle";
 import {
@@ -69,6 +69,40 @@ export type CommunityMembershipLike = {
   createdAt: number;
   updatedAt: number;
 };
+
+function toStripeTimestampMs(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0)
+    return null;
+  return Math.floor(value * 1000);
+}
+
+export function readStripeSubscriptionCycle(subscription: Stripe.Subscription): {
+  cycleStartedAt: number | null;
+  cycleEndsAt: number | null;
+} {
+  const firstItem = subscription.items?.data?.[0] as
+    | {
+        current_period_start?: unknown;
+        current_period_end?: unknown;
+      }
+    | undefined;
+  const itemCycleStartedAt = toStripeTimestampMs(
+    firstItem?.current_period_start,
+  );
+  const itemCycleEndsAt = toStripeTimestampMs(firstItem?.current_period_end);
+  if (itemCycleStartedAt && itemCycleEndsAt) {
+    return {
+      cycleStartedAt: itemCycleStartedAt,
+      cycleEndsAt: itemCycleEndsAt,
+    };
+  }
+  return {
+    cycleStartedAt: toStripeTimestampMs(
+      (subscription as any)?.current_period_start,
+    ),
+    cycleEndsAt: toStripeTimestampMs((subscription as any)?.current_period_end),
+  };
+}
 
 export function normalizeBillingPeriod(raw: unknown): "monthly" | "annual" {
   const period = String(raw ?? "")
@@ -256,6 +290,7 @@ export async function createCommunitySubscriptionForMembership(args: {
         && String(args.providerSubscriptionId).trim() !== String(existing.providerSubscriptionId ?? "").trim()
         ? {
           cancelRequestedAt: undefined,
+          cancelRequestState: undefined,
           lastProviderEventCreatedAt: undefined,
           providerCanceled: undefined,
           riskAccessState: "clear" as const,

@@ -151,7 +151,9 @@ export async function cancelStripeSubscriptionAtPeriodEnd(
   try {
     const updated = await stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: true }, options);
     const status = String(updated.status ?? "").trim().toLowerCase();
-    return status === "canceled" || status === "incomplete_expired" ? "already_inactive" : "scheduled";
+    if (status === "canceled" || status === "incomplete_expired") return "already_inactive";
+    if (updated.cancel_at_period_end !== true) throw new Error("stripe_cancellation_unconfirmed");
+    return "scheduled";
   } catch (error: any) {
     if (stripeResourceMissing(error)) return "missing";
     throw error;

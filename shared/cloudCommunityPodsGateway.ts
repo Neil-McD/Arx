@@ -207,9 +207,9 @@ export async function fetchCloudPodPage(params: { session: unknown; communityId:
 }
 
 // Leave a pod: paying members keep access to the end of the period.
-export async function leaveCloudPod(params: { session: unknown; communityId: string; channelId: string }): Promise<{ left: "now" | "at_period_end" }> {
+export async function leaveCloudPod(params: { session: unknown; communityId: string; channelId: string; expectedPaymentId?: string }): Promise<{ left: "now" | "at_period_end" }> {
   const { client: convex, authSubject } = await client(params.session);
-  return await convex.action("communityPodPayments:leavePod" as any, { authSubject, communityId: params.communityId, channelId: params.channelId });
+  return await convex.action("communityPodPayments:leavePod" as any, { authSubject, communityId: params.communityId, channelId: params.channelId, expectedPaymentId: params.expectedPaymentId });
 }
 
 export function formatPodDate(iso: string | null): string {

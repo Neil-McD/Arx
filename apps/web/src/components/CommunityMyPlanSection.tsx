@@ -1,8 +1,10 @@
 // A member's own plan here (design v1): what they're on, what each plan
 // includes, and moving to another. Stripe's notice records a change; until then
 // the old plan shows, with a note that it's on its way.
-import { useCallback, useEffect, useState } from "react";
-import { changeCloudMyCommunityPlan, fetchCloudMyCommunityPlan, type CloudMyPlan, type CloudMyPlanOption } from "../../../../shared/cloudCommunityPlanChangeGateway";
+import { useLiveQuery } from "../../../../shared/liveQuery";
+import { resolveAuthSubject, type AuthSessionLike } from "../../../../shared/authSession";
+import { useState } from "react";
+import { changeCloudMyCommunityPlan, type CloudMyPlan, type CloudMyPlanOption } from "../../../../shared/cloudCommunityPlanChangeGateway";
 import { startCommunityLandingCheckout } from "../../../../shared/cloudCommunityLandingGateway";
 import { SettingsButton, SettingsGroup, SettingsNote, SettingsRow } from "./SettingsRows";
 
@@ -13,18 +15,11 @@ const money = (plan: CloudMyPlanOption) => {
 };
 
 export function CommunityMyPlanSection(props: { communityId: string; session: unknown; ensureSession: (session: any) => Promise<any | null> }) {
-  const [mine, setMine] = useState<CloudMyPlan | null>(null);
+  const authSubject = props.session ? resolveAuthSubject(props.session as AuthSessionLike) : null;
+  const { data: mine } = useLiveQuery<CloudMyPlan>(props.session, "communityPlanChange:getMyCommunityPlan",
+    authSubject ? { authSubject, communityId: props.communityId } : null);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const session = await props.ensureSession(props.session);
-      if (session) setMine(await fetchCloudMyCommunityPlan({ session, communityId: props.communityId }));
-    } catch { setMine(null); }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.communityId]);
-  useEffect(() => { void load(); }, [load]);
 
   const change = async (plan: CloudMyPlanOption) => {
     if (busy) return;
@@ -35,9 +30,8 @@ export function CommunityMyPlanSection(props: { communityId: string; session: un
       if (!session) return;
       const result = await changeCloudMyCommunityPlan({ session, communityId: props.communityId, plan: plan.key });
       setNote(result.status === "payment_problem"
-        ? "Your payment didn't go through, so you're still on your current plan. Update your card and try again."
+        ? "Your payment didn't go through, so you're still on your current plan. Use Manage payment below to review the invoice in Stripe."
         : `Moving you to ${plan.name}. It shows here once the payment is confirmed, usually within a minute.`);
-      window.setTimeout(() => void load(), 8000);
     } catch (failure) {
       const code = String((failure as Error)?.message ?? "");
       setNote(code.includes("already_on_plan") ? "You're already on that plan."

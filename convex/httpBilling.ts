@@ -11,7 +11,7 @@ import Stripe from "stripe";
 import type { PublicHttpAction } from "convex/server";
 import { logStructuredError } from "./errorLogging";
 import { buildStripeConnectAccountSnapshot } from "./stripeConnectAccountCore";
-import { normalizeStripeCommunitySubscriptionStatus } from "./billingCore";
+import { normalizeStripeCommunitySubscriptionStatus, readStripeSubscriptionCycle } from "./billingCore";
 import { requireCommunityProviderAccountMatch } from "./communityCommerceCore";
 import { calculateApplicationFeeRefundAllocation } from "./communityApplicationFeeRefundCore";
 
@@ -507,40 +507,6 @@ async function retrieveStripeInvoiceForEvidence(
     if (stripeResourceMissing(error)) return null;
     throw error;
   }
-}
-
-function toStripeTimestampMs(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0)
-    return null;
-  return Math.floor(value * 1000);
-}
-
-function readStripeSubscriptionCycle(subscription: Stripe.Subscription): {
-  cycleStartedAt: number | null;
-  cycleEndsAt: number | null;
-} {
-  const firstItem = subscription.items?.data?.[0] as
-    | {
-        current_period_start?: unknown;
-        current_period_end?: unknown;
-      }
-    | undefined;
-  const itemCycleStartedAt = toStripeTimestampMs(
-    firstItem?.current_period_start,
-  );
-  const itemCycleEndsAt = toStripeTimestampMs(firstItem?.current_period_end);
-  if (itemCycleStartedAt && itemCycleEndsAt) {
-    return {
-      cycleStartedAt: itemCycleStartedAt,
-      cycleEndsAt: itemCycleEndsAt,
-    };
-  }
-  return {
-    cycleStartedAt: toStripeTimestampMs(
-      (subscription as any)?.current_period_start,
-    ),
-    cycleEndsAt: toStripeTimestampMs((subscription as any)?.current_period_end),
-  };
 }
 
 function readStripePaymentReady(raw: unknown): boolean {

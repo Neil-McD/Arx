@@ -357,6 +357,7 @@ describe("Slice 3: end-to-end Distribution Engineer coupling across joins, appro
         status: "complete",
         communitySubscriptionStatus: "active",
         providerSubscriptionId: "sub_test_slice3",
+        currentPeriodEndAt: Date.now() + 30 * 86_400_000,
         updatedAt: NOW + 1000,
       });
       return await ctx.db.get(row!._id);

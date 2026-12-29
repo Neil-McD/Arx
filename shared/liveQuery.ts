@@ -24,6 +24,8 @@ const LINGER_MS = 30_000;
 // prove each one is a public query (scripts/convex_client_operation_integrity_proof.ts)
 // and no page can ask for any other function by name.
 export type LiveQueryName =
+  | "communityMemberBilling:listMySubscriptions"
+  | "communityPlanChange:getMyCommunityPlan"
   | "communityBriefs:getPlaceBrief"
   | "communityBrain:getBrainMap"
   | "communityBrain:getPodBrainShape"
