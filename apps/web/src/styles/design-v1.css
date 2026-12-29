@@ -3159,6 +3159,8 @@
   width: auto;
   max-width: 100%;
 }
+:root[data-design="v1"] .settings-v1-row-control:has(#settings-community-slug) { flex-wrap: wrap; }
+:root[data-design="v1"] #settings-address-preview { overflow-wrap: anywhere; }
 :root[data-design="v1"] .settings-v1-row.is-stacked .settings-v1-row-control { flex: 1 1 auto; justify-content: stretch; }
 :root[data-design="v1"] .settings-v1-input {
   width: 100%;

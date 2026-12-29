@@ -81,3 +81,14 @@ Join community and Request access take signed-out visitors through the sign-in
 gateway with the original query and join intent. Existing member sign-in does
 not add join intent. Paid checkout, post-payment sign-in, recovery, direct
 tier links and connected-app returns continue through the existing gate.
+
+### Changing the invitation address
+
+The owner edits the address in General and selects **Change address**.
+Leaving the field or editing another setting keeps the existing address.
+Starting with this release, each replaced address stays with that community,
+including through archival. An owner can return to a previous address.
+A public invitation to any saved address leads directly to the current one
+with the plan, billing period, attribution, sign-in intent and checkout or
+connected-app return parameters intact. Discover continues to list only
+the current address. An archived community stays closed at every address.

@@ -60,6 +60,12 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   checkout goes through the edge worker's `/api/community-checkout` (`workers/polynet-edge/src/communityCheckout.ts`), which limits
   each visitor; shared links get the community's preview from
   `workers/polynet-edge/src/communityPage.ts`); roles; blocks; Discover.
+- **Invitations.** An owner confirms an address change in General. The save
+  reserves the previous address for the same community ID. `communityAddresses`
+  resolves current and historical links in one hop. The edge redirects old
+  public links while preserving the query. The landing document uses
+  `no-store` so a release cannot leave a cached page pointing at retired bundles.
+  Every gate reads the current community and checks its lifecycle.
 - **Code:** `communityLanding` (the landing page: its read, join, cancel,
   checkout, finish and visit count, over `communityAppJoin`'s projection),
   `httpCommunityLanding` (a signed-out buyer's checkout, from the app's server
@@ -96,7 +102,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   Rejoining starts as `member` (an earlier role is never restored);
   an active membership keeps its role through checkout. See
   [community-member-arrival-v1.md](community-member-arrival-v1.md).
-- **Tables:** `communities`, `communityMemberships`, `communityMemberSearch`, `communityMemberViewCounts`, `communityJoinRequests`, `communityMemberNotes`,
+- **Tables:** `communities`, `communityAddressAliases`, `communityMemberships`, `communityMemberSearch`, `communityMemberViewCounts`, `communityJoinRequests`, `communityMemberNotes`,
   `communityJourneyConfig`, `communityMemberJourneyCards`,
   `communityBlocks`, `communityMemberSettings`, `communityPresence`,
   `communityOnboardingConfigs`, `communityArchiveBillingJobs`. Tags on people
@@ -788,7 +794,16 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `endedAt`, so they can't disagree; the membership follows through
   `communityMembershipLifecycle`. Cancellation intent is tracked separately
   from provider confirmation. Chat and connected-app tiers share a 48-hour
-  renewal window after term end, with no grace on a scheduled stop.
+  renewal window after the last paid term, with no grace on a scheduled stop.
+  A past-due Stripe update or a member refresh retains the prior paid dates
+  and tier. A failed pod renewal also retains its last paid date.
+- `shared/communityPricing.ts` parses USD amounts as whole cents. The offer,
+  settings, tiers and pods reject invalid prices before saving. Membership
+  onboarding declines new payout-only Express accounts. Existing accounts
+  continue to use Stripe's actual capabilities.
+- Before a guest signs in, fee reconciliation can match a complete community
+  checkout to its Stripe account, subscription and customer. The checkout
+  remains on hold after a full refund. This check never grants membership.
 - A checkout is a `community_join` or a `founder_subscription`. A join paid
   before signing in can carry a typed `communityHold` (refunded, disputed,
   buyer_blocked) and never grants while held; only a won dispute lifts one.

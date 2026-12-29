@@ -1,3 +1,4 @@
+import { isPlanOrPodPrice, usdPriceCents } from "../../../../shared/communityPricing";
 // A pod's settings (docs/specs/pods-v0.md, "Pod settings"): one window over
 // the pod, opened from its right column. Pitch and People are for the pod's
 // hosts and the builder; Access (listed, seats, price) and Pod (rename,
@@ -49,7 +50,7 @@ type Props = {
 function errorText(error: unknown): string {
   const code = String((error as Error)?.message ?? "");
   if (code.includes("community_checkout_unavailable")) return "To charge for a pod, connect Stripe in Manage first.";
-  if (code.includes("community_pod_price_invalid")) return "Use a price from $1 to $10,000 a month.";
+  if (code.includes("community_pod_price_invalid")) return "Enter $1 to $10,000 a month with up to two decimal places.";
   if (code.includes("community_pod_cover_invalid")) return "That image couldn't be used. Try another.";
   if (code.includes("community_pod_seat_from_plan")) return "Their plan gives them this seat. Change their plan to take it away.";
   if (code.includes("community_pod_has_payments")) return "People still pay for this pod. Remove them first (that stops their billing), then delete it.";
@@ -345,7 +346,7 @@ function AccessTab(props: Props) {
   const { pod } = props;
   const [listed, setListed] = useState(pod.visibility === "listed");
   const [seats, setSeats] = useState(pod.seats ? String(pod.seats) : "");
-  const [price, setPrice] = useState(pod.price ? String(Math.round(pod.price.amount_base_units / 100)) : "");
+  const [price, setPrice] = useState(pod.price ? String(pod.price.amount_base_units / 100) : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -354,8 +355,9 @@ function AccessTab(props: Props) {
     if (busy) return;
     setBusy(true); setError(null); setSaved(false);
     try {
+      const cents = price.trim() ? usdPriceCents(price) : 0;
+      if (cents !== 0 && !isPlanOrPodPrice(cents)) throw new Error("community_pod_price_invalid");
       await saveCloudPodDetails({ session: props.session, communityId: props.communityId, channelId: pod.channel_id, visibility: listed ? "listed" : "hidden", seats: Number(seats) || 0 });
-      const cents = (Number(price) || 0) * 100;
       if (cents !== (pod.price?.amount_base_units ?? 0)) await saveCloudPodPrice({ session: props.session, communityId: props.communityId, channelId: pod.channel_id, amountBaseUnits: cents });
       setSaved(true);
       props.onChanged();
@@ -372,7 +374,7 @@ function AccessTab(props: Props) {
         <input value={seats} onChange={(event) => setSeats(event.target.value.replace(/[^0-9]/g, ""))} placeholder="No limit" inputMode="numeric" />
       </Field>
       <Field label="Price, per month" help="On top of membership. Empty means free; members ask to join and you say yes.">
-        <span className={cx("podset-price")}>$<input value={price} onChange={(event) => setPrice(event.target.value.replace(/[^0-9]/g, ""))} placeholder="Free" inputMode="numeric" /></span>
+        <span className={cx("podset-price")}>$<input value={price} onChange={(event) => setPrice(event.target.value)} placeholder="Free" inputMode="decimal" /></span>
       </Field>
       {plans.length ? <p className={cx("sub2")}>Included with {plans.map((plan) => plan.name).join(" and ")}: members on {plans.length === 1 ? "that plan" : "those plans"} get in without paying for it separately.</p> : null}
       {pod.price ? <p className={cx("sub2")}>Now: {formatPodPrice(pod.price)}. A new price applies to people who join from now; members who pay keep theirs.</p> : null}

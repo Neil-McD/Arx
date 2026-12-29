@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { isPolynetHost, withCommunityPreview } from "../workers/polynet-edge/src/communityPage";
+import { expect, test, vi } from "vitest";
+import { handleCommunityPage, isPolynetHost, withCommunityPreview } from "../workers/polynet-edge/src/communityPage";
 import { visitorAddress, visitorHash } from "../workers/polynet-edge/src/communityCheckout";
 
 const INDEX = `<head>
@@ -67,4 +67,30 @@ test("a signed-out checkout's visitor is a keyed hash of their address, never th
   expect(hash).toMatch(/^[a-f0-9]{64}$/);
   expect(hash).not.toContain("203");
   expect(await visitorHash("203.0.113.7", "secret-b")).not.toBe(hash);
+});
+
+test("old invites preserve tier, app and return state and always fetch the current web shell", async () => {
+  const env = {
+    VITE_CONVEX_URL: "https://example.convex.cloud",
+    ASSETS: { fetch: async () => new Response(INDEX) },
+  } as Parameters<typeof handleCommunityPage>[2];
+  const query = "?plan=pro&app=app_1&period=annual&session_id=cs_test_1&utm_source=hello%20world&join=1";
+  const request = (slug: string) => handleCommunityPage(new Request("https://www.polynet.ai/c/" + slug + query), slug, env);
+  vi.stubGlobal("fetch", async () => Response.json({ status: "success", value: {
+    ok: true, listed: true, community: { slug: "new-club", name: "Latest Club" },
+  } }));
+  try {
+    const redirect = await request("old-club");
+    expect(redirect.status).toBe(307);
+    expect(redirect.headers.get("location")).toBe("/c/new-club" + query);
+    expect(redirect.headers.get("cache-control")).toBe("no-store");
+    const page = await request("new-club");
+    expect(page.status).toBe(200);
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    expect(await page.text()).toContain('content="https://www.polynet.ai/c/new-club"');
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+    const fallback = await request("old-club");
+    expect(await fallback.text()).toBe(INDEX);
+    expect(fallback.headers.get("location")).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
 });

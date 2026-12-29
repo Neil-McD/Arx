@@ -132,6 +132,13 @@ function normalizeStripeConnectOnboardingError(error: unknown): NormalizedStripe
   const rawMessage =
     normalizeDiagnosticString(candidate?.message) ||
     (error instanceof Error ? normalizeDiagnosticString(error.message) : normalizeDiagnosticString(error));
+  if (rawMessage === "stripe_connect_payouts_only") {
+    return {
+      publicMessage: "A new Stripe account here can only receive payouts. Paid memberships need direct card payments. Contact Polynet support for help.",
+      errorCode: rawMessage,
+      errorMessage: rawMessage,
+    };
+  }
   const stripeErrorCode = normalizeDiagnosticString(candidate?.code);
   const stripeErrorType = normalizeDiagnosticString(candidate?.type);
   const stripeRequestId = normalizeDiagnosticString(candidate?.requestId ?? candidate?.request_id);
@@ -224,11 +231,17 @@ function stableStripeConnectFingerprintJson(value: unknown): string {
 function buildStripeConnectAccountCreateParams(args: {
   userId: unknown;
   country: string;
+  context: "community" | "account";
 }): Stripe.AccountCreateParams {
   const country = normalizeStripeConnectCountry(args.country);
   if (!country) throw new Error("stripe_connect_country_required");
   const policy = getStripeConnectCountryPolicy(country);
   if (!policy) throw new Error("stripe_connect_country_required");
+  // Only new accounts for paid memberships need this preflight. Maintaining
+  // an existing payout destination and Standard OAuth use their own paths.
+  if (args.context === "community" && !policy.requestCardPayments) {
+    throw new Error("stripe_connect_payouts_only");
+  }
   return {
     type: policy.accountType,
     country,
@@ -351,11 +364,13 @@ async function recordStripeConnectOnboardingFailureDiagnostic(args: {
 
 async function createStripeExpressAccountForUser(args: {
   stripe: Stripe;
+  context: "community" | "account";
   userId: unknown;
   country: string;
   existingStripeAccountId?: string | null;
 }) {
   const createParams = buildStripeConnectAccountCreateParams({
+    context: args.context,
     userId: args.userId,
     country: args.country,
   });
@@ -957,6 +972,7 @@ export const startConnectOnboarding = action({
             }
             stage = "create_connect_account";
             account = await createStripeExpressAccountForUser({
+              context: args.context,
               stripe,
               userId,
               country: requestedCountry,
@@ -975,6 +991,7 @@ export const startConnectOnboarding = action({
           stage = "create_connect_account";
           const country = ensureCountryForCreate();
           account = await createStripeExpressAccountForUser({
+            context: args.context,
             stripe,
             userId,
             country,
@@ -986,6 +1003,7 @@ export const startConnectOnboarding = action({
         stage = "create_connect_account";
         const country = ensureCountryForCreate();
         account = await createStripeExpressAccountForUser({
+          context: args.context,
           stripe,
           userId,
           country,

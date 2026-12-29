@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { expect, test, vi } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
 import { getCommunityAndMembership, requireCommunityChatAccess, resolveCommunityLens } from "./communityCore";
@@ -181,6 +181,9 @@ test("a ready Stripe account supports immediate launch and explicit activation a
   const owner = t.withIdentity({ subject: "free-founder-subject" });
   const offer = { name: "First light", oneLiner: "Early swims", avatarUrl: "https://example.com/p.png", bannerUrl: "https://example.com/b.png",
     launch: { about: "Weekly", listed: true, monthlyCents: 2950 } };
+  await expect(owner.mutation(api.communityLifecycle.createCommunity, {
+    ...offer, slug: "early-swim", launch: { ...offer.launch, monthlyCents: 49 },
+  })).rejects.toThrow("community_price_invalid");
   const paused = await owner.mutation(api.communityLifecycle.createCommunity, { ...offer, slug: "early-swim" });
   await t.run(async ctx => {
     await ctx.db.insert("userStripeConnectAccounts", {
@@ -196,9 +199,65 @@ test("a ready Stripe account supports immediate launch and explicit activation a
   const saved = await owner.mutation(api.communityLifecycle.saveCommunitySettings, activate);
   expect(saved.pending_monthly_cents).toBeNull();
   await expect(owner.mutation(api.communityLifecycle.saveCommunitySettings, activate)).rejects.toThrow(/conflict/);
+  for (const monthlyAmountBaseUnits of [-1, 0, 49, 2950.9, 10_000_000]) {
+    await expect(owner.mutation(api.communityLifecycle.saveCommunitySettings, {
+      ...activate, expectedSettingsRevision: saved.settings_revision, monthlyAmountBaseUnits,
+    })).rejects.toThrow("community_price_invalid");
+  }
   await owner.mutation(api.communityLifecycle.createCommunity, { ...offer, slug: "ready-swim" });
   for (const communitySlug of ["early-swim", "ready-swim"]) {
     expect(await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug }))
       .toMatchObject({ available: true, listed: communitySlug === "ready-swim", gate: "checkout", plans: [{ price: "$29.50", billing_period: "monthly" }] });
   }
+
+  await owner.mutation(api.communityLifecycle.saveCommunitySettings, {
+    ...activate, slug: "dawn-swim", expectedSettingsRevision: saved.settings_revision,
+  });
+  expect(await t.query(internal.communityCommerce.resolvePublicCommunityCheckoutConfigInternal, {
+    communitySlug: "early-swim", billingPeriod: "monthly",
+  })).toMatchObject({ communityId: paused.id, communitySlug: "dawn-swim", amountBaseUnits: 2950, providerAccountId: "acct_swim" });
+});
+
+test("renames keep invitations, approval and archive status attached to exactly one community", async () => {
+  const t = convexTest(schema, modules);
+  await founder(t);
+  await founder(t, "visitor");
+  const owner = t.withIdentity({ subject: "free-founder-subject" });
+  const visitor = t.withIdentity({ subject: "visitor-subject" });
+  const name = "Sunrise Swim";
+  const created = await owner.mutation(api.communityLifecycle.createCommunity, { name, slug: "sunrise-swim", entryPolicy: "approval" });
+  const communityId = created.id as any;
+  const read = () => owner.query(api.communityLifecycle.getCommunitySettings, { communityId });
+  const rename = (slug: string, expectedSettingsRevision: number) => owner.mutation(
+    api.communityLifecycle.saveCommunitySettings, { communityId, name, slug, expectedSettingsRevision },
+  );
+  const original = await read();
+  const second = await rename("dawn-swimmers", original.settings_revision);
+  await expect(rename("stale-name", original.settings_revision)).rejects.toThrow(/conflict/);
+  const third = await rename("sun-club", second.settings_revision);
+  const invite = { communitySlug: "sunrise-swim" };
+  const request = { ...invite, authSubject: "visitor-subject" };
+  const page = () => t.query(api.communityLanding.getCommunityLandingPage, invite);
+  expect(await page()).toMatchObject({ ok: true, community: { slug: "sun-club" }, listed: false });
+  expect(await owner.query(api.communityAccessQueries.getMyCommunityAccessBySlug, invite))
+    .toMatchObject({ community_id: communityId, can_read_chat: true });
+  await visitor.mutation(api.communityLanding.joinCommunityFromLanding, request);
+  expect(await visitor.query(api.communityLanding.getCommunityLandingPage, { ...request, communitySlug: "dawn-swimmers" }))
+    .toMatchObject({ viewer: { state: "pending" } });
+  await visitor.mutation(api.communityLanding.cancelCommunityJoinRequestFromLanding, request);
+  const claim = (slug: string) => visitor.mutation(api.communityLifecycle.createCommunity, { slug, name: "Another club" });
+  await expect(claim("sunrise-swim")).rejects.toThrow("community_slug_taken");
+  const other = await claim("another-club");
+  const details = await visitor.query(api.communityLifecycle.getCommunitySettings, { communityId: other.id as any });
+  await expect(visitor.mutation(api.communityLifecycle.saveCommunitySettings, {
+    communityId: other.id as any, name: details.name, slug: "dawn-swimmers", expectedSettingsRevision: details.settings_revision,
+  })).rejects.toThrow("community_slug_taken");
+  const reverted = await rename("sunrise-swim", third.settings_revision);
+  expect(await page()).toMatchObject({ community: { slug: "sunrise-swim" } });
+  await rename("sun-club", reverted.settings_revision);
+  expect(await page()).toMatchObject({ community: { slug: "sun-club" } });
+  await owner.mutation(api.communityColdArchive.archiveCommunity, { communityId });
+  expect(await page()).toEqual({ ok: false });
+  await expect(claim("sunrise-swim")).rejects.toThrow("community_slug_taken");
+  await expect(visitor.mutation(api.communityLanding.joinCommunityFromLanding, request)).rejects.toThrow("community_archived");
 });

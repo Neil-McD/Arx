@@ -6,6 +6,7 @@ import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
 
 const {
   oauthTokenMock,
+  createAccountMock,
   retrieveAccountMock,
   createLoginLinkMock,
   retrieveSubscriptionMock,
@@ -14,6 +15,7 @@ const {
   verifyWebhookMock,
 } = vi.hoisted(() => ({
   oauthTokenMock: vi.fn(),
+  createAccountMock: vi.fn(),
   retrieveAccountMock: vi.fn(),
   createLoginLinkMock: vi.fn(),
   retrieveSubscriptionMock: vi.fn(),
@@ -33,6 +35,7 @@ vi.mock("./stripeCore", async (importOriginal) => {
           token: oauthTokenMock,
         },
         accounts: {
+          create: createAccountMock,
           retrieve: retrieveAccountMock,
           createLoginLink: createLoginLinkMock,
         },
@@ -71,6 +74,7 @@ describe("Slice 3: Stripe Connect Standard OAuth (link existing Stripe account)"
     vi.stubEnv("PUBLIC_APP_URL", "https://www.polynet.ai");
     oauthTokenMock.mockReset();
     retrieveAccountMock.mockReset();
+    createAccountMock.mockReset();
     createLoginLinkMock.mockReset();
     retrieveSubscriptionMock.mockReset();
     retrieveInvoiceMock.mockReset();
@@ -80,6 +84,55 @@ describe("Slice 3: Stripe Connect Standard OAuth (link existing Stripe account)"
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it("preflights new Express membership accounts without disrupting payout maintenance or Standard OAuth", async () => {
+    const t = convexTest(schema, modules);
+    const subject = "preflight-founder";
+    const userId = await t.run(ctx => seedFounder(ctx, subject, "founder@example.com"));
+    const founder = t.withIdentity({ subject });
+    const start = (country: string, mode: "express" | "standard" = "express") =>
+      founder.action(api.creatorCommerce.startConnectOnboarding, { authSubject: subject, context: "community", country, mode, communitySlug: "club" });
+    await expect(start("kw")).rejects.toThrow("can only receive payouts");
+    expect(createAccountMock).not.toHaveBeenCalled();
+    expect(await t.query(internal.creatorCommerce.getUserStripeConnectAccountInternal, { userId })).toBeNull();
+    expect((await start("KW", "standard")).url).toContain("https://connect.stripe.com/oauth/authorize");
+    await t.mutation(internal.creatorCommerce.syncUserStripeConnectAccountInternal, {
+      userId, stripeAccountId: "acct_payout", accountType: "express", status: "ready", country: "KW",
+      serviceAgreement: "recipient", transfersEnabled: true, detailsSubmitted: true, chargesEnabled: false,
+      payoutsEnabled: true, requirementsCurrentlyDue: [], requirementsEventuallyDue: [], requirementsDisabledReason: null, nowMs: NOW,
+    });
+    retrieveAccountMock.mockResolvedValueOnce({
+      id: "acct_payout", type: "express", country: "KW", details_submitted: true, charges_enabled: false,
+      payouts_enabled: true, capabilities: { transfers: "active" }, tos_acceptance: { service_agreement: "recipient" },
+    });
+    createLoginLinkMock.mockResolvedValueOnce({ url: "https://connect.stripe.com/express/test" });
+    expect(await start("KW")).toEqual({ url: "https://connect.stripe.com/express/test" });
+    expect(createLoginLinkMock).toHaveBeenCalledWith("acct_payout");
+    expect(createAccountMock).not.toHaveBeenCalled();
+    expect((await founder.query(api.auth.getAccountCommerceStatus, { authSubject: subject }))?.stripe_connect)
+      .toMatchObject({ can_receive_community_revenue: false, service_agreement: "recipient" });
+  });
+
+  it("eligible Express onboarding requests card payments and transfers on the same account", async () => {
+    const t = convexTest(schema, modules);
+    const subject = "eligible-founder";
+    await t.run(ctx => seedFounder(ctx, subject, "eligible@example.com"));
+    createAccountMock.mockResolvedValueOnce({
+      id: "acct_eligible", type: "express", country: "US", details_submitted: true, charges_enabled: true,
+      payouts_enabled: true, capabilities: { transfers: "active", card_payments: "active" },
+    });
+    createLoginLinkMock.mockResolvedValueOnce({ url: "https://connect.stripe.com/express/test" });
+    const founder = t.withIdentity({ subject });
+    await founder.action(api.creatorCommerce.startConnectOnboarding, {
+      authSubject: subject, context: "community", country: "US", mode: "express", communitySlug: "club",
+    });
+    expect(createAccountMock).toHaveBeenCalledTimes(1);
+    expect(createAccountMock.mock.calls[0][0]).toMatchObject({
+      type: "express", country: "US", capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
+    });
+    expect((await founder.query(api.auth.getAccountCommerceStatus, { authSubject: subject }))?.stripe_connect)
+      .toMatchObject({ can_receive_community_revenue: true });
   });
 
   it("links an existing Standard Stripe account via single-use OAuth state, opens dashboard.stripe.com directly, and rejects state replay or cross-user claim", async () => {

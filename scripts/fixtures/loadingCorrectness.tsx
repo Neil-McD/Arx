@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { WebCommunitySettingsSection } from "../../apps/web/src/components/WebCommunitySettingsSection";
+import { useWebCommunitySettingsController } from "../../apps/web/src/controllers/useWebCommunitySettingsController";
+import { useWebCommunitySettingsUiController } from "../../apps/web/src/controllers/useWebCommunitySettingsUiController";
+import { useWebCommunityAdminUiController } from "../../apps/web/src/controllers/useWebCommunityAdminUiController";
+import { buildWebCommunitySettingsProjectionBindings } from "../../apps/web/src/controllers/buildWebCommunitySettingsBindings";
 import { WebCommunityLaunchStep } from "../../apps/web/src/components/WebCommunityLaunchStep";
 import { WebCommunityLandingPage } from "../../apps/web/src/components/WebCommunityLandingPage";
 import { MemberBillingRow } from "../../apps/web/src/components/MemberBillingSettings";
@@ -50,6 +55,7 @@ const profile = {
 let pending: Array<ReturnType<typeof deferred> & { kind: string; args: any }> =
   [];
 (window as any).fixtureRequest = (kind: string, args: any) => {
+  if (kind === "prepareCloudCommunityBrandingField") return Promise.resolve({ url: null, storageId: null });
   const request = { ...deferred(), kind, args };
   pending.push(request);
   return request.promise;
@@ -247,6 +253,40 @@ function useProfileHarness(props: any) {
   return { ui, admin, cloudProfile, profiles };
 }
 
+function FounderSettingsFixture({ pane, connected = true }: { pane: "community" | "plans"; connected?: boolean }) {
+  const settingsUi = useWebCommunitySettingsUiController();
+  const adminUi = useWebCommunityAdminUiController();
+  const owner = session("owner");
+  const settingsController = useWebCommunitySettingsController({
+    activeCommunityId: "pilot", session: owner, settingsUi, adminUi,
+    ensureSession: async () => owner, setCommunities: () => {}, onCommunityIdentityChanged: () => {},
+  } as any);
+  useEffect(() => {
+    settingsUi.applyCommunitySettingsSnapshot({
+      communityId: "pilot", settingsRevision: 7, name: "Night Swim", slug: "night-swim", visibility: "unlisted",
+      about: "Weekly swims", oneLiner: "After dark", pricing: { mode: connected ? "monthly" : "free", monthly: connected ? "29.5" : "", annual: "" },
+      avatarUrl: null, avatarStorageId: null, bannerUrl: null, bannerStorageId: null,
+      avatarFocusX: 0.5, avatarFocusY: 0.5, avatarZoom: 1, bannerFocusX: 0.5, bannerFocusY: 0.5, bannerZoom: 1,
+    } as any);
+  }, []);
+  const { settingsState, settingsActions } = buildWebCommunitySettingsProjectionBindings({
+    administration: { adminUi, settingsUi, analytics: {}, agentConfigUi: {} }, settingsController, imageUpload: {},
+  } as any);
+  const props = {
+    activeCommunity: { id: "pilot", slug: "night-swim", name: "Night Swim" }, activePane: pane,
+    hasSession: true, session: owner, ensureSession: async () => null, onSelectPane: () => {},
+    communitySettingsLayer: "owner", canManageCommunitySettings: true, canManageMembersActiveCommunity: true,
+    canViewActiveCommunitySettings: true, isResolvingCommunityAccess: false,
+    accountCommerceStatus: { platform_fee_bps: 290, stripe_connect: {
+      status: connected ? "ready" : "not_connected", country: connected ? "US" : null, account_id: connected ? "acct_pilot" : null,
+      can_connect_existing_stripe: !connected, can_receive_community_revenue: connected,
+    } },
+    state: settingsState, actions: { ...settingsActions, communityInitials: () => "NS" },
+    startStripeConnectOnboarding: (args: any) => (window as any).fixtureRequest("startStripe", args),
+  };
+  return <div style={{ width: document.documentElement.dataset.layout === "phone" ? 350 : 690, padding: 16 }}><WebCommunitySettingsSection {...props as any} /></div>;
+}
+
 (window as any).runLoadingProof = async (baseline = false) => {
   const results: Array<{ name: string; error?: string }> = [];
   async function test(name: string, run: () => Promise<void>) {
@@ -277,6 +317,102 @@ function useProfileHarness(props: any) {
       target!.click();
       await tick();
     };
+    const setInput = async (id: string, value: string) => {
+      const input = document.getElementById(id) as HTMLInputElement;
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await tick();
+      input.blur();
+      await tick();
+    };
+    const writes = () => pending.filter(item => item.kind === "saveCloudCommunitySettings");
+    await test("founder · changing address requires a click and other autosaves retain the current address", async () => {
+      flushSync(() => root.render(<FounderSettingsFixture pane="community" />));
+      await tick();
+      await setInput("settings-community-slug", "xx");
+      assert(button("Change address")?.disabled, "invalid address could be saved");
+      await setInput("settings-community-slug", "pond-swim");
+      assert(!writes().length && document.body.textContent?.includes("Old links will still work"), "address was saved on blur");
+      await click("Cancel");
+      assert(!writes().length && !button("Change address"), "address cancellation wrote settings");
+      await setInput("settings-community-slug", "new-swim");
+      assert(document.querySelector(".settings-v1-status")?.textContent === "Unsaved", "unconfirmed rename claimed it was saved");
+      await (window as any).captureLoadingProofState("address-draft");
+      await setInput("settings-community-name", "Night swimmers");
+      assert(writes().length === 1 && writes()[0].args.slug === "night-swim", "name autosave included unconfirmed address");
+      const saveResult = (slug: string, revision: number) => ({
+        name: "Night swimmers", slug, community_id: "pilot", visibility: "unlisted", settings_revision: revision,
+        pricing: { mode: "monthly", monthly_amount_base_units: 2950, annual_amount_base_units: null },
+      });
+      writes()[0].resolve(saveResult("night-swim", 8));
+      await tick();
+      await click("Change address");
+      assert(writes().length === 2 && writes()[1].args.slug === "new-swim" && writes()[1].args.expectedSettingsRevision === 8 &&
+        writes()[1].args.monthlyAmountBaseUnits === 2950, "address save lost latest price or revision");
+      writes()[1].resolve(saveResult("new-swim", 9));
+      await tick();
+      assert(!button("Change address") && document.body.textContent?.includes("/c/new-swim"), "address did not settle");
+    });
+    await test("founder · a long invitation and payment warning fit the phone layout", async () => {
+      const html = document.documentElement;
+      const previous = html.dataset.layout;
+      html.dataset.layout = "phone";
+      try {
+        const fits = () => {
+          for (const row of document.querySelectorAll(".settings-v1-row")) {
+            assert(row.scrollWidth <= row.clientWidth + 1, "row wider than phone: " + row.textContent);
+          }
+        };
+        flushSync(() => root.render(<FounderSettingsFixture pane="community" />));
+        await tick();
+        await setInput("settings-community-slug", "a".repeat(32));
+        fits();
+        await (window as any).captureLoadingProofState("address-phone");
+        flushSync(() => root.render(<FounderSettingsFixture key="payments" pane="plans" connected={false} />));
+        await tick();
+        const country = document.getElementById("stripe-country") as HTMLSelectElement;
+        country.value = "KW";
+        country.dispatchEvent(new Event("change", { bubbles: true }));
+        await tick();
+        fits();
+        await (window as any).captureLoadingProofState("payout-phone");
+      } finally {
+        if (previous) html.dataset.layout = previous;
+        else delete html.dataset.layout;
+      }
+    });
+    await test("founder · invalid prices do not mutate, a failed save waits for an explicit retry", async () => {
+      flushSync(() => root.render(<FounderSettingsFixture pane="plans" />));
+      await tick();
+      await setInput("pricing-monthly", "-29");
+      assert(!writes().length && document.body.textContent?.includes("decimal places"), "malformed price saved or unexplained");
+      await setInput("pricing-monthly", "29.99");
+      assert(writes().length === 1 && writes()[0].args.monthlyAmountBaseUnits === 2999, "valid cents were changed");
+      writes()[0].reject(new Error("offline"));
+      await tick();
+      await tick();
+      assert(writes().length === 1 && button("Retry save"), "automatic retry loop after failure");
+      await click("Retry save");
+      assert(writes().length === 2 && writes()[1].args.monthlyAmountBaseUnits === 2999, "price retry changed the offer");
+    });
+    await test("founder · payout-only business country explains the limit before launching Stripe", async () => {
+      flushSync(() => root.render(<FounderSettingsFixture pane="plans" connected={false} />));
+      await tick();
+      const country = document.getElementById("stripe-country") as HTMLSelectElement;
+      const choose = async (code: string) => {
+        country.value = code;
+        country.dispatchEvent(new Event("change", { bubbles: true }));
+        await tick();
+      };
+      await choose("KW");
+      assert(button("Create new payout account")?.disabled && document.body.textContent?.includes("Kuwait"), "payout-only account could be created");
+      assert(button("Connect existing Stripe")?.disabled === false && !pending.length, "existing account was blocked or Stripe opened");
+      await (window as any).captureLoadingProofState("payout-country");
+      await choose("US");
+      await click("Create new payout account");
+      assert(pending.length === 1 && pending[0].kind === "startStripe" && pending[0].args.country === "US", "eligible account creation failed");
+    });
     await test("member billing · annual stop requires one explicit confirmation and keeps the recorded term", async () => {
       const page = await mountHook(props => props, bill, render);
       assert(document.body.textContent?.includes("/year"), "annual price was lost");

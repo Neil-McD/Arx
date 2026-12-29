@@ -243,6 +243,23 @@ export async function attachPaidCheckoutsForVerifiedEmail(ctx: any, userId: any,
   return attached;
 }
 
+// A paid guest can be refunded before claiming a membership. In that case the
+// completed checkout is the proof of community commerce for fee reconciliation.
+export const hasCompletedGuestPaymentInternal = internalQuery({
+  args: { providerAccountId: v.string(), providerSubscriptionId: v.string(), providerCustomerId: v.string() },
+  handler: async (ctx, args) => {
+    const checkout = await ctx.db.query("checkoutSessions")
+      .withIndex("by_providerSubscriptionId", q => q.eq("providerSubscriptionId", args.providerSubscriptionId))
+      .filter(q => q.and(
+        q.eq(q.field("providerAccountId"), args.providerAccountId),
+        q.eq(q.field("providerCustomerId"), args.providerCustomerId),
+        q.eq(q.field("mode"), "community_join"),
+        q.eq(q.field("status"), "complete"),
+      )).first();
+    return Boolean(checkout?.buyerSecretHash && checkout.communityId && checkout.pricePointId && checkout.providerCheckoutSessionId);
+  },
+});
+
 export const revokeUngrantedCommunityCheckoutInternal = internalMutation({
   args: { providerAccountId: v.string(), providerSubscriptionId: v.string(), revokedReason: v.string() },
   handler: async (ctx, args) => {

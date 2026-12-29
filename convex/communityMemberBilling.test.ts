@@ -621,3 +621,11 @@ test("pod cancellation on a stale bill never removes a current free seat", async
   expect(await t.run(ctx => ctx.db.query("communityChannelParticipants").first())).toMatchObject({ status: "active" });
   expect(stripe.cancel).not.toHaveBeenCalled();
 });
+
+test("refreshing a failed pod renewal preserves its last paid date", async () => {
+  const { podId, t, open } = await fixture();
+  const previousEnd = now - 1000;
+  await t.run(ctx => ctx.db.patch(podId, { currentPeriodEndAt: previousEnd }));
+  expect(await open(podId, "refresh")).toEqual({ url: null });
+  expect(await t.run(ctx => ctx.db.get(podId))).toMatchObject({ currentPeriodEndAt: previousEnd, status: "past_due" });
+});

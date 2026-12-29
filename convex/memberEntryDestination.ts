@@ -1,3 +1,4 @@
+import { communityAtAddress } from "./communityAddresses";
 import { action, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
@@ -88,10 +89,7 @@ export const resolveMemberEntryDestinationInternal = internalQuery({
     let targetCommunityId = args.communityId ?? null;
 
     if (!targetCommunityId && requestedSlug) {
-      const requestedCommunity = await ctx.db
-        .query("communities")
-        .withIndex("by_slug", (q) => q.eq("slug", requestedSlug))
-        .first();
+      const requestedCommunity = await communityAtAddress(ctx, requestedSlug);
       if (!requestedCommunity) throw new Error("community_not_found");
       targetCommunityId = requestedCommunity._id;
     }

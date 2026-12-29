@@ -1,3 +1,4 @@
+import { communityAtAddress } from "./communityAddresses";
 import { hasActiveAppGrant } from "./communityCore";
 import { memberAccessChanged } from "./communityPlanPods";
 import { BASE_TIER_KEY } from "./communityHeldTiers";
@@ -573,6 +574,11 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
           ? undefined
           : current?.riskStateChangedAt;
 
+    // Stripe rolls the billing cycle forward before a renewal is collected.
+    // An unpaid invoice must not buy the next term or a higher tier. Both
+    // webhooks and member-initiated refreshes write through this path.
+    const unpaidRenewal = source === "stripe" && sameSubscription && status === "past_due";
+    if (unpaidRenewal && current?.pricePointId) pricePointId = current.pricePointId;
     const previousPeriodEndAt = current?.currentPeriodEndAt;
     const previousCancelAtPeriodEnd = Boolean(
       current?.cancelAtPeriodEnd || previousStatus === "cancel_at_period_end",
@@ -583,14 +589,8 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       providerAccountId: providerAccountId || current?.providerAccountId,
       providerSubscriptionId: nextProviderSubscriptionId,
       providerCustomerId: nextProviderCustomerId,
-      currentPeriodStartAt:
-        typeof currentPeriodStartAt === "number"
-          ? currentPeriodStartAt
-          : current?.currentPeriodStartAt,
-      currentPeriodEndAt:
-        typeof currentPeriodEndAt === "number"
-          ? currentPeriodEndAt
-          : current?.currentPeriodEndAt,
+      currentPeriodStartAt: unpaidRenewal ? current?.currentPeriodStartAt : currentPeriodStartAt ?? current?.currentPeriodStartAt,
+      currentPeriodEndAt: unpaidRenewal ? previousPeriodEndAt : currentPeriodEndAt ?? previousPeriodEndAt,
       lastProviderEventCreatedAt: nextLastProviderEventCreatedAt,
       providerCanceled: nextProviderCanceled,
       cancelRequestedAt: sameSubscription ? current?.cancelRequestedAt : undefined,
@@ -798,10 +798,7 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
     const nowMs = args.nowMs ?? Date.now();
     const slug = normalizeSlug(args.communitySlug);
     const billingPeriod = normalizeBillingPeriod(args.billingPeriod);
-    const community = (await ctx.db
-      .query("communities")
-      .withIndex("by_slug", (q: any) => q.eq("slug", slug))
-      .first()) as CommunityLike | null;
+    const community = (await communityAtAddress(ctx, slug)) as CommunityLike | null;
     if (!community) throw new Error("community_not_found");
     const lifecycle = normalizeCommunityLifecycle(community);
     if (lifecycle.status !== "active") throw new Error("community_archived");

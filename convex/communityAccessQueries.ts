@@ -1,3 +1,4 @@
+import { communityAtAddress } from "./communityAddresses";
 import { query } from "./_generated/server";
 import { v } from "convex/values";
 import { communityIsActive } from "../shared/communityLifecycle";
@@ -60,10 +61,7 @@ export const getMyCommunityAccessBySlug = query({
     });
     (args as { userId?: any }).userId = userId;
     const slug = normalizeSlug(args.communitySlug);
-    const community = (await ctx.db
-      .query("communities")
-      .withIndex("by_slug", (q) => q.eq("slug", slug))
-      .first()) as CommunityLike | null;
+    const community = (await communityAtAddress(ctx, slug)) as CommunityLike | null;
     if (!community || !communityIsActive(community)) return null;
     const membershipRows = (await ctx.db
       .query("communityMemberships")

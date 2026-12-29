@@ -84,6 +84,7 @@ export function useWebCommunitySettingsUiController() {
 
   const markCommunitySettingsDirty = useCallback(() => {
     communitySettingsDraftRevisionRef.current += 1;
+    setCommunitySettingsError(null);
     setCommunitySettingsDirty(true);
   }, [setCommunitySettingsDirty]);
 

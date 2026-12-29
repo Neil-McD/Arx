@@ -655,3 +655,19 @@ test("public config exposes canonical admission policy and sellable paid plans o
     join_url: "https://www.polynet.ai/c/club",
   });
 });
+
+test("a connected site configured before a rename still gets the current join link", async () => {
+  vi.stubEnv("ARX_PUBLIC_APP_URL", "https://www.polynet.ai/");
+  const { t, clientId, communityId, owner } = await setup();
+  const before = await owner.query(api.communityLifecycle.getCommunitySettings, { communityId });
+  await owner.mutation(api.communityLifecycle.saveCommunitySettings, {
+    communityId, name: before.name, slug: "renamed-club", expectedSettingsRevision: before.settings_revision,
+  });
+  const res = await t.fetch(config, { headers: { origin } });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({
+    client_id: clientId, community: { slug: "renamed-club" },
+    admission: { entry: "open", join_url: "https://www.polynet.ai/c/renamed-club" },
+  });
+  noCors(await t.fetch(config, { headers: { origin: "https://other.example.com" } }));
+});

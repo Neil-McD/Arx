@@ -507,9 +507,8 @@ describe("Cloudflare Worker community landing, checkout, MCP proxy, source fetch
       env,
     );
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe(
-      "public, max-age=0, s-maxage=60, stale-while-revalidate=600",
-    );
+    // Do not serve retired module URLs or an old address after a release.
+    expect(res.headers.get("cache-control")).toBe("no-store");
     const html = await res.text();
     expect(html).toContain("<title>Builders &amp; Founders · Polynet</title>");
     expect(html).toContain('<meta property="og:image" content="https://cdn.polynet.ai/banner.png" />');

@@ -149,7 +149,6 @@ export function buildWebCommunitySettingsProjectionBindings(params: {
       setCommunitySettingsAvatarFocusY: settingsUi.setCommunitySettingsAvatarFocusY,
       setCommunitySettingsAvatarZoom: settingsUi.setCommunitySettingsAvatarZoom,
       setCommunitySettingsName: settingsUi.setCommunitySettingsName,
-      setCommunitySettingsSlug: settingsUi.setCommunitySettingsSlug,
       setCommunitySettingsOneLiner: settingsUi.setCommunitySettingsOneLiner,
       setCommunitySettingsAbout: settingsUi.setCommunitySettingsAbout,
       setCommunitySettingsVisibility: settingsUi.setCommunitySettingsVisibility,

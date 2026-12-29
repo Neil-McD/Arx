@@ -46,3 +46,19 @@ test("a linked existing Standard Stripe account and a deauthorized account show 
   expect(deauthorized.isReady).toBe(false);
   expect(deauthorized.statusMessage).toMatch(/disconnected from Polynet/i);
 });
+
+test("Express eligibility is clear before creation, while existing accounts retain their own status", () => {
+  const fresh = { status: "not_connected", account_id: null, country: null, service_agreement: null, can_receive_community_revenue: false };
+  const view = (selectedCountry: string, account: Record<string, unknown>) => buildStripeConnectPresentation({
+    surface: "community", selectedCountry, accountCommerceStatus: status(account),
+  });
+  expect(view("KW", fresh).newAccountWarning).toContain("Kuwait");
+  expect(view("KW", fresh).newAccountWarning).toContain("cannot take membership payments");
+  expect(view("US", fresh).newAccountWarning).toBeNull();
+  const pending = { ...fresh, account_id: "acct_test", account_type: "express", country: "KW",
+    status: "pending_requirements", service_agreement: "recipient" };
+  expect(view("KW", pending).newAccountWarning).toBeNull();
+  expect(view("KW", pending).statusMessage).toContain("payouts only");
+  expect(view("KW", { ...pending, service_agreement: "full", country: "US" }).newAccountWarning).toContain("Kuwait");
+  expect(view("KW", { account_id: "acct_existing", account_type: "standard" })).toMatchObject({ isReady: true, newAccountWarning: null });
+});

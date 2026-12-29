@@ -1,3 +1,5 @@
+import { isMembershipPrice } from "../shared/communityPricing";
+import { checkCommunityAddress, rememberCommunityAddress } from "./communityAddresses";
 import { internal } from "./_generated/api";
 import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
@@ -168,11 +170,11 @@ function requireCommunityPublishReadinessTransition(input: {
   }
 }
 
-function normalizePlanAmount(value: unknown): number | null {
+function normalizePlanAmount(value: unknown, current: number | null): number | null {
   if (value === null || value === undefined) return null;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return Math.max(1, Math.floor(parsed));
+  if (value === current) return current;
+  if (!isMembershipPrice(value)) throw new Error("community_price_invalid");
+  return value;
 }
 
 function sameOptionalId(left: unknown, right: unknown): boolean {
@@ -289,8 +291,8 @@ function resolveCommunitySettingsState(args: any, community: CommunityLike, curr
   annualAmount: number | null;
 }) {
   const normalizedSlug = normalizeSlug(args.slug);
-  const monthlyAmount = normalizePlanAmount(args.monthlyAmountBaseUnits);
-  const annualAmount = normalizePlanAmount(args.annualAmountBaseUnits);
+  const monthlyAmount = normalizePlanAmount(args.monthlyAmountBaseUnits, currentPricing.monthlyAmount);
+  const annualAmount = normalizePlanAmount(args.annualAmountBaseUnits, currentPricing.annualAmount);
   if (monthlyAmount !== null && annualAmount !== null) {
     throw new Error("community_pricing_mode_invalid");
   }
@@ -669,15 +671,11 @@ export async function createCommunityForOwner(
     if (!operatorComped && !founderSubscription) await requireOwnerBelowFreeCommunityLimit(ctx, ownerId);
     const slug = normalizeSlug(args.slug);
     requireCommunitySlugShape(slug);
-    const existing = await ctx.db
-      .query("communities")
-      .withIndex("by_slug", (q) => q.eq("slug", slug))
-      .first();
-    if (existing) throw new Error("community_slug_taken");
+    await checkCommunityAddress(ctx, slug);
 
     const launch = args.launch;
     const cents = launch?.monthlyCents;
-    if (cents != null && (!Number.isSafeInteger(cents) || cents <= 0 || cents > 9_999_999)) {
+    if (cents != null && !isMembershipPrice(cents)) {
       throw new Error("community_price_invalid");
     }
     const blocked = cents != null && await paidCommunityPricingBlocker({ ctx, ownerId, nowMs });
@@ -884,14 +882,6 @@ async function saveCommunitySettingsCore(ctx: any, args: any) {
   }
   const paused = pending && !activate && !args.switchLaunchToFree;
   if (paused && settingsState.nextVisibility === "published") throw new Error("community_launch_pending");
-  const existingBySlug = (await ctx.db
-    .query("communities")
-    .withIndex("by_slug", (q: any) => q.eq("slug", settingsState.normalizedSlug))
-    .first()) as CommunityLike | null;
-  if (existingBySlug && String(existingBySlug._id) !== String(args.communityId)) {
-    throw new Error("community_slug_taken");
-  }
-
   await requireCommunitySettingsPermissions({
     ctx,
     communityId: args.communityId,
@@ -915,7 +905,11 @@ async function saveCommunitySettingsCore(ctx: any, args: any) {
   ) {
     await assertUnclaimedPublicImageStorageId(ctx, settingsState.nextBannerStorageId, "community_banner_invalid");
   }
-  if (settingsState.normalizedSlug !== String(community.slug ?? "")) requireCommunitySlugShape(settingsState.normalizedSlug);
+  if (settingsState.normalizedSlug !== community.slug) {
+    requireCommunitySlugShape(settingsState.normalizedSlug);
+    await checkCommunityAddress(ctx, settingsState.normalizedSlug, community._id);
+    await rememberCommunityAddress(ctx, community._id, community.slug, nowMs);
+  }
 
   await ctx.db.patch(community._id as any, {
     name: settingsState.nextName,

@@ -26,6 +26,9 @@ const mocks = {
   "shared/cloudCommunityAdminGateway.ts": gateway([
     "leaveCloudCommunity",
     "fetchCloudCommunitySettings",
+    "fetchCloudCommunityMemberSettingsRow",
+    "saveCloudCommunityMemberSettings",
+    "saveCloudCommunitySettings",
     "archiveCloudCommunity",
     "restoreCloudCommunityWithoutPayment",
     "banCloudCommunityMember",
@@ -157,7 +160,7 @@ try {
   const output = join(root, "artifacts/loading-correctness");
   await mkdir(output, { recursive: true });
   await page.exposeFunction("captureLoadingProofState", async (name) => {
-    assert(["events-session-error", "profile-session-error", "events-ongoing", "events-history", "events-agenda", "events-agenda-history", "member-billing", "member-billing-phone"].includes(name));
+    assert(["events-session-error", "profile-session-error", "events-ongoing", "events-history", "events-agenda", "events-agenda-history", "member-billing", "member-billing-phone", "address-draft", "payout-country", "address-phone", "payout-phone"].includes(name));
     await page.screenshot({ path: join(output, `${name}.png`) });
   });
   const results = await page.evaluate(

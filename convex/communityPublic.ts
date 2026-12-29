@@ -1,3 +1,4 @@
+import { communityAtAddress } from "./communityAddresses";
 import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
@@ -96,10 +97,7 @@ export const resolvePublicFunnelBySlug = query({
   },
   handler: async (ctx, args) => {
     const slug = normalizeSlug(args.communitySlug);
-    const community = (await ctx.db
-      .query("communities")
-      .withIndex("by_slug", (q) => q.eq("slug", slug))
-      .first()) as CommunityLike | null;
+    const community = (await communityAtAddress(ctx, slug)) as CommunityLike | null;
     if (!community || !communityIsActive(community)) return { ok: false };
 
     const activePlan = await publicBasePlan(ctx, community);

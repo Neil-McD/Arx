@@ -1,3 +1,4 @@
+import { isValidCommunitySlug } from "../../../../shared/communitySlug";
 import { CommunityMyPlanSection } from "./CommunityMyPlanSection";
 import { CommunityConnectedAppsSection } from "./CommunityConnectedAppsSection";
 import { CommunityPlansSection } from "./CommunityPlansSection";
@@ -206,8 +207,6 @@ type WebCommunitySettingsSectionProps = {
     openCommunityAvatarFocusModal: () => void;
     closeCommunityAvatarFocusModal: () => void;
     setCommunitySettingsName: (value: string) => void;
-    setCommunitySettingsSlug: (value: string) => void;
-    slugifyCommunityName: (value: string) => string;
     setCommunitySettingsOneLiner: (value: string) => void;
     setCommunitySettingsAbout: (value: string) => void;
     setCommunitySettingsVisibility: (value: string) => void;
@@ -216,7 +215,7 @@ type WebCommunitySettingsSectionProps = {
     setCommunitySettingsPriceUsdAnnual: (value: string) => void;
     handleCancelCommunitySettings: () => void;
     handleReloadLatestCommunitySettings: () => Promise<void> | void;
-    handleSaveCommunitySettings: (launchChoice?: "paid" | "free") => Promise<void> | void;
+    handleSaveCommunitySettings: (launchChoice?: "paid" | "free", newSlug?: string) => Promise<void> | void;
     handleToggleCommunityMute: (value: boolean) => Promise<void> | void;
     handleLeaveCommunity: () => Promise<void> | void;
     handleArchiveCommunity: () => Promise<void> | void;
@@ -228,10 +227,54 @@ type SharedSettingsProps = Pick<WebCommunitySettingsSectionProps, "state" | "act
 // The sections that share the community's saved form.
 const FORM_PANES: CommunitySettingsPane[] = ["community", "plans", "app"];
 
-// General as rows (after Linear's settings). Everything saves as you change it
-// (see useAutosave below); Archive sits at the bottom.
+// An address goes on every invitation. Keep it outside the autosaved draft
+// so typing, tabbing away, and saving a different field cannot change it.
+function CommunityAddressRow({ state, actions, onDraftChange }: SharedSettingsProps & {
+  onDraftChange: (changed: boolean) => void;
+}) {
+  const saved = state.communitySettingsSlug;
+  const [draft, setDraft] = useState(saved);
+  const proposed = draft.trim().toLowerCase();
+  const changed = proposed !== saved;
+  const valid = isValidCommunitySlug(proposed);
+  useEffect(() => {
+    onDraftChange(changed);
+    return () => onDraftChange(false);
+  }, [changed, onDraftChange]);
+  const updateDraft = (value: string) => {
+    if (state.communitySettingsError && !state.isCommunitySettingsDirty && !state.communitySettingsConflict) {
+      actions.handleCancelCommunitySettings();
+    }
+    setDraft(value);
+  };
+  const busy = state.isSavingCommunitySettings || state.isCommunitySettingsDirty ||
+    state.isProcessingCommunitySettingsBanner || state.communitySettingsConflict;
+  return (
+    <SettingsRow label="Address" htmlFor="settings-community-slug" help={
+      <span id="settings-address-preview" aria-live="polite">
+        Current link · /c/{saved}
+        {changed && <><br />{valid
+          ? <>New link · /c/{proposed}<br />Old links will still work.</>
+          : "Use 3–32 letters, numbers or hyphens. Start and end with a letter or number."}</>}
+      </span>
+    }>
+      <input id="settings-community-slug" className="settings-v1-input" type="text" value={draft}
+        autoCapitalize="none" spellCheck={false} autoComplete="off" aria-describedby="settings-address-preview"
+        aria-invalid={changed && !valid} disabled={state.isSavingCommunitySettings || state.communitySettingsConflict}
+        onChange={(event) => updateDraft(event.target.value.toLowerCase().trim())}
+        onKeyDown={(event) => { if (event.key === "Escape") updateDraft(saved); }} />
+      {changed && <>
+        <SettingsButton disabled={state.isSavingCommunitySettings} onClick={() => updateDraft(saved)}>Cancel</SettingsButton>
+        <SettingsButton variant="primary" disabled={busy || !valid}
+          onClick={() => void actions.handleSaveCommunitySettings(undefined, proposed)}>Change address</SettingsButton>
+      </>}
+    </SettingsRow>
+  );
+}
+
 function CommunityGeneralSettingsV1({
   activeCommunity,
+  onAddressDraftChange,
   isOwner,
   state,
   actions,
@@ -239,6 +282,7 @@ function CommunityGeneralSettingsV1({
   ensureSession,
 }: SharedSettingsProps & {
   activeCommunity: ActiveCommunity;
+  onAddressDraftChange: (changed: boolean) => void;
   isOwner: boolean;
   session: unknown;
   ensureSession: (session: any) => Promise<any | null>;
@@ -330,10 +374,7 @@ function CommunityGeneralSettingsV1({
             onChange={(event) => { actions.setCommunitySettingsName(event.target.value); actions.markCommunitySettingsDirty(); }} />
         </SettingsRow>
         {isOwner ? (
-          <SettingsRow label="Address" htmlFor="settings-community-slug" help={`Its link: /c/${state.communitySettingsSlug || "your-community"}`}>
-            <input id="settings-community-slug" className="settings-v1-input" type="text" maxLength={32} value={state.communitySettingsSlug}
-              onChange={(event) => { actions.setCommunitySettingsSlug(actions.slugifyCommunityName(event.target.value)); actions.markCommunitySettingsDirty(); }} />
-          </SettingsRow>
+          <CommunityAddressRow key={activeCommunity.id + "/" + state.communitySettingsSlug} state={state} actions={actions} onDraftChange={onAddressDraftChange} />
         ) : null}
         <SettingsRow label="One-liner" htmlFor="settings-community-one-liner" help="Shown on Discover and when people join.">
           <input id="settings-community-one-liner" className="settings-v1-input" type="text" value={state.communitySettingsOneLiner}
@@ -411,7 +452,7 @@ function useAutosave(enabled: boolean, rootRef: { current: HTMLElement | null },
   latest.current = { state, save };
   const trySave = useCallback(() => {
     const { state: now, save: run } = latest.current;
-    if (!now.isCommunitySettingsDirty || now.isSavingCommunitySettings || now.isProcessingCommunitySettingsBanner || now.communitySettingsConflict) return;
+    if (!now.isCommunitySettingsDirty || now.isSavingCommunitySettings || now.isProcessingCommunitySettingsBanner || now.communitySettingsConflict || now.communitySettingsError) return;
     const active = document.activeElement;
     // Still typing in a field of this page: wait for it to be committed.
     if (active && rootRef.current?.contains(active) && (active.tagName === "INPUT" || active.tagName === "TEXTAREA") && (active as HTMLInputElement).type !== "file") return;
@@ -459,7 +500,13 @@ function CommunityMonetizationConfigSection({
     { key: "monthly", label: "Monthly" },
     { key: "annual", label: "Annual" },
   ] as Array<{ key: CommunityPricingMode; label: string }>;
+  const connect = accountCommerceStatus?.stripe_connect;
+  const [stripeConnectCountry, setStripeConnectCountry] = useState("");
+  const countryFixed = Boolean(connect?.account_id && (connect.account_type === "standard" ||
+    connect.details_submitted || connect.charges_enabled || connect.payouts_enabled || connect.status === "ready"));
+  const selectedStripeConnectCountry = (countryFixed ? "" : stripeConnectCountry) || connect?.country || "";
   const stripeConnectPresentation = buildStripeConnectPresentation({
+    selectedCountry: selectedStripeConnectCountry,
     accountCommerceStatus,
     surface: "community",
     platformFeeBpsOverride: communityPlatformFeeBps,
@@ -470,16 +517,9 @@ function CommunityMonetizationConfigSection({
   ) / 100;
   const canMonetizeCommunities = platformFeePercent > 0;
   const needsStripeConnect = !canMonetizeCommunities || !canReceiveCommunityRevenue;
-  const storedStripeConnectCountry = accountCommerceStatus?.stripe_connect.country ?? null;
-  const [stripeConnectCountry, setStripeConnectCountry] = useState("");
-  useEffect(() => {
-    if (storedStripeConnectCountry) {
-      setStripeConnectCountry(storedStripeConnectCountry);
-    }
-  }, [storedStripeConnectCountry]);
-  const selectedStripeConnectCountry = stripeConnectCountry || storedStripeConnectCountry || "";
   const stripeConnectCountryLabel = formatStripeConnectCountry(selectedStripeConnectCountry);
-  const needsStripeConnectCountry = !canReceiveCommunityRevenue && !selectedStripeConnectCountry;
+  const needsStripeConnectCountry = !connect?.account_id && !selectedStripeConnectCountry;
+  const { newAccountWarning, payoutsOnly } = stripeConnectPresentation;
 
   const priceRow = (mode: "monthly" | "annual") => {
     const monthly = mode === "monthly";
@@ -557,7 +597,7 @@ function CommunityMonetizationConfigSection({
             {canManagePayoutAccount && canConnectExistingStripe ? (
               <SettingsRow
                 label="Existing Stripe account"
-                help="Already run Stripe for your app or business? Connect it in one click so all payouts land in the same Stripe account."
+                help="Use an eligible business account that accepts direct card payments and payouts."
               >
                 <SettingsButton
                   variant="primary"
@@ -574,9 +614,18 @@ function CommunityMonetizationConfigSection({
                 </SettingsButton>
               </SettingsRow>
             ) : null}
-            <SettingsRow label={canManagePayoutAccount && canConnectExistingStripe ? "New payout account" : "Stripe"} help={<>
-              {stripeConnectPresentation.statusMessage}
-              {canManagePayoutAccount && accountCommerceStatus?.stripe_connect.service_agreement === "recipient" ? (
+            {canManagePayoutAccount && !countryFixed ? (
+              <SettingsRow label="Business country" htmlFor="stripe-country" help="Use the country where your business is registered.">
+                <SettingsSelect id="stripe-country" value={selectedStripeConnectCountry} disabled={isStartingStripeConnectOnboarding}
+                  onChange={(event) => setStripeConnectCountry(event.target.value)}>
+                  <option value="">Select country</option>
+                  {STRIPE_CONNECT_COUNTRIES.map((country) => <option key={country.code} value={country.code}>{country.name}</option>)}
+                </SettingsSelect>
+              </SettingsRow>
+            ) : null}
+            <SettingsRow label={canManagePayoutAccount && canConnectExistingStripe && !connect?.account_id ? "New payout account" : "Stripe"} help={<>
+              <span role="status">{newAccountWarning ?? stripeConnectPresentation.statusMessage}</span>
+              {canManagePayoutAccount && (newAccountWarning || payoutsOnly) ? (
                 <><br /><a href={`mailto:support@polynet.ai?subject=${encodeURIComponent("Paid membership setup for " + activeCommunity.name)}`}>Contact Polynet support</a></>
               ) : null}
               {stripeConnectPresentation.requirementsPreview.length > 0 ? <><br />Stripe still needs: {stripeConnectPresentation.requirementsPreview.join(", ")}.</> : null}
@@ -585,7 +634,7 @@ function CommunityMonetizationConfigSection({
               {canManagePayoutAccount ? (
                 <SettingsButton
                   variant={canConnectExistingStripe ? "secondary" : "primary"}
-                  disabled={isStartingStripeConnectOnboarding || needsStripeConnectCountry}
+                  disabled={isStartingStripeConnectOnboarding || needsStripeConnectCountry || Boolean(newAccountWarning)}
                   onClick={() =>
                     void startStripeConnectOnboarding({
                       context: "community",
@@ -597,21 +646,12 @@ function CommunityMonetizationConfigSection({
                 >
                   {isStartingStripeConnectOnboarding
                     ? "Opening…"
-                    : canConnectExistingStripe
+                    : canConnectExistingStripe && !connect?.account_id
                       ? "Create new payout account"
                       : stripeConnectPresentation.connectCtaLabel}
                 </SettingsButton>
               ) : null}
             </SettingsRow>
-            {canManagePayoutAccount ? (
-              <SettingsRow label="Payout country" htmlFor="stripe-country" help="Only needed when creating a new payout account.">
-                <SettingsSelect id="stripe-country" value={selectedStripeConnectCountry} disabled={isStartingStripeConnectOnboarding}
-                  onChange={(event) => setStripeConnectCountry(event.target.value)}>
-                  <option value="">Select country</option>
-                  {STRIPE_CONNECT_COUNTRIES.map((country) => <option key={country.code} value={country.code}>{country.name}</option>)}
-                </SettingsSelect>
-              </SettingsRow>
-            ) : null}
           </>
         )}
       </SettingsGroup>
@@ -694,6 +734,7 @@ export function WebCommunitySettingsSection(props: WebCommunitySettingsSectionPr
     actions,
   } = props;
   const isOwnerSettingsLayer = communitySettingsLayer === "owner";
+  const [addressDraftDirty, setAddressDraftDirty] = useState(false);
   const settingsPaneAccess = {
     canViewSettings: canViewActiveCommunitySettings,
     canManageSettings: canManageCommunitySettings,
@@ -791,10 +832,13 @@ export function WebCommunitySettingsSection(props: WebCommunitySettingsSectionPr
               <h1 className="settings-page-title">{COMMUNITY_SETTINGS_PANE_LABELS[selectedSettingsPane]}</h1>
               {isFormPane && selectedSettingsPane !== "app" && state.isCommunitySettingsReady ? (
                 <span className="settings-v1-status-row">
-                  <SettingsSaveStatus saving={state.isSavingCommunitySettings} dirty={state.isCommunitySettingsDirty} error={state.communitySettingsError} />
+                  <SettingsSaveStatus saving={state.isSavingCommunitySettings} dirty={state.isCommunitySettingsDirty || addressDraftDirty} error={state.communitySettingsError} />
                   {state.communitySettingsConflict ? (
                     <button className="settings-v1-button" type="button" disabled={state.isLoadingCommunitySettings}
                       onClick={() => void actions.handleReloadLatestCommunitySettings()}>Reload latest</button>
+                  ) : state.communitySettingsError && state.isCommunitySettingsDirty ? (
+                    <SettingsButton disabled={state.isSavingCommunitySettings}
+                      onClick={() => void actions.handleSaveCommunitySettings()}>Retry save</SettingsButton>
                   ) : null}
                 </span>
               ) : null}
@@ -819,6 +863,7 @@ export function WebCommunitySettingsSection(props: WebCommunitySettingsSectionPr
             ) : null}
             {selectedSettingsPane === "community" && !state.isLoadingCommunitySettings && state.isCommunitySettingsReady ? (
               <CommunityGeneralSettingsV1
+                onAddressDraftChange={setAddressDraftDirty}
                 activeCommunity={resolvedActiveCommunity}
                 isOwner={isOwnerSettingsLayer}
                 state={state}

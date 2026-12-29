@@ -1,3 +1,4 @@
+import { isPlanOrPodPrice } from "../shared/communityPricing";
 // Paid pods (docs/specs/pods-v0.md, "Money and access"; slice 2b). Three
 // parts: a monthly price on the pod, charged on top of membership; the
 // member's subscription for it on the builder's Stripe account (Polynet's
@@ -33,9 +34,6 @@ const CHECKOUT_LIFETIME_MS = 35 * 60 * 1000;
 // A reservation with no Stripe checkout yet is another tab mid-request: shared
 // for this long (its expiry still clears Stripe's minimum), then replaced.
 const RESERVATION_SHARED_MS = 3 * 60 * 1000;
-// $1 to $10,000 a month, in base units.
-const PRICE_MIN = 100;
-const PRICE_MAX = 1_000_000;
 // Covers SEATS_MAX (500) + community_agent + buffer using by_channel_status directly.
 const MEMBERS_CAP = 505;
 
@@ -89,8 +87,8 @@ export const savePodPrice = mutation({
     const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
     await requireCommunityManager({ ctx, communityId: args.communityId, userId });
     await podRoom(ctx, args.communityId, args.channelId);
-    const amount = Math.floor(args.amountBaseUnits);
-    if (amount !== 0 && (amount < PRICE_MIN || amount > PRICE_MAX)) throw new Error("community_pod_price_invalid");
+    const amount = args.amountBaseUnits;
+    if (amount !== 0 && !isPlanOrPodPrice(amount)) throw new Error("community_pod_price_invalid");
     const community = await ctx.db.get(args.communityId);
     if (amount > 0 && !(await ownerRevenueAccount(ctx, community))) throw new Error("community_checkout_unavailable");
     const record = await podRecord(ctx, args.communityId, args.channelId);
@@ -420,7 +418,8 @@ export const syncPodPaymentInternal = internalMutation({
       status,
       providerSubscriptionId: args.providerSubscriptionId,
       ...(args.providerCustomerId ? { providerCustomerId: args.providerCustomerId } : {}),
-      ...(typeof args.currentPeriodEndAt === "number" ? { currentPeriodEndAt: args.currentPeriodEndAt } : {}),
+      // The new cycle end is not a paid-through date until renewal succeeds.
+      ...(status !== "past_due" && typeof args.currentPeriodEndAt === "number" ? { currentPeriodEndAt: args.currentPeriodEndAt } : {}),
       grantedAt,
       cancelAtPeriodEnd: status === "cancel_at_period_end" || (grants && (args.cancelAtPeriodEnd ?? row.cancelAtPeriodEnd)),
       lastProviderEventAt,

@@ -850,7 +850,9 @@ describe("pods", () => {
       chargesEnabled: true, payoutsEnabled: true, requirementsCurrentlyDue: [], requirementsEventuallyDue: [], createdAt: 0, updatedAt: 0,
     }));
     await expect(setPrice(10000, asAna)).rejects.toThrow();
-    await expect(setPrice(50)).rejects.toThrow(/community_pod_price_invalid/);
+    for (const price of [50, 0.9, 2950.5]) {
+      await expect(setPrice(price)).rejects.toThrow(/community_pod_price_invalid/);
+    }
     await setPrice(10000);
     // From outside: the price, and asking is closed (payment is the gate).
     const outside = (await asAna.query(api.communityPods.listCommunityPods, { communityId: f.communityId })).outside;

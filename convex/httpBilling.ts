@@ -288,7 +288,12 @@ async function reverseCommunityApplicationFeesForRefund(args: {
     { providerAccountId, providerSubscriptionId },
   );
   if (!communitySubscription?.communityId && !podPayment) {
-    return { ok: true, ignored: true, reason: "application_fee_refund_not_community_commerce" };
+    const providerCustomerId = readStripeObjectId(args.charge.customer);
+    if (!providerCustomerId || !await args.ctx.runQuery(internal.communityCheckoutBuyer.hasCompletedGuestPaymentInternal, {
+      providerAccountId, providerSubscriptionId, providerCustomerId,
+    })) {
+      return { ok: true, ignored: true, reason: "application_fee_refund_not_community_commerce" };
+    }
   }
 
   const lockClaimToken = crypto.randomUUID();

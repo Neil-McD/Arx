@@ -983,6 +983,13 @@ export default defineSchema({
     ])
     .index("by_visibility_updatedAt", ["visibility", "updatedAt"]),
 
+  // Historical addresses stay with their community, including while archived.
+  communityAddressAliases: defineTable({
+    communityId: v.id("communities"),
+    slug: v.string(),
+    createdAt: v.number(),
+  }).index("by_slug", ["slug"]),
+
   // One channel model for shared and invite-only rooms; General stays shared.
   communityChannels: defineTable({
     communityId: v.id("communities"),

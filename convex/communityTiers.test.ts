@@ -43,6 +43,9 @@ test("tiers sit beside the base price: Settings, the doorstep and checkout keep 
     communitySlug: "de-pilot", billingPeriod: "monthly", ...(tierKey ? { tierKey } : {}),
   });
   expect(await config()).toMatchObject({ amountBaseUnits: 4700, tierName: null });
+  await expect(asOwner.mutation(api.communityTiers.saveCommunityTier, {
+    communityId: ids.communityId, name: "Pilot", grants: [], monthlyAmountBaseUnits: 2950.9,
+  })).rejects.toThrow("community_tier_price_invalid");
   await asOwner.mutation(api.communityTiers.saveCommunityTier, { communityId: ids.communityId, key: "member", name: "Connect", grants: ["de:connect"] });
   const setter = await asOwner.mutation(api.communityTiers.saveCommunityTier, { communityId: ids.communityId, name: "Setter", grants: ["de:connect", "DE:Setter"], monthlyAmountBaseUnits: 19700 });
   const cris = await asOwner.mutation(api.communityTiers.saveCommunityTier, { communityId: ids.communityId, name: "CRIS", grants: ["de:cris"], monthlyAmountBaseUnits: 29700 });

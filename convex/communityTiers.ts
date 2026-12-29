@@ -1,3 +1,4 @@
+import { isPlanOrPodPrice } from "../shared/communityPricing";
 import { heldTiers } from "./communityHeldTiers";
 import { tierHoldersChanged } from "./communityPlanPods";
 import { markCommunityMemberViewCountsStale } from "./communityMemberRecords";
@@ -24,8 +25,6 @@ const TIERS_MAX = 10;
 const GRANTS_MAX = 10;
 const PODS_MAX = 10;
 const NAME_MAX = 40;
-const PRICE_MIN = 100;
-const PRICE_MAX = 1_000_000;
 // Grants the community gives itself: every member holds "community", and a
 // pod's members "pod:<slug>". Builders name the rest.
 const GRANT_PATTERN = /^[a-z0-9][a-z0-9:_.-]{0,39}$/;
@@ -234,8 +233,8 @@ export const saveCommunityTier = mutation({
     }
     // A tier's monthly price. The base membership's is Settings' to change.
     if (key !== BASE_TIER_KEY) {
-      const amount = Math.floor(Number(args.monthlyAmountBaseUnits ?? 0));
-      if (amount < PRICE_MIN || amount > PRICE_MAX) throw new Error("community_tier_price_invalid");
+      const amount = args.monthlyAmountBaseUnits;
+      if (!isPlanOrPodPrice(amount)) throw new Error("community_tier_price_invalid");
       const current = await currentTierPrice(ctx, args.communityId, key);
       if (current && current.amountBaseUnits === amount) {
         await ctx.db.patch(current._id, { name, updatedAt: nowMs });

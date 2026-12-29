@@ -1,3 +1,4 @@
+import { communityAtAddress } from "./communityAddresses";
 // Connected apps (one door, slice 2a; docs/specs/builder-modalities-v0.md).
 // A builder registers their own app with their community. The app asks one
 // question, server to server with its secret: what does this person (by
@@ -482,7 +483,7 @@ export const resolvePublicAppInternal = internalQuery({
   handler: async (ctx, args) => {
     const { origin, slug, tokenHash } = args;
     if (slug !== undefined) {
-      const community = await ctx.db.query("communities").withIndex("by_slug", q => q.eq("slug", slug)).unique();
+      const community = await communityAtAddress(ctx, slug);
       if (!community || !communityIsActive(community)) return null;
       const app = (await appsOf(ctx, community._id)).find(app => allowsBrowserOrigin(app, origin));
       if (!app) return null;
@@ -499,7 +500,7 @@ export const resolvePublicAppInternal = internalQuery({
         : [];
       return {
         client_id: app.appId,
-        community: { slug, name: community.name },
+        community: { slug: community.slug, name: community.name },
         web_origin: webOrigin,
         scopes: LIVE_CONNECTED_APP_MEMBER_SCOPES,
         ...(origin === DESKTOP_ORIGIN && app.redirectUrls?.includes(DESKTOP_CALLBACK) ? { desktop_posting: true } : {}),
@@ -507,7 +508,7 @@ export const resolvePublicAppInternal = internalQuery({
           entry,
           selling: join.gate === "checkout" && plans.length > 0,
           plans,
-          join_url: `${webOrigin}/c/${encodeURIComponent(slug)}`,
+          join_url: `${webOrigin}/c/${encodeURIComponent(community.slug)}`,
         },
       };
     }

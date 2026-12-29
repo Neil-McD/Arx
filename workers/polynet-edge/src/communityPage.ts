@@ -5,6 +5,7 @@ const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const CONVEX_QUERY_TIMEOUT_MS = 2_500;
 
 interface CommunityLandingCommunity {
+  slug?: string | null;
   name?: string | null;
   one_liner?: string | null;
   about?: string | null;
@@ -170,6 +171,15 @@ export async function handleCommunityPage(
   if (SLUG_PATTERN.test(slug)) {
     const page = await readCommunity(slug, env);
     if (page) {
+      const current = page.community?.slug;
+      // A temporary, same-origin redirect preserves checkout, tier, attribution
+      // and connected-app parameters, even if the owner later changes back.
+      if (current && current !== slug && SLUG_PATTERN.test(current) && url.pathname.startsWith("/c/")) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: `/c/${current}${url.search}`, "cache-control": "no-store" },
+        });
+      }
       html = withCommunityPreview(html, page, `https://${host}/c/${slug}`);
     }
   }
@@ -178,7 +188,7 @@ export async function handleCommunityPage(
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "cache-control": "public, max-age=0, s-maxage=60, stale-while-revalidate=600",
+      "cache-control": "no-store",
     },
   });
 }

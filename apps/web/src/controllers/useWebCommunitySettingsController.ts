@@ -194,7 +194,6 @@ export function useWebCommunitySettingsController(params: {
     setCommunityMemberMuted: adminUi.setCommunityMemberMuted,
     setIsLeavingCommunity: adminUi.setIsLeavingCommunity,
     communitySettingsName: settingsUi.communitySettingsName,
-    communitySettingsSlug: settingsUi.communitySettingsSlug,
     communitySettingsOneLiner: settingsUi.communitySettingsOneLiner,
     communitySettingsAbout: settingsUi.communitySettingsAbout,
     communitySettingsVisibility: settingsUi.communitySettingsVisibility,
@@ -272,6 +271,9 @@ export function useWebCommunitySettingsController(params: {
           context.savedDraftRevision
       ) {
         latestSettingsUi.applyCommunitySettingsSnapshot(snapshot);
+      } else if (latestSettingsUi.communitySettingsLoadedCommunityIdRef.current === result.community_id) {
+        // A concurrent text edit keeps its draft, but the address is always the saved one.
+        latestSettingsUi.setCommunitySettingsSlug(snapshot.slug);
       }
     },
   });

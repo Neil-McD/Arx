@@ -1,3 +1,4 @@
+import { isPlanOrPodPrice, usdPriceCents } from "../../../../shared/communityPricing";
 // Plans (one door, slice 1): the levels of membership a builder sells, one
 // at a time per member, each with the grants a connected app reads. The base
 // membership's price stays in Pricing (below it); here it gets a name and grants.
@@ -44,11 +45,12 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
     try {
       const session = await props.ensureSession(props.session);
       if (!session) return;
-      const dollars = Number(draft.price);
+      const cents = usdPriceCents(draft.price);
+      if (!draft.base && !isPlanOrPodPrice(cents)) throw new Error("community_tier_price_invalid");
       await saveCloudCommunityTier({
         session, communityId: props.communityId, name: draft.name,
         grants: draft.grants.split(/[\s,]+/), ...(draft.key ? { key: draft.key } : {}),
-        ...(draft.base ? {} : { monthlyAmountBaseUnits: Math.round(dollars * 100) }),
+        ...(draft.base || cents === null ? {} : { monthlyAmountBaseUnits: cents }),
         podChannelIds: draft.pods,
       });
       setDraft(null);
@@ -57,7 +59,7 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
     } catch (failure) {
       const code = String((failure as Error)?.message ?? "");
       setError(code.includes("grant_invalid") ? "Grants are short lowercase names like de:setter (not \"community\" or pod:…)."
-        : code.includes("price_invalid") ? "Use a monthly price from $1 to $10,000."
+        : code.includes("price_invalid") ? "Enter $1 to $10,000 a month with up to two decimal places."
           : code.includes("name_required") ? "Give the plan a name."
             : code.includes("tier_pod_invalid") ? "That pod isn't open any more. Pick from the list." : "Couldn't save. Try again.");
     } finally { setBusy(false); }
@@ -115,7 +117,7 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
             <SettingsRow label="Monthly price" htmlFor="plan-price">
               <span className="settings-v1-prefixed"><span aria-hidden="true">$</span>
                 <input id="plan-price" className="settings-v1-input" inputMode="decimal" placeholder="197" value={draft.price}
-                  onChange={(event) => setDraft({ ...draft, price: event.target.value.replace(/[^0-9.]/g, "") })} />
+                  onChange={(event) => setDraft({ ...draft, price: event.target.value })} />
               </span>
             </SettingsRow>
           )}

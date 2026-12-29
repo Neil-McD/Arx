@@ -1,3 +1,4 @@
+import { communityAtAddress } from "./communityAddresses";
 // A community's landing page in Polynet's app, /c/<slug> (Neil, Nov 13: custom
 // sites are being removed, so the page that sells a community and lets people
 // in lives in the app). Every section comes from what the community already
@@ -74,7 +75,7 @@ function cleanSlug(raw: string): string {
 async function actionableCommunityBySlug(ctx: any, raw: string): Promise<CommunityLike> {
   const slug = cleanSlug(raw);
   const community = slug
-    ? (await ctx.db.query("communities").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first()) as CommunityLike | null
+    ? (await communityAtAddress(ctx, slug)) as CommunityLike | null
     : null;
   if (!community) throw new Error("community_unavailable");
   if (!communityIsActive(community)) throw new Error("community_archived");
@@ -84,7 +85,7 @@ async function actionableCommunityBySlug(ctx: any, raw: string): Promise<Communi
 async function activeCommunityBySlug(ctx: any, raw: string): Promise<CommunityLike | null> {
   const slug = cleanSlug(raw);
   if (!slug) return null;
-  const community = (await ctx.db.query("communities").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first()) as CommunityLike | null;
+  const community = (await communityAtAddress(ctx, slug)) as CommunityLike | null;
   return community && communityIsActive(community) ? community : null;
 }
 

@@ -2,7 +2,6 @@ import { CommunityPageFrame } from "./CommunityPageHeader";
 import { lazy, Suspense, type ComponentProps, type ReactNode } from "react";
 import type { CommunityTab } from "../../../../shared/appShellNavigation";
 import { communityInitials } from "../../../../shared/messageMetadataUi";
-import { slugifyCommunityName } from "../../../../shared/communitySlug";
 import type { WebCommunityAnalyticsSection as WebCommunityAnalyticsSectionType } from "./WebCommunityAnalyticsSection";
 import type { WebCommunityAiAgentSection as WebCommunityAiAgentSectionType } from "./WebCommunityAiAgentSection";
 import type { WebCommunityAvatarEditorModal as WebCommunityAvatarEditorModalType } from "./WebCommunityAvatarEditorModal";
@@ -54,7 +53,6 @@ export type WebCommunitySecondaryPanelsProps = {
       | "openCommunityAvatarFocusModal"
       | "closeCommunityAvatarFocusModal"
       | "communityInitials"
-      | "slugifyCommunityName"
     >;
     setIsCommunityAvatarFocusModalOpen: (value: boolean) => void;
     setIsCommunityBannerFocusModalOpen: (value: boolean) => void;
@@ -95,7 +93,6 @@ export function WebCommunitySecondaryPanels(props: WebCommunitySecondaryPanelsPr
       openCommunityBannerFocusModal: () => props.settings.setIsCommunityBannerFocusModalOpen(true),
       closeCommunityBannerFocusModal: () => props.settings.setIsCommunityBannerFocusModalOpen(false),
       communityInitials,
-      slugifyCommunityName,
     },
   };
 

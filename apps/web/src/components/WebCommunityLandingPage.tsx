@@ -1,3 +1,4 @@
+import { isValidCommunitySlug } from "../../../../shared/communitySlug";
 import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
 // A community's landing page, /c/<slug> (Neil, Nov 13; mock: "Community
 // landing page"). It replaces sending visitors to the community's site: the
@@ -236,6 +237,13 @@ function CommunityOffer(props: Props) {
   const load = useCallback(async () => {
     try {
       const next = await fetchCommunityLanding(props.session, slug, { appId: requestedAppId });
+      // The edge may have timed out and served the plain app shell.
+      const current = next?.community.slug;
+      if (current && current !== slug && isValidCommunitySlug(current) &&
+          window.location.pathname.toLowerCase().replace(/\/$/, "") === "/c/" + slug) {
+        window.location.replace("/c/" + current + window.location.search + window.location.hash);
+        return null;
+      }
       setPage(next ?? "missing");
       return next;
     } catch {

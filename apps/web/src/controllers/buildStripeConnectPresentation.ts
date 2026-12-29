@@ -1,8 +1,11 @@
+import { formatStripeConnectCountry, stripeConnectCountryUsesRecipientServiceAgreement } from "../../../../shared/stripeConnectCountries";
 import type { AccountCommerceStatus } from "../../../../shared/accountCommerceStatusGateway";
 
 export type StripeConnectPresentation = {
   status: AccountCommerceStatus["stripe_connect"]["status"];
   isReady: boolean;
+  payoutsOnly: boolean;
+  newAccountWarning: string | null;
   requirementsPreview: string[];
   connectCtaLabel: string;
   statusTitle: string;
@@ -14,6 +17,7 @@ type StripeConnectPresentationSurface = "account" | "community";
 export function buildStripeConnectPresentation(args: {
   accountCommerceStatus: AccountCommerceStatus | null;
   surface: StripeConnectPresentationSurface;
+  selectedCountry?: string;
   platformFeeBpsOverride?: number | null;
 }): StripeConnectPresentation {
   const stripeConnect = args.accountCommerceStatus?.stripe_connect ?? null;
@@ -21,6 +25,14 @@ export function buildStripeConnectPresentation(args: {
   const isReady = stripeConnect?.can_receive_community_revenue === true;
   // Stripe's cross-border accounts (e.g. Kuwait) get payouts but not card payments.
   const payoutsOnly = stripeConnect?.service_agreement === "recipient";
+  // A country policy predicts the agreement for a NEW Express account only.
+  // Existing accounts are governed by their actual Stripe status.
+  const creatingExpress = !stripeConnect?.account_id ||
+    (stripeConnect.account_type !== "standard" && !!stripeConnect.country && args.selectedCountry !== stripeConnect.country);
+  const newAccountWarning = args.surface === "community" && creatingExpress &&
+    stripeConnectCountryUsesRecipientServiceAgreement(args.selectedCountry)
+    ? `A new Stripe Express account in ${formatStripeConnectCountry(args.selectedCountry)} can only receive payouts. It cannot take membership payments. You can still launch for free.`
+    : null;
   const requirementsPreview = stripeConnect?.requirements_currently_due?.slice(0, 3) ?? [];
   const hasRequirementsPreview = requirementsPreview.length > 0;
   const platformFeePercent = Number(
@@ -33,7 +45,7 @@ export function buildStripeConnectPresentation(args: {
       : "Connect Stripe";
   const statusTitle = isReady
     ? "Ready for paid community subscriptions"
-    : status === "ready" && payoutsOnly
+    : payoutsOnly
       ? "Members can't pay to join yet"
     : status === "ready"
       ? "Direct card charges are not enabled"
@@ -59,7 +71,7 @@ export function buildStripeConnectPresentation(args: {
     ) {
       return "Your Stripe account was disconnected from Polynet. Reconnect your Stripe account to accept paid memberships again.";
     }
-    if (status === "ready" && payoutsOnly) {
+    if (payoutsOnly) {
       return "This Stripe account supports payouts only, not card payments. Paid joining is paused. Paid memberships require an eligible Stripe account that supports direct charges. Contact Polynet support to review your options. Your saved price is unchanged.";
     }
     if (status === "ready") {
@@ -88,6 +100,8 @@ export function buildStripeConnectPresentation(args: {
   return {
     status,
     isReady,
+    payoutsOnly,
+    newAccountWarning,
     requirementsPreview,
     connectCtaLabel,
     statusTitle,

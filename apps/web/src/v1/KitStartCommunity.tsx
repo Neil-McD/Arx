@@ -12,7 +12,7 @@ import type { DiscoverCommunitySnapshot } from "../../../../shared/communityType
 import { Btn, cx, Icon, KitApp } from "./kit";
 import { KitAiHarnessLogos } from "./KitAiHarnessLogos";
 import { DiscoverCard } from "./KitDiscover";
-import { monthlyCentsFromText } from "./startCommunityExtras";
+import { isMembershipPrice, MEMBERSHIP_PRICE_HELP, usdPriceCents } from "../../../../shared/communityPricing";
 
 export type KitStartCommunityProps = {
   titleId: string;
@@ -136,7 +136,8 @@ export function KitStartCommunity(props: KitStartCommunityProps) {
   const slugOk = isValidCommunitySlug(props.slug);
   const busy = props.isCreating || props.isProcessingAvatar || props.isProcessingBanner;
   const canGoOn = !busy && props.name.trim().length > 0 && slugOk;
-  const monthlyCents = paid ? monthlyCentsFromText(priceText) : null;
+  const parsed = paid ? usdPriceCents(priceText) : null;
+  const monthlyCents = isMembershipPrice(parsed) ? parsed : null;
   const priceOk = !paid || monthlyCents !== null;
   const [host, ...path] = communityPageAddress(props.slug).split("/c/");
   const file = (label: string, onFile: (next: File | null) => Promise<void> | void, disabled: boolean) => (
@@ -147,6 +148,7 @@ export function KitStartCommunity(props: KitStartCommunityProps) {
     </label>
   );
   const create = () => {
+    if (!canGoOn || !priceOk) return;
     void props.onCreate({ about: about.trim(), listed, monthlyCents });
   };
   const card: StartCardFacts = {
@@ -232,7 +234,8 @@ export function KitStartCommunity(props: KitStartCommunityProps) {
               ) : null}
             </div>
             <span className={cx("startc-addr")}>{paid
-            ? "If payouts aren’t ready, your price is saved and joining stays paused until you activate it in Settings."
+            ? priceText && !priceOk ? MEMBERSHIP_PRICE_HELP
+              : "If Stripe can’t accept payments yet, your price is saved and joining stays paused until you activate it in Settings."
             : "You approve free members. You can change this in Members."}</span>
           </div>
           <label className={cx("startc-check")}>

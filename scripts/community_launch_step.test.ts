@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { expect, test } from "vitest";
 
-import { monthlyCentsFromText } from "../apps/web/src/v1/startCommunityExtras";
+import { usdPriceCents, isMembershipPrice, isPlanOrPodPrice } from "../shared/communityPricing";
 
 // Starting a community ends on a launch step (the invite link, and the way
 // in), shown for a community that was created and not opened yet. It replaced
@@ -61,8 +61,23 @@ test("the launch step is projected through the canonical global overlay host", (
 });
 
 test("a price is dollars a month; anything else is not a price", () => {
-  expect(monthlyCentsFromText("29")).toBe(2900);
-  expect(monthlyCentsFromText("$29.50")).toBe(2950);
-  expect(monthlyCentsFromText(" 9.9 ")).toBe(990);
-  for (const bad of ["", "0", "free", "29.999", "-5", "1e3"]) expect(monthlyCentsFromText(bad)).toBeNull();
+  expect(usdPriceCents("29")).toBe(2900);
+  expect(usdPriceCents("$29.50")).toBe(2950);
+  expect(usdPriceCents(" 9.9 ")).toBe(990);
+  for (const bad of ["", "0", "free", "29.999", "-5", "1e3", "1,23", "29.", "99,999", "20/month", "12.3.1", "9007199254740991"]) expect(usdPriceCents(bad)).toBeNull();
+});
+
+test("membership, plan and pod prices keep whole cents and their respective limits", () => {
+  expect(usdPriceCents("19.99")).toBe(1999);
+  expect(usdPriceCents("1.01")).toBe(101);
+  for (const bad of [Number.NaN, Infinity, 50.8, 101.9, -29, 0, 49, 10_000_000]) {
+    expect(isMembershipPrice(bad)).toBe(false);
+    expect(isPlanOrPodPrice(bad)).toBe(false);
+  }
+  expect(isMembershipPrice(50)).toBe(true);
+  expect(isMembershipPrice(9_999_999)).toBe(true);
+  expect(isPlanOrPodPrice(99)).toBe(false);
+  expect(isPlanOrPodPrice(100)).toBe(true);
+  expect(isPlanOrPodPrice(1_000_000)).toBe(true);
+  expect(isPlanOrPodPrice(1_000_001)).toBe(false);
 });

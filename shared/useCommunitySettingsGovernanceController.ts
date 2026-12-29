@@ -1,3 +1,4 @@
+import { isMembershipPrice, MEMBERSHIP_PRICE_HELP, usdPriceCents } from "./communityPricing";
 import { useCallback, useRef, type Dispatch, type SetStateAction } from "react";
 import { resolveUsableSession, type EnsureSessionFn } from "./ensureUsableSession";
 import { toCanonicalCommunityVisibility } from "./communityVisibility";
@@ -15,6 +16,8 @@ type CommunitySettingsBaseline = {
   pendingMonthlyCents?: number | null;
   communityId: string;
   settingsRevision: number;
+  slug: string;
+  pricing: { monthly: string; annual: string };
   name: string;
   oneLiner: string;
   visibility: string;
@@ -45,7 +48,6 @@ type UseCommunitySettingsGovernanceControllerArgs<SessionT extends SessionLike> 
   setIsLeavingCommunity: Dispatch<SetStateAction<boolean>>;
 
   communitySettingsName: string;
-  communitySettingsSlug: string;
   communitySettingsOneLiner: string;
   communitySettingsAbout: string;
   communitySettingsVisibility: string;
@@ -74,14 +76,12 @@ type UseCommunitySettingsGovernanceControllerArgs<SessionT extends SessionLike> 
   ) => void;
 };
 
-function parsePriceBaseUnits(raw: string): number | null {
-  const text = raw.trim();
-  if (!text) return null;
-  const parsed = Number(text.replace(/[^0-9.]/g, ""));
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new Error("Prices must be positive numbers.");
-  }
-  return Math.round(parsed * 100);
+function parsePriceBaseUnits(raw: string, saved: string): number | null {
+  if (!raw.trim()) return null;
+  const cents = usdPriceCents(raw);
+  // A legacy amount can stay in place during unrelated profile edits.
+  if (cents === null || (raw !== saved && !isMembershipPrice(cents))) throw new Error(MEMBERSHIP_PRICE_HELP);
+  return cents;
 }
 
 function formatCommunitySettingsErrorMessage(error: unknown): string {
@@ -109,6 +109,7 @@ function formatCommunitySettingsErrorMessage(error: unknown): string {
   if (message.includes("community_publish_ready_required")) {
     return "Published communities need a name, one-liner, avatar, and banner.";
   }
+  if (message.includes("community_price_invalid")) return MEMBERSHIP_PRICE_HELP;
   if (message.includes("community_slug_taken")) {
     return "That address is taken. Pick another.";
   }
@@ -192,10 +193,12 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
     }
   }, []);
 
-  const handleSaveCommunitySettings = useCallback(async (launchChoice?: "paid" | "free") => {
+  const handleSaveCommunitySettings = useCallback(async (launchChoice?: "paid" | "free", newSlug?: string) => {
     if (communitySettingsSaveInFlightRef.current) return;
     communitySettingsSaveInFlightRef.current = true;
     const current = argsRef.current;
+    const savedDraftRevision = current.getCommunitySettingsDraftRevision();
+    const baseline = current.getCommunitySettingsBaseline();
     let session: SessionT | null;
     try {
       session = await resolveUsableSession(current.session, current.ensureSession);
@@ -211,8 +214,6 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
       communitySettingsSaveInFlightRef.current = false;
       return;
     }
-    const savedDraftRevision = current.getCommunitySettingsDraftRevision();
-    const baseline = current.getCommunitySettingsBaseline();
     if (
       !baseline ||
       baseline.communityId !== communityId ||
@@ -228,14 +229,14 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
     current.setCommunitySettingsError(null);
     current.setIsSavingCommunitySettings(true);
     const name = current.communitySettingsName.trim();
-    const slug = current.communitySettingsSlug.trim().toLowerCase();
+    const slug = newSlug ?? baseline.slug;
     if (!name || !slug) {
       current.setCommunitySettingsError("Name and slug are required.");
       current.setIsSavingCommunitySettings(false);
       communitySettingsSaveInFlightRef.current = false;
       return;
     }
-    if (!current.isValidCommunitySlug(slug)) {
+    if (newSlug !== undefined && !current.isValidCommunitySlug(slug)) {
       current.setCommunitySettingsError("Slug must be 3–32 characters (letters, numbers, hyphens).");
       current.setIsSavingCommunitySettings(false);
       communitySettingsSaveInFlightRef.current = false;
@@ -283,8 +284,8 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
       const monthlyEnabled = current.communitySettingsPricingMode === "monthly";
       const annualEnabled = current.communitySettingsPricingMode === "annual";
       if (launchChoice && !baseline.pendingMonthlyCents) throw new Error("Reload your saved offer before continuing.");
-      const monthlyAmount = launchChoice === "paid" ? baseline.pendingMonthlyCents! : monthlyEnabled ? parsePriceBaseUnits(current.communitySettingsPriceUsdMonthly) : null;
-      const annualAmount = annualEnabled ? parsePriceBaseUnits(current.communitySettingsPriceUsdAnnual) : null;
+      const monthlyAmount = launchChoice === "paid" ? baseline.pendingMonthlyCents! : monthlyEnabled ? parsePriceBaseUnits(current.communitySettingsPriceUsdMonthly, baseline.pricing.monthly) : null;
+      const annualAmount = annualEnabled ? parsePriceBaseUnits(current.communitySettingsPriceUsdAnnual, baseline.pricing.annual) : null;
       if (monthlyEnabled && monthlyAmount == null) throw new Error("Enter a monthly price.");
       if (annualEnabled && annualAmount == null) throw new Error("Enter an annual price.");
       const [avatarField, bannerField] = await Promise.all([
