@@ -85,7 +85,7 @@ keys when shown. For agent setup, check the server's secret store.
 - `POLYNET_WEBHOOK_SECRET`: starts with `whsec_`. For checking Polynet's
   webhooks. Only needed if you set a webhook address.
 - `POLYNET_API_ORIGIN`: PolyNet's API origin — defaults to `https://www.polynet.ai` in production (also shown under Your app).
-- Optional SDK: `npm install @polynet/app-sdk` provides typed helpers (`createPolynetApp`, `connection.doctor()`, `purchases.getPolynetPurchase()`, `sales.report()`, and `verifyPolynetWebhook()`).
+- Optional SDK: `npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.2.1.tgz` provides typed helpers (`createPolynetApp`, `connection.doctor()`, `purchases.getPolynetPurchase()`, `sales.report()`, and `verifyPolynetWebhook()`).
 
 Your **plans** are in Manage → **Plans**. Each has a key (the base membership
 is always `member`) and **grants**: the names your app checks, such as

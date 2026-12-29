@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { connect, createMockBrowserClient } from "../src/browser.js";
+import { connect, createMockBrowserClient, memberEntryLabel } from "../src/browser.js";
 
 const TEST_MEMBER_TOKEN = `pmem_${"c".repeat(64)}`;
 
@@ -703,4 +703,12 @@ describe("@polynet/app-sdk/browser (public PKCE, ready(), continuation & fetch-S
     expect(chars.items).toHaveLength(1);
     expect(chars.items[0]?.slug).toBe("lyra");
   });
+});
+
+test("member entry keeps a sign-in path when sales are paused or discovery is pending", () => {
+  expect(memberEntryLabel()).toBe("Continue with Polynet");
+  expect(memberEntryLabel({ entry: "open", selling: false })).toBe("Join or sign in");
+  expect(memberEntryLabel({ entry: "approval", selling: false })).toBe("Request access or sign in");
+  expect(memberEntryLabel({ entry: "paid", selling: true })).toBe("View plans or sign in");
+  expect(memberEntryLabel({ entry: "paid", selling: false })).toBe("Continue with Polynet");
 });

@@ -32,11 +32,13 @@ PolyNet creates or selects your community, registers your exact website origin a
 ## 2. Install & Connect Your Frontend (`@polynet/app-sdk/browser`)
 
 ```bash
-npm install @polynet/app-sdk
+npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.2.1.tgz
 ```
 
+Add a button with `id="member-entry"` to the guest view. Restore the intended destination on return and keep any draft private until the member submits it.
+
 ```ts
-import { connect } from "@polynet/app-sdk/browser";
+import { connect, memberEntryLabel } from "@polynet/app-sdk/browser";
 
 const city = connect({ community: "eon-city" });
 
@@ -44,9 +46,19 @@ const city = connect({ community: "eon-city" });
 // restores any tab session, and revalidates live access via /member/me.
 const state = await city.ready();
 
-if (state.status === "guest") {
-  // Show your guest experience and wire your button to signIn():
-  // await city.signIn({ continuation: { draft: "Optional state across sign-in" } });
+// Use one same-tab button for new and returning visitors. Don't open join_url first.
+if (state.status === "guest" || state.status === "denied") {
+  const button = document.querySelector<HTMLButtonElement>("#member-entry")!;
+  button.textContent = memberEntryLabel(state.config.admission);
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await city.signIn(); // Optionally pass { continuation: { draft } } for private review on return.
+    } catch {
+      button.disabled = false;
+      button.textContent = "Try signing in again";
+    }
+  };
 }
 
 if (state.status === "member") {

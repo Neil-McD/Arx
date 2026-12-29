@@ -2,10 +2,14 @@
 
 Zero-dependency TypeScript SDK (MIT licensed) for building custom web apps, interactive 3D/WebGL worlds, and One-Door SaaS integrations powered by PolyNet.
 
+Install the versioned release with `npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.2.1.tgz`.
+
 ## Browser Mode (Zero Backend, Zero Secrets)
 
+Add a button with `id="member-entry"` to the guest view. Restore the intended destination on return and keep any draft private until the member submits it.
+
 ```ts
-import { connect } from "@polynet/app-sdk/browser";
+import { connect, memberEntryLabel } from "@polynet/app-sdk/browser";
 
 const city = connect({ community: "eon-city" });
 
@@ -13,9 +17,19 @@ const city = connect({ community: "eon-city" });
 // and revalidates live authority via GET /apps/v1/member/me.
 const state = await city.ready();
 
-if (state.status === "guest") {
-  // Wire to your Sign-in button:
-  // await city.signIn({ continuation: { draft: "Hello world" } });
+// Use one same-tab button for new and returning visitors. Don't open join_url first.
+if (state.status === "guest" || state.status === "denied") {
+  const button = document.querySelector<HTMLButtonElement>("#member-entry")!;
+  button.textContent = memberEntryLabel(state.config.admission);
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await city.signIn(); // Optionally pass { continuation: { draft } } for private review on return.
+    } catch {
+      button.disabled = false;
+      button.textContent = "Try signing in again";
+    }
+  };
 }
 
 if (state.status === "member") {

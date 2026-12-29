@@ -85,9 +85,10 @@ ${args.communityUrl ? `- Community page: ${args.communityUrl}\n` : ""}
 Registered callback URLs:
 ${callbacks}
 
+Install with npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.2.1.tgz. Add a button with id="member-entry".
 Quickstart (\`@polynet/app-sdk/browser\`):
 \`\`\`ts
-import { connect } from "@polynet/app-sdk/browser";
+import { connect, memberEntryLabel } from "@polynet/app-sdk/browser";
 
 const app = connect({
   community: "${communitySlug}",
@@ -96,8 +97,19 @@ const app = connect({
 });
 
 const state = await app.ready();
-if (state.status === "guest") {
-  // Wire Sign-in button to: await app.signIn({ continuation: optionalDraftState });
+// Use one same-tab button for new and returning visitors. Don't open join_url first.
+if (state.status === "guest" || state.status === "denied") {
+  const button = document.querySelector<HTMLButtonElement>("#member-entry")!;
+  button.textContent = memberEntryLabel(state.config.admission);
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await app.signIn(); // Optionally pass { continuation: { draft } } for private review on return.
+    } catch {
+      button.disabled = false;
+      button.textContent = "Try signing in again";
+    }
+  };
 }
 if (state.status === "member") {
   const channels = await app.channels.list({ section: "shared" });

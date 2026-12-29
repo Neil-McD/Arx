@@ -92,6 +92,15 @@ export type PublicAppConfig = {
   admission: PublicAppAdmission;
 };
 
+/** One same-tab signIn action for both newcomers and returning members.
+ * Admission is display metadata only. The authorization server checks access. */
+export function memberEntryLabel(admission?: Pick<PublicAppAdmission, "entry" | "selling"> | null): string {
+  if (admission?.entry === "open") return "Join or sign in";
+  if (admission?.entry === "approval") return "Request access or sign in";
+  if (admission?.entry === "paid" && admission.selling) return "View plans or sign in";
+  return "Continue with Polynet";
+}
+
 export type PublicBrowserUser = {
   id: string;
   name: string | null;
