@@ -1,6 +1,18 @@
 import { buildTelemetryRouteLabel } from "../../../../shared/routePrivacy";
 import { isLikelyModuleLoadFailure, readErrorMessage, setResilientImportSkipRetry } from "./resilientLazy";
 
+declare global {
+  interface Window {
+    // Installed by index.html before the entry script on community checkout returns.
+    polynetCheckoutRecovery?: { markRetry: () => boolean; reload: () => Promise<void> };
+  }
+}
+
+export function reloadCurrentPage(): void {
+  if (window.polynetCheckoutRecovery) void window.polynetCheckoutRecovery.reload();
+  else window.location.reload();
+}
+
 const MODULE_LOAD_RECOVERY_KEY = "polynet-module-load-recovery";
 const MODULE_LOAD_RECOVERY_WINDOW_MS = 30_000;
 const VERSION_CHECK_THROTTLE_MS = 120_000;
@@ -205,9 +217,12 @@ export function attemptModuleLoadRecovery(
   if (!isLikelyModuleLoadFailure(error, options)) return false;
   if (reloadScheduled) return true;
   if (!canAttemptModuleReload()) return false;
+  // Share one retry with the HTML boot loader, including when sessionStorage
+  // is blocked or the failed import takes longer than the marker timeout.
+  if (window.polynetCheckoutRecovery && !window.polynetCheckoutRecovery.markRetry()) return false;
   reloadScheduled = true;
   markModuleReloadAttempt();
-  const reload = options?.reloadImpl ?? (() => window.location.reload());
+  const reload = options?.reloadImpl ?? reloadCurrentPage;
   void reloadAfterVersionProbe(reload);
   return true;
 }

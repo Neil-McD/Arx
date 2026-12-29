@@ -18,6 +18,7 @@ import {
   clearModuleReloadAttempt,
   configureAppUpdateRecovery,
   installAppUpdateWakeupListeners,
+  reloadCurrentPage,
 } from "./lib/appUpdateRecovery";
 import { RecoveryCard } from "./components/SurfaceErrorBoundary";
 import { WaitScreen } from "./components/WaitScreen";
@@ -122,15 +123,14 @@ class ErrorBoundary extends React.Component<
       return <WaitScreen delayed />;
     }
 
-    // WebKit can keep a failed module in this tab even after the guarded
-    // reload. Reopen the exact return URL, never a new checkout.
+    // Keep the buyer on this return, including the original sign-in context.
     if (this.state.isRecoveringModuleLoad &&
         readPublicRouteFromLocation().kind === "community_funnel" &&
         communityCheckoutReturnId(new URLSearchParams(window.location.search).get("checkout"))) {
       return (
         <WaitScreen
-          line="We couldn’t load your checkout in this tab. Don’t pay again."
-          action={{ label: "Continue in a new tab", newTabHref: window.location.href }}
+          line="We couldn’t check your payment. Don’t pay again."
+          action={{ label: "Check again", onClick: reloadCurrentPage }}
         />
       );
     }
@@ -214,7 +214,9 @@ if (typeof window !== "undefined") {
         },
         extras: buildModuleLoadRecoveryExtras(recoveryError),
       });
-      preloadEvent.preventDefault?.();
+      // Canceling this event makes Vite resolve the failed import to undefined.
+      // Let React.lazy see the original error while the checkout reload runs.
+      if (!window.polynetCheckoutRecovery) preloadEvent.preventDefault?.();
     }
   });
 

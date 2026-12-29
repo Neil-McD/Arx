@@ -43,18 +43,59 @@
     <script data-community-entry-recovery>
       // A retired entry file can fail before the app's chunk recovery runs.
       // Retry this history entry once, preserving the entire invitation URL.
-      if (/^\/c\/[a-z0-9-]+\/?$/i.test(location.pathname)) {
+      if (/^\/(?:m\/)?c\/[a-z0-9-]+\/?$/i.test(location.pathname)) {
+        const checkout = /^chk_[a-f0-9]{32}$/.test(new URLSearchParams(location.search).get("checkout"));
+        const markRetry = () => {
+          try {
+            if (history.state?.polynetEntryRetried || !navigator.onLine) return false;
+            history.replaceState({ ...history.state, polynetEntryRetried: true }, "");
+            return true;
+          } catch { return false; }
+        };
+        const reload = () => location.reload();
+        if (checkout) {
+          // WebKit can reuse failed imports across reloads and even new tabs.
+          // Capture failed files before the entry script and its imports run.
+          const failed = new Set();
+          window.addEventListener("error", ({ target }) => {
+            if (failed.size >= 4 || !(target instanceof Element)) return;
+            const url = target.matches('link[rel="modulepreload"], link[rel="stylesheet"]')
+              ? target.href : target.matches('script[type="module"]') ? target.src : "";
+            if (!url) return;
+            const asset = new URL(url);
+            if (asset.origin === location.origin && /^\/assets\/[\w.-]+-[\w-]+\.(js|css)$/.test(asset.pathname)
+                && !asset.search && !asset.hash) failed.add(asset.pathname);
+          }, true);
+          let pending = false;
+          const refreshAndReload = async () => {
+            if (pending) return;
+            pending = true;
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 1500);
+            try {
+              await Promise.allSettled([...failed].map(async path => {
+                const response = await fetch(path, {
+                  cache: "reload", credentials: "omit", redirect: "error",
+                  referrerPolicy: "no-referrer", signal: controller.signal,
+                });
+                if (response.ok) await response.arrayBuffer();
+              }));
+            } finally {
+              clearTimeout(timer);
+              reload();
+            }
+          };
+          window.polynetCheckoutRecovery = { markRetry, reload: refreshAndReload };
+        }
         const onEntryError = ({ target }) => {
           if (!(target instanceof HTMLScriptElement) ||
               !target.matches('script[type="module"][src^="/assets/index-"]')) return;
           window.removeEventListener("error", onEntryError, true);
-          try {
-            if (!history.state?.polynetEntryRetried && navigator.onLine) {
-              history.replaceState({ ...history.state, polynetEntryRetried: true }, "");
-              location.reload();
-              return;
-            }
-          } catch { /* Fall through to a manual retry if history is unavailable. */ }
+          const retry = window.polynetCheckoutRecovery?.reload ?? reload;
+          if (markRetry()) {
+            retry();
+            return;
+          }
           const showRetry = () => {
             const root = document.getElementById("root");
             if (!root || root.hasChildNodes()) return;
@@ -70,7 +111,12 @@
             root.append(document.getElementById("community-retry").content.cloneNode(true));
             const button = root.querySelector("button");
             button.style.background = dark ? "#6f78d8" : "#5e6ad2";
-            button.onclick = () => location.reload();
+            if (checkout) {
+              root.querySelector("h1").textContent = "We couldn’t check your payment";
+              root.querySelector('[role="alert"]').textContent = "Don’t pay again. Check your connection and try again.";
+              button.textContent = "Check again";
+            }
+            button.onclick = retry;
           };
           if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", showRetry, { once: true });
           else showRetry();
