@@ -26,7 +26,7 @@ export function WaitScreen(props: {
   // One short line. Empty while the app is first loading: the mark alone.
   line?: string;
   // Something went wrong: the line is the problem, this is the one way on.
-  action?: { label: string; onClick: () => void };
+  action?: { label: string; onClick: () => void } | { label: string; newTabHref: string };
   // Over the app (it stays drawn, dimmed, behind) instead of a page of its own.
   overlay?: boolean;
   // Inside one part of the app (a page that didn't load), not the whole window.
@@ -44,7 +44,9 @@ export function WaitScreen(props: {
     >
       <WaitMark />
       {props.line ? <p className="wait-line">{props.line}</p> : null}
-      {props.action ? (
+      {props.action && "newTabHref" in props.action ? (
+        <a className="wait-action" href={props.action.newTabHref} target="_blank" rel="noopener noreferrer">{props.action.label}</a>
+      ) : props.action ? (
         <button type="button" className="wait-action" onClick={props.action.onClick}>{props.action.label}</button>
       ) : null}
     </div>

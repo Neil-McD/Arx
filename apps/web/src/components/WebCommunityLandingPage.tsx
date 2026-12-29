@@ -1,4 +1,5 @@
 import { buildCommunityTabPath } from "../../../../shared/webAppRouteState";
+import { communityCheckoutReturnId } from "../../../../shared/publicEntryRoute";
 import { visitorJoinLabel } from "../../../../shared/communityFunnelUi";
 import { isValidCommunitySlug } from "../../../../shared/communitySlug";
 import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
@@ -201,9 +202,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
 
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const initialCheckoutParam = params.get("checkout");
-  const [returnSessionId, setReturnSessionId] = useState<string | null>(
-    initialCheckoutParam && /^chk_[a-f0-9]{32}$/.test(initialCheckoutParam) ? initialCheckoutParam : null,
-  );
+  const [returnSessionId, setReturnSessionId] = useState(() => communityCheckoutReturnId(initialCheckoutParam));
   const intent = params.get("intent");
   const requestedPlan = params.get("plan");
   const requestedPeriod = params.get("period");

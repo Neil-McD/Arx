@@ -7,8 +7,8 @@ import "@fontsource-variable/geist-mono/wght.css";
 import "./base.css";
 import { isLoginTrampolinePathname, LoginTrampolineRoute } from "./auth/loginTrampoline";
 import { hasRecentAuthFlowPending } from "./authBrowserMarkers";
-import { resolvePublicEntryRoute } from "../../../shared/publicEntryRoute";
-import { stripShellVariantFromPathname } from "../../../shared/webAppRouteState";
+import { communityCheckoutReturnId, resolvePublicEntryRoute } from "../../../shared/publicEntryRoute";
+import { readPublicRouteFromLocation, stripShellVariantFromPathname } from "../../../shared/webAppRouteState";
 import { CommunityVisualIdentityRegistryProvider } from "../../../shared/CommunityVisualIdentityRegistry";
 import { captureDistributionAttributionFromLocation } from '../../../shared/distributionAttribution';
 import {
@@ -24,9 +24,10 @@ import { WaitScreen } from "./components/WaitScreen";
 import { SignedOutNote, takeSignedOutMarker } from "./components/SignedOutNote";
 import { isLikelyModuleLoadFailure, resilientImport } from "./lib/resilientLazy";
 
-// Design system v1's second voice (the agent) is loaded only when the build
-// enabled v1, so the default app downloads nothing new.
-if (document.documentElement.dataset.design === "v1") {
+const isLoginTrampoline = isLoginTrampolinePathname(window.location.pathname || "/");
+// The login redirect only uses the base font. In WebKit, canceling the
+// optional font preload on departure can reload /login and start OAuth twice.
+if (!isLoginTrampoline && document.documentElement.dataset.design === "v1") {
   void import("@fontsource-variable/newsreader/opsz.css");
 }
 
@@ -121,6 +122,19 @@ class ErrorBoundary extends React.Component<
       return <WaitScreen delayed />;
     }
 
+    // WebKit can keep a failed module in this tab even after the guarded
+    // reload. Reopen the exact return URL, never a new checkout.
+    if (this.state.isRecoveringModuleLoad &&
+        readPublicRouteFromLocation().kind === "community_funnel" &&
+        communityCheckoutReturnId(new URLSearchParams(window.location.search).get("checkout"))) {
+      return (
+        <WaitScreen
+          line="We couldn’t load your checkout in this tab. Don’t pay again."
+          action={{ label: "Continue in a new tab", newTabHref: window.location.href }}
+        />
+      );
+    }
+
     const message = this.state.error?.message ?? "Unknown error";
     const stack = this.state.error?.stack ?? "";
     const line = this.state.isRecoveringModuleLoad
@@ -173,7 +187,6 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-const isLoginTrampoline = isLoginTrampolinePathname(window.location.pathname || "/");
 const normalizedEntryPathname =
   stripShellVariantFromPathname(window.location.pathname || "/").replace(/\/+$/, "") || "/";
 const isConnectedAppAuthorize = normalizedEntryPathname === "/oauth/authorize";

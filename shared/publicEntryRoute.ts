@@ -22,6 +22,10 @@ const BYPASS_QUERY_KEYS = [
 
 const CANONICAL_COMMUNITY_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/i;
 
+export function communityCheckoutReturnId(value: string | null): string | null {
+  return value && /^chk_[a-f0-9]{32}$/.test(value) ? value : null;
+}
+
 function splitNormalizedSegments(pathname: string): string[] {
   return String(pathname ?? "/")
     .split("/")

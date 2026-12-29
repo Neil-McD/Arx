@@ -306,9 +306,14 @@ test("a stalled fee lock still asks Stripe to retry without taking over the othe
   await t.mutation(locks.claimCommunityApplicationFeeRefundLockInternal, {
     ...held, providerAccountId: account, nowMs: Date.now(),
   });
-  const pending = event("refund.created", partial, "stalled", 400);
-  await vi.runAllTimersAsync();
-  expect(await pending).toMatchObject({ code: "community_application_fee_refund_lock_busy" });
+  // Signing and verifying the event can finish after a one-off timer drain.
+  // Advance each retry as the webhook schedules it, leaving the other lock held.
+  vi.setTimerTickMode("nextTimerAsync");
+  const before = Date.now();
+  const response = await event("refund.created", partial, "stalled", 400);
+  vi.setTimerTickMode("manual");
+  expect(Date.now()).toBeGreaterThan(before);
+  expect(response).toMatchObject({ code: "community_application_fee_refund_lock_busy" });
   expect(stripe.applicationFees.createRefund).not.toHaveBeenCalled();
   await expect(t.mutation(locks.releaseCommunityApplicationFeeRefundLockInternal, {
     ...held, nowMs: Date.now(),
