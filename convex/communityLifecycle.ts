@@ -593,7 +593,10 @@ async function upsertCommunitySettingsPricePoints(args: {
 }
 
 const createCommunityArgs = v.object({
-    launch: v.optional(v.object({ about: v.string(), listed: v.boolean(), monthlyCents: v.union(v.number(), v.null()) })),
+    launch: v.optional(v.object({
+      about: v.string(), listed: v.boolean(), monthlyCents: v.union(v.number(), v.null()),
+      instantJoin: v.optional(v.boolean()),
+    })),
     ownerId: v.optional(v.id("users")),
     authSubject: v.optional(v.string()),
     name: v.string(),
@@ -675,12 +678,13 @@ export async function createCommunityForOwner(
 
     const launch = args.launch;
     const cents = launch?.monthlyCents;
+    if (launch?.instantJoin && cents != null) throw new Error("community_launch_access_conflict");
     if (cents != null && !isMembershipPrice(cents)) {
       throw new Error("community_price_invalid");
     }
     const blocked = cents != null && await paidCommunityPricingBlocker({ ctx, ownerId, nowMs });
     const entryPolicy = launch
-      ? (cents != null ? "paid_subscription" : "approval")
+      ? (cents != null ? "paid_subscription" : launch.instantJoin ? "open" : "approval")
       : normalizeEntryPolicy(args.entryPolicy, "approval");
     const avatarStorageId = args.avatarStorageId
       ? await assertUnclaimedPublicImageStorageId(ctx, args.avatarStorageId, "community_avatar_invalid")

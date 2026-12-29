@@ -1,3 +1,4 @@
+import { normalizeCreateCommunityIntentDraft } from "../shared/createCommunityIntent";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
@@ -85,11 +86,23 @@ describe("auth resume state consumption", () => {
   });
 });
 
-test("the founder offer survives the pre-creation sign-in round trip", () => {
+test.each([
+  { monthlyCents: 2950, listed: true },
+  { monthlyCents: null, listed: false },
+  { monthlyCents: null, listed: true, instantJoin: true },
+])("the founder offer survives sign-in %o", (offer) => {
   const draft = {
     name: "Swim", slug: "swim", slug_edited: true, visibility: "unlisted" as const, one_liner: "Meet weekly",
-    launch: { about: "Morning swims", monthlyCents: 2950, listed: true },
+    launch: { about: "Morning swims", ...offer },
   };
   storeAuthResumeState({ intent: { reason: "create_community", payload: { draft } } }, 1000);
   expect(readAuthResumeState(1001)?.intent).toEqual({ reason: "create_community", payload: { draft } });
+});
+
+test("invalid access choices cannot resume as a different offer", () => {
+  for (const choice of [{ instantJoin: "true", monthlyCents: null }, { instantJoin: true, monthlyCents: 2950 }]) {
+    expect(normalizeCreateCommunityIntentDraft({
+      name: "Swim", slug: "swim", launch: { about: "", listed: false, ...choice },
+    })).toBeNull();
+  }
 });

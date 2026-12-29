@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
+import { visitorJoinLabel } from "../../../../shared/communityFunnelUi";
 import { formatPlanPrice } from "../../../../shared/accountCommerce";
-import { fetchCommunityLanding } from "../../../../shared/cloudCommunityLandingGateway";
+import { fetchCommunityLanding, type CommunityLandingPage } from "../../../../shared/cloudCommunityLandingGateway";
 import { tryCopyTextToClipboard } from "../../../../shared/chatUi";
 import { fetchCloudCommunitySettings } from "../../../../shared/cloudCommunityAdminGateway";
 import { registerCloudConnectedApp } from "../../../../shared/cloudConnectedAppsGateway";
@@ -17,24 +18,10 @@ type LaunchCommunity = {
   id: string;
   slug: string;
   name: string;
-  one_liner?: string | null;
-  avatar_url?: string | null;
-  avatar_focus_x?: number | null;
-  avatar_focus_y?: number | null;
-  avatar_zoom?: number | null;
-  banner_url?: string | null;
-  banner_focus_x?: number | null;
-  banner_focus_y?: number | null;
-  banner_zoom?: number | null;
 };
 
 export type WebCommunityLaunchStepProps = {
   community: LaunchCommunity;
-  hostName: string | null;
-  hostAvatarUrl: string | null;
-  hostAvatarFocusX?: number | null;
-  hostAvatarFocusY?: number | null;
-  hostAvatarZoom?: number | null;
   ensureSession: () => Promise<unknown | null>;
   // Marks setup finished and opens the community.
   onComplete: () => Promise<boolean>;
@@ -43,12 +30,12 @@ export type WebCommunityLaunchStepProps = {
 // Creation persists the offer. Always re-read it, including when resuming on another device.
 export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
   const [saving, setSaving] = useState(true);
-  const [shareReady, setShareReady] = useState(false);
+  const [preview, setPreview] = useState<{ community: CommunityLandingPage["community"]; action: string } | null>(null);
+  const shareReady = preview !== null && preview.community.id === props.community.id && preview.community.slug === props.community.slug;
+  const [inviteCopyFailed, setInviteCopyFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [listed, setListed] = useState(false);
-  const [annualCents, setAnnualCents] = useState<number | null>(null);
   const [monthlyCents, setMonthlyCents] = useState<number | null>(null);
   const [opening, setOpening] = useState(false);
   const [copiedKey, setCopiedKey] = useState<"invite" | "ai" | "appSecret" | "webhookSecret" | "appPrompt" | null>(null);
@@ -82,6 +69,7 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
       }
+      if (key === "invite") setInviteCopyFailed(!ok);
       if (ok) {
         setCopiedKey(key);
         copiedTimerRef.current = window.setTimeout(() => {
@@ -92,6 +80,7 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
         setCopiedKey(null);
       }
     } catch {
+      if (key === "invite") setInviteCopyFailed(true);
       setCopiedKey(null);
     }
   };
@@ -99,7 +88,8 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
   useEffect(() => {
     let cancelled = false;
     setSaving(true);
-    setShareReady(false);
+    setPreview(null);
+    setInviteCopyFailed(false);
     setError(null);
     setNote(null);
     void (async () => {
@@ -109,8 +99,6 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
         const saved = await fetchCloudCommunitySettings({ session, communityId });
         if (!saved || saved.community_id !== communityId || saved.slug !== slug || !saved.entry_policy) throw new Error("settings");
         if (cancelled) return;
-        setListed(saved.visibility === "published");
-        setAnnualCents(saved.pricing.annual_amount_base_units);
         setMonthlyCents(saved.pending_monthly_cents ?? saved.pricing.monthly_amount_base_units);
         if (saved.pending_monthly_cents != null) {
           setNote(`Your $${(saved.pending_monthly_cents / 100).toFixed(2)} monthly price is saved. Joining is paused. Open your community, then go to Settings → Plans and pricing to finish payouts and activate your price or choose free approval.`);
@@ -123,14 +111,24 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
         const gate = paid ? "checkout" : saved.entry_policy === "approval" ? "request_access" : "join";
         const amount = saved.pricing.monthly_amount_base_units ?? saved.pricing.annual_amount_base_units;
         const price = formatPlanPrice({ amount_base_units: amount, currency: "usd", currency_decimals: 2, billing_period: null });
-        if (!page?.available || page.community.id !== communityId || page.gate !== gate ||
-          page.listed !== (saved.visibility === "published") ||
-          (paid && !page.plans.some(plan => plan.plan === null && plan.billing_period === saved.pricing.mode && plan.price === price))) {
+        if (!page?.available || page.signed_in !== false || page.community.id !== communityId ||
+          page.community.slug !== slug || page.gate !== gate || page.listed !== (saved.visibility === "published")) {
           throw new Error("offer_unavailable");
         }
-        const admission = paid ? `${price} per ${saved.pricing.mode === "annual" ? "year" : "month"}.` : saved.entry_policy === "approval" ? "Free with host approval." : "Free to join.";
+        // A plain invite has no plan selector in its URL. Verify the same first plan visitors see.
+        let action: string;
+        if (gate === "checkout") {
+          const plan = page.plans[0];
+          if (!plan || plan.plan !== null || plan.billing_period !== saved.pricing.mode || plan.price !== price) {
+            throw new Error("offer_unavailable");
+          }
+          action = visitorJoinLabel(plan);
+        } else {
+          action = visitorJoinLabel(gate);
+        }
+        const admission = paid ? `${price} per ${saved.pricing.mode === "annual" ? "year" : "month"}.` : saved.entry_policy === "approval" ? "Free with host approval." : "Free with instant join.";
         setNote(admission + (saved.listing_requested ? " Link only. Finish your Discover listing in Settings → General." : saved.visibility === "published" ? " Listed in Discover." : " Available by link only."));
-        setShareReady(true);
+        setPreview({ community: page.community, action });
       } catch {
         if (!cancelled) setError("We couldn’t verify your offer. Check again before sharing.");
       } finally {
@@ -228,29 +226,10 @@ export function WebCommunityLaunchStep(props: WebCommunityLaunchStepProps) {
     <WebBlockingSetupModal titleId="community-launch-title" busy={saving || opening} size="wide" className="create-community-modal builder-create-modal is-kit-start">
       <KitStartLaunch
         titleId="community-launch-title"
-        card={{
-          slug,
-          name: props.community.name,
-          oneLiner: String(props.community.one_liner ?? ""),
-          avatarUrl: props.community.avatar_url ?? null,
-          avatarFocusX: props.community.avatar_focus_x ?? null,
-          avatarFocusY: props.community.avatar_focus_y ?? null,
-          avatarZoom: props.community.avatar_zoom ?? null,
-          bannerUrl: props.community.banner_url ?? null,
-          bannerFocusX: props.community.banner_focus_x ?? null,
-          bannerFocusY: props.community.banner_focus_y ?? null,
-          bannerZoom: props.community.banner_zoom ?? null,
-          monthlyCents,
-          annualCents,
-          hostName: props.hostName,
-          hostAvatarUrl: props.hostAvatarUrl,
-          hostAvatarFocusX: props.hostAvatarFocusX ?? null,
-          hostAvatarFocusY: props.hostAvatarFocusY ?? null,
-          hostAvatarZoom: props.hostAvatarZoom ?? null,
-        }}
-        listed={listed}
+        community={props.community}
+        preview={shareReady && !saving ? preview : null}
+        inviteCopyFailed={inviteCopyFailed}
         saving={saving}
-        shareReady={shareReady}
         onRetry={() => setAttempt(value => value + 1)}
         note={note}
         error={error}

@@ -100,11 +100,6 @@ export function buildWebAppGlobalOverlayProps(params: {
     communityLaunchProps: params.pendingLaunchCommunity && params.session
       ? {
           community: params.pendingLaunchCommunity,
-          hostName,
-          hostAvatarUrl,
-          hostAvatarFocusX,
-          hostAvatarFocusY,
-          hostAvatarZoom,
           ensureSession: params.ensureSession,
           onComplete: params.completePendingCommunityLaunch,
         }

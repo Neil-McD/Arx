@@ -11,22 +11,23 @@ if (web.resolve("react") !== root.resolve("react")) vi.doMock(web.resolve("react
 const { discoverPriceWord } = await import("../apps/web/src/v1/KitDiscover");
 const { KitStartLaunch, startCardCommunity, startCommunityListingLine } = await import("../apps/web/src/v1/KitStartCommunity");
 
-// Start a community (design v1): three steps in one window, with the card
-// Discover will show beside each.
+// The first two steps preview Discover. The final step shows the signed-out offer.
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
 test("the preview says who can find it: unlisted, listed, or what listing still needs", () => {
   const full = { hasPicture: true, hasBanner: true, oneLiner: "Early climbers." };
   expect(startCommunityListingLine({ ...full, listed: false })).toBe("Unlisted: only people with your link can find it.");
-  expect(startCommunityListingLine({ ...full, listed: true })).toBe("It will show in Discover like this.");
+  expect(startCommunityListingLine({ ...full, listed: true })).toBe("Ready for Discover once joining is available.");
   expect(startCommunityListingLine({ ...full, listed: true, hasBanner: false })).toBe("Add a banner to be listed. Until then it stays unlisted.");
   expect(startCommunityListingLine({ listed: true, hasPicture: false, hasBanner: false, oneLiner: " " })).toBe("Add a picture, a banner and a one-liner to be listed. Until then it stays unlisted.");
 });
 
-test("the card shows the price once one is typed, and Free until then", () => {
-  const facts = { slug: "kiln", name: "Kiln", oneLiner: "Potters.", avatarUrl: null, bannerUrl: null, hostName: "Maya", hostAvatarUrl: null };
-  expect(discoverPriceWord(startCardCommunity({ ...facts, monthlyCents: null }))).toBe("Free");
-  expect(discoverPriceWord(startCardCommunity({ ...facts, monthlyCents: 2900 }))).toBe("$29/month");
+test("the preview reflects approval, instant join and paid access without a free fallback", () => {
+  const facts = { entryPolicy: "approval" as const, slug: "kiln", name: "Kiln", oneLiner: "Potters.", avatarUrl: null, bannerUrl: null, hostName: "Maya", hostAvatarUrl: null };
+  expect(discoverPriceWord(startCardCommunity({ ...facts, monthlyCents: null }))).toBe("Free · ask to join");
+  expect(discoverPriceWord(startCardCommunity({ ...facts, entryPolicy: "open", monthlyCents: null }))).toBe("Free");
+  expect(discoverPriceWord(startCardCommunity({ ...facts, entryPolicy: "paid_subscription", monthlyCents: null }))).toBe("Paid joining paused");
+  expect(discoverPriceWord(startCardCommunity({ ...facts, entryPolicy: "paid_subscription", monthlyCents: 2900 }))).toBe("$29/month");
   expect(startCardCommunity({ ...facts, name: " ", oneLiner: "", monthlyCents: null })).toMatchObject({ name: "Your community", one_liner: "Who it's for, in one line." });
 });
 
@@ -42,8 +43,7 @@ test("step 1 is the name, address and pictures; step 2 is the offer; the communi
   expect(form).toMatch(/startc-foot-back[\s\S]*?startc-dots[\s\S]*?startc-foot-go/);
   expect(first).not.toContain("Who it's for, in one line</span>");
   expect(first).toMatch(/editingAddress \|\| \(props\.slug\.length > 0 && !slugOk\)/);
-  for (const field of ["<span>Who it's for, in one line</span>", "<span>What members get <em>· optional</em></span>", "<span>Price</span>", "<span>List it in Discover</span>"]) expect(second).toContain(field);
-  expect(form).toContain("props.onCreate({ about: about.trim(), listed, monthlyCents })");
+  for (const field of ["<span>Who it's for, in one line</span>", "<span>What members get <em>· optional</em></span>", "<span>List it in Discover</span>"]) expect(second).toContain(field);
   expect(form).not.toContain("stashStartExtras");
   // Every step: three dots, and the same card Discover draws.
   expect(form).toContain("{[1, 2, 3].map((dot) => <i key={dot} className={cx(dot === props.step && \"on\")} />)}");
@@ -53,7 +53,6 @@ test("step 1 is the name, address and pictures; step 2 is the offer; the communi
 test("step 3 gives the invite link and the way in", () => {
   const form = read("apps/web/src/v1/KitStartCommunity.tsx");
   expect(form).toContain("<StartStepFrame step={3}");
-  expect(form).toContain("const link = `https://${communityPageAddress(props.card.slug)}`;");
   expect(form).toMatch(/forward=\{<Btn go disabled=\{props\.saving \|\| props\.opening\} onClick=\{props\.onOpen\}>/);
 });
 
@@ -71,17 +70,8 @@ test("the dialog's Tab stops leave out anything inside an inert part", () => {
 test("step 3 launch renders the AI harness logos, universal copy prompt button, and optional app connect toggle", () => {
   const html = renderToStaticMarkup(React.createElement(KitStartLaunch, {
     titleId: "launch-title",
-    card: {
-      slug: "sunrise-climbing",
-      name: "Sunrise Climbing",
-      oneLiner: "Morning climbers.",
-      avatarUrl: null,
-      bannerUrl: null,
-      monthlyCents: null,
-      hostName: "Neil",
-      hostAvatarUrl: null,
-    },
-    listed: false,
+    community: { slug: "sunrise-climbing", name: "Sunrise Climbing" },
+    preview: null,
     saving: false,
     note: null,
     error: null,
@@ -93,6 +83,7 @@ test("step 3 launch renders the AI harness logos, universal copy prompt button, 
     onConnectApp: () => {},
     onOpen: () => {},
   }));
+  expect(html).toContain("AI and app setup");
   expect(html).toContain("Connect your AI");
   expect(html).toContain("Copy setup prompt");
   for (const harness of ["Claude", "ChatGPT", "Codex", "Cursor", "Grok", "OpenClaw", "Hermes"]) {
@@ -108,17 +99,8 @@ test("step 3 launch renders the AI harness logos, universal copy prompt button, 
   // When an app is connected inline, both one-time secrets stay visible for copying.
   const connectedHtml = renderToStaticMarkup(React.createElement(KitStartLaunch, {
     titleId: "launch-title",
-    card: {
-      slug: "sunrise-climbing",
-      name: "Sunrise Climbing",
-      oneLiner: "Morning climbers.",
-      avatarUrl: null,
-      bannerUrl: null,
-      monthlyCents: null,
-      hostName: "Neil",
-      hostAvatarUrl: null,
-    },
-    listed: false,
+    community: { slug: "sunrise-climbing", name: "Sunrise Climbing" },
+    preview: null,
     saving: false,
     note: null,
     error: null,
@@ -139,6 +121,7 @@ test("step 3 launch renders the AI harness logos, universal copy prompt button, 
     onCopyAppPrompt: () => {},
     onOpen: () => {},
   }));
+  expect(connectedHtml).not.toContain("AI and app setup");
   expect(connectedHtml).toContain("psk_test_secret");
   expect(connectedHtml).toContain("whsec_test_signing");
   expect(connectedHtml).toContain("Webhook signing secret");
@@ -146,8 +129,15 @@ test("step 3 launch renders the AI harness logos, universal copy prompt button, 
 
 test.each([[false, false], [true, false], [true, true], [false, true]])("saving=%s, ready=%s controls invitation", (saving, shareReady) => {
   const html = renderToStaticMarkup(React.createElement(KitStartLaunch, {
-    titleId: "launch", card: { slug: "kiln", name: "Kiln", oneLiner: "Clay", avatarUrl: null, bannerUrl: null, monthlyCents: 2900, hostName: null, hostAvatarUrl: null },
-    listed: false, saving, shareReady, note: null, error: null, opening: false, copied: false, onCopy() {}, onOpen() {},
+    titleId: "launch", community: { slug: "kiln", name: "Kiln" },
+    preview: shareReady ? {
+      community: { slug: "kiln", name: "Kiln", one_liner: "Clay", about: "Throw pots", member_count: 1,
+        avatar_url: null, banner_url: null, courses: [] },
+      action: "Join for $29/month",
+    } : null,
+    saving, note: null, error: null, opening: false, copied: false, onCopy() {}, onOpen() {},
   }));
-  expect(html.includes("Your invite link")).toBe(shareReady && !saving);
+  for (const text of ["Your invite link", "https://www.polynet.ai/c/kiln", "Join for $29/month", "Throw pots"]) {
+    expect(html.includes(text)).toBe(shareReady && !saving);
+  }
 });

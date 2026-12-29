@@ -1,3 +1,4 @@
+import { visitorJoinLabel } from "../../../../shared/communityFunnelUi";
 import { isValidCommunitySlug } from "../../../../shared/communitySlug";
 import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
 // A community's landing page, /c/<slug> (Neil, Nov 13; mock: "Community
@@ -680,7 +681,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
           )}
           <MembershipHighlights page={d} plan={chosen} />
           <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void checkout(chosen)}>
-            {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : `Join for ${planPrice(chosen)}`}
+            {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : visitorJoinLabel(chosen)}
           </button>
           <p className="cl-fine">You pay with Stripe{d.signed_in ? "" : ", then sign in with the same email"}. Cancel anytime.</p>
           {errorLine}
@@ -697,7 +698,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         <Card title={`Join ${name} · ${requestedTierPlan.title}`} note={null}>
           <div className="cl-price">{requestedTierPlan.price}<span>/{requestedTierPlan.billing_period === "annual" ? "year" : "month"}</span></div>
           <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void checkout(requestedTierPlan)}>
-            {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : `Join for ${planPrice(requestedTierPlan)}`}
+            {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : visitorJoinLabel(requestedTierPlan)}
           </button>
           <button type="button" className="cl-secondary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void join()}>
             Or join the community free
@@ -710,7 +711,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
       );
     }
     const asks = d.gate === "request_access";
-    const action = asks ? (viewer?.state === "denied" ? "Ask again" : "Request access") : "Join community";
+    const action = asks && viewer?.state === "denied" ? "Ask again" : visitorJoinLabel(asks ? "request_access" : "join");
     const visiting = !d.signed_in && !props.session && !(props.sessionCheckPending && intent === "join");
     return (
       <Card compact={visiting} title={asks ? "By request" : "Free membership"} note={asks ? "The host reviews each request. You'll hear back by email." : "No payment required."}>

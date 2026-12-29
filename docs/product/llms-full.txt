@@ -984,23 +984,13 @@ Summary: How to create, configure, gate, and share a community through its join 
 
 ## Goal
 
-Create a community that can be discovered, shared through its join page,
-joined by members, and served by its community agent.
-
-The goal is not to configure every possible setting. The goal is one coherent
-entry path and one coherent member experience.
+Create one join page that shows visitors how to become members.
 
 ## Setup Checklist
 
-1. Name the community.
-2. Set the slug and profile copy (one-line description and About).
-3. Upload or configure brand assets.
-4. Choose visibility: Published or Unlisted.
-5. Configure entry policy and access.
-6. Configure billing if the community is paid.
-7. Configure roles for trusted operators.
-8. Add resources and the agent's community instructions.
-9. Share the join page link.
+1. **Name your community.** Check the suggested address. A picture and banner are optional for a link-only launch.
+2. **Choose how people join.** Describe the community and select free with host approval (the default), free with instant join, or paid membership at a monthly USD price. Choose **List it in Discover** separately. Listing needs a picture, banner and one-line description.
+3. **Check the invitation and share.** Review the visitor preview and admission rule. Select **Copy link** to share the join page, or **Open community** to continue setup. AI and app setup is optional.
 
 ## Community Identity
 
@@ -1045,14 +1035,9 @@ approval, or checkout. It does not grant the real community surface by itself.
 
 ## Access Setup
 
-Access should be understandable before launch:
-
-- open join
-- approval-gated join
-- paid subscription
-
-Do not mix multiple access stories unless the product flow clearly supports
-them.
+- **Free with host approval** shows **Request access**. You decide who gets in.
+- **Free with instant join** shows **Join community**. Anyone eligible with the link can sign in and join, including people who receive a forwarded link.
+- **Paid membership** shows the price and billing period on the join button. Members need a verified payment to enter.
 
 ## Paid Launch Setup
 
@@ -1118,7 +1103,7 @@ Before sharing the join page, test:
 ## If your launch is interrupted
 
 The web form saves your description, listing request and offer when it creates the community.
-Free communities start with host approval. You can change that in Members → Who can join.
+Free communities use host approval unless you select instant join. You can change that in Members → Who can join.
 
 If you choose a monthly price before payouts are ready, joining stays paused and the community
 remains unlisted. Open the community and go to Settings → Plans and pricing. Finish payout

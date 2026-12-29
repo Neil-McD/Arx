@@ -158,9 +158,14 @@ describe("Slice 4: extracted App shell builders", () => {
       ...common,
       session: { accessToken: "tok", user: { id: "user_host" } } as any,
     });
-    expect(signedIn.communityLaunchProps).toMatchObject({
+    expect(signedIn.communityModalHostProps.createModal).toMatchObject({
       hostName: "Neil",
       hostAvatarUrl: "https://cdn.example.com/neil.png",
+    });
+    expect(signedIn.communityLaunchProps).toMatchObject({
+      community: common.pendingLaunchCommunity,
+      ensureSession: common.ensureSession,
+      onComplete: common.completePendingCommunityLaunch,
     });
 
     expect(buildChannelSelectPath("harbor", { is_general: true, slug: "general" })).toBe("/c/harbor/chat");

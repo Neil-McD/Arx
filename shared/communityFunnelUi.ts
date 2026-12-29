@@ -9,6 +9,13 @@ export type CommunityFunnelUiFaceLike = {
 
 export type CommunityFunnelUiMode = "enter" | "join" | "request_access" | "checkout" | "private";
 
+// The public join button and the founder's read-only invitation preview.
+export function visitorJoinLabel(choice: "join" | "request_access" | { price: string; billing_period: string }): string {
+  if (choice === "request_access") return "Request access";
+  if (choice === "join") return "Join community";
+  return `Join for ${choice.price}/${choice.billing_period === "annual" ? "year" : "month"}`;
+}
+
 export type CommunityFunnelPrimaryActionView = {
   label: string;
   hasValidPaidPlan: boolean;

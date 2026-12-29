@@ -165,6 +165,46 @@ test("paid launch without payouts survives reload, remains unavailable and canno
   expect(await page()).toMatchObject({ available: true, gate: "request_access" });
 });
 
+test.each([false, true])("explicit instant join works independently of Discover (listed=%s)", async (listed) => {
+  const t = convexTest(schema, modules);
+  await founder(t);
+  const userId = await founder(t, "visitor");
+  const owner = t.withIdentity({ subject: "free-founder-subject" });
+  const visitor = t.withIdentity({ subject: "visitor-subject" });
+  const communitySlug = "morning-club";
+  const created = await owner.mutation(api.communityLifecycle.createCommunity, {
+    name: "Morning Club", slug: communitySlug, oneLiner: "Early swims",
+    avatarUrl: "https://example.com/picture.png", bannerUrl: "https://example.com/banner.png",
+    launch: { about: "Meet at sunrise", listed, monthlyCents: null, instantJoin: true },
+  });
+  const communityId = created.id as Id<"communities">;
+  expect(await owner.query(api.communityLifecycle.getCommunitySettings, { communityId }))
+    .toMatchObject({ entry_policy: "open", visibility: listed ? "published" : "unlisted" });
+  expect(await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug }))
+    .toMatchObject({ available: true, gate: "join", signed_in: false, listed, plans: [] });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await visitor.mutation(api.communityLanding.joinCommunityFromLanding, { communitySlug, authSubject: "visitor-subject" }))
+      .toMatchObject({ outcome: "joined" });
+  }
+  expect(await visitor.query(api.communityAccessQueries.getMyCommunityAccessBySlug, { communitySlug, authSubject: "visitor-subject" }))
+    .toMatchObject({ can_enter_community: true });
+  const members = await t.run(ctx => ctx.db.query("communityMemberships").collect());
+  expect(members.filter(row => row.userId === userId && row.communityId === communityId)).toHaveLength(1);
+  expect(await t.run(ctx => ctx.db.query("communityJoinRequests").collect())).toHaveLength(0);
+  expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toHaveLength(0);
+});
+
+test("a paid launch cannot also request instant free access", async () => {
+  const t = convexTest(schema, modules);
+  await founder(t);
+  const owner = t.withIdentity({ subject: "free-founder-subject" });
+  await expect(owner.mutation(api.communityLifecycle.createCommunity, {
+    name: "Morning Club", slug: "morning-club",
+    launch: { about: "", listed: false, monthlyCents: 2950, instantJoin: true },
+  })).rejects.toThrow("community_launch_access_conflict");
+  expect(await t.run(ctx => ctx.db.query("communities").collect())).toHaveLength(0);
+});
+
 test("a new member can ask to join a free launch, get approved and return to the founder's reply", async ({ onTestFinished }) => {
   vi.useFakeTimers();
   vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");

@@ -11,6 +11,8 @@ import { WebPlatformBridgePage } from "../../apps/web/src/components/WebPlatform
 import { useWebAccountSetupSurfaceController } from "../../apps/web/src/controllers/useWebAccountSetupSurfaceController";
 import { useWebOnboardingProfileController } from "../../apps/web/src/controllers/useWebOnboardingProfileController";
 import { buildAccountSetupStatus } from "../../shared/accountSetup";
+import { KitStartCommunity } from "../../apps/web/src/v1/KitStartCommunity";
+import type { CommunityLaunchOffer } from "../../shared/createCommunityIntent";
 import { WebCommunityLaunchStep } from "../../apps/web/src/components/WebCommunityLaunchStep";
 import { WebCommunityLandingPage } from "../../apps/web/src/components/WebCommunityLandingPage";
 import { MemberBillingRow } from "../../apps/web/src/components/MemberBillingSettings";
@@ -1402,6 +1404,49 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       }
     });
   }
+  for (const access of ["approval", "open", "paid"] as const) {
+    await test(`founder chooses ${access} independently of Discover and retains it through Back`, async () => {
+      const submissions: CommunityLaunchOffer[] = [];
+      const noop = () => {};
+      const initialLaunch = { about: "Morning swims", listed: false, monthlyCents: null, instantJoin: access === "open" };
+      flushSync(() => root.render(<KitStartCommunity titleId="launch" name="Swim" slug="swim" oneLiner="Meet weekly"
+        hostName="Ada" hostAvatarUrl={null} avatarUrl={null} bannerUrl={null} error={null} hasSession
+        isPaidSetup={false} isDismissible isCreating={false} isProcessingAvatar={false} isProcessingBanner={false}
+        onClose={noop} onUploadAvatar={noop} onUploadBanner={noop} onRemoveAvatar={noop} onRemoveBanner={noop}
+        onChangeName={noop} onChangeOneLiner={noop} onChangeSlug={noop} onChangeSlugEdited={noop}
+        initialLaunch={access === "open" ? initialLaunch : undefined} onCreate={value => { submissions.push(value); }} />));
+      const button = (label: string) => Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === label)!;
+      const choice = (label: string) => Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
+        .find(input => input.labels?.[0]?.textContent === label)!;
+      const listing = () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      const click = (element: HTMLElement) => flushSync(() => element.click());
+      click(button("Next"));
+      const label = access === "open" ? "Free with instant join" : access === "paid" ? "Paid membership" : "Free with host approval";
+      assert(choice(access === "open" ? label : "Free with host approval").checked && !listing().checked, "wrong initial access");
+      click(choice("Free with instant join"));
+      click(listing());
+      assert(choice("Free with instant join").checked, "listing changed admission");
+      click(choice(label));
+      if (access === "paid") {
+        const price = document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')!;
+        const setPrice = (value: string) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(price, value);
+          flushSync(() => price.dispatchEvent(new Event("input", { bubbles: true })));
+        };
+        setPrice("29.555");
+        assert(button("Create community").disabled && document.body.innerText.includes("Paid joining paused"), "invalid price offered free entry");
+        setPrice("29.55");
+      }
+      click(button("Back"));
+      click(button("Next"));
+      assert(choice(label).checked && listing().checked && !submissions.length, "navigation lost or submitted the offer");
+      click(button("Create community"));
+      const offer = submissions[0];
+      assert(submissions.length === 1 && offer.listed && offer.monthlyCents === (access === "paid" ? 2955 : null)
+        && offer.instantJoin === (access === "open" ? true : undefined)
+        && offer.about === (access === "open" ? "Morning swims" : ""), "wrong creation payload");
+    });
+  }
   await test("founder invite waits for matching saved and public offers, including after a retry", async () => {
     const invite = () => document.querySelector('input[aria-label="Your invite link"]');
     const retry = async () => {
@@ -1414,7 +1459,7 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       pricing: { mode: "monthly", monthly_amount_base_units: 2900 },
     };
     flushSync(() => root.render(<WebCommunityLaunchStep community={{ id: "swim", slug: "swim", name: "Swim" }}
-      hostName="Ada" hostAvatarUrl={null} ensureSession={async () => session("owner")} onComplete={async () => true} />));
+      ensureSession={async () => session("owner")} onComplete={async () => true} />));
     await tick();
     assert(!invite(), "invite visible during read");
     latest("fetchCloudCommunitySettings").reject(new Error("offline"));
@@ -1424,16 +1469,29 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
     latest("fetchCloudCommunitySettings").resolve({ ...saved, pending_monthly_cents: 2900 });
     await tick();
     assert(!invite() && document.body.textContent?.includes("Joining is paused"), "paused launch exposed sharing");
-    for (const price of ["$19", "$29"]) {
+    const page = {
+      available: true, community: { id: "swim", slug: "swim", name: "Swim", about: "Meet at dawn" },
+      signed_in: false, gate: "checkout", listed: false, plans: [{ plan: null, billing_period: "monthly", price: "$29" }],
+    };
+    for (const candidate of [
+      { ...page, signed_in: true }, { ...page, community: { ...page.community, slug: "other" } },
+      { ...page, gate: "join" }, { ...page, listed: true },
+      { ...page, plans: [{ ...page.plans[0], price: "$19" }, ...page.plans] }, page,
+    ]) {
       await retry();
       latest("fetchCloudCommunitySettings").resolve(saved);
       await tick();
       assert(!invite(), "invite visible before visitor check");
-      latest("fetchCommunityLanding").resolve({ available: true, community: { id: "swim" }, gate: "checkout",
-        listed: false, plans: [{ plan: null, billing_period: "monthly", price }] });
+      latest("fetchCommunityLanding").resolve(candidate);
       await tick();
-      assert(Boolean(invite()) === (price === "$29"), "invitation disagreed with public price");
+      assert(Boolean(invite()) === (candidate === page), "invitation disagreed with public offer");
+      assert(document.body.innerText.includes("Meet at dawn") === Boolean(invite()), "unverified preview");
     }
+    assert(document.body.innerText.includes("Join for $29/month"), "missing public action");
+    assert(!document.body.innerText.includes("Copy setup prompt"), "optional tools distracted from sharing");
+    Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("AI and app setup"))!.click();
+    await tick();
+    assert(document.body.innerText.includes("Copy setup prompt"), "optional setup unreachable");
     assert(!pending.some(p => p.kind === "recordCommunityLandingVisit"), "founder verification counted as a visitor");
   });
   for (const outcome of ["sign-in", "approval", "withdrawal", "manual", "race", "declined", "switch", "paid"] as const) {

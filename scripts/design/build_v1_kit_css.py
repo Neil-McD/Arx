@@ -1245,10 +1245,13 @@ css += """
 .app .startc-err{margin:0;font-size:13px;color:var(--bad)}
 .app .startc-field textarea{display:block;width:100%;min-height:92px;padding:10px 12px;border-radius:9px;border:1px solid var(--line2);background:var(--s1);color:var(--ink);font:inherit;font-size:14px;line-height:1.45;outline:0;resize:vertical;transition:border-color .16s var(--ease)}
 .app .startc-field textarea:focus{border-color:rgba(var(--w),.3)}
-.app .startc-pick{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.app .startc-pick>button{height:34px;padding:0 14px;border-radius:9px;border:1px solid var(--line2);font-size:13.5px;color:var(--ink2);cursor:pointer}
-.app .startc-pick>button.on{border-color:rgba(var(--w),.34);background:var(--s2);color:var(--ink)}
-.app .startc-price{display:flex;align-items:center;gap:6px;font-size:13.5px;color:var(--ink2)}
+.app .startc-pick{display:grid;border:1px solid var(--line2);border-radius:10px;overflow:hidden}
+.app .startc-pick label{display:flex;align-items:center;gap:9px;min-height:38px;padding:6px 12px;font-size:13.5px;color:var(--ink2);cursor:pointer}
+.app .startc-pick label+label{border-top:1px solid var(--line)}
+.app .startc-pick label:has(:checked){background:var(--s2);color:var(--ink)}
+.app .startc-pick label:has(:focus-visible){outline:2px solid var(--ink);outline-offset:-2px}
+.app .startc-pick input[type=radio]{position:static;opacity:1;pointer-events:auto;width:15px;height:15px;margin:0;accent-color:var(--ink)}
+.app .startc-price{display:flex;align-items:center;gap:6px;margin-top:10px;font-size:13.5px;color:var(--ink2)}
 .app .startc-field .startc-price input[type=text]{width:84px;height:34px}
 .app .startc-check{display:flex;align-items:center;gap:9px;font-size:13.5px;color:var(--ink1);cursor:pointer}
 .app .startc-check input{width:15px;height:15px;accent-color:var(--ink)}
@@ -1287,6 +1290,23 @@ css += """
 .app .startc-side{display:flex;flex-direction:column;gap:12px;padding:28px 24px 24px;border-left:1px solid var(--line);background:var(--s1);min-width:0}
 .app .startc-side p{margin:0;font-size:12px;line-height:1.5;color:var(--ink3)}
 .app .startc-side .disccard{cursor:default;pointer-events:none}
+.app .startc-tools:not([hidden]){display:grid;gap:12px}
+.app .startc-form h2,.app .startc-visitor{overflow-wrap:anywhere}
+.app .startc-visitor{justify-content:center;align-items:flex-start}
+.app .startc-visitor .startc-mark{width:52px;height:52px;border-radius:14px}
+.app .startc-visitor p{font-size:13px;color:var(--ink2)}
+.app .startc-visitor .startc-about{white-space:pre-line;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.app .startc-action{width:100%;padding:10px;text-align:center;border-radius:9px;background:var(--s2);color:var(--ink);font-size:14px;font-weight:500}
+.app .startc-solo{grid-template-columns:minmax(0,1fr)}
+.app .startc-solo .startc-form{min-height:0}
+@media (max-width:760px){
+.app .startc-form{min-height:0;padding:20px;gap:14px}
+.app .startc-visitor{order:-1;border-bottom:1px solid var(--line);padding:20px;gap:8px}
+.app .startc-foot{gap:6px;grid-template-columns:auto 1fr auto}
+.app .startc-foot .btn,.app .startc-foot .btn.go{padding:0 10px;font-size:13px}
+.app .startc-dots{gap:4px}
+}
+@media (max-width:370px){.app .startc-foot .btn .ic{display:none}.app .startc-form{padding:16px}}
 @media (max-width:760px){.app .startc{grid-template-columns:1fr}.app .startc-side{border-left:0;border-top:1px solid var(--line)}}
 :where(:root[data-layout="phone"]) .app .startc{grid-template-columns:1fr}
 :where(:root[data-layout="phone"]) .app .startc-side{border-left:0;border-top:1px solid var(--line)}

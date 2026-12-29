@@ -1,7 +1,7 @@
 import { isValidCommunitySlug } from "./communitySlug";
 import { toCanonicalCommunityVisibility } from "./communityVisibility";
 
-export type CommunityLaunchOffer = { about: string; listed: boolean; monthlyCents: number | null };
+export type CommunityLaunchOffer = { about: string; listed: boolean; monthlyCents: number | null; instantJoin?: boolean };
 
 export type CreateCommunityIntentDraft = {
   launch?: CommunityLaunchOffer;
@@ -24,11 +24,13 @@ export function normalizeCreateCommunityIntentDraft(input: unknown): CreateCommu
   let launch: CommunityLaunchOffer | undefined;
   if (record.launch !== undefined) {
     if (!record.launch || typeof record.launch !== "object") return null;
-    const { about, listed, monthlyCents } = record.launch as Record<string, unknown>;
+    const { about, listed, monthlyCents, instantJoin } = record.launch as Record<string, unknown>;
     if (typeof about !== "string" || about.length > 4000 || typeof listed !== "boolean") return null;
     if (monthlyCents !== null && (typeof monthlyCents !== "number" ||
         !Number.isSafeInteger(monthlyCents) || monthlyCents <= 0 || monthlyCents > 9_999_999)) return null;
-    launch = { about, listed, monthlyCents };
+    if (instantJoin !== undefined && typeof instantJoin !== "boolean") return null;
+    if (instantJoin && monthlyCents !== null) return null;
+    launch = { about, listed, monthlyCents, ...(instantJoin ? { instantJoin } : {}) };
   }
   if (!name) return null;
   if (!isValidCommunitySlug(slug)) return null;

@@ -3,12 +3,14 @@ import type { CommunityLaunchOffer } from "../../../../shared/createCommunityInt
 //   1. Set up: name, address, picture, banner.
 //   2. The offer: who it's for, what members get, price, listed or not.
 //   3. Launch: the invite link, and into the community.
-// Beside every step is the card Discover will show, filling in as you go.
+// Steps 1 and 2 preview Discover. Step 3 previews the verified public offer.
 // The community is created on step 2's Next; step 3 is shown for it after.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { communityPageAddress, isValidCommunitySlug } from "../../../../shared/communitySlug";
-import type { DiscoverCommunitySnapshot } from "../../../../shared/communityTypes";
+import { CommunityAvatar } from "../../../../shared/CommunityAvatar";
+import type { CommunityLandingPage } from "../../../../shared/cloudCommunityLandingGateway";
+import type { CommunityEntryPolicy, DiscoverCommunitySnapshot } from "../../../../shared/communityTypes";
 import { Btn, cx, Icon, KitApp } from "./kit";
 import { KitAiHarnessLogos } from "./KitAiHarnessLogos";
 import { DiscoverCard } from "./KitDiscover";
@@ -52,7 +54,7 @@ export type KitStartCommunityProps = {
 export function startCommunityListingLine(input: { listed: boolean; hasPicture: boolean; hasBanner: boolean; oneLiner: string }): string {
   if (!input.listed) return "Unlisted: only people with your link can find it.";
   const needs = [!input.hasPicture && "a picture", !input.hasBanner && "a banner", !input.oneLiner.trim() && "a one-liner"].filter(Boolean) as string[];
-  if (!needs.length) return "It will show in Discover like this.";
+  if (!needs.length) return "Ready for Discover once joining is available.";
   const list = needs.length === 1 ? needs[0] : `${needs.slice(0, -1).join(", ")} and ${needs[needs.length - 1]}`;
   return `Add ${list} to be listed. Until then it stays unlisted.`;
 }
@@ -61,7 +63,7 @@ export type StartCardFacts = {
   slug: string; name: string; oneLiner: string; avatarUrl: string | null; bannerUrl: string | null;
   avatarFocusX?: number | null; avatarFocusY?: number | null; avatarZoom?: number | null;
   bannerFocusX?: number | null; bannerFocusY?: number | null; bannerZoom?: number | null;
-  monthlyCents: number | null; annualCents?: number | null; hostName: string | null; hostAvatarUrl: string | null;
+  entryPolicy: CommunityEntryPolicy; monthlyCents: number | null; hostName: string | null; hostAvatarUrl: string | null;
   hostAvatarFocusX?: number | null; hostAvatarFocusY?: number | null; hostAvatarZoom?: number | null;
 };
 
@@ -82,8 +84,9 @@ export function startCardCommunity(facts: StartCardFacts): DiscoverCommunitySnap
     visibility: "published",
     created_at: "",
     updated_at: "",
-    active_plan: facts.monthlyCents || facts.annualCents
-      ? { name: "Membership", description: null, amount_base_units: String(facts.monthlyCents ?? facts.annualCents), currency: "usd", currency_decimals: 2, billing_period: facts.monthlyCents ? "monthly" : "annual" }
+    entry_policy: facts.entryPolicy,
+    active_plan: facts.monthlyCents
+      ? { name: "Membership", description: null, amount_base_units: String(facts.monthlyCents), currency: "usd", currency_decimals: 2, billing_period: "monthly" }
       : null,
     host: facts.hostName
       ? {
@@ -98,14 +101,29 @@ export function startCardCommunity(facts: StartCardFacts): DiscoverCommunitySnap
   };
 }
 
-// One step's frame: the form on the left, the card on the right (a picture
-// of the card, not a link: out of the tab order). Under the form, one bar that
-// is the same on every step: the way back on the left, the step dots in the
-// middle, the way forward on the right.
-export function StartStepFrame(props: { step: 1 | 2 | 3; card: StartCardFacts; cardLine: string; back?: ReactNode; forward: ReactNode; children: ReactNode }) {
+type InvitePreview = { community: CommunityLandingPage["community"]; action: string };
+
+function VisitorPreview({ community, action }: InvitePreview) {
+  return (
+    <section className={cx("startc-side startc-visitor")} aria-label="Invite preview">
+      <span className={cx("lab")}>What visitors see</span>
+      <CommunityAvatar className={cx("startc-mark")} name={community.name} imageUrl={community.avatar_url}
+        focusX={community.avatar_focus_x} focusY={community.avatar_focus_y} zoom={community.avatar_zoom} aria-hidden />
+      <strong>{community.name}</strong>
+      {community.one_liner && <p>{community.one_liner}</p>}
+      {community.about && <p className={cx("startc-about")}>{community.about}</p>}
+      <span className={cx("startc-action")}>{action}</span>
+    </section>
+  );
+}
+
+function StartStepFrame(props: { back?: ReactNode; forward: ReactNode; children: ReactNode } & (
+  | { step: 1 | 2; card: StartCardFacts; cardLine: string }
+  | { step: 3; preview: InvitePreview | null }
+)) {
   return (
     <KitApp view="home" part="flow">
-      <div className={cx("startc")}>
+      <div className={cx("startc", props.step === 3 && !props.preview && "startc-solo")}>
         <div className={cx("startc-form")}>
           {props.children}
           <div className={cx("startc-foot")}>
@@ -116,11 +134,15 @@ export function StartStepFrame(props: { step: 1 | 2 | 3; card: StartCardFacts; c
             <div className={cx("startc-foot-go")}>{props.forward}</div>
           </div>
         </div>
-        <div className={cx("startc-side")} aria-hidden="true" {...({ inert: "" } as Record<string, string>)}>
-          <span className={cx("lab")}>How it looks in Discover</span>
-          <DiscoverCard now={Date.now()} community={startCardCommunity(props.card)} />
-          <p>{props.cardLine}</p>
-        </div>
+        {props.step === 3 ? (props.preview && <VisitorPreview {...props.preview} />) : (
+          <div className={cx("startc-side")}>
+            <span className={cx("lab")}>How it looks in Discover</span>
+            <div aria-hidden="true" {...({ inert: "" } as Record<string, string>)}>
+              <DiscoverCard now={Date.now()} community={startCardCommunity(props.card)} />
+            </div>
+            <p>{props.cardLine}</p>
+          </div>
+        )}
       </div>
     </KitApp>
   );
@@ -131,7 +153,10 @@ export function KitStartCommunity(props: KitStartCommunityProps) {
   const [editingAddress, setEditingAddress] = useState(false);
   const [about, setAbout] = useState(props.initialLaunch?.about ?? "");
   const [listed, setListed] = useState(props.initialLaunch?.listed ?? false);
-  const [paid, setPaid] = useState(props.initialLaunch?.monthlyCents != null);
+  const [access, setAccess] = useState<CommunityEntryPolicy>(
+    props.initialLaunch?.monthlyCents != null ? "paid_subscription" : props.initialLaunch?.instantJoin ? "open" : "approval",
+  );
+  const paid = access === "paid_subscription";
   const [priceText, setPriceText] = useState(props.initialLaunch?.monthlyCents ? String(props.initialLaunch.monthlyCents / 100) : "");
   const slugOk = isValidCommunitySlug(props.slug);
   const busy = props.isCreating || props.isProcessingAvatar || props.isProcessingBanner;
@@ -149,11 +174,11 @@ export function KitStartCommunity(props: KitStartCommunityProps) {
   );
   const create = () => {
     if (!canGoOn || !priceOk) return;
-    void props.onCreate({ about: about.trim(), listed, monthlyCents });
+    void props.onCreate({ about: about.trim(), listed, monthlyCents, ...(access === "open" ? { instantJoin: true } : {}) });
   };
   const card: StartCardFacts = {
     slug: props.slug, name: props.name, oneLiner: props.oneLiner, avatarUrl: props.avatarUrl, bannerUrl: props.bannerUrl,
-    monthlyCents, hostName: props.hostName, hostAvatarUrl: props.hostAvatarUrl,
+    entryPolicy: access, monthlyCents, hostName: props.hostName, hostAvatarUrl: props.hostAvatarUrl,
     hostAvatarFocusX: props.hostAvatarFocusX ?? null, hostAvatarFocusY: props.hostAvatarFocusY ?? null, hostAvatarZoom: props.hostAvatarZoom ?? null,
   };
   const cardLine = step === 1
@@ -208,7 +233,7 @@ export function KitStartCommunity(props: KitStartCommunityProps) {
         <>
           <div>
             <h2 id={props.titleId}>What you're offering</h2>
-            <p className={cx("startc-sub")}>What someone reads before they join. You can change all of this later.</p>
+            <p className={cx("startc-sub")}>Choose how people join. You can change this later.</p>
           </div>
           {/* Its own key: a new field, so it takes focus when the step opens. */}
           <label key="one-liner" className={cx("startc-field")}>
@@ -217,26 +242,33 @@ export function KitStartCommunity(props: KitStartCommunityProps) {
           </label>
           <label className={cx("startc-field")}>
             <span>What members get <em>· optional</em></span>
-            <textarea rows={4} maxLength={4000} value={about} placeholder="What happens here, how often, and what someone walks away with." onChange={(event) => setAbout(event.target.value)} />
+            <textarea rows={3} maxLength={4000} value={about} placeholder="What happens here, how often, and what someone walks away with." onChange={(event) => setAbout(event.target.value)} />
           </label>
           <div className={cx("startc-field")}>
-            <span>Price</span>
-            <div className={cx("startc-pick")} role="radiogroup" aria-label="Price">
-              <button type="button" role="radio" aria-checked={!paid} className={cx(!paid && "on")} onClick={() => setPaid(false)}>Free</button>
-              <button type="button" role="radio" aria-checked={paid} className={cx(paid && "on")} onClick={() => setPaid(true)}>Paid</button>
-              {paid ? (
-                <label className={cx("startc-price")}>
-                  <span>$</span>
-                  <input type="text" inputMode="decimal" autoFocus value={priceText} placeholder="29" aria-label="Price a month, in dollars" aria-invalid={priceText.length > 0 && !priceOk}
-                    onChange={(event) => setPriceText(event.target.value)} />
-                  <span>a month</span>
-                </label>
-              ) : null}
+            <span>How people join</span>
+            <div className={cx("startc-pick")} role="radiogroup" aria-label="How people join">
+              {([["approval", "Free with host approval"], ["open", "Free with instant join"], ["paid_subscription", "Paid membership"]] as const)
+                .map(([policy, label]) => (
+                  <label key={policy}>
+                    <input type="radio" name="community-access" checked={access === policy} disabled={props.isCreating}
+                      onChange={() => setAccess(policy)} />
+                    {label}
+                  </label>
+                ))}
             </div>
-            <span className={cx("startc-addr")}>{paid
-            ? priceText && !priceOk ? MEMBERSHIP_PRICE_HELP
-              : "If Stripe can’t accept payments yet, your price is saved and joining stays paused until you activate it in Settings."
-            : "You approve free members. You can change this in Members."}</span>
+            {paid ? (
+              <label className={cx("startc-price")}>
+                <span>$</span>
+                <input type="text" inputMode="decimal" value={priceText} placeholder="29" aria-label="Price a month, in dollars" aria-invalid={priceText.length > 0 && !priceOk}
+                  onChange={(event) => setPriceText(event.target.value)} />
+                <span>USD a month</span>
+              </label>
+            ) : null}
+            <span className={cx("startc-addr")} aria-live="polite">{paid
+              ? priceText && !priceOk ? MEMBERSHIP_PRICE_HELP
+                : "If payouts aren’t ready, joining stays paused until you activate your price."
+              : access === "open" ? "Anyone with the link can sign in and join, even if someone forwards it."
+                : "You review each request before someone can enter."}</span>
           </div>
           <label className={cx("startc-check")}>
             <input type="checkbox" checked={listed} onChange={(event) => setListed(event.target.checked)} />
@@ -258,13 +290,12 @@ export type LaunchConnectedAppResult = {
 };
 
 // Step 3, shown for the community once it exists.
-export function KitStartLaunch(props: {
+type LaunchProps = {
   titleId: string;
-  card: StartCardFacts;
-  listed: boolean;
-  // Finishing what step 2 asked for (about, listing, price).
+  community: { name: string; slug: string };
+  preview: InvitePreview | null;
+  inviteCopyFailed?: boolean;
   saving: boolean;
-  shareReady?: boolean;
   onRetry?: () => void;
   note: string | null;
   error: string | null;
@@ -285,8 +316,51 @@ export function KitStartLaunch(props: {
   onCopyWebhookSecret?: () => void;
   onCopyAppPrompt?: () => void;
   onOpen: () => void;
-}) {
-  const link = `https://${communityPageAddress(props.card.slug)}`;
+};
+
+export function KitStartLaunch(props: LaunchProps) {
+  const link = `https://${communityPageAddress(props.community.slug)}`;
+  const [showTools, setShowTools] = useState(false);
+  const expanded = showTools || Boolean(props.connectedApp);
+  const preview = props.saving ? null : props.preview;
+  return (
+    <StartStepFrame step={3} preview={preview}
+      forward={<Btn go disabled={props.saving || props.opening} onClick={props.onOpen}>{props.opening ? "Opening…" : <>Open community <Icon name="arrow" /></>}</Btn>}>
+      <div>
+        <h2 id={props.titleId}>{(preview?.community.name ?? props.community.name).trim() || "Your community"}{preview ? " is ready" : ""}</h2>
+        <p role="status" className={cx("startc-sub")}>{props.saving ? "Checking your offer…" : props.note}</p>
+        {props.error ? <p className={cx("startc-err")} role="alert">{props.error}</p> : null}
+        {!props.saving && !props.preview && props.onRetry ? <Btn small onClick={props.onRetry}>Check again</Btn> : null}
+      </div>
+      {preview ? (
+        <div className={cx("startc-field")}>
+          <span>Your invite link</span>
+          <div className={cx("startc-link")}>
+            <input type="text" readOnly value={link} aria-label="Your invite link" onFocus={(event) => event.target.select()} />
+            <Btn small go onClick={props.onCopy}>{props.copied ? "Copied" : "Copy link"}</Btn>
+          </div>
+          {props.inviteCopyFailed && <p role="status" className={cx("startc-sub")}>Select the link and copy it manually.</p>}
+        </div>
+      ) : null}
+      {props.onCopyAiSetup || props.appInstall || props.onConnectApp ? (
+        <div className={cx("startc-app-wrap")}>
+          {!props.connectedApp && (
+            <button type="button" className={cx("startc-app-toggle")} aria-expanded={expanded}
+              onClick={() => setShowTools(!expanded)}>
+              {expanded ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+              AI and app setup <em>Optional</em>
+            </button>
+          )}
+          <div hidden={!expanded} {...(expanded ? {} : { inert: "" })} className={cx("startc-tools")}>
+            <LaunchTools {...props} />
+          </div>
+        </div>
+      ) : null}
+    </StartStepFrame>
+  );
+}
+
+function LaunchTools(props: LaunchProps) {
   const [showAppConnect, setShowAppConnect] = useState(Boolean(props.connectedApp));
   const [appName, setAppName] = useState("");
   const [appUrl, setAppUrl] = useState("");
@@ -299,24 +373,7 @@ export function KitStartLaunch(props: {
   }, [props.connectedApp]);
   const appExpanded = showAppConnect;
   return (
-    <StartStepFrame step={3} card={props.card}
-      forward={<Btn go disabled={props.saving || props.opening} onClick={props.onOpen}>{props.opening ? "Opening…" : <>Open community <Icon name="arrow" /></>}</Btn>}
-      cardLine={startCommunityListingLine({ listed: props.listed, hasPicture: Boolean(props.card.avatarUrl), hasBanner: Boolean(props.card.bannerUrl), oneLiner: props.card.oneLiner })}>
-      <div>
-        <h2 id={props.titleId}>{props.card.name.trim() || "Your community"}{props.shareReady && !props.saving ? " is ready" : ""}</h2>
-        <p className={cx("startc-sub")}>{props.saving ? "Checking your offer…" : props.note}</p>
-        {props.error ? <p className={cx("startc-err")} role="alert">{props.error}</p> : null}
-        {!props.saving && !props.shareReady && props.onRetry ? <Btn small onClick={props.onRetry}>Check again</Btn> : null}
-      </div>
-      {props.shareReady && !props.saving ? (
-        <div className={cx("startc-field")}>
-          <span>Your invite link</span>
-          <div className={cx("startc-link")}>
-            <input type="text" readOnly value={link} aria-label="Your invite link" onFocus={(event) => event.target.select()} />
-            <Btn small onClick={props.onCopy}>{props.copied ? "Copied" : "Copy"}</Btn>
-          </div>
-        </div>
-      ) : null}
+    <>
       {props.onCopyAiSetup ? (
         <div className={cx("startc-ai")}>
           <div className={cx("startc-ai-head")}>
@@ -433,7 +490,6 @@ export function KitStartLaunch(props: {
           ) : null}
         </div>
       ) : null}
-
-    </StartStepFrame>
+    </>
   );
 }

@@ -54,6 +54,11 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 
 ### 2. Communities, membership and joining — Keep
 
+- **Founder launch** uses `KitStartCommunity` and `communityLifecycle.createCommunity`.
+  Free launches require approval unless the founder explicitly selects instant join.
+  Discover listing is independent. Pending paid launches stay unlisted with joining paused.
+  `WebCommunityLaunchStep` shows the invite only after saved settings match the signed-out
+  page for the same community, slug, admission rule, listing and default paid offer.
 - **Does:** create, configure, archive and restore communities; the
   community's landing page at `/c/<slug>` in the app (Nov 13), where people
   join (open, approval, paid; paid joins are cash first: a signed-out buyer's
