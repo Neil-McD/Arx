@@ -5,6 +5,7 @@ import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 import { internal } from "./_generated/api";
 import { DESKTOP_ORIGIN } from "../shared/connectedAppMemberScopes";
 import { sha256Hex } from "./communityCheckoutBuyer";
+import { inspectCheckout } from "./communityCheckoutApproval";
 import { normalizeCommunityAcquisitionAttribution } from "./distributionAttributionCore";
 
 const publicConfigPath = "/apps/v1/public/config";
@@ -395,6 +396,38 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
         communityId: app.communityId, email, ...(sources.length ? { checkoutAppId: app.appId } : {}),
       });
       return json(200, access);
+    }),
+  });
+
+  args.http.route({
+    path: "/apps/v1/checkout", method: "POST",
+    handler: args.httpAction(async (ctx: any, req: Request) => {
+      const app = await requireApp(ctx, req);
+      if (app instanceof Response) return app;
+      const raw = await req.text();
+      if (raw.length > 2000) return json(413, { error: "payload_too_large" });
+      let body;
+      try { body = JSON.parse(raw); } catch { return json(400, { error: "invalid_request" }); }
+      const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+      const approve = body?.approve;
+      if (!email.includes("@") || email.length > 320 || (approve !== undefined &&
+          (!approve || typeof approve.tier !== "string" || !Number.isSafeInteger(approve.amount) ||
+           typeof approve.currency !== "string" || !Number.isSafeInteger(approve.before) ||
+           !Array.isArray(approve.grants) || !approve.grants.every((g: unknown) => typeof g === "string")))) {
+        return json(400, { error: "invalid_request" });
+      }
+      const input = {
+        communityId: app.communityId, appId: app.appId, secretHash: app.appSecretHash, email,
+        ...(approve && { approve: { tier: approve.tier, amount: approve.amount, currency: approve.currency, before: approve.before, grants: approve.grants } }),
+      };
+      let status = await ctx.runMutation(internal.communityCheckoutApproval.check, input);
+      if (typeof status !== "string") {
+        const current = await inspectCheckout(status).catch(() => null);
+        status = current?.status === "expired"
+          ? await ctx.runMutation(internal.communityCheckoutApproval.check, { ...input, expired: status })
+          : current?.status === "open" && approve ? "resume" : "pending";
+      }
+      return json(200, { app_id: app.appId, status: typeof status === "string" ? status : "pending" });
     }),
   });
 

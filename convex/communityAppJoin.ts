@@ -1,4 +1,6 @@
 import { v } from "convex/values";
+import { approvedCheckout } from "./communityCheckoutApproval";
+import { heldTiers } from "./communityHeldTiers";
 import { internalMutation } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { communitySubscriptionBlocksCheckout } from "./communitySubscriptionLifecycle";
@@ -61,7 +63,7 @@ export function doorstepSummary(markdown: unknown): string | null {
   return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), 120)).trim()}…`;
 }
 
-export async function doorstepCourses(ctx: any, communityId: any) {
+export async function doorstepCourses(ctx: any, communityId: any, memberLinks = false) {
   const modules = await ctx.db.query("communityResourceModules")
     .withIndex("by_community_sortOrder", (q: any) => q.eq("communityId", communityId))
     .take(DOORSTEP_MODULE_SCAN);
@@ -78,6 +80,7 @@ export async function doorstepCourses(ctx: any, communityId: any) {
     // Resolve only the covers of courses already included in the public catalog.
     const { banner_url, banner_focus_x, banner_focus_y, banner_zoom } = await mapCommunityResourceModuleRow(ctx, module);
     courses.push({
+      ...(memberLinks && { module_id: String(module._id) }),
       title: String(module.name ?? "").trim().slice(0, 120) || "Course",
       summary: doorstepSummary(module.descriptionMd), lessons,
       ...(banner_url?.startsWith("https://") ? { banner_url, banner_focus_x, banner_focus_y, banner_zoom } : {}),
@@ -207,7 +210,16 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
     ((selling && plans.length > 0) ||
       (gate === "join" && viewer?.state !== "denied" && viewer?.state !== "blocked") ||
       (gate === "request_access" && viewer?.state === "member"));
-  const tiers = exposeTierPlans ? await tierPlans(ctx, community._id) : [];
+  const privateDoor = community.exclusiveCheckout;
+  const held = privateDoor && userId && viewer?.state === "member" && viewer.has_paid_subscription
+    ? await heldTiers(ctx, community._id, userId, "polynet") : null;
+  const purchased = held?.tiers.find(tier => tier.key === privateDoor?.tierKey);
+  const pod = purchased?.podChannelIds[0] && await ctx.db.get(purchased.podChannelIds[0]);
+  const podSlug = pod?.communityId === community._id && pod.accessMode === "restricted" && pod.status === "active" ? pod.slug : null;
+  const approval = privateDoor && exposeTierPlans && userId
+    ? await approvedCheckout(ctx, await ctx.db.get(community._id), userId, true) : null;
+  const tiers = exposeTierPlans && (!privateDoor || approval)
+    ? (await tierPlans(ctx, community._id)).filter(t => !privateDoor || t.key === privateDoor.tierKey) : [];
   // Studio's own button wording for this state (and each plan's price).
   const mode = deriveCommunityFunnelUiMode({
     canEnterCommunity: admission.canEnterCommunity,
@@ -216,12 +228,12 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
     canJoinForFree: gate === "join",
   });
   const action = buildCommunityFunnelPrimaryActionView({
-    mode, plan: plans[0] ?? null, approvalPending: admission.approvalPending,
+    mode, plan: privateDoor ? tiers[0]?.summary ?? null : plans[0] ?? null, approvalPending: admission.approvalPending,
     approvalDenied: admission.approvalDenied, canRequestAgain: admission.canRequestAgain,
   });
   const [branding, courses, host] = await Promise.all([
     resolveCommunityBrandingFields(ctx, community),
-    doorstepCourses(ctx, community._id),
+    doorstepCourses(ctx, community._id, Boolean(purchased)),
     doorstepHost(ctx, (community as any).ownerId),
   ]);
   // The owner's sales sections were removed (Nov 13, with custom sites): the
@@ -251,13 +263,16 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
       page,
     },
     gate,
+    ...(privateDoor && { app_checkout: true }),
+    ...(purchased && { member_start: { plan: purchased.name, pod_slug: podSlug } }),
+    ...(approval?.sessionId && { resume_checkout: true }),
     available: communityIsActive(community) && community.pendingLaunchMonthlyCents == null,
     action_label: action.label,
     // Only plans Studio would sell (a valid price); each with Studio's "Join $10/month".
     // Each with what the card needs: a title (the plan's name), the price on its own ("$29"), Studio's "Join $10/month",
     // what it includes, and its key (null for the base membership). Tiers come after the base, monthly.
     plans: [
-      ...plans.map((plan) => ({ plan, key: null as string | null, title: baseTier?.name ?? plan.name, includes: baseIncludes })),
+      ...(privateDoor ? [] : plans).map((plan) => ({ plan, key: null as string | null, title: baseTier?.name ?? plan.name, includes: baseIncludes })),
       ...tiers.map((tier) => ({ plan: tier.summary, key: tier.key, title: tier.title, includes: tier.includes })),
     ].flatMap(({ plan, key, title, includes }) => {
       const view = buildCommunityFunnelPrimaryActionView({ mode: "checkout", plan });

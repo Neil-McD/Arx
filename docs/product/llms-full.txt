@@ -2527,6 +2527,14 @@ For memberships and paid pods, a partial refund keeps paid access unless the sub
 
 A full pod refund also stops its Stripe subscription. A full membership refund can leave renewal on. If paid access is on hold after a refund or dispute, the payer can still choose **Stop renewing** in personal Billing and confirm. This keeps paid access on hold. Payment links and direct status checks are unavailable during the hold. While that membership can still renew, the join page directs the payer to Billing and blocks a second subscription. A newer verified payment or a won dispute can restore access under the community’s normal rules.
 
+### Joining from a private offer
+
+If a community requires a connected app to approve purchases, start in that app and sign in to Polynet with the same verified email. Only the approved plan appears. An invitation lets you review the price. Access starts after Polynet confirms the payment.
+
+If checkout is interrupted, return to the original offer with the same account. An open checkout can resume. If you have already paid, open your membership or check **Settings → Billing** before trying again. The membership page links to the connected app, group, courses and events.
+
+For the owner, requiring app approval applies to new purchases across the community. It closes guest checkout, other paid join links and plan switching. Existing members keep their purchased benefits. Stopping sales leaves those other purchase paths closed.
+
 ### Managing a membership or paid pod
 
 In **Settings → Billing**, members can see each subscription, its price and its last recorded billing period. Payment emails link to this page. A member can still check an expired payment while their membership is active. Opening Billing never grants access to community content. Founder AI plans have separate controls.

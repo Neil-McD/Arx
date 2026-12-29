@@ -56,7 +56,7 @@ export const resolveReturnAppForLandingInternal = internalQuery({
     const appId = cleanAppId(args.appId);
     if (!appId) return null;
     const community = await activeCommunityBySlug(ctx, args.communitySlug);
-    if (!community) return null;
+    if (!community || (community.exclusiveCheckout && appId !== community.exclusiveCheckout.appId)) return null;
     const row = await ctx.db
       .query("connectedApps")
       .withIndex("by_appId", (q: any) => q.eq("appId", appId))
@@ -157,11 +157,14 @@ export const getCommunityLandingPage = query({
       : null;
     // The community's own app, where members open it (Settings → Your app).
     const activeApps = (apps as any[]).filter((row) => !row.revokedAt && typeof row.appUrl === "string" && webhookUrlIsAllowed(row.appUrl));
-    const app = activeApps[0] ?? null;
+    const privateApp = community.exclusiveCheckout?.appId;
+    const app = (privateApp ? activeApps.find(row => row.appId === privateApp) : activeApps[0]) ?? null;
     let appHost: string | null = null;
     try { appHost = app ? new URL(app.appUrl).host : null; } catch { appHost = null; }
     const requestedAppId = cleanAppId(args.appId);
-    const returnAppRow = requestedAppId ? activeApps.find((row) => row.appId === requestedAppId) ?? null : null;
+    const returnAppRow = privateApp
+      ? (requestedAppId === privateApp || join.member_start ? app : null)
+      : requestedAppId ? activeApps.find((row) => row.appId === requestedAppId) ?? null : null;
 
     return {
       ok: true as const,

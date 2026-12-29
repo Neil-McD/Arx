@@ -59,6 +59,7 @@ import type * as communityChannelValidators from "../communityChannelValidators.
 import type * as communityChannels from "../communityChannels.js";
 import type * as communityCharacters from "../communityCharacters.js";
 import type * as communityChat from "../communityChat.js";
+import type * as communityCheckoutApproval from "../communityCheckoutApproval.js";
 import type * as communityCheckoutBuyer from "../communityCheckoutBuyer.js";
 import type * as communityChiefOfStaff from "../communityChiefOfStaff.js";
 import type * as communityCognitionLifecycle from "../communityCognitionLifecycle.js";
@@ -228,6 +229,7 @@ import type * as platformHomeCommunity from "../platformHomeCommunity.js";
 import type * as platformOperationExecutor from "../platformOperationExecutor.js";
 import type * as polynetCanonicalExecutor from "../polynetCanonicalExecutor.js";
 import type * as polynetCanonicalReceipts from "../polynetCanonicalReceipts.js";
+import type * as privateCheckoutEvidence from "../privateCheckoutEvidence.js";
 import type * as probe from "../probe.js";
 import type * as profileCore from "../profileCore.js";
 import type * as profileRelationshipCore from "../profileRelationshipCore.js";
@@ -321,6 +323,7 @@ declare const fullApi: ApiFromModules<{
   communityChannels: typeof communityChannels;
   communityCharacters: typeof communityCharacters;
   communityChat: typeof communityChat;
+  communityCheckoutApproval: typeof communityCheckoutApproval;
   communityCheckoutBuyer: typeof communityCheckoutBuyer;
   communityChiefOfStaff: typeof communityChiefOfStaff;
   communityCognitionLifecycle: typeof communityCognitionLifecycle;
@@ -490,6 +493,7 @@ declare const fullApi: ApiFromModules<{
   platformOperationExecutor: typeof platformOperationExecutor;
   polynetCanonicalExecutor: typeof polynetCanonicalExecutor;
   polynetCanonicalReceipts: typeof polynetCanonicalReceipts;
+  privateCheckoutEvidence: typeof privateCheckoutEvidence;
   probe: typeof probe;
   profileCore: typeof profileCore;
   profileRelationshipCore: typeof profileRelationshipCore;

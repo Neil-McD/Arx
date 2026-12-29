@@ -10,6 +10,7 @@ import schema from "./schema";
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 const stripe = vi.hoisted(() => ({
   products: { create: vi.fn() },
+  customers: { create: vi.fn(), retrieve: vi.fn() },
   prices: { create: vi.fn() },
   checkout: { sessions: { create: vi.fn(), retrieve: vi.fn() } },
   subscriptions: { retrieve: vi.fn(), update: vi.fn(), cancel: vi.fn() },
@@ -69,7 +70,7 @@ function providerRecord(period: number, paid: boolean, stopping = false) {
   };
 }
 
-async function paidCheckout(deferSignIn = false) {
+async function setup(privateEntry = false) {
   const t = convexTest(schema, modules);
   await t.run(async ctx => {
     for (const handle of ["founder", "member"]) {
@@ -94,11 +95,12 @@ async function paidCheckout(deferSignIn = false) {
   const member = t.withIdentity({ subject: "member" });
   const communitySlug = "morning-club";
   const created = await owner.mutation(api.communityLifecycle.createCommunity, {
-    name: "Pilot", slug: communitySlug, launch: { about: "Morning sessions", monthlyCents: 2950, listed: false },
+    name: "Pilot", slug: communitySlug, launch: { about: "Morning sessions", monthlyCents: privateEntry ? 4700 : 2950, listed: false },
   });
   const communityId = created.id as any;
   const app = await owner.mutation(api.connectedApps.registerConnectedApp, {
     name: "Club app", communityId, appUrl: "https://club.example.com",
+    ...(privateEntry ? { webhookUrl: "https://club.example.com/updates" } : {}),
   });
   const bill = async () => (await member.query(api.communityMemberBilling.listMySubscriptions, {}))[0];
   const access = async (allowed: boolean) => {
@@ -120,8 +122,13 @@ async function paidCheckout(deferSignIn = false) {
   };
   stripe.products.create.mockResolvedValue({ id: "prod_pilot" });
   stripe.prices.create.mockResolvedValue({ id: "price_pilot" });
-  const initialSession = { id: "cs_pilot", url: "https://checkout.stripe.com/c/pay/pilot", payment_status: "unpaid" };
+  const initialSession = { id: "cs_pilot", mode: "subscription", livemode: false, url: "https://checkout.stripe.com/c/pay/pilot", payment_status: "unpaid" };
   stripe.checkout.sessions.create.mockResolvedValue(initialSession);
+  return { t, owner, member, communityId, communitySlug, app, access, event, bill, initialSession };
+}
+
+async function paidCheckout(deferSignIn = false) {
+  const { t, owner, member, communityId, communitySlug, app, access, event, bill, initialSession } = await setup();
   const checkout = await t.fetch("/runtime/landing/guest-checkout", {
     method: "POST", headers: { "x-arx-auth-bridge-secret": "fixture", "content-type": "application/json" },
     body: JSON.stringify({ communitySlug, billingPeriod: "monthly", visitorHash: "a".repeat(64), appId: app.app_id }),
@@ -155,22 +162,29 @@ async function paidCheckout(deferSignIn = false) {
   vi.setSystemTime(start + 10_000);
   await event("checkout.session.completed", paid);
   await event("checkout.session.completed", paid);
-  return { t, access, event, bill, member, communityId, finish };
+  const proof = () => t.query(internal.connectedApps.accessForEmailInternal, {
+    communityId, email: memberEmail, checkoutAppId: app.app_id,
+  });
+  return { t, access, event, bill, member, communityId, finish, proof };
 }
 
 async function purchase() {
-  const { t, access, event, bill, member, communityId, finish } = await paidCheckout();
+  const { t, access, event, bill, member, communityId, finish, proof } = await paidCheckout();
   expect(await finish()).toEqual({ status: "joined" });
   await access(true);
   const subscriptions = await t.run(ctx => ctx.db.query("communitySubscriptions").collect());
   expect(subscriptions).toHaveLength(1);
   expect(subscriptions[0]).toMatchObject({ providerAccountId: account, providerCustomerId: customer, providerSubscriptionId: subscription });
   expect(await bill()).toMatchObject({ amount: 2950, status: "active", periodEnd: start + 30 * day });
-  return { t, member, communityId, bill, access, event, finish, subscriptionId: subscriptions[0]._id };
+  return { t, member, communityId, bill, access, event, finish, proof, subscriptionId: subscriptions[0]._id };
 }
 
 test("a failed renewal uses the original invoice, observes renewal grace, recovers, then stops exactly at period end", async () => {
-  const { t, member, communityId, bill, access, event, subscriptionId } = await purchase();
+  const { t, member, communityId, bill, access, event, subscriptionId, proof } = await purchase();
+  const first = await proof();
+  expect(first).toMatchObject({ monthly_funding: { start_ms: start, reference: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+  expect(JSON.stringify(first)).not.toContain(subscription);
+  expect(JSON.stringify(first)).not.toContain(account);
   vi.setSystemTime(start + 30 * day + 1000);
   stripe.subscriptions.retrieve.mockResolvedValue(providerRecord(1, false));
   await event("invoice.payment_failed", invoice(1, false));
@@ -181,6 +195,7 @@ test("a failed renewal uses the original invoice, observes renewal grace, recove
   })).toEqual({ url: null });
   expect((await bill()).periodEnd).toBe(start + 30 * day);
   await access(true);
+  expect(await proof()).toEqual(first);
   vi.setSystemTime(start + 32 * day + 1000);
   await access(false);
   expect(await member.action(api.communityMemberBilling.openMyBilling, {
@@ -190,6 +205,12 @@ test("a failed renewal uses the original invoice, observes renewal grace, recove
   stripe.subscriptions.retrieve.mockResolvedValue(providerRecord(1, true));
   await event("invoice.paid", invoice(1, true));
   await access(true);
+  const renewed = await proof();
+  expect(renewed).toMatchObject({ monthly_funding: { start_ms: start + 30 * day } });
+  if (!("monthly_funding" in renewed && "monthly_funding" in first)) throw new Error("missing funding");
+  expect(renewed.monthly_funding?.reference).not.toBe(first.monthly_funding?.reference);
+  await event("invoice.paid", invoice(1, true));
+  expect(await proof()).toEqual(renewed);
   const recovered = await bill();
   expect(recovered).toMatchObject({ id: failed.id, status: "active", periodEnd: start + 60 * day });
   await member.mutation(api.communityAdmin.leaveCommunity, {
@@ -205,6 +226,7 @@ test("a failed renewal uses the original invoice, observes renewal grace, recove
   await access(true);
   vi.setSystemTime(start + 60 * day + 1);
   await access(false);
+  expect(await proof()).not.toHaveProperty("monthly_funding");
 });
 
 function prepareRefund() {
@@ -403,4 +425,289 @@ test("a split payment is never attributed by guessing and old direct invoice ref
   await access(false);
   expect(stripe.invoicePayments.list).toHaveBeenCalledTimes(1);
   expect(stripe.invoices.retrieve).toHaveBeenCalledWith("in_0", {}, { stripeAccount: account });
+});
+
+test("the private checkout switch reconciles only a still-matching, verified Stripe expiry", async () => {
+  const { t, owner, communityId, member, app, initialSession } = await setup(true);
+  const settings = () => owner.query(api.communityTiers.listCommunityTiers, { communityId });
+  expect((await settings()).private_checkout_app).toBeUndefined();
+  vi.stubEnv("PRIVATE_CHECKOUT_APP_ID", app.app_id);
+  expect((await settings()).private_checkout_app).toMatchObject({ id: app.app_id });
+  const { ownerId, id } = await t.run(async ctx => {
+    const ownerId = (await ctx.db.get(communityId) as any).ownerId;
+    const id = await ctx.db.insert("checkoutSessions", {
+      communityId, mode: "community_join", provider: "stripe", status: "pending", sessionId: "previous",
+      providerAccountId: account, providerCheckoutSessionId: initialSession.id,
+      expiresAt: start - 1, createdAt: start - day, updatedAt: start - day,
+    });
+    return { ownerId, id };
+  });
+  const current = () => t.run(ctx => ctx.db.get(id));
+  const reconcile = () => owner.action(api.communityCheckoutApproval.reconcilePrior, { communityId });
+  await expect(member.action(api.communityCheckoutApproval.reconcilePrior, { communityId })).rejects.toThrow();
+  expect(stripe.checkout.sessions.retrieve).not.toHaveBeenCalled();
+  const expired = { ...initialSession, status: "expired", client_reference_id: "previous", metadata: { local_session_id: "previous" } };
+  stripe.checkout.sessions.retrieve.mockRejectedValueOnce(new Error("unreachable"));
+  await reconcile();
+  for (const delta of [{ livemode: true }, { status: "open" }, { payment_status: "paid" }, { id: "cs_other" },
+    { subscription }, { client_reference_id: "elsewhere" }, { metadata: {} }, { mode: "payment" }]) {
+    stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ ...expired, ...delta });
+    await reconcile();
+    expect((await current())?.status).toBe("pending");
+  }
+  stripe.checkout.sessions.retrieve.mockResolvedValue(expired);
+  const review = await t.action(internal.communityCheckoutApproval.reviewPrior, { communityId, ownerId });
+  expect(review).toMatchObject({ checked: 1, open: 0, unresolved: 0 });
+  expect(review.expired).toHaveLength(1);
+  expect((await current())?.status).toBe("pending");
+  await t.run(ctx => ctx.db.patch(id, { providerAccountId: "acct_replaced" }));
+  await t.mutation(internal.communityCheckoutApproval.reconcileVerified, { communityId, ownerId, expired: review.expired });
+  expect((await current())?.status).toBe("pending");
+  await t.run(ctx => ctx.db.patch(id, { providerAccountId: account }));
+  await reconcile();
+  expect(stripe.checkout.sessions.retrieve).toHaveBeenLastCalledWith(initialSession.id, {}, { stripeAccount: account });
+  expect(await current()).toMatchObject({ status: "expired", providerCheckoutSessionId: initialSession.id });
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+});
+
+async function privateOffer() {
+  const fixture = await setup(true);
+  const { t, owner, member, communityId, communitySlug, app } = fixture;
+  const grants = ["de:connect", "de:builder-v1"];
+  const workshop = await t.run(async ctx => {
+    const ownerId = (await ctx.db.get(communityId) as any).ownerId;
+    const channelId = await ctx.db.insert("communityChannels", {
+      communityId, slug: "workshop", name: "Weekly workshop", accessMode: "restricted", postingPolicy: "members",
+      status: "active", position: 3, createdByUserId: ownerId, createdAt: start, updatedAt: start,
+    });
+    await ctx.db.insert("communityPods", { communityId, channelId, purpose: "Review offers", visibility: "listed", seats: 10,
+      createdAt: start, updatedAt: start });
+    return channelId;
+  });
+  const savedPlan = { communityId, name: "Builder", grants, monthlyAmountBaseUnits: 9700, podChannelIds: [workshop] };
+  vi.stubEnv("PRIVATE_CHECKOUT_APP_ID", app.app_id);
+  await owner.mutation(api.communityTiers.saveCommunityTier, { ...savedPlan, exclusiveCheckoutAppId: app.app_id });
+  const plan = "builder";
+  const approve = { tier: plan, amount: 9700, currency: "usd", grants, before: start + 60_000 };
+  const check = async (request?: typeof approve, email = memberEmail) => {
+    const result = await t.fetch("/apps/v1/checkout", {
+      method: "POST", headers: { authorization: "Bearer " + app.secret, "content-type": "application/json" },
+      body: JSON.stringify({ email, approve: request }),
+    });
+    expect(result.status).toBe(200);
+    return (await result.json()).status;
+  };
+  const landing = async () => member.query(api.communityLanding.getCommunityLandingPage, { communitySlug, authSubject: "member" });
+  const startCheckout = () => member.action(api.communityLanding.startCommunityLandingCheckout, {
+    communitySlug, appId: app.app_id, plan, billingPeriod: "monthly", authSubject: "member",
+    distributionAttribution: { clickId: "87595ead-2413-4b40-8473-a0fa67871926", anonymousId: "ca72d2d0-cc36-407b-b4c5-a8db3b88c969" },
+  });
+  return { ...fixture, grants, savedPlan, workshop, plan, approve, check, landing, startCheckout };
+}
+
+test("loss of the included group stops both approvals and a previously approved purchase", async () => {
+  const { t, check, approve, workshop, startCheckout, landing } = await privateOffer();
+  expect(await check(approve)).toBe("approved");
+  await t.run(ctx => ctx.db.patch(workshop, { status: "archived" }));
+  expect(await check(approve)).toBe("unavailable");
+  expect(await landing()).toMatchObject({ plans: [] });
+  await expect(startCheckout()).rejects.toThrow("community_checkout_unavailable");
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+});
+
+test("only the exact expired Stripe session frees a checkout and a changed email cannot buy twice", async () => {
+  const { t, check, approve, startCheckout, initialSession, landing } = await privateOffer();
+  expect(await check(approve)).toBe("approved");
+  vi.setSystemTime(start + 16 * 60_000);
+  await expect(startCheckout()).rejects.toThrow("community_checkout_unavailable");
+  expect(await check()).toBe("clear");
+  expect(await check({ ...approve, before: Date.now() + 60_000 })).toBe("approved");
+  stripe.customers.create.mockResolvedValue({ id: customer });
+  stripe.customers.retrieve.mockResolvedValue({ id: customer });
+  const result = await startCheckout();
+  const row = (await t.run(ctx => ctx.db.query("checkoutSessions").unique()))!;
+  const newEmail = "changed@example.com";
+  await t.run(ctx => ctx.db.patch(row.ownerUserId!, { email: newEmail, normalizedEmail: newEmail }));
+  expect(await check(undefined, newEmail)).toBe("pending");
+  expect(await landing()).toMatchObject({ plans: [] });
+  await t.run(ctx => ctx.db.patch(row.ownerUserId!, { email: memberEmail, normalizedEmail: memberEmail }));
+  vi.setSystemTime(start + 2 * day);
+  const expired = { ...initialSession, status: "expired", client_reference_id: result.session_id, metadata: { local_session_id: result.session_id } };
+  stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ ...expired, id: "cs_wrong" });
+  expect(await check()).toBe("pending");
+  stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ ...expired, status: "complete", payment_status: "paid", subscription });
+  expect(await check()).toBe("pending");
+  stripe.checkout.sessions.retrieve.mockResolvedValueOnce(expired);
+  expect(await check()).toBe("clear");
+  expect(await check({ ...approve, before: Date.now() + 60_000 })).toBe("approved");
+  expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
+});
+
+test("a disputed private sale holds the workshop and software together, and a reversal keeps the same funding receipt", async () => {
+  const { t, communityId, app, approve, check, event, startCheckout, initialSession, landing } = await privateOffer();
+  expect(await check(approve)).toBe("approved");
+  stripe.customers.create.mockResolvedValue({ id: customer });
+  stripe.customers.retrieve.mockResolvedValue({ id: customer });
+  const started = await startCheckout();
+  const paid = { ...initialSession, client_reference_id: started.session_id, metadata: stripe.checkout.sessions.create.mock.calls[0][0].metadata,
+    payment_status: "paid", subscription, customer, customer_details: { email: memberEmail } };
+  stripe.checkout.sessions.retrieve.mockResolvedValue(paid);
+  const record = providerRecord(0, true);
+  record.latest_invoice.amount_paid = 9700;
+  stripe.subscriptions.retrieve.mockResolvedValue(record);
+  await event("checkout.session.completed", paid);
+  const subscriptionRow = (await t.run(ctx => ctx.db.query("communitySubscriptions").unique()))!;
+  const software = () => t.query(internal.connectedApps.accessForEmailInternal, { communityId, email: memberEmail, checkoutAppId: app.app_id });
+  const grants = async () => (await t.query(internal.connectedApps.accessForEmailInternal, { communityId, email: memberEmail })).grants;
+  const before = await software();
+  expect(before).toMatchObject({ allowed: true, monthly_funding: { start_ms: start } });
+  const source = { communityId, userId: subscriptionRow.userId, source: "stripe" as const,
+    providerSubscriptionId: subscription, providerAccountId: account };
+  const sync = internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal;
+  await t.mutation(sync, { ...source, status: "ended", revokedReason: "subscription_dispute_opened", providerEventCreatedAt: start + 3000 });
+  expect((await software()).allowed).toBe(false);
+  expect(await grants()).not.toContain("pod:workshop");
+  expect(await landing()).not.toHaveProperty("member_start");
+  expect(await check(approve)).toBe("held");
+  await t.mutation(sync, { ...source, status: "active", allowRiskRestoration: true, providerEventCreatedAt: start + 1000 });
+  expect((await software()).allowed).toBe(false);
+  await t.mutation(sync, { ...source, status: "active", allowRiskRestoration: true, providerEventCreatedAt: start + 5000 });
+  expect(await software()).toEqual(before);
+  expect(await grants()).toContain("pod:workshop");
+  await t.mutation(sync, { ...source, status: "ended", revokedReason: "subscription_refunded", providerEventCreatedAt: start + 6000 });
+  expect((await software()).allowed).toBe(false);
+  expect(await grants()).not.toContain("pod:workshop");
+  expect(await check(approve)).toBe("held");
+  expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
+});
+
+test("exclusive checkout binds the verified member and price once, with one payment and private workshop", async () => {
+  const { t, owner, member, communityId, communitySlug, app, event, initialSession, bill,
+    grants, savedPlan, workshop, plan, approve, check, landing, startCheckout } = await privateOffer();
+  expect(await landing()).toMatchObject({ app_checkout: true, plans: [] });
+  expect(await check()).toBe("clear");
+  expect(await check({ ...approve, amount: 4700 })).toBe("unavailable");
+  expect(await check({ ...approve, grants: ["de:connect"] })).toBe("unavailable");
+  expect(await check({ ...approve, before: start })).toBe("unavailable");
+  await expect(startCheckout()).rejects.toThrow("community_checkout_unavailable");
+  expect(await check(approve)).toBe("approved");
+  expect(await check()).toBe("pending");
+  expect(await landing()).toMatchObject({ plans: [{ plan, title: "Builder" }] });
+  expect(await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug })).toMatchObject({ plans: [] });
+  expect(await owner.query(api.communityLanding.getCommunityLandingPage, { communitySlug, authSubject: "founder" })).toMatchObject({ plans: [] });
+  for (const maybePlan of [undefined, plan]) {
+    const guest = await t.fetch("/runtime/landing/guest-checkout", {
+      method: "POST", headers: { "x-arx-auth-bridge-secret": "fixture", "content-type": "application/json" },
+      body: JSON.stringify({ communitySlug, billingPeriod: "monthly", visitorHash: "a".repeat(64), plan: maybePlan, appId: app.app_id }),
+    });
+    expect(guest.ok).toBe(false);
+  }
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  stripe.customers.create.mockResolvedValue({ id: customer });
+  stripe.customers.retrieve.mockResolvedValue({ id: customer });
+  const attempts = await Promise.allSettled([startCheckout(), startCheckout()]);
+  expect(attempts.filter(r => r.status === "fulfilled")).toHaveLength(1);
+  const result = attempts.find(r => r.status === "fulfilled");
+  if (!result || result.status !== "fulfilled") throw new Error("no checkout");
+  expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
+  expect(await check(approve)).toBe("pending");
+  const [params, options] = stripe.checkout.sessions.create.mock.calls[0];
+  expect(options.stripeAccount).toBe(account);
+  expect(params.customer).toBe(customer);
+  stripe.checkout.sessions.retrieve.mockResolvedValue({ ...initialSession, status: "open",
+    client_reference_id: result.value.session_id, metadata: params.metadata });
+  expect(await check(approve)).toBe("resume");
+  expect(await check()).toBe("pending");
+  expect(await landing()).toMatchObject({ resume_checkout: true });
+  expect(await startCheckout()).toEqual(result.value);
+  expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
+  expect(params.subscription_data.application_fee_percent).toBe(2.9);
+  expect(params.subscription_data.metadata.de_cid).toBe("87595ead-2413-4b40-8473-a0fa67871926");
+  expect(params.metadata.de_cid).toBe(params.subscription_data.metadata.de_cid);
+  const proof = () => t.query(internal.connectedApps.accessForEmailInternal, { communityId, email: memberEmail, checkoutAppId: app.app_id });
+  expect(await proof()).toMatchObject({ allowed: false });
+  const paid = { ...initialSession, client_reference_id: result.value.session_id, metadata: params.metadata,
+    payment_status: "paid", subscription, customer, customer_details: { email: memberEmail } };
+  stripe.checkout.sessions.retrieve.mockResolvedValue(paid);
+  const record = providerRecord(0, true);
+  record.latest_invoice.amount_paid = 9700;
+  stripe.subscriptions.retrieve.mockResolvedValue(record);
+  vi.setSystemTime(start + 1000);
+  await event("checkout.session.completed", paid);
+  await event("checkout.session.completed", paid);
+  expect(await bill()).toMatchObject({ amount: 9700, status: "active" });
+  expect(await landing()).toMatchObject({ plans: [], member_start: { plan: "Builder", pod_slug: "workshop" },
+    return_app: { app_id: app.app_id, url: "https://club.example.com" } });
+  expect(await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug })).not.toHaveProperty("member_start");
+  const invoiceProof = () => t.action(internal.privateCheckoutEvidence.initialPayments, { slug: communitySlug });
+  expect(await invoiceProof()).toMatchObject({ unresolved: 1, payments: [] });
+  const firstInvoice = { ...record.latest_invoice, status_transitions: { paid_at: start / 1000 + 1 },
+    parent: { subscription_details: { subscription, metadata: params.metadata } } };
+  stripe.checkout.sessions.retrieve.mockResolvedValue({ ...paid, status: "complete", invoice: firstInvoice });
+  const report = await invoiceProof();
+  expect(report).toMatchObject({ live: false, tier: "builder", appId: app.app_id, unresolved: 0,
+    payments: [{ amount: 9700, currency: "usd", started: start, paid: start + 1000,
+      clickId: params.metadata.de_cid, browserProof: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
+  for (const value of [memberEmail, params.metadata.de_aid, customer, subscription, firstInvoice.id, account])
+    expect(JSON.stringify(report)).not.toContain(value);
+  stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ ...paid, status: "complete", invoice: {
+    ...firstInvoice, parent: { subscription_details: { subscription, metadata: { ...params.metadata, de_cid: "wrong" } } } } });
+  expect((await invoiceProof())?.payments[0]).not.toHaveProperty("clickId");
+  stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ ...paid, status: "complete", invoice: { ...firstInvoice, amount_paid: 4700 } });
+  expect(await invoiceProof()).toMatchObject({ unresolved: 1, payments: [] });
+  expect(await proof()).toMatchObject({ allowed: true, tier: { key: plan }, grants: ["community", ...grants],
+    monthly_funding: { start_ms: start, reference: expect.any(String) } });
+  const membership = await t.query(internal.connectedApps.accessForEmailInternal, { communityId, email: memberEmail });
+  expect(membership.grants).toContain("pod:workshop");
+  // A real membership purchased in the other app keeps the common room,
+  // while only a holder of the named tier can enter this workshop.
+  const legacyEmail = "legacy@example.com";
+  await t.run(async ctx => {
+    const ownerId = (await ctx.db.get(communityId) as any).ownerId;
+    await ctx.db.insert("founderSubscriptions", {
+      communityId, ownerUserId: ownerId, planTier: "guide", status: "active", provider: "stripe",
+      providerCustomerId: "cus_host", providerSubscriptionId: "sub_host", providerPriceId: "price_host",
+      currentPeriodStartAt: start, currentPeriodEndAt: start + 30 * day, cancelAtPeriodEnd: false,
+      lastProviderEventCreatedAt: start, createdAt: start, updatedAt: start,
+    });
+    const userId = await ctx.db.insert("users", {
+      authSubject: "legacy", displayName: "Legacy", handle: "legacy", normalizedHandle: "legacy",
+      normalizedEmail: legacyEmail, email: legacyEmail, emailVerifiedAt: start, createdAt: start, updatedAt: start,
+    });
+    for (const doc of PLATFORM_LEGAL_DOCUMENTS)
+      await ctx.db.insert("legalAcceptances", { userId, documentKey: doc.key, documentVersion: doc.version,
+        acceptedAt: start, source: "test", createdAt: start });
+  });
+  const legacy = t.withIdentity({ subject: "legacy" });
+  const outside = await t.fetch("/apps/v1/sales", { method: "POST",
+    headers: { authorization: "Bearer " + app.secret, "content-type": "application/json" },
+    body: JSON.stringify({ email: legacyEmail, active: true, tier: plan }) });
+  expect(outside.status).toBe(400);
+  expect((await legacy.query(api.communityAccessQueries.getMyCommunityAccessBySlug, { communitySlug }))?.can_read_chat).not.toBe(true);
+  const sale = await t.fetch("/apps/v1/sales", { method: "POST",
+    headers: { authorization: "Bearer " + app.secret, "content-type": "application/json" },
+    body: JSON.stringify({ email: legacyEmail, active: true }) });
+  expect(sale.ok).toBe(true);
+  expect(await check(approve, legacyEmail)).toBe("held");
+  expect((await legacy.query(api.communityAccessQueries.getMyCommunityAccessBySlug, { communitySlug }))?.can_read_chat).toBe(true);
+  const common = await t.query(internal.connectedApps.accessForEmailInternal, { communityId, email: legacyEmail });
+  expect(common.grants).not.toContain("pod:workshop");
+  vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "cf_account");
+  vi.stubEnv("CLOUDFLARE_REALTIMEKIT_APP_ID", "app_fixture");
+  vi.stubEnv("CLOUDFLARE_REALTIMEKIT_API_TOKEN", "token_fixture");
+  const callStart = start + 60_000;
+  const scheduled = await owner.mutation(api.communityEvents.saveCommunityEvent, {
+    eventId: null, payload: { community_id: String(communityId), pod_channel_id: String(workshop),
+      title: "Builder workshop", starts_at: new Date(callStart).toISOString(), ends_at: new Date(callStart + 3600_000).toISOString(),
+      timezone: "UTC", location_type: "online", call_room_provider: "polynet" },
+  });
+  const call = { communityId, eventId: scheduled.parent_event_id, occurrenceStartsAt: callStart };
+  await expect(legacy.query(api.communityCallRooms.getEventCallRoomStatus, call)).rejects.toThrow("community_event_not_found");
+  expect((await member.query(api.communityCallRooms.getEventCallRoomStatus, call)).can_join_now).toBe(true);
+  expect(await check()).toBe("held");
+  expect(await check(approve)).toBe("held");
+  await expect(owner.mutation(api.communityTiers.saveCommunityTier, { ...savedPlan, key: plan, grants: [] }))
+    .rejects.toThrow("community_existing_plan_terms");
+  await owner.mutation(api.communityTiers.archiveCommunityTier, { communityId, key: plan });
+  expect(await proof()).toMatchObject({ allowed: true, grants: ["community", ...grants] });
 });

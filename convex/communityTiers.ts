@@ -1,5 +1,6 @@
 import { isPlanOrPodPrice } from "../shared/communityPricing";
 import { heldTiers } from "./communityHeldTiers";
+import { setupApp } from "./communityCheckoutApproval";
 import { tierHoldersChanged } from "./communityPlanPods";
 import { markCommunityMemberViewCountsStale } from "./communityMemberRecords";
 import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
@@ -141,8 +142,13 @@ async function readCommunityTiers(ctx: any, communityId: any) {
 export const listCommunityTiers = query({
   args: { authSubject: v.optional(v.string()), communityId: v.id("communities") },
   handler: async (ctx, args) => {
-    await manager(ctx, args);
-    return await readCommunityTiers(ctx, args.communityId);
+    const { community, userId } = await manager(ctx, args);
+    const app = community.ownerId === userId ? await setupApp(ctx, community) : null;
+    return {
+      ...await readCommunityTiers(ctx, args.communityId),
+      ...(app && { private_checkout_app: { id: app.appId, name: app.name } }),
+      ...(community.exclusiveCheckout && { private_plan: community.exclusiveCheckout.tierKey }),
+    };
   },
 });
 
@@ -202,11 +208,14 @@ export const saveCommunityTier = mutation({
     name: v.string(),
     grants: v.array(v.string()),
     monthlyAmountBaseUnits: v.optional(v.number()),
+    // Owner opt-in when creating a private plan. All new joins then require
+    // this confidential app's checkout approval for the verified buyer.
+    exclusiveCheckoutAppId: v.optional(v.string()),
     // The pods this plan includes (missing: unchanged).
     podChannelIds: v.optional(v.array(v.id("communityChannels"))),
   },
   handler: async (ctx, args) => {
-    const { community } = await manager(ctx, args);
+    const { community, userId } = await manager(ctx, args);
     const podChannelIds = args.podChannelIds === undefined ? undefined : await normalizePlanPods(ctx, args.communityId, args.podChannelIds);
     const name = args.name.replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
     if (!name) throw new Error("community_tier_name_required");
@@ -226,6 +235,23 @@ export const saveCommunityTier = mutation({
     const grantsChanged = JSON.stringify(row?.grants ?? []) !== JSON.stringify(grants);
     const podsChanged = podChannelIds !== undefined &&
       JSON.stringify((row?.podChannelIds ?? []).map(String).sort()) !== JSON.stringify(podChannelIds.map(String).sort());
+    if (args.exclusiveCheckoutAppId !== undefined) {
+      const app = await setupApp(ctx, community);
+      if (row || key === BASE_TIER_KEY || key !== tierKeyFor(name) || community.ownerId !== userId ||
+          !args.monthlyAmountBaseUnits || !grants.length || !podChannelIds?.length ||
+          !app || app.appId !== args.exclusiveCheckoutAppId ||
+          !(await currentTierPrice(ctx, args.communityId, BASE_TIER_KEY))) throw new Error("community_checkout_app_unavailable");
+      // A live guest session from the old door might still be payable.
+      const pending = await ctx.db.query("checkoutSessions").withIndex("by_community_status",
+        q => q.eq("communityId", args.communityId).eq("status", "pending")).filter(q => q.eq(q.field("mode"), "community_join")).first();
+      const unclaimed = await ctx.db.query("checkoutSessions").withIndex("by_community_status",
+        q => q.eq("communityId", args.communityId).eq("status", "complete"))
+        .filter(q => q.and(q.eq(q.field("mode"), "community_join"), q.eq(q.field("ownerUserId"), undefined))).first();
+      if (pending || unclaimed) throw new Error("community_checkout_pending");
+      await ctx.db.patch(args.communityId, { exclusiveCheckout: { appId: app.appId, tierKey: key } });
+    }
+    if (community.exclusiveCheckout?.tierKey === key && (grantsChanged || podsChanged))
+      throw new Error("community_existing_plan_terms");
     if (row) await ctx.db.patch(row._id, { name, grants, ...(podChannelIds !== undefined ? { podChannelIds } : {}), updatedAt: nowMs });
     else {
       const rank = key === BASE_TIER_KEY ? 0 : Math.max(0, ...rows.map((tier: any) => tier.rank)) + 1;

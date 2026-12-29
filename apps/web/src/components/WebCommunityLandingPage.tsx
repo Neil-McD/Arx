@@ -319,6 +319,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
   }, [data, props.sessionCheckPending, slug]);
 
   const returnApp = data?.return_app ?? null;
+  const showMemberStart = data?.app_checkout && !oauthReturnPath;
   const openCommunity = useCallback(() => {
     clearPostJoinTimer();
     clearStoredOAuthReturn();
@@ -340,13 +341,14 @@ function CommunityOffer(props: Props & { subject: string | null }) {
   const scheduleOpenAfterJoin = useCallback(
     (defaultDelayMs: number) => {
       clearPostJoinTimer();
+      if (showMemberStart) return;
       const delayMs = oauthReturnPath || returnApp?.url ? 1800 : defaultDelayMs;
       postJoinTimerRef.current = window.setTimeout(() => {
         postJoinTimerRef.current = null;
         openAfterJoin();
       }, delayMs);
     },
-    [clearPostJoinTimer, oauthReturnPath, openAfterJoin, returnApp?.url],
+    [clearPostJoinTimer, oauthReturnPath, openAfterJoin, returnApp?.url, showMemberStart],
   );
 
   // Back from Stripe: wait until auth bootstrap finishes; signed out, the card
@@ -364,6 +366,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         if (result.status === "joined") {
           writeStored(CHECKOUT_SECRET_KEY(returnSessionId), null);
           setPhase({ kind: "joined" });
+          if (showMemberStart) void load();
           scheduleOpenAfterJoin(900);
           return;
         }
@@ -391,7 +394,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
       cancelled = true;
       clearPostJoinTimer();
     };
-  }, [returnSessionId, Boolean(data), props.session, props.sessionCheckPending, slug, scheduleOpenAfterJoin, clearPostJoinTimer, finishAttempt]);
+  }, [returnSessionId, Boolean(data), props.session, props.sessionCheckPending, slug, scheduleOpenAfterJoin, clearPostJoinTimer, finishAttempt, showMemberStart, load]);
 
   const join = useCallback(async () => {
     if (!data || props.sessionCheckPending) return;
@@ -490,6 +493,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
     const errorLine = error ? <p className="cl-error" role="alert">{error}</p> : null;
 
     if (phase.kind === "joined") {
+      if (showMemberStart) return <MemberStart page={d} />;
       const returningExternal = Boolean(oauthReturnPath || returnApp);
       const joinedNote = oauthReturnPath
         ? `Returning to finish signing in to ${returnApp?.name ?? "your app"}…`
@@ -570,6 +574,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         : null;
 
     if (viewer?.state === "member") {
+      if (showMemberStart && d.member_start) return <MemberStart page={d} />;
       // Existing free or approved member landing on a direct paid plan link (e.g.
       // from a connected app's Upgrade button): let them check out that tier directly.
       const canUpgradeDirectly = Boolean(
@@ -602,7 +607,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         );
       }
       const wantsPlanChange = Boolean(
-        requestedPlan && !d.is_owner && (d.gate === "checkout" || viewer.has_paid_subscription),
+        !d.app_checkout && requestedPlan && !d.is_owner && (d.gate === "checkout" || viewer.has_paid_subscription),
       );
       return (
         <Card
@@ -680,6 +685,14 @@ function CommunityOffer(props: Props & { subject: string | null }) {
     }
 
     if (d.gate === "checkout") {
+      if (d.app_checkout && !d.signed_in) return (
+        <Card title="Confirm your membership offer" note="Sign in with the email you used to start your purchase.">
+          <a href={loginHref(hereNow)} className="cl-primary">Sign in to continue</a>
+        </Card>
+      );
+      if (d.app_checkout && !d.plans.length) return (
+        <Card title="Check your purchase" note="If you opened Stripe, finish there. Otherwise, return to the offer with the same email to check your access." />
+      );
       if (d.plans.length === 0) return (
         <Card title="Paid joining paused" note="New memberships are unavailable right now. Existing members can still sign in.">
           {signInLine}
@@ -687,7 +700,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
       );
       const chosen = d.plans[planIndex] ?? d.plans[0];
       return (
-        <Card compact={!d.signed_in && d.plans.length === 1} title="Paid membership" note={null}>
+        <Card compact={!d.signed_in && d.plans.length === 1} title={d.app_checkout ? chosen.title : "Paid membership"} note={null}>
           {!d.signed_in && d.plans.length === 1 && <MobileOfferFacts page={d} label={planPrice(chosen)} />}
           {d.plans.length > 1 ? (
             <fieldset className="cl-plans">
@@ -705,7 +718,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
           )}
           <MembershipHighlights page={d} plan={chosen} />
           <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void checkout(chosen)}>
-            {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : visitorJoinLabel(chosen)}
+            {phase.kind === "busy" ? "Opening checkout…" : props.sessionCheckPending ? "Checking…" : d.resume_checkout ? "Resume checkout" : visitorJoinLabel(chosen)}
           </button>
           <p className="cl-fine">You pay with Stripe{d.signed_in ? "" : ", then sign in with the same email"}. Cancel anytime.</p>
           {errorLine}
@@ -892,6 +905,25 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         </footer>
       </div>
     </KitApp>
+  );
+}
+
+export function MemberStart({ page }: { page: Pick<CommunityLandingPage, "community" | "return_app" | "member_start"> }) {
+  const { slug, courses } = page.community;
+  const start = page.member_start;
+  const first = courses.find(course => course.module_id);
+  const home = buildCommunityTabPath(slug, "agent") ?? "/discover";
+  return (
+    <Card title={start ? `Welcome to ${start.plan}` : "You're in"} note="Your membership is active. You can come back here anytime.">
+      {page.return_app && <a className="cl-primary" href={page.return_app.url}>Open {page.return_app.name}</a>}
+      <a className="cl-secondary" href={buildCommunityTabPath(slug, "resources", first?.module_id) ?? home}>
+        {first ? `Start “${first.title}”` : "Browse lessons"}
+      </a>
+      <a className="cl-secondary" href={buildCommunityTabPath(slug, "pods", null, null, null, start?.pod_slug) ?? home}>Open your group</a>
+      <a className="cl-secondary" href={buildCommunityTabPath(slug, "events") ?? home}>See upcoming sessions</a>
+      <a className="cl-link" href={home}>Community home</a>
+      <a className="cl-link" href={MEMBER_BILLING_PATH}>Manage billing</a>
+    </Card>
   );
 }
 

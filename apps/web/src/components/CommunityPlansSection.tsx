@@ -7,19 +7,22 @@ import { announceCommunityPlansChanged } from "../controllers/communityAppLinks"
 import { useCallback, useEffect, useState } from "react";
 import {
   archiveCloudCommunityTier,
-  fetchCloudCommunityTiers,
+  fetchCloudCommunityPlanSettings,
+  type CommunityPlanSettings,
   saveCloudCommunityTier,
   type CloudCommunityTier,
 } from "../../../../shared/cloudCommunityTiersGateway";
 import { fetchCloudCommunityPods, type CloudCommunityPod } from "../../../../shared/cloudCommunityPodsGateway";
 import { SettingsButton, SettingsCheckbox, SettingsGroup, SettingsNote, SettingsRow } from "./SettingsRows";
 
-type Draft = { key: string | null; base: boolean; name: string; price: string; grants: string; pods: string[] };
+type Draft = { key: string | null; base: boolean; name: string; price: string; grants: string; pods: string[]; privateApp?: string };
 
 const money = (cents: number | null) => (cents === null ? "Not set" : `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}/month`);
 
 export function CommunityPlansSection(props: { communityId: string; session: unknown; ensureSession: (session: any) => Promise<any | null> }) {
-  const [tiers, setTiers] = useState<CloudCommunityTier[] | null>(null);
+  const [settings, setSettings] = useState<CommunityPlanSettings | null>(null);
+  const tiers = settings?.tiers;
+  const app = settings?.private_checkout_app;
   const [pods, setPods] = useState<CloudCommunityPod[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -28,8 +31,8 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
   const load = useCallback(async () => {
     try {
       const session = await props.ensureSession(props.session);
-      if (session) setTiers(await fetchCloudCommunityTiers({ session, communityId: props.communityId }));
-    } catch { setTiers(null); }
+      if (session) setSettings(await fetchCloudCommunityPlanSettings({ session, communityId: props.communityId }));
+    } catch { setSettings(null); }
     try {
       const session = await props.ensureSession(props.session);
       if (session) setPods((await fetchCloudCommunityPods({ session, communityId: props.communityId })).pods);
@@ -47,18 +50,24 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
       if (!session) return;
       const cents = usdPriceCents(draft.price);
       if (!draft.base && !isPlanOrPodPrice(cents)) throw new Error("community_tier_price_invalid");
+      if (draft.privateApp && (app?.id !== draft.privateApp || !draft.grants.trim() || !draft.pods.length))
+        throw new Error("community_checkout_app_unavailable");
       await saveCloudCommunityTier({
         session, communityId: props.communityId, name: draft.name,
         grants: draft.grants.split(/[\s,]+/), ...(draft.key ? { key: draft.key } : {}),
         ...(draft.base || cents === null ? {} : { monthlyAmountBaseUnits: cents }),
         podChannelIds: draft.pods,
+        exclusiveCheckoutAppId: draft.privateApp,
       });
       setDraft(null);
       await load();
       announceCommunityPlansChanged();
     } catch (failure) {
       const code = String((failure as Error)?.message ?? "");
-      setError(code.includes("grant_invalid") ? "Grants are short lowercase names like de:setter (not \"community\" or pod:…)."
+      setError(code.includes("community_checkout_pending") ? "An earlier checkout still needs confirmation. No plan was created. Check Stripe before trying again."
+        : code.includes("community_checkout_app_unavailable") ? "Check the app connection, use a new plan name, enter its grants and include a private pod."
+        : code.includes("community_existing_plan_terms") ? "The grants and pods for this private plan are fixed for existing members."
+        : code.includes("grant_invalid") ? "Grants are short lowercase names like de:setter (not \"community\" or pod:…)."
         : code.includes("price_invalid") ? "Enter $1 to $10,000 a month with up to two decimal places."
           : code.includes("name_required") ? "Give the plan a name."
             : code.includes("tier_pod_invalid") ? "That pod isn't open any more. Pick from the list." : "Couldn't save. Try again.");
@@ -87,6 +96,7 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
   return (
     <>
       <SettingsGroup label="Plans">
+        {settings?.private_plan ? <SettingsNote>New purchases require app approval. Existing members keep their plans. Stopping sales keeps other checkout links closed.</SettingsNote> : null}
         {live.map((tier) => {
           const includes = podNames(tier.pod_channel_ids);
           return (
@@ -135,9 +145,15 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
               </div>
             </SettingsRow>
           ) : null}
+          {!draft.key && app ? (
+            <SettingsRow label="Private checkout" help="This closes other paid joins and plan switches across this community. Existing members keep their benefits. We’ll check older sessions with Stripe and mark confirmed expirations here." stacked>
+              <SettingsCheckbox label={`Require ${app.name} approval for all new purchases`} checked={draft.privateApp === app.id}
+                onChange={(checked) => setDraft({ ...draft, privateApp: checked ? app.id : undefined })} />
+            </SettingsRow>
+          ) : null}
           <SettingsRow label="" help={error ? <span className="settings-v1-error" role="alert">{error}</span> : undefined}>
             <SettingsButton variant="quiet" onClick={() => { setDraft(null); setError(null); }}>Cancel</SettingsButton>
-            <SettingsButton variant="primary" disabled={busy || !draft.name.trim()} onClick={() => void save()}>{busy ? "Saving…" : "Save plan"}</SettingsButton>
+            <SettingsButton variant="primary" disabled={busy || !draft.name.trim()} onClick={() => void save()}>{busy ? "Saving…" : draft.privateApp ? "Save and close other checkouts" : "Save plan"}</SettingsButton>
           </SettingsRow>
         </SettingsGroup>
       ) : null}

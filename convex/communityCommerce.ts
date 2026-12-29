@@ -1,4 +1,5 @@
 import { communityAtAddress } from "./communityAddresses";
+import { approvedCheckout, inspectCheckout } from "./communityCheckoutApproval";
 import { hasActiveAppGrant } from "./communityCore";
 import { memberAccessChanged } from "./communityPlanPods";
 import { BASE_TIER_KEY } from "./communityHeldTiers";
@@ -804,6 +805,8 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
     if (lifecycle.status !== "active") throw new Error("community_archived");
     const entryPolicy = resolveCommunityEntryPolicy(community as any);
     if (community.pendingLaunchMonthlyCents != null) throw new Error("community_launch_pending");
+    if (community.exclusiveCheckout && (args.tierKey !== community.exclusiveCheckout.tierKey || billingPeriod !== "monthly"))
+      throw new Error("community_checkout_unavailable");
     // Base membership checkout requires a paid community door; named paid tiers
     // may be sold on free/open and approval communities as well (approval still
     // requires existing approved membership before checkout starts).
@@ -839,6 +842,7 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
       communityLifecycleGeneration: lifecycle.generation,
       communitySlug: community.slug,
       communityName: community.name,
+      ...(community.exclusiveCheckout && { appApprovalRequired: true }),
       billingPeriod,
       pricePointId: pricePoint._id,
       amountBaseUnits: pricePoint.amountBaseUnits,
@@ -986,6 +990,12 @@ export const createPendingPublicCommunityCheckoutSessionInternal = internalMutat
       ) {
         throw new Error("approval_required");
       }
+    }
+    if (community.exclusiveCheckout) {
+      const approval = await approvedCheckout(ctx, community, args.ownerUserId);
+      if (!approval || approval.sessionId || approval.pricePointId !== args.pricePointId || args.buyerSecretHash || args.billingPeriod !== "monthly")
+        throw new Error("community_checkout_unavailable");
+      await ctx.db.patch(approval._id, { sessionId: args.sessionId });
     }
     await ctx.db.insert("checkoutSessions", {
       sessionId: args.sessionId,
@@ -1424,6 +1434,7 @@ export async function startCommunityJoinCheckoutCore(
     oneLiner: string | null;
     communityLifecycleGeneration: number;
     tierName: string | null;
+    appApprovalRequired?: boolean;
   };
   requireStripeConnectWebhookConfiguration();
   const sessionId = newOpaqueToken("chk");
@@ -1432,6 +1443,7 @@ export async function startCommunityJoinCheckoutCore(
   let stripeCustomerId: string | null = null;
   let buyerSecret: string | null = null;
   if (args.guest) {
+    if (checkoutConfig.appApprovalRequired) throw new Error("community_checkout_unavailable");
     // Unapproved strangers cannot bypass an approval-gated community via guest tier checkout.
     if (checkoutConfig.entryPolicy === "approval") {
       throw new Error("approval_required");
@@ -1504,6 +1516,17 @@ export async function startCommunityJoinCheckoutCore(
     // Already a member and trying to check out the base membership (not a named paid upgrade tier).
     if (eligibility.hasCommunityAccess && !args.tierKey) {
       throw new Error("already_member");
+    }
+    if (checkoutConfig.appApprovalRequired) {
+      const permit = await ctx.runQuery(internal.communityCheckoutApproval.permitted, {
+        communityId: checkoutConfig.communityId, userId: ownerUserId, pricePointId: checkoutConfig.pricePointId,
+      });
+      if (!permit) throw new Error("community_checkout_unavailable");
+      if (permit !== "new") {
+        const current = permit.account === checkoutConfig.providerAccountId && await inspectCheckout(permit);
+        if (!current || current.status !== "open") throw new Error("community_checkout_unavailable");
+        return { ok: true, session_id: permit.sessionId, checkout_url: current.url };
+      }
     }
     // Join's click accepts the terms shown under it and fills the starter profile.
     await ctx.runMutation(internal.starterProfile.acceptCommunityJoinInternal, { userId: ownerUserId as any });

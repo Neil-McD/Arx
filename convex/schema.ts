@@ -896,6 +896,9 @@ export default defineSchema({
   }).index("by_user", ["userId"]),
 
   communities: defineTable({
+    // Optional owner-selected private intake. Existing memberships and billing
+    // continue unchanged. Losing the app never silently reopens guest sales.
+    exclusiveCheckout: v.optional(v.object({ appId: v.string(), tierKey: v.string() })),
     integrationReadPilotEnabled: v.optional(v.boolean()),
     ownerId: v.id("users"),
     slug: v.string(),
@@ -1688,6 +1691,16 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_community_key", ["communityId", "key"]),
+
+  // An app approval only permits opening checkout. It grants no membership.
+  communityCheckoutApprovals: defineTable({
+    communityId: v.id("communities"),
+    appId: v.string(),
+    buyerHash: v.string(),
+    pricePointId: v.id("communityPricePoints"),
+    expiresAt: v.number(),
+    sessionId: v.optional(v.string()),
+  }).index("by_buyer", ["communityId", "buyerHash"]),
 
   // Copying the setup prompt authorizes one installation by the SAME signed-in
   // manager in this community. The reference alone conveys no authority.

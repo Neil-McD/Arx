@@ -27,6 +27,7 @@ import {
 } from "../shared/communityLifecycle";
 
 export type CommunityLike = {
+  exclusiveCheckout?: { appId: string; tierKey: string };
   pendingLaunchMonthlyCents?: number;
   _id: any;
   ownerId?: any;

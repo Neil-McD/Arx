@@ -17,16 +17,29 @@ export type CloudCommunityTier = {
 
 type TiersCall = { session: unknown; communityId: string };
 
+export type CommunityPlanSettings = {
+  tiers: CloudCommunityTier[];
+  private_checkout_app?: { id: string; name: string };
+  private_plan?: string;
+};
+
 export async function fetchCloudCommunityTiers(params: TiersCall): Promise<CloudCommunityTier[]> {
-  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session as any);
-  const result = await client.query("communityTiers:listCommunityTiers" as any, { authSubject, communityId: params.communityId });
-  return Array.isArray(result?.tiers) ? result.tiers : [];
+  return (await fetchCloudCommunityPlanSettings(params)).tiers;
 }
 
-export async function saveCloudCommunityTier(params: TiersCall & { key?: string; name: string; grants: string[]; monthlyAmountBaseUnits?: number; podChannelIds?: string[] }): Promise<{ key: string }> {
+export async function fetchCloudCommunityPlanSettings(params: TiersCall): Promise<CommunityPlanSettings> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session as any);
+  const result = await client.query("communityTiers:listCommunityTiers" as any, { authSubject, communityId: params.communityId });
+  return Array.isArray(result?.tiers) ? result : { tiers: [] };
+}
+
+export async function saveCloudCommunityTier(params: TiersCall & { key?: string; name: string; grants: string[]; monthlyAmountBaseUnits?: number; podChannelIds?: string[]; exclusiveCheckoutAppId?: string }): Promise<{ key: string }> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session as any);
+  if (params.exclusiveCheckoutAppId)
+    await client.action("communityCheckoutApproval:reconcilePrior" as any, { authSubject, communityId: params.communityId });
   return await client.mutation("communityTiers:saveCommunityTier" as any, {
     authSubject, communityId: params.communityId, name: params.name, grants: params.grants,
+    ...(params.exclusiveCheckoutAppId ? { exclusiveCheckoutAppId: params.exclusiveCheckoutAppId } : {}),
     ...(params.key ? { key: params.key } : {}),
     ...(typeof params.monthlyAmountBaseUnits === "number" ? { monthlyAmountBaseUnits: params.monthlyAmountBaseUnits } : {}),
     ...(params.podChannelIds ? { podChannelIds: params.podChannelIds } : {}),

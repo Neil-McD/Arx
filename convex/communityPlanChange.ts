@@ -30,6 +30,8 @@ type Plan = { key: string | null; name: string; price: any; includes: string[] }
 
 // The plans on sale, monthly: the base membership, then every live named plan, in order.
 async function plansOnSale(ctx: any, communityId: any): Promise<Plan[]> {
+  // Changing a subscription must not bypass a connected app's admission.
+  if ((await ctx.db.get(communityId))?.exclusiveCheckout) return [];
   const prices = (await ctx.db.query("communityPricePoints")
     .withIndex("by_community_current", (q: any) => q.eq("communityId", communityId).eq("isCurrent", true)).collect())
     .filter((row: any) => !row.archivedAt && row.billingPeriod === "monthly")

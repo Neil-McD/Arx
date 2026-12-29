@@ -28,6 +28,7 @@ export type CommunityLandingViewer = {
 };
 
 export type PublicCourse = {
+  module_id?: string;
   title: string;
   summary: string | null;
   lessons: number;
@@ -60,6 +61,9 @@ export type CommunityLandingPage = {
   available: boolean;
   action_label: string;
   plans: CommunityLandingPlan[];
+  app_checkout?: boolean;
+  member_start?: { plan: string; pod_slug: string | null };
+  resume_checkout?: boolean;
   viewer: CommunityLandingViewer | null;
   terms_url: string | null;
   privacy_url: string | null;

@@ -776,9 +776,16 @@ export const accessForEmailInternal = internalQuery({
       const held = userId ? await heldTiers(ctx, args.communityId, userId, "polynet") : null;
       const tier = held?.tiers[0];
       if (!held?.subscription || !tier) return { ...scope, allowed: false, tier: null, grants: [] };
+      const window = held.subscription.monthlyWindow;
+      // One stable reference per app and paid cycle, across duplicate events, plan edits and reconnections.
+      const funding = window && {
+        start_ms: window.start,
+        reference: await sha256Hex(JSON.stringify([args.checkoutAppId, window.account, window.subscription, window.start])),
+      };
       return {
         ...scope, allowed: true, tier: { key: tier.key, name: tier.name }, grants: ["community", ...tier.grants],
         member_id: await pairwiseMemberId(args.checkoutAppId, userId),
+        ...(funding ? { monthly_funding: funding } : {}),
         period_end_ms: held.subscription.periodEnd,
         access_until_ms: held.subscription.accessUntil,
         cancel_at_period_end: held.subscription.cancelAtPeriodEnd,

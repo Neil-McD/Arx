@@ -11,9 +11,15 @@ export const BASE_TIER_KEY = "member";
 
 export type HeldTier = { key: string; name: string; rank: number; grants: string[]; podChannelIds: any[] };
 
+type PaidSubscription = {
+  periodEnd: number; cancelAtPeriodEnd: boolean; accessUntil: number;
+  // Internal only. The confidential app gets an app-scoped reference, never provider identifiers.
+  monthlyWindow?: { start: number; account: string; subscription: string };
+};
+
 /** Null when they are not in now (no active membership, not entitled, blocked, archived community). */
 export async function heldTiers(ctx: any, communityId: any, userId: any, source?: "polynet"): Promise<{
-  membership: any; tiers: HeldTier[]; subscription?: { periodEnd: number; cancelAtPeriodEnd: boolean; accessUntil: number };
+  membership: any; tiers: HeldTier[]; subscription?: PaidSubscription;
 } | null> {
   const membership = await getUniqueCommunityMembershipByPair({ ctx, communityId, userId });
   if (!membership || !communityMembershipRowIsActive(membership)) return null;
@@ -29,7 +35,7 @@ export async function heldTiers(ctx: any, communityId: any, userId: any, source?
   const polynetPays = membership.accessSource !== "paid_subscription" || active.length > 0;
   // An app checking its *other* sales channel must never get back the grant it
   // reported itself. Require the native price, payer and subscription to agree.
-  let subscription: { periodEnd: number; cancelAtPeriodEnd: boolean; accessUntil: number } | undefined;
+  let subscription: PaidSubscription | undefined;
   if (source === "polynet") {
     const row = active.length === 1 ? active[0] : null;
     const cancelAtPeriodEnd = Boolean(row?.cancelAtPeriodEnd || row?.status === "cancel_at_period_end");
@@ -40,6 +46,16 @@ export async function heldTiers(ctx: any, communityId: any, userId: any, source?
   if (membership.accessSource !== "app_grant" && polynetPays) {
     const price = membership.pricePointId ? await ctx.db.get(membership.pricePointId) as any : null;
     if (subscription && (!price || price.communityId !== communityId)) return null;
+    if (subscription && price.billingPeriod === "monthly") {
+      const row = active[0];
+      // The lifecycle writer retains the last funded window on a failed renewal.
+      // Access may outlive that window. Never extend metered funding to accessUntil.
+      const start = row.currentPeriodStartAt;
+      if (Number.isSafeInteger(start) && start > 0 && start <= now && start < subscription.periodEnd &&
+          subscription.periodEnd - start <= 32 * 86_400_000 && price.providerAccountId === row.providerAccountId) {
+        subscription.monthlyWindow = { start, account: row.providerAccountId, subscription: row.providerSubscriptionId };
+      }
+    }
     tierKeys.add(price?.tierKey ?? BASE_TIER_KEY);
   }
   const appSales = subscription ? [] : await activeAppGrantsForMember(ctx, communityId, userId).collect();

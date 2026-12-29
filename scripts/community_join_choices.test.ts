@@ -6,8 +6,26 @@ import { renderToStaticMarkup } from "react-dom/server";
 const web = createRequire(new URL("../apps/web/package.json", import.meta.url));
 const root = createRequire(import.meta.url);
 if (web.resolve("react") !== root.resolve("react")) vi.doMock(web.resolve("react"), () => React);
-const { SignInChoices } = await import("../apps/web/src/components/WebCommunityLandingPage");
+const { SignInChoices, MemberStart } = await import("../apps/web/src/components/WebCommunityLandingPage");
 const { beginOAuthSignIn } = await import("../shared/authCore");
+
+test("a verified member can resume software, lessons, group, sessions or billing without a second purchase", () => {
+  const community = { slug: "harbor-run", name: "Harbor Run", member_count: 1, one_liner: null, about: null,
+    avatar_url: null, banner_url: null, courses: [{ title: "First steps", module_id: "start", lessons: 3, summary: null }] };
+  const page = { community, member_start: { plan: "Builder", pod_slug: "workshop" },
+    return_app: { app_id: "registered", name: "Example app", url: "https://app.example.com/claim" } };
+  const html = renderToStaticMarkup(React.createElement(MemberStart, { page }));
+  expect(html).toContain("Welcome to Builder");
+  expect(html).toContain("First steps");
+  expect(Array.from(html.matchAll(/href="([^"]+)"/g), match => match[1])).toEqual([
+    "https://app.example.com/claim", "/c/harbor-run/knowledge/start", "/c/harbor-run/pods/workshop",
+    "/c/harbor-run/events", "/c/harbor-run/home", "/settings/billing",
+  ]);
+  const fallback = renderToStaticMarkup(React.createElement(MemberStart, { page: { community: { ...community, courses: [] } } }));
+  expect(fallback).not.toContain("app.example.com");
+  expect(fallback).toContain('href="/c/harbor-run/knowledge"');
+  expect(fallback).toContain('href="/c/harbor-run/pods"');
+});
 
 test("the community's page offers both ways in, and each brings you back to finish joining", () => {
   const back = "/c/harbor-run?ref=invite&intent=join";

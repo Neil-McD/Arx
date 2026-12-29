@@ -210,7 +210,10 @@ export const recordAppSaleInternal = internalMutation({
     if (tierKey !== "member") {
       const tier = await ctx.db.query("communityTiers")
         .withIndex("by_community_key", (q: any) => q.eq("communityId", args.communityId).eq("key", tierKey)).first();
-      if (!tier) throw new Error("community_tier_not_found");
+      // The private tier is sold exclusively through native checkout. An
+      // external sale can still grant every previously available tier.
+      if (!tier || (args.active && (await ctx.db.get(args.communityId))?.exclusiveCheckout?.tierKey === tierKey))
+        throw new Error("community_tier_not_found");
     }
     const externalRef = args.externalRef ? args.externalRef.trim().slice(0, EXTERNAL_REF_MAX) : undefined;
     const normalizedAttribution = normalizeCommunityAcquisitionAttribution(args.attribution);
