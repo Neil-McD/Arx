@@ -298,16 +298,19 @@ async function reverseCommunityApplicationFeesForRefund(args: {
   }
 
   const lockClaimToken = crypto.randomUUID();
-  const lock = await args.ctx.runMutation(
-    (internal as any).communityApplicationFeeRefunds
-      .claimCommunityApplicationFeeRefundLockInternal,
-    {
-      providerAccountId,
-      providerApplicationFeeId,
-      claimToken: lockClaimToken,
-      nowMs: Date.now(),
-    },
+  const claimLock = () => args.ctx.runMutation(
+    internal.communityApplicationFeeRefunds.claimCommunityApplicationFeeRefundLockInternal,
+    { providerAccountId, providerApplicationFeeId, claimToken: lockClaimToken, nowMs: Date.now() },
   );
+  // Stripe can send refund.created and charge.refunded concurrently. Give
+  // the other delivery a short window to finish, then re-read all refunds
+  // under the same fee lock. A stalled holder still requires Stripe to retry.
+  let lock = await claimLock();
+  for (const delayMs of [250, 650, 1_400]) {
+    if (lock?.errorCode !== "community_application_fee_refund_lock_busy") break;
+    await new Promise<void>(resolve => setTimeout(resolve, delayMs));
+    lock = await claimLock();
+  }
   if (!lock?.ok) {
     throw new Error(lock?.errorCode ?? "community_application_fee_refund_lock_busy");
   }

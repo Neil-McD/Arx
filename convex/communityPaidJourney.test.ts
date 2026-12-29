@@ -262,6 +262,62 @@ test("a refund before sign-in stops the exact guest subscription once, closes ac
   expect(stripe.applicationFees.createRefund).toHaveBeenCalledTimes(1);
 });
 
+test("overlapping refund and charge notices both finish with one fee reversal", async () => {
+  const { t, event, access } = await paidCheckout(true);
+  const { charge, partial, fee } = prepareRefund();
+  charge.amount_refunded = charge.amount;
+  const full = { ...partial, amount: charge.amount };
+  stripe.refunds.list.mockResolvedValue({ data: [full], has_more: false });
+  stripe.subscriptions.cancel.mockImplementation(async () => {
+    const canceled = { ...providerRecord(0, true), status: "canceled" };
+    stripe.subscriptions.retrieve.mockResolvedValue(canceled);
+    return canceled;
+  });
+  // Start the second signed delivery while Stripe is still reversing the fee.
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(start + day);
+  let started!: () => void;
+  const reversing = new Promise<void>(resolve => { started = resolve; });
+  stripe.applicationFees.createRefund.mockImplementationOnce(async (_id, { amount }) => {
+    started();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    fee.amount_refunded += amount;
+    return { id: "fr_overlap" };
+  });
+  const first = event("refund.created", full);
+  await reversing;
+  const [, replay] = await Promise.all([first, event("charge.refunded", charge)]);
+  expect(replay.applicationFeeRefundResult.processed).toEqual([{ provider_refund_id: full.id, duplicate: true }]);
+  expect(stripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+  expect(stripe.applicationFees.createRefund).toHaveBeenCalledTimes(1);
+  expect(fee.amount_refunded).toBe(86);
+  expect(await t.run(ctx => ctx.db.query("communityApplicationFeeRefunds").unique()))
+    .toMatchObject({ status: "succeeded", providerRefundedAmountBaseUnits: 86 });
+  await access(false);
+});
+
+test("a stalled fee lock still asks Stripe to retry without taking over the other delivery", async () => {
+  const { t, event, access } = await purchase();
+  const { partial, fee } = prepareRefund();
+  const locks = internal.communityApplicationFeeRefunds;
+  const held = { providerApplicationFeeId: fee.id, claimToken: "other-delivery" };
+  await t.mutation(locks.claimCommunityApplicationFeeRefundLockInternal, {
+    ...held, providerAccountId: account, nowMs: Date.now(),
+  });
+  const pending = event("refund.created", partial, "stalled", 400);
+  await vi.runAllTimersAsync();
+  expect(await pending).toMatchObject({ code: "community_application_fee_refund_lock_busy" });
+  expect(stripe.applicationFees.createRefund).not.toHaveBeenCalled();
+  await expect(t.mutation(locks.releaseCommunityApplicationFeeRefundLockInternal, {
+    ...held, nowMs: Date.now(),
+  })).resolves.toEqual({ ok: true });
+  await event("refund.created", partial, "stalled");
+  expect(fee.amount_refunded).toBe(43);
+  expect(stripe.applicationFees.createRefund).toHaveBeenCalledTimes(1);
+  await access(true);
+});
+
 test("a failed stop keeps the guest blocked and a Stripe retry finishes it without a second fee refund", async () => {
   const { t, event, access } = await paidCheckout(true);
   const { charge, partial, fee } = prepareRefund();

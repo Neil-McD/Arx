@@ -774,7 +774,10 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   ignored before they can change a membership or pod.
   Refunds and disputes follow the charge's legacy invoice or one matching
   paid Stripe InvoicePayment for its PaymentIntent. Both refund and charge
-  notices reconcile the charge's successful refunds. Existing fee claims
+  notices reconcile the charge's successful refunds. When both arrive at
+  once, the second tries the same fee lock again after short waits totaling
+  at most 2.3 seconds. It rereads settled refunds under the lock. If the
+  lock stays busy the webhook still fails for Stripe to retry. Existing fee claims
   keep their original amounts when two refunds share a timestamp. A replay
   of an older refund cannot undo a strictly newer verified restoration.
 - An ended membership payment with a refund or dispute hold can still renew
