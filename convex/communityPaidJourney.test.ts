@@ -478,14 +478,20 @@ test("private setup checks only the platform owner's selected Express seller and
   vi.stubEnv("PRIVATE_CHECKOUT_APP_ID", app.app_id);
   const bank = { object: "bank_account", account, last4: "1234", bank_name: "Example", currency: "usd",
     status: "verified", default_for_currency: true, routing_number: "sensitive", account_holder_name: "private" };
-  const seller = { id: account, type: "express", default_currency: "usd", business_profile: { name: "Studio" },
+  const seller = { id: account, type: "express", default_currency: "usd",
+    business_profile: { name: "Studio", url: "https://studio.example.com/old-name?private=1" },
+    settings: { payments: { statement_descriptor: "STUDIO" }, card_payments: { statement_descriptor_prefix: "STU" } },
     company: { name: "Studio LLC", address: "private" }, country: "US", charges_enabled: true, payouts_enabled: true,
     capabilities: { card_payments: "active" }, external_accounts: { has_more: false,
       data: [{ ...bank, currency: "eur" }, { ...bank, default_for_currency: false }, bank] } };
   stripe.accounts.retrieve.mockResolvedValue(seller);
   const expected = { live: false, business: "Studio", company: "Studio LLC", currency: "usd",
+    publicSite: "studio.example.com", statement: "STUDIO", cardPrefix: "STU",
     payout: { bank: "Example", status: "verified", last4: "1234" } };
   expect(await review()).toEqual(expected);
+  stripe.accounts.retrieve.mockResolvedValueOnce({ ...seller, settings: undefined,
+    business_profile: { url: "mailto:private@example.com" } });
+  expect(await review()).toEqual({ ...expected, business: null, publicSite: null, statement: null, cardPrefix: null });
   expect(stripe.accounts.retrieve).toHaveBeenCalledWith(account);
   for (const external_accounts of [
     { data: [bank, bank], has_more: false }, { data: [bank], has_more: true }, { data: [bank] },

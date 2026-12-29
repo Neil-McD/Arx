@@ -30,8 +30,17 @@ export const setupSeller = internalQuery({
 
 type SellerReview = {
   live: boolean; business: string | null; company: string | null; currency: string;
+  publicSite: string | null; statement: string | null; cardPrefix: string | null;
   payout: { bank: string | null; last4: string; status: string } | null;
 };
+
+function publicSite(raw: string | null | undefined) {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return ["https:", "http:"].includes(url.protocol) ? url.hostname : null;
+  } catch { return null; }
+}
 
 export const reviewSeller = internalAction({
   args: scope,
@@ -55,6 +64,9 @@ export const reviewSeller = internalAction({
     if (accountId !== await ctx.runQuery(internal.privateCheckoutEvidence.setupSeller, args))
       throw new Error("seller_review_changed");
     return { live, business: account.business_profile?.name ?? null, company: account.company?.name ?? null,
+      publicSite: publicSite(account.business_profile?.url),
+      statement: account.settings?.payments?.statement_descriptor ?? null,
+      cardPrefix: account.settings?.card_payments?.statement_descriptor_prefix ?? null,
       currency: account.default_currency, payout };
   },
 });
