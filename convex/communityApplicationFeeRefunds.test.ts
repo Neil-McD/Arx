@@ -81,6 +81,46 @@ test("application-fee refund identity conflicts fail closed", async () => {
   ).rejects.toThrow("community_application_fee_refund_identity_conflict");
 });
 
+test("only the exact, settled Stripe fee receipt can satisfy a full refund without a new lock", async () => {
+  const t = convexTest(schema, modules);
+  const fees = internal.communityApplicationFeeRefunds;
+  const row = claimArgs();
+  const claim = {
+    providerAccountId: row.providerAccountId, providerApplicationFeeId: row.providerApplicationFeeId,
+    claimToken: "delivery", nowMs: row.nowMs,
+  };
+  const fullRefund = {
+    providerChargeId: row.providerChargeId, providerRefundId: row.providerRefundId,
+    feeAmountBaseUnits: row.amountBaseUnits, currency: row.currency,
+  };
+  await t.mutation(fees.claimCommunityApplicationFeeRefundLockInternal, claim);
+  await t.mutation(fees.claimCommunityApplicationFeeRefundInternal, row);
+  const retry = { ...claim, claimToken: "replay", nowMs: row.nowMs + 100 };
+  const busy = { ok: false, errorCode: "community_application_fee_refund_lock_busy" };
+  expect(await t.mutation(fees.claimCommunityApplicationFeeRefundLockInternal, { ...retry, fullRefund })).toEqual(busy);
+  await t.mutation(fees.completeCommunityApplicationFeeRefundInternal, {
+    providerAccountId: row.providerAccountId, providerRefundId: row.providerRefundId, claimToken: row.claimToken,
+    providerApplicationFeeRefundId: "fr_receipt", providerRefundedAmountBaseUnits: row.amountBaseUnits,
+    nowMs: row.nowMs + 50,
+  });
+  for (const change of [
+    { providerChargeId: "ch_other" }, { providerRefundId: "re_other" }, { feeAmountBaseUnits: 146 }, { currency: "eur" },
+  ]) {
+    expect(await t.mutation(fees.claimCommunityApplicationFeeRefundLockInternal, {
+      ...retry, fullRefund: { ...fullRefund, ...change },
+    })).toEqual(busy);
+  }
+  expect(await t.mutation(fees.claimCommunityApplicationFeeRefundLockInternal, {
+    ...retry, providerAccountId: "acct_other", fullRefund,
+  })).toEqual(busy);
+  expect(await t.mutation(fees.claimCommunityApplicationFeeRefundLockInternal, {
+    ...retry, providerApplicationFeeId: "fee_other", fullRefund,
+  })).toEqual({ ok: true, reclaimed: false });
+  expect(await t.mutation(fees.claimCommunityApplicationFeeRefundLockInternal, { ...retry, fullRefund }))
+    .toEqual({ ok: true, completed: true });
+  expect(await t.mutation(fees.claimCommunityApplicationFeeRefundLockInternal, retry)).toEqual(busy);
+});
+
 test("application-fee locks serialize one fee and reject the wrong releaser", async () => {
   const t = convexTest(schema, modules);
   const first = await t.mutation(

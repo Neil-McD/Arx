@@ -320,6 +320,40 @@ test("overlapping refund and charge notices both finish with one fee reversal", 
   await access(false);
 });
 
+test("a third notice accepts the exact completed full fee refund while a duplicate holds the lock", async () => {
+  const { t, event, access } = await purchase();
+  const { charge, partial, fee } = prepareRefund();
+  const full = { ...partial, amount: charge.amount };
+  const paidBack = { ...charge, application_fee_amount: fee.amount, amount_refunded: charge.amount };
+  stripe.charges.retrieve.mockResolvedValue(paidBack);
+  stripe.refunds.list.mockResolvedValue({ data: [full], has_more: false });
+  await event("charge.refunded", paidBack);
+  expect(fee.amount_refunded).toBe(fee.amount);
+  const locks = internal.communityApplicationFeeRefunds;
+  const held = { providerApplicationFeeId: fee.id, claimToken: "concurrent-duplicate" };
+  await t.mutation(locks.claimCommunityApplicationFeeRefundLockInternal, {
+    ...held, providerAccountId: account, nowMs: Date.now(),
+  });
+  stripe.applicationFees.retrieve.mockClear();
+  vi.setTimerTickMode("nextTimerAsync");
+  try {
+    const result = await event("refund.updated", full);
+    expect(result.applicationFeeRefundResult.processed).toEqual([{ provider_refund_id: full.id, duplicate: true }]);
+    // A conflicting amount is not proof of settlement. Do not acknowledge it.
+    stripe.charges.retrieve.mockResolvedValue({ ...paidBack, application_fee_amount: fee.amount + 1 });
+    const retry = await event("refund.updated", full, "different-fee", 400);
+    expect(retry.code).toBe("community_application_fee_refund_lock_busy");
+  } finally {
+    vi.setTimerTickMode("manual");
+  }
+  expect(stripe.applicationFees.retrieve).not.toHaveBeenCalled();
+  expect(stripe.applicationFees.createRefund).toHaveBeenCalledTimes(1);
+  await expect(t.mutation(locks.releaseCommunityApplicationFeeRefundLockInternal, {
+    ...held, nowMs: Date.now(),
+  })).resolves.toEqual({ ok: true });
+  await access(false);
+});
+
 test("a stalled fee lock still asks Stripe to retry without taking over the other delivery", async () => {
   const { t, event, access } = await purchase();
   const { partial, fee } = prepareRefund();

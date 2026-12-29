@@ -297,10 +297,22 @@ async function reverseCommunityApplicationFeesForRefund(args: {
     }
   }
 
+  // Only a single verified full refund can cover the whole charge. Split
+  // refunds still need the cumulative allocation under the fee lock.
+  const feeAmount = args.charge.application_fee_amount;
+  const fullRefund = feeAmount != null && feeAmount > 0 && args.charge.amount > 0 &&
+    args.charge.amount_refunded === args.charge.amount && args.refund.amount === args.charge.amount
+    ? {
+        providerChargeId,
+        providerRefundId: targetProviderRefundId,
+        feeAmountBaseUnits: feeAmount,
+        currency: String(args.charge.currency ?? "").trim().toLowerCase(),
+      }
+    : undefined;
   const lockClaimToken = crypto.randomUUID();
   const claimLock = () => args.ctx.runMutation(
     internal.communityApplicationFeeRefunds.claimCommunityApplicationFeeRefundLockInternal,
-    { providerAccountId, providerApplicationFeeId, claimToken: lockClaimToken, nowMs: Date.now() },
+    { providerAccountId, providerApplicationFeeId, fullRefund, claimToken: lockClaimToken, nowMs: Date.now() },
   );
   // Stripe can send refund.created and charge.refunded concurrently. Give
   // the other delivery a short window to finish, then re-read all refunds
@@ -313,6 +325,14 @@ async function reverseCommunityApplicationFeesForRefund(args: {
   }
   if (!lock?.ok) {
     throw new Error(lock?.errorCode ?? "community_application_fee_refund_lock_busy");
+  }
+  if (lock.completed) {
+    return {
+      ok: true,
+      provider_account_id: providerAccountId,
+      provider_application_fee_id: providerApplicationFeeId,
+      processed: [{ provider_refund_id: targetProviderRefundId, duplicate: true }],
+    };
   }
 
   try {

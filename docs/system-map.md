@@ -778,11 +778,13 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   Checkout and subscription notices with an invalid pod payment ID are
   ignored before they can change a membership or pod.
   Refunds and disputes follow the charge's legacy invoice or one matching
-  paid Stripe InvoicePayment for its PaymentIntent. Both refund and charge
-  notices reconcile the charge's successful refunds. When both arrive at
-  once, the second tries the same fee lock again after short waits totaling
-  at most 2.3 seconds. It rereads settled refunds under the lock. If the
-  lock stays busy the webhook still fails for Stripe to retry. Existing fee claims
+  paid Stripe InvoicePayment for its PaymentIntent. Refund and charge notices
+  reconcile the charge's successful refunds. A single full refund with a
+  completed Stripe receipt for the entire fee can be acknowledged without
+  acquiring the fee lock again. The seller, charge, fee, refund, currency and
+  amounts must match. Otherwise the delivery retries a busy lock after short
+  waits totaling at most 2.3 seconds and rereads settled refunds under the lock.
+  If the lock stays busy the webhook still fails for Stripe to retry. Existing fee claims
   keep their original amounts when two refunds share a timestamp. A replay
   of an older refund cannot undo a strictly newer verified restoration.
 - An ended membership payment with a refund or dispute hold can still renew

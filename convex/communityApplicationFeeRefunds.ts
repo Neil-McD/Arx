@@ -149,10 +149,34 @@ export const claimCommunityApplicationFeeRefundLockInternal = internalMutation({
   args: {
     providerAccountId: v.string(),
     providerApplicationFeeId: v.string(),
+    fullRefund: v.optional(v.object({
+      providerChargeId: v.string(),
+      providerRefundId: v.string(),
+      feeAmountBaseUnits: v.number(),
+      currency: v.string(),
+    })),
     claimToken: v.string(),
     nowMs: v.number(),
   },
   handler: async (ctx, args) => {
+    // Three notices can describe one refund. Once Stripe returned the whole
+    // fee for that exact refund, no delivery needs another turn at the lock.
+    const full = args.fullRefund;
+    if (full && full.feeAmountBaseUnits > 0) {
+      const receipt = await ctx.db
+        .query("communityApplicationFeeRefunds")
+        .withIndex("by_providerAccount_refund", q =>
+          q.eq("providerAccountId", args.providerAccountId).eq("providerRefundId", full.providerRefundId))
+        .unique();
+      if (receipt?.status === "succeeded" && receipt.providerApplicationFeeRefundId &&
+          receipt.providerApplicationFeeId === args.providerApplicationFeeId &&
+          receipt.providerChargeId === full.providerChargeId && receipt.currency === full.currency &&
+          receipt.amountBaseUnits === full.feeAmountBaseUnits &&
+          receipt.requestedProviderRefundAmountBaseUnits === full.feeAmountBaseUnits &&
+          receipt.providerRefundedAmountBaseUnits === full.feeAmountBaseUnits) {
+        return { ok: true, completed: true };
+      }
+    }
     const existing = await ctx.db
       .query("communityApplicationFeeRefundLocks")
       .withIndex("by_providerApplicationFee", (q) =>
