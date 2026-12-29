@@ -166,7 +166,7 @@ async function purchase() {
   expect(subscriptions).toHaveLength(1);
   expect(subscriptions[0]).toMatchObject({ providerAccountId: account, providerCustomerId: customer, providerSubscriptionId: subscription });
   expect(await bill()).toMatchObject({ amount: 2950, status: "active", periodEnd: start + 30 * day });
-  return { t, member, communityId, bill, access, event, subscriptionId: subscriptions[0]._id };
+  return { t, member, communityId, bill, access, event, finish, subscriptionId: subscriptions[0]._id };
 }
 
 test("a failed renewal uses the original invoice, observes renewal grace, recovers, then stops exactly at period end", async () => {
@@ -255,7 +255,8 @@ test("a refund before sign-in stops the exact guest subscription once, closes ac
   expect(stripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
   expect(stripe.subscriptions.cancel).toHaveBeenCalledWith(subscription, {}, { stripeAccount: account });
   expect((await sessions())?.communityHold).toBe("refunded");
-  expect((await finish()).status).not.toBe("joined");
+  expect(await finish()).toEqual({ status: "refunded" });
+  expect(await finish()).toEqual({ status: "refunded" });
   await access(false);
   expect(await t.run(ctx => ctx.db.query("communitySubscriptions").collect())).toEqual([]);
   expect(fee.amount_refunded).toBe(86);
@@ -346,7 +347,7 @@ test("neither partial refunds nor a legacy invoice with a different customer can
 });
 
 test("modern Stripe refunds retain partial access, reverse fees once, and close both doors on full refund", async () => {
-  const { t, access, event } = await purchase();
+  const { t, access, event, finish } = await purchase();
   vi.setSystemTime(start + day);
   const { charge, partial, fee } = prepareRefund();
   await event("refund.created", partial);
@@ -363,6 +364,8 @@ test("modern Stripe refunds retain partial access, reverse fees once, and close 
   await access(true);
   stripe.refunds.list.mockResolvedValue({ data: [rest, partial], has_more: false });
   await event("charge.refunded", charge);
+  await access(false);
+  expect(await finish()).toEqual({ status: "inactive" });
   await access(false);
   await event("refund.updated", rest);
   expect(fee.amount_refunded).toBe(86);

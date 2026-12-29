@@ -60,6 +60,8 @@ type Phase =
   | { kind: "still_confirming" }
   // Stripe says this checkout didn't complete (expired or not paid).
   | { kind: "checkout_expired" }
+  | { kind: "checkout_refunded" }
+  | { kind: "checkout_inactive" }
   | { kind: "checkout_unmatched" };
 
 const CHECKOUT_SECRET_KEY = (sessionId: string) => `polynet.checkout.${sessionId}`;
@@ -370,7 +372,14 @@ function CommunityOffer(props: Props & { subject: string | null }) {
           setPhase({ kind: "still_confirming" });
           return;
         }
-        setPhase({ kind: result.status === "expired" ? "checkout_expired" : "checkout_unmatched" });
+        if (result.status === "refunded") {
+          writeStored(CHECKOUT_SECRET_KEY(returnSessionId), null);
+          setPhase({ kind: "checkout_refunded" });
+        } else if (result.status === "inactive") {
+          setPhase({ kind: "checkout_inactive" });
+        } else {
+          setPhase({ kind: result.status === "expired" ? "checkout_expired" : "checkout_unmatched" });
+        }
       } catch {
         if (cancelled) return;
         if (attempt < 30) window.setTimeout(() => { if (!cancelled) void tryFinish(attempt + 1); }, 2000);
@@ -495,7 +504,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         </Card>
       );
     }
-    if (phase.kind === "finishing" || (returnSessionId && phase.kind === "idle")) return <Card title={<><span className="cl-spin" aria-hidden="true" />Finishing your membership…</>} note="This takes a few seconds. You'll go straight in." />;
+    if (phase.kind === "finishing" || (returnSessionId && phase.kind === "idle")) return <Card title={<><span className="cl-spin" aria-hidden="true" />Checking your payment…</>} note="This usually takes a few seconds." />;
     if (phase.kind === "paid_signed_out") {
       return (
         <Card title="Almost there" note="Sign in with the email you paid with to finish joining. Your membership starts as soon as Stripe confirms the payment.">
@@ -515,6 +524,21 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         <Card title="We couldn’t match this checkout" note="Your payment may have gone through. Don’t pay again. Sign in with the email you used at checkout or contact support with your receipt.">
           <a className="cl-primary" href={loginHref(hereNow, "email")}>Sign in with another email</a>
           <button type="button" className="cl-secondary" onClick={() => setFinishAttempt((n) => n + 1)}>Check again</button>
+          <a className="cl-link" href="mailto:support@polynet.ai">Contact support</a>
+        </Card>
+      );
+    }
+    if (phase.kind === "checkout_refunded") {
+      return (
+        <Card title="Payment refunded" note="This payment was refunded before your membership started. You don’t need to pay again.">
+          <a className="cl-primary" href="mailto:support@polynet.ai">Contact support</a>
+        </Card>
+      );
+    }
+    if (phase.kind === "checkout_inactive") {
+      return (
+        <Card title="This checkout doesn’t give you access" note="Don’t pay again. Check Billing for any ongoing subscription or contact support with your receipt.">
+          <a className="cl-primary" href={MEMBER_BILLING_PATH}>Open Billing</a>
           <a className="cl-link" href="mailto:support@polynet.ai">Contact support</a>
         </Card>
       );

@@ -7,7 +7,7 @@ import {
   derivePublicCommunityAdmissionProjection,
   type CommunityFunnelAction,
 } from "../shared/communityJoinPolicy";
-import { buildCommunityFunnelPrimaryActionView, deriveCommunityFunnelUiMode } from "../shared/communityFunnelUi";
+import { buildCommunityFunnelPrimaryActionView, deriveCommunityFunnelUiMode, type CommunityCheckoutResult } from "../shared/communityFunnelUi";
 import {
   type CommunityLike,
   type CommunityMembershipLike,
@@ -277,7 +277,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
 // reads as none at all.
 export const finishCommunityAppCheckoutInternal = internalMutation({
   args: { userId: v.id("users"), communityId: v.id("communities"), sessionId: v.string(), buyerSecret: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<{ status: "joined" | "pending" | "expired" | "not_found" }> => {
+  handler: async (ctx, args): Promise<CommunityCheckoutResult> => {
     const row = await ctx.db
       .query("checkoutSessions")
       .withIndex("by_sessionId", (q: any) => q.eq("sessionId", args.sessionId))
@@ -293,9 +293,14 @@ export const finishCommunityAppCheckoutInternal = internalMutation({
     }
     const current = await ctx.db.get(row._id);
     if (String(current?.ownerUserId ?? "") !== String(args.userId)) return { status: "not_found" };
-    const finalization = (await resolveCheckoutSessionFinalization(ctx, args.userId, args.sessionId)) as { status: string };
+    // Only the owner may see a confirmed refund. Other holds can still be
+    // settling, so never describe them as unpaid or promise a refund.
+    if (current?.communityHold === "refunded") return { status: "refunded" };
+    const finalization = await resolveCheckoutSessionFinalization(ctx, args.userId, args.sessionId);
     if (finalization.status === "pending") return { status: "pending" };
-    if (finalization.status !== "succeeded") return { status: "expired" };
-    return { status: "joined" };
+    if (finalization.status === "succeeded") return { status: "joined" };
+    if (finalization.message === "checkout_session_inactive" || current?.communityHold) return { status: "inactive" };
+    if (finalization.message === "checkout_session_expired") return { status: "expired" };
+    return { status: "not_found" };
   },
 });

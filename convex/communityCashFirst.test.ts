@@ -88,6 +88,18 @@ test("signed in before Stripe confirms: the payment is theirs, and the confirmat
   expect(await state()).toEqual({ owner: ids.buyerId, granted: true, members: [ids.buyerId] });
 });
 
+test("only the buyer of an unfinished expired checkout can restart it", async () => {
+  const { t, ids, finish, state } = await fixture();
+  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: "pending" });
+  await t.run(async ctx => {
+    const checkout = await ctx.db.query("checkoutSessions").unique();
+    await ctx.db.patch(checkout!._id, { expiresAt: Date.now() - 1 });
+  });
+  expect(await finish(ids.buyerId)).toEqual({ status: "expired" });
+  expect(await finish(ids.otherId)).toEqual({ status: "not_found" });
+  expect(await state()).toEqual({ owner: ids.buyerId, granted: false, members: [] });
+});
+
 test("the email given to Stripe finds its account: at once if it exists and is verified, else when they sign in with it", async () => {
   const { t, ids, paid, state } = await fixture();
   await paid("Buyer@Example.com");
@@ -124,7 +136,7 @@ test.for(["active", "payment_hold"] as const)("a second guest payment is refunde
     } as any);
   });
   await paid(null, "sub_second");
-  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: stateBefore === "active" ? "joined" : "expired" });
+  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: stateBefore === "active" ? "joined" : "inactive" });
   expect((await state()).granted).toBe(false);
   if (stateBefore === "payment_hold") expect((await state()).members).toEqual([]);
   const refund = (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect()))
@@ -139,7 +151,7 @@ test.for(["active", "payment_hold"] as const)("a second guest payment is refunde
   });
   await paid(null, "sub_second");
   expect((await state()).granted).toBe(false);
-  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: "expired" });
+  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: "inactive" });
   expect(await t.run(ctx => ctx.db.query("communitySubscriptions").unique())).toMatchObject({
     providerSubscriptionId: "sub_first", providerCanceled: true,
   });
@@ -210,23 +222,27 @@ test("someone blocked from the community who pays before signing in is refunded,
     await ctx.db.insert("communityBlocks", { communityId: ids.communityId, userId: ids.buyerId, createdByUserId: owner._id, createdAt: now, updatedAt: now });
   });
   await paid(null);
-  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: "expired" });
+  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: "inactive" });
   expect((await state()).members).toEqual([]);
   const refund = (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect()))
     .find((job: any) => job.name === "communityCommerce:refundDuplicateCommunitySubscriptionInternal") as any;
   expect(refund?.args[0]).toMatchObject({ providerSubscriptionId: "sub_cash_first", providerAccountId: ACCOUNT });
 });
 
-test("refunded or disputed before signing in, a payment never grants: signing in after finds nothing to join", async () => {
+test.each([
+  ["subscription_refunded", "refunded"],
+  ["subscription_dispute_opened", "inactive"],
+] as const)("only the buyer sees the outcome of an unclaimed %s payment, even on return", async (revokedReason, status) => {
   const { t, ids, finish, paid, state } = await fixture();
   await paid(null);
   expect(await t.mutation(internal.communityCheckoutBuyer.revokeUngrantedCommunityCheckoutInternal, {
-    providerAccountId: ACCOUNT, providerSubscriptionId: "sub_cash_first", revokedReason: "subscription_refunded",
+    providerAccountId: ACCOUNT, providerSubscriptionId: "sub_cash_first", revokedReason,
   })).toEqual({ revoked: true });
-  expect(await finish(ids.buyerId, SECRET)).toEqual({ status: "expired" });
+  expect(await finish(ids.otherId)).toEqual({ status: "not_found" });
+  expect(await finish(ids.buyerId, SECRET)).toEqual({ status });
+  expect(await finish(ids.buyerId)).toEqual({ status });
+  expect(await finish(ids.otherId, SECRET)).toEqual({ status: "not_found" });
   expect(await state()).toEqual({ owner: ids.buyerId, granted: false, members: [] });
-  // Once granted, a refund goes through the member's subscription instead.
-  void t;
 });
 
 test("an email with many past checkouts still finds the one waiting for it", async () => {
@@ -290,5 +306,5 @@ test("a dispute won on a payment not granted yet lifts its block; a refund doesn
   expect(await second.t.mutation(internal.communityCheckoutBuyer.restoreUngrantedCommunityCheckoutInternal, {
     providerAccountId: ACCOUNT, providerSubscriptionId: "sub_cash_first",
   })).toEqual({ restored: false });
-  expect(await second.finish(second.ids.buyerId, SECRET)).toEqual({ status: "expired" });
+  expect(await second.finish(second.ids.buyerId, SECRET)).toEqual({ status: "refunded" });
 });

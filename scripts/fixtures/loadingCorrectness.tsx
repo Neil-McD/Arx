@@ -1701,7 +1701,7 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       }
     });
   }
-  for (const status of ["not_found", "expired"] as const) {
+  for (const status of ["not_found", "expired", "refunded", "inactive"] as const) {
     await test(`checkout return · ${status} has a distinct recovery path`, async () => {
       const before = location.href;
       const checkout = "chk_" + "a".repeat(32);
@@ -1730,6 +1730,15 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
           checks()[1].resolve({ status: "joined" });
           await tick();
           assert(document.body.textContent?.includes("You're in"), "verified checkout did not finish");
+        } else if (status === "refunded" || status === "inactive") {
+          assert(!card.querySelector("button") && !card.textContent?.includes("Try again"), "paid return offered another purchase");
+          assert(card.querySelector('a[href="mailto:support@polynet.ai"]'), "no help with a completed payment");
+          const billing = card.querySelector('a[href="/settings/billing"]');
+          if (status === "refunded") {
+            assert(card.textContent?.includes("Payment refunded") && !billing, "unclaimed refund did not explain the payment");
+          } else {
+            assert(billing && !card.textContent?.includes("refunded"), "inactive checkout promised a refund or hid Billing");
+          }
         } else {
           assert(card.textContent?.includes("Try again"), "expired checkout cannot restart");
           card.querySelector<HTMLButtonElement>("button")!.click();

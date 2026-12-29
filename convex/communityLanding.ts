@@ -17,6 +17,7 @@ import { findNextLiveOccurrenceStartsAt } from "./communityEvents";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { startCommunityJoinCheckoutCore } from "./communityCommerce";
 import { communityIsActive } from "../shared/communityLifecycle";
+import type { CommunityCheckoutResult } from "../shared/communityFunnelUi";
 import type { CommunityLike } from "./communityCore";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import { recordCommunityJoinStarted } from "./communityFunnelEvents";
@@ -289,7 +290,7 @@ export const finishCommunityLandingCheckout = action({
     buyerSecret: v.optional(v.string()),
     authSubject: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<{ status: "joined" | "pending" | "expired" | "not_found" }> => {
+  handler: async (ctx, args): Promise<CommunityCheckoutResult> => {
     if (!/^chk_[a-f0-9]{32}$/.test(args.sessionId)) return { status: "not_found" };
     const actor = (await ctx.runQuery(internal.authActor.resolveAuthenticatedActorInternal as any, {
       authSubject: args.authSubject,
@@ -304,9 +305,9 @@ export const finishCommunityLandingCheckout = action({
       console.error("community_checkout_confirm_failed", { error: error instanceof Error ? error.message : String(error) });
     }
     const buyerSecret = typeof args.buyerSecret === "string" && /^buyer_[a-f0-9]{32}$/.test(args.buyerSecret) ? args.buyerSecret : undefined;
-    return (await ctx.runMutation(internal.communityAppJoin.finishCommunityAppCheckoutInternal, {
+    return ctx.runMutation(internal.communityAppJoin.finishCommunityAppCheckoutInternal, {
       userId, communityId, sessionId: args.sessionId, ...(buyerSecret ? { buyerSecret } : {}),
-    })) as { status: "joined" | "pending" | "expired" | "not_found" };
+    });
   },
 });
 

@@ -6,6 +6,7 @@ import {
   createConvexClient,
 } from "./convexAuthenticatedClient";
 import { readPersistedDistributionAttributionForCommunity } from "./distributionAttribution";
+import type { CommunityCheckoutResult } from "./communityFunnelUi";
 
 export type CommunityLandingPlan = {
   billing_period: "monthly" | "annual" | string;
@@ -154,14 +155,14 @@ export async function startCommunityLandingCheckout(
 export async function finishCommunityLandingCheckout(
   session: unknown,
   params: { communitySlug: string; sessionId: string; buyerSecret: string | null },
-): Promise<{ status: "joined" | "pending" | "expired" | "not_found" }> {
+): Promise<CommunityCheckoutResult> {
   const { client, authSubject } = await clientFor(session);
   return (await client.action("communityLanding:finishCommunityLandingCheckout" as any, {
     communitySlug: params.communitySlug,
     sessionId: params.sessionId,
     ...(params.buyerSecret ? { buyerSecret: params.buyerSecret } : {}),
     authSubject,
-  })) as { status: "joined" | "pending" | "expired" | "not_found" };
+  })) as CommunityCheckoutResult;
 }
 
 export async function recordCommunityLandingVisit(communitySlug: string, visitorKey: string): Promise<void> {

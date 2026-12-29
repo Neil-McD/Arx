@@ -9,6 +9,11 @@ export type CommunityFunnelUiFaceLike = {
 
 export type CommunityFunnelUiMode = "enter" | "join" | "request_access" | "checkout" | "private";
 
+// Only an expired, unfinished checkout may offer a new purchase on return.
+export type CommunityCheckoutResult = {
+  status: "joined" | "pending" | "expired" | "refunded" | "inactive" | "not_found";
+};
+
 // The public join button and the founder's read-only invitation preview.
 export function visitorJoinLabel(choice: "join" | "request_access" | { price: string; billing_period: string }): string {
   if (choice === "request_access") return "Request access";
