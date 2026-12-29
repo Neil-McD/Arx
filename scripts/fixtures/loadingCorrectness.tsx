@@ -1217,14 +1217,24 @@ function useProfileHarness(props: any) {
         pending.find(p => p.kind === "fetchCommunityLanding")!.resolve({
           ok: true, available: true, signed_in: false, gate, events: [], plans: [], guide: {},
           community: {
-            name: "Swim", slug: "swim", member_count: 12,
+            name: "Swim", slug: "swim", member_count: 12, banner_url: "/favicon.svg",
             about: "Swim together.\n\nMembership is $29 a month.",
-            courses: [{ title: "Start here", lessons: 3, summary: "First session" }],
+            courses: [{ title: "Start here", lessons: 3, summary: "First session", banner_url: "/apple-touch-icon.png" }],
           },
         });
         await tick();
         const offer = document.querySelector<HTMLElement>(".cl-offer")!;
         const card = offer.querySelector(".cl-card")!;
+        assert(offer.querySelectorAll(".offer-slides button").length === 2, "missing gallery slides");
+        offer.querySelector<HTMLButtonElement>('[aria-label="Next slide"]')!.click();
+        await tick();
+        assert(offer.querySelector(".offer-slide-cover") && offer.querySelector('[aria-label="Start here"][aria-pressed="true"]'), "course image missing");
+        offer.querySelector<HTMLButtonElement>(".offer-map-open")!.click();
+        await tick();
+        assert(offer.querySelector("dialog[open] svg"), "map did not open");
+        offer.querySelector<HTMLButtonElement>("dialog button")!.click();
+        await tick();
+        assert(!offer.querySelector("dialog[open]"), "map did not close");
         assert(offer.hasAttribute("data-light"), "ignored public light preference");
         offer.querySelector<HTMLButtonElement>(".offer-theme")!.click();
         await tick();

@@ -26,6 +26,16 @@ export type CommunityLandingViewer = {
   can_upgrade_direct?: boolean;
 };
 
+export type PublicCourse = {
+  title: string;
+  summary: string | null;
+  lessons: number;
+  banner_url?: string;
+  banner_focus_x?: number | null;
+  banner_focus_y?: number | null;
+  banner_zoom?: number | null;
+};
+
 export type CommunityLandingPage = {
   ok: true;
   community: {
@@ -43,7 +53,7 @@ export type CommunityLandingPage = {
     banner_focus_x?: number | null;
     banner_focus_y?: number | null;
     banner_zoom?: number | null;
-    courses: Array<{ title: string; summary: string | null; lessons: number }>;
+    courses: PublicCourse[];
   };
   gate: "join" | "request_access" | "checkout" | string;
   available: boolean;

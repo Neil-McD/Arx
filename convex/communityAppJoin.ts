@@ -15,6 +15,7 @@ import {
   hasActiveAppGrant,
   mapActivePlanSummaries,
   mapCommunityAccessRow,
+  mapCommunityResourceModuleRow,
   pickMostRelevantCommunityMembership,
   resolveCommunityBrandingFields,
   resolveCommunityEntryPolicy,
@@ -64,7 +65,7 @@ export async function doorstepCourses(ctx: any, communityId: any) {
   const modules = await ctx.db.query("communityResourceModules")
     .withIndex("by_community_sortOrder", (q: any) => q.eq("communityId", communityId))
     .take(DOORSTEP_MODULE_SCAN);
-  const courses: Array<{ title: string; summary: string | null; lessons: number }> = [];
+  const courses = [];
   for (const module of modules) {
     if (courses.length >= DOORSTEP_COURSES) break;
     if (!communityResourceModuleIsMemberLive(module)) continue;
@@ -74,7 +75,13 @@ export async function doorstepCourses(ctx: any, communityId: any) {
       .take(DOORSTEP_LESSON_SCAN);
     const lessons = rows.filter((row: any) => communityResourceIsMemberVisiblePage(row, live)).length;
     if (!lessons) continue;
-    courses.push({ title: String(module.name ?? "").trim().slice(0, 120) || "Course", summary: doorstepSummary(module.descriptionMd), lessons });
+    // Resolve only the covers of courses already included in the public catalog.
+    const { banner_url, banner_focus_x, banner_focus_y, banner_zoom } = await mapCommunityResourceModuleRow(ctx, module);
+    courses.push({
+      title: String(module.name ?? "").trim().slice(0, 120) || "Course",
+      summary: doorstepSummary(module.descriptionMd), lessons,
+      ...(banner_url?.startsWith("https://") ? { banner_url, banner_focus_x, banner_focus_y, banner_zoom } : {}),
+    });
   }
   return courses;
 }

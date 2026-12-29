@@ -8,7 +8,8 @@ import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConnectedMemberEntry } from "./ConnectedMemberEntry";
 import { CommunityAvatar } from "../../../../shared/CommunityAvatar";
-import { StableFramedMedia } from "../../../../shared/StableFramedMedia";
+import { OfferGallery, offerSlides } from "./CommunityOfferMedia";
+import { CommunityOfferMap } from "./CommunityOfferMap";
 import { UserAvatar } from "../../../../shared/UserAvatar";
 import type { SignInMethod } from "../../../../shared/signInMethod";
 import {
@@ -32,7 +33,7 @@ import {
 } from "../../../../shared/distributionAttribution";
 import { APP_THEME_STORAGE_KEY, parseAppTheme } from "../../../../shared/theme";
 import { Icon, KitApp } from "../v1/kit";
-import { CourseCatalog, MembershipHighlights, publicAbout } from "./CommunityOfferContent";
+import { CourseCatalog, MembershipHighlights, MobileOfferFacts, OfferQuestions, publicAbout } from "./CommunityOfferContent";
 import "./WebCommunityLandingPage.css";
 import "./CommunityOffer.css";
 
@@ -607,7 +608,8 @@ function CommunityOffer(props: Props) {
       );
       const chosen = d.plans[planIndex] ?? d.plans[0];
       return (
-        <Card title="Paid membership" note={null}>
+        <Card compact={!d.signed_in && d.plans.length === 1} title="Paid membership" note={null}>
+          {!d.signed_in && d.plans.length === 1 && <MobileOfferFacts page={d} label={planPrice(chosen)} />}
           {d.plans.length > 1 ? (
             <fieldset className="cl-plans">
               <legend>Choose a plan</legend>
@@ -657,7 +659,8 @@ function CommunityOffer(props: Props) {
     const action = asks ? (viewer?.state === "denied" ? "Ask again" : "Request access") : "Join community";
     const visiting = !d.signed_in && !props.session && !(props.sessionCheckPending && intent === "join");
     return (
-      <Card title={asks ? "By request" : "Free membership"} note={asks ? "The host reviews each request. You'll hear back by email." : "No payment required."}>
+      <Card compact={visiting} title={asks ? "By request" : "Free membership"} note={asks ? "The host reviews each request. You'll hear back by email." : "No payment required."}>
+        {visiting && <MobileOfferFacts page={d} label={asks ? "By request" : "Free membership"} />}
         <MembershipHighlights page={d} />
         {visiting ? (
           <a className="cl-primary" href={loginHref(joinReturn)}>{action}<Icon name="arrow" /></a>
@@ -674,6 +677,7 @@ function CommunityOffer(props: Props) {
     );
   }
 
+  const slides = offerSlides(c, data!.app?.host);
   const about = publicAbout(data!);
   const intro = about.split(/\n\s*\n/)[0];
   const aboutLong = intro !== about || about.length > 480;
@@ -704,16 +708,8 @@ function CommunityOffer(props: Props) {
           }}>{light ? "Dark" : "Light"} mode</button>
           {!data!.signed_in ? <a href={loginHref(hereNow)} className="cl-top-signin">Sign in</a> : null}
         </header>
-        {c.banner_url ? (
-          <StableFramedMedia
-            className="offer-banner"
-            imageUrl={c.banner_url}
-            frame={{ focusX: c.banner_focus_x, focusY: c.banner_focus_y, zoom: c.banner_zoom }}
-            alt=""
-            aria-hidden
-          />
-        ) : null}
-        <main className={c.banner_url ? "offer-grid with-banner" : "offer-grid"}>
+        {slides.length > 0 && <OfferGallery key={slug} slides={slides} />}
+        <main className={slides.length ? "offer-grid with-banner" : "offer-grid"}>
           <div className="offer-head">
             <h1>{c.name}</h1>
             {c.one_liner ? <p className="offer-tag">{c.one_liner}</p> : null}
@@ -734,7 +730,10 @@ function CommunityOffer(props: Props) {
               </div>
             ) : null}
           </div>
-          <aside className="offer-membership" aria-label="Membership">{joinCard}</aside>
+          <aside className="offer-membership" aria-label="Membership" id="membership">
+            <CommunityOfferMap key={slug} page={data!} />
+            {joinCard}
+          </aside>
           <div className="offer-about">
             {showOwnerNote ? (
               <div className="cl-owner-note">
@@ -794,6 +793,18 @@ function CommunityOffer(props: Props) {
               </section>
             ) : null}
 
+            {!data!.signed_in && !props.session && !initialCheckoutParam && phase.kind === "idle" && <>
+              <OfferQuestions page={data!} key={slug} />
+              {data!.available && (data!.gate !== "checkout" || data!.plans.length > 0) && <div className="offer-end">
+                <strong>{c.name}</strong>
+                {data!.gate === "join" && !requestedPlan ? <a className="cl-primary" href={loginHref(joinReturn)}>Join community <Icon name="arrow" /></a> :
+                  <button type="button" className="cl-secondary" onClick={() => {
+                    const card = document.querySelector<HTMLElement>("#membership .cl-card");
+                    card?.scrollIntoView({ block: "center" });
+                    card?.querySelector<HTMLElement>("input:checked, .cl-primary, a")?.focus({ preventScroll: true });
+                  }}>View membership</button>}
+              </div>}
+            </>}
           </div>
         </main>
         <footer className="cl-foot">
@@ -805,9 +816,9 @@ function CommunityOffer(props: Props) {
   );
 }
 
-function Card(props: { title: React.ReactNode; note: string | null; children?: React.ReactNode }) {
+function Card(props: { compact?: boolean; title: React.ReactNode; note: string | null; children?: React.ReactNode }) {
   return (
-    <div className="cl-card">
+    <div className={props.compact ? "cl-card offer-compact" : "cl-card"}>
       <div className="offer-label"><Icon name="users" />Membership</div>
       <div className="cl-card-title">{props.title}</div>
       {props.note ? <p className="cl-card-note">{props.note}</p> : null}

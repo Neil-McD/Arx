@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { UserAvatar } from "../../../../shared/UserAvatar";
+import { StableFramedMedia } from "../../../../shared/StableFramedMedia";
 import type { CommunityLandingPage, CommunityLandingPlan } from "../../../../shared/cloudCommunityLandingGateway";
 import { Icon } from "../v1/kit";
 
@@ -54,7 +57,9 @@ export function CourseCatalog({ courses }: { courses: Courses }) {
         {courses.map((course, index) => (
           <details key={index}>
             <summary>
-              <CourseArt index={index} />
+              {course.banner_url ? <StableFramedMedia className="offer-course-cover" imageUrl={course.banner_url}
+                frame={{ focusX: course.banner_focus_x, focusY: course.banner_focus_y, zoom: course.banner_zoom }}
+                alt="" loading="lazy" fallback={<CourseArt index={index} />} /> : <CourseArt index={index} />}
               <span>{course.title}<small>{count(course.lessons, "lesson")}</small></span>
               <Icon name="plus" />
             </summary>
@@ -64,4 +69,40 @@ export function CourseCatalog({ courses }: { courses: Courses }) {
       </div>
     </section>
   );
+}
+
+export function MobileOfferFacts({ page, label }: { page: CommunityLandingPage; label: string }) {
+  const c = page.community;
+  return <div className="offer-mobile-facts">
+    <span><Icon name="check" />{label}</span>
+    {c.member_count > 1 && <span><Icon name="users" />{c.member_count.toLocaleString()} members</span>}
+    {c.courses.length > 0 ? <span><Icon name="book" />{count(c.courses.length, "course")}</span>
+      : page.app ? <span><Icon name="arrow" />App access</span> : null}
+    {page.host && <span><UserAvatar className="cl-face" name={page.host.name} imageUrl={page.host.avatar_url}
+      focusX={page.host.avatar_focus_x} focusY={page.host.avatar_focus_y} zoom={page.host.avatar_zoom} alt="" aria-hidden />By {page.host.name}</span>}
+  </div>;
+}
+
+export function OfferQuestions({ page }: { page: CommunityLandingPage }) {
+  const [index, setIndex] = useState(0);
+  const courses = page.community.courses.filter(course => course.summary).slice(0, 3);
+  const current = courses[index] ?? courses[0];
+  const free = page.gate === "join";
+  return <>
+    {page.guide && current && <section className="cl-section offer-guide">
+      <div className="offer-course-heading"><h2>Ask the Guide</h2><span>Course previews</span></div>
+      <div className="offer-prompts">{courses.map((c, i) =>
+        <button key={i} type="button" aria-pressed={current === c} onClick={() => setIndex(i)}>{c.title}</button>)}</div>
+      <div className="offer-answer" aria-live="polite">{current.summary}<small>From {current.title}</small></div>
+    </section>}
+    <div className="offer-faq">
+      {free && <details><summary>Do I need a payment card?</summary><p>No. You can join {page.community.name} for free.</p></details>}
+      {page.gate === "request_access" && <details><summary>How do I get access?</summary><p>Sign in to request access. The host reviews your request before you can enter.</p></details>}
+      {page.gate === "checkout" && <details><summary>How do I get access?</summary><p>{page.plans.length
+        ? "Pay with Stripe, then sign in with the same email. Your membership starts once payment is confirmed."
+        : "New memberships are paused. Existing members can still sign in."}</p></details>}
+      <details><summary>What happens after I join?</summary><p>{page.app ? "Open " + page.app.name + " with the same verified email you use for Polynet." :
+        "You can open the community in Polynet and explore the channels and resources included in your membership."}</p></details>
+    </div>
+  </>;
 }

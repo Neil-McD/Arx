@@ -32,7 +32,8 @@ test("the doorstep's data: live courses with lesson counts, the host by name, th
     });
     const course = async (name: string, sortOrder: number, status: "live" | "draft", lessons: string[], descriptionMd?: string) => {
       const moduleId = await ctx.db.insert("communityResourceModules", {
-        communityId, createdByUserId: ownerId, name, status, sortOrder, createdAt: now, updatedAt: now, ...(descriptionMd ? { descriptionMd } : {}),
+        communityId, createdByUserId: ownerId, name, status, sortOrder,
+        bannerUrl: "https://example.org/" + sortOrder, bannerFocusX: 0.4, bannerZoom: 1.5, createdAt: now, updatedAt: now, ...(descriptionMd ? { descriptionMd } : {}),
       });
       for (const [index, title] of lessons.entries()) {
         await ctx.db.insert("communityResources", {
@@ -55,6 +56,9 @@ test("the doorstep's data: live courses with lesson counts, the host by name, th
       { title: "Lean Workflow", summary: "Cut the busy work.", lessons: 2 },
     ],
   });
+  expect(projection.community.courses.map(c => c.banner_url)).toEqual(["https://example.org/1000", "https://example.org/2000"]);
+  expect(projection.community.courses[0]).toMatchObject({ banner_focus_x: 0.4, banner_zoom: 1.5 });
+  expect(projection.community.courses[0]).not.toHaveProperty("banner_storage_id");
   expect(projection.plans).toEqual([{ billing_period: "monthly", name: "Monthly", label: "Join $29/month", price: "$29", plan: null, title: "Monthly", includes: [] }]);
 });
 

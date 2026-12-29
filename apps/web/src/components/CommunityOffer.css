@@ -135,3 +135,100 @@
   .cl-offer .cl-tile.is-app { flex-wrap: wrap; }
   .cl-offer .cl-foot { flex-wrap: wrap; }
 }
+
+/* The public gallery has one selected slide and one set of controls across sizes. */
+.offer-gallery { width: min(100%, 1112px); margin: auto; position: relative; }
+.offer-stage { position: relative; aspect-ratio: 3.45; overflow: hidden; background: var(--panel2); touch-action: pan-y pinch-zoom; }
+.offer-stage .offer-banner, .offer-slide-cover, .offer-poster { display: block; width: 100%; height: 100%; }
+.offer-stage .offer-slide-cover { width: auto; height: 100%; aspect-ratio: 16/9; margin: auto; }
+.offer-course-cover, .offer-banner, .offer-slide-cover { position: relative; overflow: hidden; }
+.offer-gallery button, .offer-dialog button, .offer-map-open, .offer-prompts button {
+  border: 0; padding: 0; font: inherit; color: inherit; background: none; cursor: pointer;
+}
+.offer-stage .offer-poster { position: relative; background: #10132a; color: white; }
+.offer-backdrop, .offer-presenter { position: absolute; inset: 0; overflow: hidden; }
+.offer-poster .offer-presenter { left: 40%; width: 68%; object-position: 35% 36%; mask-image: linear-gradient(90deg, transparent, black 36%); }
+.offer-poster::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg,#0b0c20bb,transparent 70%); }
+.offer-poster strong { position: absolute; left: 10%; top: 22%; width: 32%; text-align: left; letter-spacing: -.05em; line-height: 1.02; font-size: min(5cqw, 54px); z-index: 1; }
+.offer-poster small { display: block; font-size: .32em; letter-spacing: .12em; text-transform: uppercase; margin-bottom: 1em; }
+.offer-stage .offer-skip, .offer-stage .offer-watch, .offer-slides, .offer-poster span {
+  position: absolute; display: flex; align-items: center; justify-content: center; border-radius: 30px;
+  color: white; background: #090c19ab; border: 1px solid #ffffff47; backdrop-filter: blur(10px);
+}
+.offer-stage .offer-skip { left: 2.5%; top: 50%; width: 36px; height: 36px; transform: translateY(-50%) rotate(180deg); }
+.offer-stage .offer-skip:last-child { left: auto; right: 2.5%; transform: translateY(-50%); }
+.offer-stage .offer-watch { left: 5%; bottom: 15%; padding: 8px 15px; font-weight: 550; font-size: 14px; gap: 7px; }
+.offer-poster span { top: 50%; left: 50%; transform: translate(-50%,-50%); width: 54px; height: 42px; border-radius: 12px; z-index: 1; }
+.offer-poster span svg, .offer-watch svg { fill: white; }
+.offer-slides { left: 50%; transform: translateX(-50%); bottom: 17%; padding: 0 6px; }
+.offer-slides button { display: grid; place-items: center; width: 21px; height: 26px; }
+.offer-slides button::before { content: ""; width: 6px; height: 6px; border-radius: 6px; background: #ffffff85; }
+.offer-slides button[aria-pressed=true]::before { width: 12px; background: white; }
+.offer-slides .offer-thumb, .cl-offer .offer-slides svg, .offer-mobile-facts { display: none; }
+.offer-course-cover { width: 100%; aspect-ratio: 16/9; overflow: hidden; border-radius: 9px; }
+.offer-course-cover .offer-art { width: 100%; height: 100%; }
+
+.offer-map + .cl-card { border-radius: 0 0 17px 17px; }
+.offer-map-open { position: relative; display: block; width: 100%; border: 1px solid var(--line2); border-bottom: 0; background: var(--panel2); border-radius: 17px 17px 0 0; }
+.offer-map-open:hover { background: var(--bg); }
+.offer-map-open > span { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 16px 12px; font-weight: 600; font-size: 13px; }
+.offer-map-open small { font-size: 12px; color: var(--ink2); font-weight: 400; }
+.cl-offer .offer-map-open > svg:first-child { height: clamp(142px,21cqw,210px); width: 100%; padding: 8px; }
+.cl-offer .offer-map-open .offer-expand { position: absolute; top: 12px; right: 12px; border: 1px solid var(--line2); border-radius: 8px; padding: 6px; width: 29px; height: 29px; background: var(--bg); }
+.offer-dialog { margin: auto; padding: 0; width: min(94%, 880px); max-height: 92dvh; overflow: auto; border-radius: 16px; background: var(--bg); color: var(--ink); border: 1px solid var(--line2); }
+.offer-dialog::backdrop { background: #050611bb; }
+.offer-dialog header { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 10px 18px; }
+.offer-dialog header button { width: 36px; height: 36px; flex: none; display: grid; place-items: center; }
+.offer-dialog video { display: block; width: 100%; max-height: 75dvh; background: black; }
+.offer-dialog p { padding: 14px 18px; margin: 0; }
+.offer-map-full { display: flex; height: min(60dvh,540px); border-block: 1px solid var(--line2); }
+.offer-prompts, .offer-end { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.offer-prompts button { border: 1px solid var(--line2); border-radius: 20px; padding: 8px 12px; text-align: left; font-size: 13px; font-weight: 550; }
+.offer-prompts button[aria-pressed=true] { color: var(--cl-link); background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: transparent; }
+.offer-answer { background: var(--panel2); padding: 16px; border-radius: 12px; border: 1px solid var(--line2); }
+.offer-answer small { display: block; margin-top: 8px; color: var(--ink2); }
+.offer-faq details { border-bottom: 1px solid var(--line2); padding: 16px 0; }
+.offer-faq summary { display: flex; justify-content: space-between; gap: 10px; cursor: pointer; font-weight: 550; list-style: none; }
+.offer-faq summary::after { content: "+"; color: var(--ink2); }
+.offer-faq [open] summary::after { content: "−"; }
+.offer-faq p { color: var(--ink2); margin: 8px 0 0; }
+.offer-end { justify-content: space-between; }
+.cl-offer .offer-end :is(.cl-primary,.cl-secondary) { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 0 20px; }
+@container (max-width: 620px) {
+  .offer-top, .offer-gallery, .offer-grid, .cl-offer .cl-foot { width: 92%; }
+  .offer-name { font-size: 19px; letter-spacing: -.04em; }
+  .cl-offer .offer-theme { font-size: 12px; }
+  .offer-stage { aspect-ratio: 16/9; border-radius: 12px; }
+  .offer-stage .offer-skip, .offer-stage .offer-watch, .offer-slides button::before { display: none; }
+  .offer-poster strong { left: 6%; top: 20%; font-size: 7.4cqw; }
+  .offer-slides { position: relative; left: auto; bottom: auto; transform: none; border: none; border-radius: 0; background: none; gap: 7px; overflow-x: auto; justify-content: start; margin-top: 7px; padding: 3px; scrollbar-width: none; }
+  .offer-slides button { position: relative; flex: 1; min-width: 50px; max-width: 23%; height: auto; aspect-ratio: 1.2; overflow: hidden; border-radius: 8px; }
+  .offer-slides button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .offer-slides .offer-thumb { display: block; position: absolute; inset: 0; overflow: hidden; }
+  .cl-offer .offer-slides svg { display: block; position: relative; fill: white; width: 26px; height: 22px; padding: 4px; background: #0b0c20af; border-radius: 6px; }
+  .offer-grid .offer-membership, .offer-grid .offer-head { display: contents; }
+  .offer-grid .offer-head h1, .offer-grid .offer-facts { display: none; }
+  .offer-membership .cl-card { margin-top: 16px; width: 100%; border-radius: 14px; }
+  .offer-membership .cl-card.offer-compact { background: none; box-shadow: none; padding: 0; border: none; gap: 10px; }
+  .offer-compact :is(.offer-label,.cl-card-title,.cl-price,.offer-benefits,.cl-signin) { display: none; }
+  .offer-compact .offer-mobile-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 9px; font-size: clamp(13px,3.8cqw,16px); font-weight: 550; letter-spacing: -.02em; margin-bottom: 6px; }
+  .offer-mobile-facts span { display: flex; align-items: center; gap: 8px; }
+  .offer-mobile-facts .cl-face { width: 20px; height: 20px; }
+  .offer-compact .cl-card-note { order: 1; text-align: center; font-size: 13px; }
+  .offer-compact .cl-fine { margin: 0; }
+  .offer-head .offer-tag { order: 2; font-size: 19px; line-height: 1.35; font-weight: 570; margin-top: 18px; }
+  .offer-grid .offer-about { order: 3; }
+  .offer-about .cl-section h2 { display: none; }
+  .cl-offer .offer-about .cl-section { margin-top: 12px; }
+  .cl-offer .offer-about .cl-about { font-size: 16px; line-height: 1.52; }
+  .offer-map { order: 4; margin-top: 20px; width: 100%; }
+  .offer-map-open { display: flex; align-items: center; border: 1px solid var(--line2); border-radius: 12px; }
+  .cl-offer .offer-map-open > svg:first-child { width: 32%; height: 90px; padding: 4px; }
+  .offer-map-open > span { display: grid; text-align: left; padding: 0 38px 0 6px; font-size: 14px; }
+  .cl-offer .offer-map-open .offer-expand { top: calc(50% - 14px); }
+  .offer-grid .offer-wide { order: 5; }
+  .offer-courses .offer-course-cover { flex: none; width: 30%; }
+  .cl-offer .offer-end :is(.cl-primary,.cl-secondary) { width: 100%; }
+}
+.offer-poster time { position: absolute; bottom: 10px; right: 12px; background: #0a0a14bb; padding: 2px 6px; border-radius: 5px; color: white; font-size: 12px; }
+@container (min-width: 621px) { .offer-poster time { bottom: 18%; } }

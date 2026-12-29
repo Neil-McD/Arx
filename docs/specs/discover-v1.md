@@ -60,8 +60,19 @@ uses the community's avatar and name. A saved public theme takes precedence
 over the app theme and defaults to light when neither has been set. Toggling
 the public page does not overwrite the member's workspace preference.
 
-The membership card overlaps a real banner on desktop and follows the community
-name on small screens. It uses public counts and available capabilities for
+The desktop gallery leads with the banner. On phones an available intro video
+comes first, with thumbnails and membership facts above the join action.
+Playback starts only on request. The gallery uses the community banner and
+covers of live courses with visible lessons. Missing covers use fallback art
+in the catalog. The Polynet intro and Eon City artwork are bundled public
+media keyed by community ID. They are independent of the founder settings.
+
+The map sits above the desktop membership card and below the introduction on
+phones. It uses the in-app renderer with only public course titles and counts
+(3–200 lessons). No member graph is queried. Guide previews show published
+course summaries. Communities without supporting content omit those sections.
+
+The membership card overlaps the gallery on desktop. It uses public counts and available capabilities for
 free communities, and the selected plan's inclusions for paid offers. Empty
 sections are omitted. Course tiles expand only the public summary. A paused
 paid offer keeps sign-in available and hides standalone membership price lines.
