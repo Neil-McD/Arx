@@ -161,7 +161,7 @@ export function homeSentenceFor(
     if (joinedPart && said > 0) return `${joinedPart}, and there ${said === 1 ? "is 1 new message" : `are ${said} new messages`}.`;
     if (joinedPart) return `${joinedPart}.`;
     if (said > 0) return `${plural(said, "new message", "new messages")} since yesterday.`;
-    if (tags > 0) return tags === 1 ? "Someone tagged you." : `You were tagged ${tags} times.`;
+    if (tags > 0) return tags === 1 ? "You have a new reply or mention." : `You have ${tags} new replies or mentions.`;
     return "It's quiet today.";
   }
   const needsPart = needs === 1 ? "1 thing needs you" : `${needs} things need you`;

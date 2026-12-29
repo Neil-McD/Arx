@@ -33,7 +33,7 @@ import {
   normalizeCommunityAcquisitionAttribution,
   type CommunityAcquisitionAttribution,
 } from "./distributionAttributionCore";
-import { enqueueCommunityAccessGrantedEmailInternal } from "./emailEvents";
+import { enqueueCommunityAccessGrantedEmailInternal, enqueueJoinRequestAlert } from "./emailEvents";
 import {
   communityMembershipRequiresManagerReapproval,
 } from "./platformHomeCommunity";
@@ -519,34 +519,9 @@ export async function joinPublicCommunityInternal(args: {
     };
   }
   if (entryPolicy === "approval" || requiresManagerReapproval) {
-    if (joinRequestStatus === "pending") {
-      return {
-        outcome: "approval_pending",
-        community_id: String(args.community._id),
-      };
-    } else if (joinRequestStatus === "denied") {
-      if (communityJoinRequestCanReapply(joinRequest!, args.nowMs)) {
-        await ensurePendingCommunityJoinRequest({
-          ctx: args.ctx,
-          communityId: args.community._id,
-          userId: args.userId,
-          nowMs: args.nowMs,
-          attribution,
-        });
-        return {
-          outcome: "approval_pending",
-          community_id: String(args.community._id),
-        };
-      }
-      return {
-        outcome: "approval_denied",
-        community_id: String(args.community._id),
-        reapply_at:
-          typeof joinRequest?.reapplyAt === "number"
-            ? toIsoString(joinRequest.reapplyAt)
-            : null,
-      };
-    } else {
+    // Denials still in cooldown returned above. Only a new or reopened
+    // application generates an alert, never a retry of a pending request.
+    if (joinRequestStatus !== "pending") {
       await ensurePendingCommunityJoinRequest({
         ctx: args.ctx,
         communityId: args.community._id,
@@ -554,11 +529,12 @@ export async function joinPublicCommunityInternal(args: {
         nowMs: args.nowMs,
         attribution,
       });
-      return {
-        outcome: "approval_pending",
-        community_id: String(args.community._id),
-      };
+      await enqueueJoinRequestAlert(args.ctx, args.community, args.nowMs);
     }
+    return {
+      outcome: "approval_pending",
+      community_id: String(args.community._id),
+    };
   }
 
   await grantFreeMembership();

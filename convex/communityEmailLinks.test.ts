@@ -58,7 +58,7 @@ test("a direct message opens this environment's Studio inbox, never a site or a 
   expect(await link(noSite, noSite.memberId)).toBe("https://polynet-staging.example.com/?dm=k97abc");
 });
 
-test("'you're in' opens the community's chat in the app, with or without a site", async () => {
+test("'you're in' opens the community's Home in the app, with or without a site", async () => {
   for (const withSite of [true, false]) {
     vi.unstubAllEnvs();
     const f = await fixture(withSite);
@@ -67,6 +67,6 @@ test("'you're in' opens the community's chat in the app, with or without a site"
       const row = await ctx.db.query("emailOutbox").first();
       return row?.payload?.actionUrl ?? null;
     });
-    expect(url, String(withSite)).toBe("https://polynet-staging.example.com/c/night-swimmers/chat");
+    expect(url, String(withSite)).toBe("https://polynet-staging.example.com/c/night-swimmers/home");
   }
 });

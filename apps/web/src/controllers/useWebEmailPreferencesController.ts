@@ -3,7 +3,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { resolveAuthPresentationIdentity } from "../../../../shared/authSession";
 import {
   loadCloudEmailPreferences,
-  updateCloudWeeklyDigestPreference,
+  updateCloudEmailPreference,
+  type CloudEmailPreferences,
+  type EmailPreferenceKey,
 } from "../../../../shared/cloudEmailPreferencesGateway";
 import type { AuthSession } from "../auth";
 
@@ -12,8 +14,7 @@ export function useWebEmailPreferencesController(params: {
   ensureSession?: (session?: AuthSession | null) => Promise<AuthSession | null>;
   isEnabled: boolean;
 }) {
-  const [weeklyDigestEnabled, setWeeklyDigestEnabled] = useState(false);
-  const [hasLoaded, setHasLoaded] = useState(false);
+  const [preferences, setPreferences] = useState<CloudEmailPreferences | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,8 +30,7 @@ export function useWebEmailPreferencesController(params: {
     let cancelled = false;
     const activeSession = sessionRef.current;
     if (!sessionIdentity || !activeSession || !params.isEnabled) {
-      setWeeklyDigestEnabled(false);
-      setHasLoaded(false);
+      setPreferences(null);
       setIsLoading(false);
       setIsSaving(false);
       setError(null);
@@ -40,7 +40,7 @@ export function useWebEmailPreferencesController(params: {
       };
     }
 
-    setHasLoaded(false);
+    setPreferences(null);
     setIsLoading(true);
     setIsSaving(false);
     setError(null);
@@ -56,8 +56,7 @@ export function useWebEmailPreferencesController(params: {
         }
         const preferences = await loadCloudEmailPreferences({ session: usableSession });
         if (!cancelled && scopeGenRef.current === gen) {
-          setWeeklyDigestEnabled(preferences.weekly_digest_enabled);
-          setHasLoaded(true);
+          setPreferences(preferences);
         }
       } catch {
         if (!cancelled && scopeGenRef.current === gen) {
@@ -74,13 +73,12 @@ export function useWebEmailPreferencesController(params: {
     };
   }, [params.isEnabled, sessionIdentity]);
 
-  const updateWeeklyDigestEnabled = useCallback(
-    async (enabled: boolean): Promise<void> => {
+  const updatePreference = useCallback(
+    async (key: EmailPreferenceKey, enabled: boolean): Promise<void> => {
       const activeSession = sessionRef.current;
-      if (!activeSession || !hasLoaded || isLoading || isSaving) return;
+      if (!activeSession || !preferences || isLoading || isSaving) return;
       const gen = scopeGenRef.current;
-      const previous = weeklyDigestEnabled;
-      setWeeklyDigestEnabled(enabled);
+      setPreferences({ ...preferences, [key]: enabled });
       setIsSaving(true);
       setError(null);
       try {
@@ -89,32 +87,32 @@ export function useWebEmailPreferencesController(params: {
           : activeSession;
         if (scopeGenRef.current !== gen) return;
         if (!usableSession) {
-          setWeeklyDigestEnabled(previous);
+          setPreferences(preferences);
           setError("Polynet could not save your email preference. Try again.");
           return;
         }
-        const preferences = await updateCloudWeeklyDigestPreference({
+        const saved = await updateCloudEmailPreference({
+          key,
           session: usableSession,
           enabled,
         });
         if (scopeGenRef.current !== gen) return;
-        setWeeklyDigestEnabled(preferences.weekly_digest_enabled);
+        setPreferences(saved);
       } catch {
         if (scopeGenRef.current !== gen) return;
-        setWeeklyDigestEnabled(previous);
+        setPreferences(preferences);
         setError("Polynet could not save your email preference. Try again.");
       } finally {
         if (scopeGenRef.current === gen) setIsSaving(false);
       }
-    }, [hasLoaded, isLoading, isSaving, weeklyDigestEnabled],
+    }, [preferences, isLoading, isSaving],
   );
 
   return {
-    weeklyDigestEnabled,
-    hasLoaded,
+    preferences,
     isLoading,
     isSaving,
     error,
-    updateWeeklyDigestEnabled,
+    updatePreference,
   };
 }

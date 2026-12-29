@@ -4,7 +4,7 @@ import { resolveMentionRecipientSource } from "./communityNotificationAccess";
 import { readCommunityChannelReadState } from "./communityReadCursorCore";
 import { mentionBroadcastAllowsEmail } from "./communityMentionBroadcasts";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
-import { buildCommunityTabPath } from "../shared/webAppRouteState";
+import { buildCommunityThreadPath } from "../shared/webAppRouteState";
 
 // No captured preview is a delivery authority. The outbox points to a mention;
 // content and audience are resolved again on every dispatch attempt.
@@ -84,20 +84,15 @@ export async function resolveMentionEmailDelivery(args: {
       ? await args.ctx.db.get(source.row.actorUserId)
       : null;
     let actionUrl = "";
-    if (!actionUrl) try {
-      const path = buildCommunityTabPath(
-        community.slug,
-        "chat",
-        null,
-        null,
-        channel.slug,
-      );
+    try {
+      const path = buildCommunityThreadPath(community.slug, channel.slug, source.root._id);
       if (path)
         actionUrl = new URL(path, readCanonicalPublicAppOrigin()).toString();
     } catch {
       /* Missing app origin leaves the optional CTA absent. */
     }
     return {
+      ...(mention.replyNotification ? { replyNotification: true } : {}),
       communityName: String(community.name ?? "your community").slice(0, 200),
       mentionerName: String(author?.displayName ?? "A community member").slice(
         0,

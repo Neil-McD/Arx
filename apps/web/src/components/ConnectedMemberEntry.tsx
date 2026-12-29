@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchCommunityLanding, type CommunityLandingPage } from "../../../../shared/cloudCommunityLandingGateway";
-import { buildOnboardingUrlForCommunityReturn, buildSettingsPath, buildSetupReturnUrl } from "../../../../shared/webAppRouteState";
+import { buildCommunityTabPath, buildOnboardingUrlForCommunityReturn, buildSettingsPath, buildSetupReturnUrl } from "../../../../shared/webAppRouteState";
 
 type Props = {
   communitySlug: string;
@@ -40,7 +40,7 @@ export function ConnectedMemberEntry({ communitySlug, search, session, sessionCh
       const next = memberDestination(page, app);
       if (next === "login" && !returned && !session) return window.location.replace(login);
       if (next === "setup") return window.location.replace(buildOnboardingUrlForCommunityReturn({ community, app, memberOnly: true }));
-      if (next === "enter") return window.location.replace(`/c/${encodeURIComponent(community)}/chat`);
+      if (next === "enter") return window.location.replace(buildCommunityTabPath(community, "agent") ?? "/discover");
       setName(page?.return_app?.name ?? "");
       setState(next);
     }).catch(() => { if (!canceled) setState("offline"); });

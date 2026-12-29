@@ -242,9 +242,9 @@ export function buildDefaultWelcomeNote(input: {
     return `${lead} A good first step: ${ensureSentencePunctuation(stageGoal.charAt(0).toLowerCase() + stageGoal.slice(1))}`;
   }
   if (input.agentOn) {
-    return `${lead} Pick any starting point below, or ask your Guide whenever you want help getting oriented.`;
+    return `${lead} You can also ask your Guide for help.`;
   }
-  return `${lead} Here are the best places to jump in first.`;
+  return lead;
 }
 
 // The guide's hello: who it is, what it does for the member, then one easy

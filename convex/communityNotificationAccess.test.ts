@@ -87,6 +87,18 @@ test("the existing worker delivers an authorized mention once and records the pr
   });
 });
 
+test("unverified email skips delivery without losing the in-app notification", async () => {
+  const t = convexTest(schema, modules);
+  const f = await t.run(fixture);
+  await t.run(ctx => ctx.db.patch(f.memberId, { emailVerifiedAt: undefined }));
+  const result = await t.action(refs.communityMentionEmails.processPendingMentionEmailsInternal, {});
+  expect(result).toMatchObject({ emailSkipped: 1, enqueued: 0 });
+  const member = t.withIdentity({ subject: "member" });
+  const home = await member.query(api.communityAttention.listMyHomeTags, { communityId: f.communityId });
+  expect(home.lines).toMatchObject([{ rootId: f.rootId, detail: "Current message" }]);
+  expect(await t.mutation(refs.email.claimDueEmailOutboxBatchInternal, { nowMs: Date.now() })).toEqual([]);
+});
+
 test("revoked queued mail never reaches the provider adapter", async () => {
   sendEmail.mockClear();
   const t = convexTest(schema, modules);

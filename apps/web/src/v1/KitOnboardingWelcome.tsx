@@ -73,6 +73,27 @@ export function KitOnboardingWelcome(props: {
     }
   };
 
+  const intro = arrival.intro_post_enabled && !arrival.intro_posted
+    ? arrival.starting_points.find(point => point.kind === "channel")
+    : undefined;
+  const primary = intro ?? arrival.starting_points.find(point => point.kind !== "channel");
+  const otherPoints = arrival.starting_points.filter(point => point !== primary && point.kind !== "channel");
+  const pointButton = (point: OnboardingStartingPoint) => (
+    <div className={cx("nrow")} key={point.key}>
+      <button type="button" className={cx("nhead")} onClick={() => openPoint(point)}>
+        <span className={cx("nicon")}><StartingPointIcon kind={point.kind} /></span>
+        <span className={cx("ntext")}>
+          <b>{point.title}</b>
+          <span>{point === intro ? "Share what you’re working on and one thing you’d like help with."
+            : point.when ? `${point.detail} · ${formatMomentWhen(point.when)}` : point.detail}</span>
+        </span>
+        <span className="kit-honb-arrow" aria-hidden="true">
+          <ArrowRight size={15} strokeWidth={1.7} />
+        </span>
+      </button>
+    </div>
+  );
+
   const askPrompt = (prompt: string) => {
     if (arrival.is_preview) {
       setPreviewNotice("Opens a 1:1 Q&A with Guide using this starter question.");
@@ -104,40 +125,18 @@ export function KitOnboardingWelcome(props: {
 
       <p className="kit-honb-body">{arrival.welcome_body}</p>
 
-      {arrival.starting_points.length > 0 ? (
+      {primary && (
         <div className="kit-honb-section">
-          {!arrival.is_returning_member ? (
-            <h3 className="kit-honb-eyebrow">Start here</h3>
-          ) : null}
-          <div className={cx("nlist")}>
-            {arrival.starting_points.map((point) => {
-              const detail = point.when
-                ? `${point.detail} · ${formatMomentWhen(point.when)}`
-                : point.detail;
-              return (
-                <div className={cx("nrow")} key={point.key}>
-                  <button
-                    type="button"
-                    className={cx("nhead")}
-                    onClick={() => openPoint(point)}
-                  >
-                    <span className={cx("nicon")}>
-                      <StartingPointIcon kind={point.kind} />
-                    </span>
-                    <span className={cx("ntext")}>
-                      <b>{point.title}</b>
-                      <span>{detail}</span>
-                    </span>
-                    <span className="kit-honb-arrow" aria-hidden="true">
-                      <ArrowRight size={15} strokeWidth={1.7} />
-                    </span>
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+          {!arrival.is_returning_member && <h3 className="kit-honb-eyebrow">Start here</h3>}
+          <div className={cx("nlist")}>{pointButton(primary)}</div>
+          {otherPoints.length > 0 && (
+            <details className="kit-honb-more">
+              <summary>More ways to get started</summary>
+              <div className={cx("nlist")}>{otherPoints.map(pointButton)}</div>
+            </details>
+          )}
         </div>
-      ) : null}
+      )}
 
       {arrival.agent_on && arrival.starter_prompts.length > 0 ? (
         <div className="kit-honb-section">

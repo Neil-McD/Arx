@@ -99,10 +99,10 @@ vi.mock("react", () => reactMockFactory());
 vi.mock("../apps/web/node_modules/react/index.js", () => reactMockFactory());
 
 const loadEmailPrefsMock = vi.hoisted(() => vi.fn());
-const updateWeeklyDigestMock = vi.hoisted(() => vi.fn());
+const updatePreferenceMock = vi.hoisted(() => vi.fn());
 vi.mock("../shared/cloudEmailPreferencesGateway", () => ({
   loadCloudEmailPreferences: loadEmailPrefsMock,
-  updateCloudWeeklyDigestPreference: updateWeeklyDigestMock,
+  updateCloudEmailPreference: updatePreferenceMock,
 }));
 
 const getGlobalGuideSettingsMock = vi.hoisted(() => vi.fn());
@@ -128,14 +128,14 @@ function makeSession(userId: string, accessToken: string): AuthSession {
 beforeEach(() => {
   hookState.reset();
   loadEmailPrefsMock.mockReset();
-  updateWeeklyDigestMock.mockReset();
+  updatePreferenceMock.mockReset();
   getGlobalGuideSettingsMock.mockReset();
   saveGlobalGuideSettingsMock.mockReset();
 });
 
 describe("token-rotation stability guardrails", () => {
   test("useWebEmailPreferencesController does not re-fetch on routine token rotations for the same user", async () => {
-    loadEmailPrefsMock.mockResolvedValue({ weekly_digest_enabled: true });
+    loadEmailPrefsMock.mockResolvedValue({ weeklyDigestEnabled: true, founderAdminEmailsEnabled: true, mentionEmailsEnabled: true });
 
     // Initial mount
     hookState.beginRender();

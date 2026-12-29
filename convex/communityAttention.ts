@@ -976,6 +976,7 @@ export const listMyHomeTags = query({
         id: normalizeIdValue(mention._id),
         author: source.row.actorUserId ? await nameOf(source.row.actorUserId) : "The guide",
         everybody: Boolean(mention.sourceBroadcastId),
+        reply: Boolean(mention.replyNotification),
         room: String(channel.name ?? channel.slug ?? "General"),
         isPod: channel.accessMode === "restricted",
         channelSlug: String(channel.slug ?? "general"),

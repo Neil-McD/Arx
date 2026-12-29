@@ -30,7 +30,12 @@
   height: 34px;
   border-radius: 50%;
   flex: none;
-  object-fit: cover;
+  display: grid;
+  place-items: center;
+  background: var(--s2);
+  color: var(--ink2);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .kit-honb-meta {
@@ -88,6 +93,13 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--ink3);
+}
+
+.kit-honb-more summary {
+  padding: 10px 0;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--ink2);
 }
 
 .kit-honb-arrow {

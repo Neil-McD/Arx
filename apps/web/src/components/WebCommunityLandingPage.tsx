@@ -1,3 +1,4 @@
+import { buildCommunityTabPath } from "../../../../shared/webAppRouteState";
 import { visitorJoinLabel } from "../../../../shared/communityFunnelUi";
 import { isValidCommunitySlug } from "../../../../shared/communitySlug";
 import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
@@ -322,7 +323,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
   const openCommunity = useCallback(() => {
     clearPostJoinTimer();
     clearStoredOAuthReturn();
-    window.location.assign(`/c/${encodeURIComponent(slug)}/home`);
+    window.location.assign(buildCommunityTabPath(slug, "agent") ?? "/discover");
   }, [clearPostJoinTimer, clearStoredOAuthReturn, slug]);
   const openAfterJoin = useCallback(() => {
     clearPostJoinTimer();

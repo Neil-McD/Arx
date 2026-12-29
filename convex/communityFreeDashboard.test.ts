@@ -4,6 +4,8 @@ import { expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
+import { renderEmailTemplate } from "./emailCore";
+import { parseAppRouteFromPathname } from "../shared/webAppRouteState";
 import { PLATFORM_LEGAL_DOCUMENTS, PRIVACY_AI_DATA_POLICY_DOCUMENT, TERMS_OF_SERVICE_DOCUMENT } from "../shared/legalDocuments";
 import { getCommunityAndMembership, requireCommunityChatAccess, resolveCommunityLens } from "./communityCore";
 import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
@@ -241,28 +243,61 @@ test("a new member can ask to join a free launch, get approved and return to the
   expect(await member.query(access, invite)).toMatchObject({ join_request_status: "pending", can_enter_community: false });
   await expect(member.query(api.communityChannels.listCommunityChannels, { communityId })).rejects.toThrow();
   const requests = () => host.query(api.communityAdmin.listCommunityJoinRequests, { communityId });
+  await member.mutation(api.communityLanding.joinCommunityFromLanding, invite);
+  const jobs = () => t.run(ctx => ctx.db.query("emailOutbox").collect());
+  const alerts = (await jobs()).filter(row => row.kind === "community_join_request");
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]).toMatchObject({ recipientEmail: "host@example.com", status: "pending", payload: {} });
+  const [notice] = await t.mutation(internal.email.claimDueEmailOutboxBatchInternal, { nowMs: Date.now() });
+  expect(notice.payload.actionUrl).toBe("https://polynet.test/c/early-swimmers/home");
   const pending = await requests();
   expect(pending).toHaveLength(1);
   const decision = { requestId: pending[0].id as Id<"communityJoinRequests"> };
   await host.mutation(api.communityAdmin.approveCommunityJoinRequest, decision);
   await host.mutation(api.communityAdmin.approveCommunityJoinRequest, decision);
   expect(await requests()).toHaveLength(0);
-  const emails = await t.run(ctx => ctx.db.query("emailOutbox").collect());
+  // Approval raced the mail worker. The owner no longer has a request to review.
+  expect(await t.mutation(internal.email.prepareMentionEmailDispatchInternal, {
+    outboxId: notice._id, attemptCount: notice.attemptCount,
+  })).toBeNull();
+  const emails = await jobs();
   expect(emails.filter(row => row.kind === "community_access_granted")).toMatchObject([
-    { payload: { actionUrl: "https://polynet.test/c/early-swimmers/chat" } },
+    { payload: { actionUrl: "https://polynet.test/c/early-swimmers/home" } },
   ]);
   expect(await member.query(access, invite)).toMatchObject({ can_enter_community: true });
   expect(await member.query(landing, invite)).toMatchObject({ viewer: { state: "member" }, community: { member_count: 2 } });
   const { channels } = await member.query(api.communityChannels.listCommunityChannels, { communityId });
   const channelId = channels.find(row => row.is_general)!.id as Id<"communityChannels">;
   const send = api.communityInteractions.createCommunityInteractionComposerMessage;
+  const arrival = () => member.query(api.communityOnboarding.getMemberOnboardingArrival, { communityId, authSubject });
+  expect(await arrival()).toMatchObject({ mode: "inline_welcome", starting_points: [{ target: {kind: "channel", name: "General"} }] });
   const question = await member.mutation(send, {
     communityId, channelId, idempotencyKey: "first-question", text: "Which beach tomorrow?",
   });
   const rootId = question.interaction.root_id as Id<"communityInteractionRoots">;
   const answer = { communityId, channelId, rootId, idempotencyKey: "first-answer", text: "North beach at seven." };
-  await host.mutation(send, answer);
+  const firstAnswer = await host.mutation(send, answer);
   expect((await host.mutation(send, answer)).interaction.deduped).toBe(true);
+  expect((await arrival()).show).toBe(false);
+  const home = () => member.query(api.communityAttention.listMyHomeTags, { communityId });
+  expect((await home()).lines).toMatchObject([{ rootId, title: "First host replied to you in #General", detail: answer.text }]);
+  expect((await host.query(api.communityAttention.listMyHomeTags, { communityId })).lines).toEqual([]);
+  const process = () => t.action(internal.communityMentionEmails.processPendingMentionEmailsInternal, {});
+  expect((await process()).enqueued).toBe(0);
+  vi.setSystemTime(Date.now() + 16 * 60_000);
+  expect((await process()).enqueued).toBe(1);
+  expect((await process()).enqueued).toBe(0);
+  const batch = await t.mutation(internal.email.claimDueEmailOutboxBatchInternal, { nowMs: Date.now() });
+  const reply = batch.find(row => row.templateKey === "mention_notification")!;
+  expect(reply.recipientEmail).toBe("first@example.com");
+  expect(renderEmailTemplate(reply).subject).toBe("First host replied to you in Early Swimmers");
+  expect(parseAppRouteFromPathname(new URL(reply.payload.actionUrl).pathname)).toMatchObject({
+    communitySlug, communityThreadId: rootId,
+  });
+  await member.mutation(api.emailPreferences.updateMyEmailPreferences, { authSubject, mentionEmailsEnabled: false });
+  expect(await t.mutation(internal.email.prepareMentionEmailDispatchInternal, {
+    outboxId: reply._id, attemptCount: reply.attemptCount,
+  })).toBeNull();
   vi.setSystemTime(Date.now() + 24 * 3_600_000);
   const returning = t.withIdentity(identity);
   await returning.mutation(api.auth.bootstrapActor, signIn);
@@ -271,6 +306,23 @@ test("a new member can ask to join a free launch, get approved and return to the
   const thread = await returning.query(api.communityInteractions.listCommunityInteractionReplies, { rootId });
   expect(thread.replies).toHaveLength(1);
   expect(thread.replies[0].content_blocks[0].text).toBe(answer.text);
+  expect(thread.replies[0].mentions).toEqual([]);
+  const user = await t.run(ctx => ctx.db.query("users").filter(q => q.eq(q.field("authSubject"), authSubject)).first());
+  await host.mutation(send, { ...answer, text: `@${user!.handle} see you there`, idempotencyKey: "explicit",
+    mentions: [{ userId: user!._id }] });
+  await member.mutation(send, { ...answer, text: "Thanks", idempotencyKey: "self" });
+  expect((await home()).lines).toHaveLength(2);
+  expect(await t.run(ctx => ctx.db.query("communityInteractionMentions").collect())).toHaveLength(2);
+  await host.mutation(send, { ...answer, text: "Bring a towel", idempotencyKey: "unread" });
+  vi.setSystemTime(Date.now() + 16 * 60_000);
+  expect((await process()).enqueued).toBe(0);
+  const unread = (await home()).lines;
+  expect(unread.some(row => row.detail === "Bring a towel")).toBe(true);
+  expect(unread.some(row => row.title === "First host tagged you in #General")).toBe(true);
+  await member.mutation(send, { ...answer, text: "See you soon!", idempotencyKey: "nested",
+    replyToMessageId: firstAnswer.interaction.reply_id! });
+  const hostHome = await host.query(api.communityAttention.listMyHomeTags, { communityId });
+  expect(hostHome.lines).toMatchObject([{ rootId, detail: "See you soon!" }]);
   expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toHaveLength(0);
 });
 

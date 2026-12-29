@@ -15,7 +15,7 @@ import { readCommunityChannelReadState } from "./communityReadCursorCore";
 // primary signal; email is the fallback for people who are not around. A
 // grace window gives the dot a chance first — mentions still "pending" after
 // it are emailed, preference-gated, and their ledger rows advance to "sent"
-// (or "suppressed" when the recipient has mention emails off).
+// even if email is disabled. Suppression is reserved for invalid attention.
 //
 // Abuse posture: membership is re-checked at email time (the mention was
 // written >=15 minutes earlier — ex-members must not receive message
@@ -147,37 +147,44 @@ export const listPendingMentionEmailJobsInternal = internalQuery({
         .query("emailPreferences" as any)
         .withIndex("by_user", (q: any) => q.eq("userId", mention.mentionedUserId))
         .first()) as Record<string, any> | null;
-      const suppressed = preferences?.mentionEmailsEnabled === false;
       const recipientKey = normalizeIdValue(mention.mentionedUserId);
-      let collapsed = false;
-      if (!suppressed) {
-        if (!cooldownByRecipient.has(recipientKey)) {
-          const recentMentionEmail = (await ctx.db
-            .query("emailOutbox" as any)
-            .withIndex("by_recipientUserId_kind_createdAt", (q: any) =>
-              q
-                .eq("recipientUserId", mention.mentionedUserId)
-                .eq("kind", "mention_notification")
-                .gt("createdAt", nowMs - MENTION_EMAIL_RECIPIENT_COOLDOWN_MS),
-            )
-            .order("desc")
-            .first()) as Record<string, any> | null;
-          cooldownByRecipient.set(recipientKey, Boolean(recentMentionEmail));
-        }
-        // In cooldown: leave the mention pending so it batches into the
-        // recipient's next email instead of sending now.
-        if (cooldownByRecipient.get(recipientKey)) continue;
-        collapsed = emailedThisRun.has(recipientKey);
-        if (!collapsed) {
-          if (emailJobsThisRun >= MENTION_EMAIL_BATCH_LIMIT) continue;
-          emailedThisRun.add(recipientKey);
-          emailJobsThisRun += 1;
-        }
+      if (preferences?.mentionEmailsEnabled === false) {
+        // Email preferences do not clear unread replies or tags on Home.
+        jobs.push({
+          mentionId: normalizeIdValue(mention._id),
+          recipientUserId: recipientKey,
+          suppressed: false,
+          collapsed: false,
+          emailSkipped: true,
+        });
+        continue;
+      }
+      if (!cooldownByRecipient.has(recipientKey)) {
+        const recentMentionEmail = (await ctx.db
+          .query("emailOutbox" as any)
+          .withIndex("by_recipientUserId_kind_createdAt", (q: any) =>
+            q
+              .eq("recipientUserId", mention.mentionedUserId)
+              .eq("kind", "mention_notification")
+              .gt("createdAt", nowMs - MENTION_EMAIL_RECIPIENT_COOLDOWN_MS),
+          )
+          .order("desc")
+          .first()) as Record<string, any> | null;
+        cooldownByRecipient.set(recipientKey, Boolean(recentMentionEmail));
+      }
+      // In cooldown: leave the mention pending so it batches into the
+      // recipient's next email instead of sending now.
+      if (cooldownByRecipient.get(recipientKey)) continue;
+      const collapsed = emailedThisRun.has(recipientKey);
+      if (!collapsed) {
+        if (emailJobsThisRun >= MENTION_EMAIL_BATCH_LIMIT) continue;
+        emailedThisRun.add(recipientKey);
+        emailJobsThisRun += 1;
       }
       jobs.push({
         mentionId: normalizeIdValue(mention._id),
         recipientUserId: recipientKey,
-        suppressed,
+        suppressed: false,
         collapsed,
         communityId: normalizeIdValue(authorized.community._id),
         communityLifecycleGeneration: normalizeCommunityLifecycle(authorized.community).generation,
@@ -279,11 +286,17 @@ export const processPendingMentionEmailsInternal = internalAction({
           payload: {},
           dedupeKey: `mention_notification:${job.mentionId}`,
         })),
-      })) as { results: Array<{ status?: string }> };
+      })) as { results: Array<{ status?: string; reason?: string }> };
       for (let i = 0; i < dispatchJobs.length; i += 1) {
         const job = dispatchJobs[i]!;
         const result = batchResult.results[i];
         if (result?.status === "suppressed") {
+          // Missing email verification or a late opt-out only affects delivery.
+          if (result.reason === "email_recipient_unverified" || result.reason === "email_preference_disabled") {
+            emailSkipped += 1;
+            updates.push({ mentionId: job.mentionId, notifyState: "sent" });
+            continue;
+          }
           suppressed += 1;
           updates.push({ mentionId: job.mentionId, notifyState: "suppressed" });
           continue;

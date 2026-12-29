@@ -7,9 +7,7 @@ import {
   type CloudMemberEntryDestination,
 } from "../../../../shared/cloudMemberEntryDestinationGateway";
 import {
-  buildCommunityHomePath,
   buildCommunityTabPath,
-  type AppShellVariant,
 } from "../../../../shared/webAppRouteState";
 
 type NavigateOptions = {
@@ -18,13 +16,12 @@ type NavigateOptions = {
 
 export function useWebMemberEntryController(params: {
   session: AuthSession | null;
-  shellVariant: AppShellVariant;
   getSession: () => AuthSession | null;
   navigateTo: (path: string, options?: NavigateOptions) => void;
   applyCommunityShellState: (options: {
     communityId?: string | null;
     communitySlug?: string | null;
-    communityTab?: "chat";
+    communityTab?: "chat" | "agent";
   }) => void;
   setAppPublicRoute: () => void;
   reloadCommunities: (session: AuthSession) => Promise<unknown>;
@@ -99,13 +96,13 @@ export function useWebMemberEntryController(params: {
         return;
       }
 
-      const path = current.shellVariant === "mobile"
-        ? buildCommunityHomePath(destination.community_slug)
-        : buildCommunityTabPath(destination.community_slug, "chat");
+      // Generic sign-in and return land on Home. Explicit deep links bypass this resolver.
+      const path = buildCommunityTabPath(destination.community_slug, "agent");
       if (!path) throw new Error("community_destination_path_required");
       current.applyCommunityShellState({
         communityId: destination.community_id,
         communitySlug: destination.community_slug,
+        communityTab: "agent",
       });
       current.setAppPublicRoute();
       current.navigateTo(path, { replace: options?.replace !== false });

@@ -57,6 +57,7 @@ import {
 import {
   insertCommunityInteractionMentionRows,
   mapMentions,
+  notifyReplyAuthor,
   resolveMentionedUserIdsForInteractionWrite,
   suppressPendingMentionsForDeletedInteractionTarget,
   suppressPendingMentionsMissingFromInteractionText,
@@ -457,6 +458,12 @@ export async function createCommunityInteractionComposerMessageCore(
         nowMs,
       });
       communityAgentMention = mentionRows.communityAgentMention;
+      if (actorType === "human") {
+        await notifyReplyAuthor({
+          ctx, communityId: root.communityId, channelId: rootChannel._id, replyId,
+          parent: replyTarget.targetReply ?? root, actorUserId: userId, mentionedUserIds, nowMs,
+        });
+      }
       const priorRecentActors = Array.isArray(root.recentReplyActorUserIds)
         ? root.recentReplyActorUserIds
         : Math.max(0, Math.floor(root.replyCount ?? 0)) > 0

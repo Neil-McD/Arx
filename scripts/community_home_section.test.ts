@@ -481,14 +481,16 @@ test("tags come first in either list, open their message, have no Not now, and c
     label: "For you", join: null, joinCount: 0, onShowAllJoinRequests: () => {}, things: [], tags: rows,
   }));
   expect(member).toContain("For you");
-  expect(member).toContain("Maya tagged you in #General");
+  // Each alert is a single target, including the message text.
+  expect(member.match(/<button /g)).toHaveLength(3);
+  expect(member.split("</button>")[0]).toMatch(/<button .*Maya tagged you in #General.*can you look.*Open/);
   expect(member).toContain("<i>3</i>");
   expect(member).not.toContain("Not now");
 });
 
 test("a member's quiet day with a tag says so; the host's sentence counts tags as things that need you", () => {
-  expect(homeSentenceFor(quiet, "member", 0, 1)).toBe("Someone tagged you.");
-  expect(homeSentenceFor(quiet, "member", 0, 4)).toBe("You were tagged 4 times.");
+  expect(homeSentenceFor(quiet, "member", 0, 1)).toBe("You have a new reply or mention.");
+  expect(homeSentenceFor(quiet, "member", 0, 4)).toBe("You have 4 new replies or mentions.");
   expect(homeSentenceFor(busy, "member", 0, 4)).toBe("3 people joined since yesterday, and there are 30 new messages.");
   expect(homeSentenceFor(quiet, "host", 2, 2)).toBe("2 things need you today.");
 });
@@ -507,4 +509,25 @@ test("a tag's message has one address: its thread in its room", async () => {
   expect(buildCommunityThreadPath("kiln", "founders", "r2")).toBe("/c/kiln/chat/founders/r2");
   expect(buildCommunityThreadPath("kiln", "founders", null)).toBe("/c/kiln/chat/founders");
   expect(buildCommunityThreadPath(null, "founders", "r2")).toBeNull();
+});
+
+test("entering a joined community opens Home unless a specific tab was requested", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { useWebJoinedCommunityEntryAction } = await import("../apps/web/src/controllers/useWebJoinedCommunityEntryAction");
+  const applyAppRouteState = vi.fn();
+  let enter!: ReturnType<typeof useWebJoinedCommunityEntryAction>;
+  function Entry() {
+    enter = useWebJoinedCommunityEntryAction({
+      session: null, sessionRef: { current: null }, resolveKnownCommunitySlugById: () => "swimmers",
+      syncCommunitySelection: vi.fn(), setPublicRoute: vi.fn(), loadCommunities: vi.fn(), applyAppRouteState,
+    });
+    return null;
+  }
+  renderToStaticMarkup(React.createElement(Entry));
+  enter({ communityId: "joined" });
+  enter({ communityId: "joined", communityTab: "chat" });
+  expect(applyAppRouteState.mock.calls.map(([route]) => route)).toMatchObject([
+    { view: "home", communitySlug: "swimmers", communityTab: "agent" },
+    { view: "home", communitySlug: "swimmers", communityTab: "chat" },
+  ]);
 });

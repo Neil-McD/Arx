@@ -58,12 +58,7 @@ export function buildWebSettingsPanelsProps(params: {
     ensureSession: params.ensureSession,
     emailPreferences: {
       isVisible: Boolean(params.session),
-      weeklyDigestEnabled: emailPreferences.weeklyDigestEnabled,
-      hasLoaded: emailPreferences.hasLoaded,
-      isLoading: emailPreferences.isLoading,
-      isSaving: emailPreferences.isSaving,
-      error: emailPreferences.error,
-      onChangeWeeklyDigestEnabled: emailPreferences.updateWeeklyDigestEnabled,
+      ...emailPreferences,
     },
     appearance: {
       appTheme: params.appTheme,

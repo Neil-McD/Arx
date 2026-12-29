@@ -16,6 +16,7 @@ export type HomeTag = {
   author: string;
   // Tagged as one of everybody (@everybody), not by name.
   everybody: boolean;
+  reply?: boolean;
   // The room's name, and whether it is a pod (a pod is named as it is; a
   // channel gets its #).
   room: string;
@@ -50,7 +51,8 @@ export function tagPlace(tag: Pick<HomeTag, "room" | "isPod">): string {
   return tag.isPod ? tag.room : `#${tag.room}`;
 }
 
-export function tagLineTitle(tag: Pick<HomeTag, "author" | "everybody" | "room" | "isPod">): string {
+export function tagLineTitle(tag: Pick<HomeTag, "author" | "everybody" | "reply" | "room" | "isPod">): string {
+  if (tag.reply) return `${tag.author} replied to you in ${tagPlace(tag)}`;
   return `${tag.author} tagged ${tag.everybody ? "everybody" : "you"} in ${tagPlace(tag)}`;
 }
 
@@ -83,7 +85,9 @@ export function homeTagLines(tags: HomeTag[], shown = HOME_TAGS_SHOWN): HomeTags
     lines,
     more: next ? {
       count: rest.length,
-      title: `And ${rest.length} more ${rest.length === 1 ? "tag" : "tags"}`,
+      title: rest.some(tag => tag.reply)
+        ? `And ${rest.length} more ${rest.length === 1 ? "update" : "updates"}`
+        : `And ${rest.length} more ${rest.length === 1 ? "tag" : "tags"}`,
       detail: `The next is ${next.author}'s, in ${tagPlace(next)}.`,
       action: `Open ${tagPlace(next)}`,
       channelSlug: next.channelSlug,

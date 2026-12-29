@@ -22,6 +22,7 @@ export type MentionRow = {
   rootId?: any;
   replyId?: any;
   mentionKind: MentionKind;
+  replyNotification?: boolean;
   mentionedUserId?: any;
   mentionedAgentKey?: string;
   mentionedRoleKey?: string;
@@ -144,7 +145,7 @@ export async function suppressPendingMentionsMissingFromInteractionText(args: {
   }
   const rows = await listMentionRowsForInteractionLifecycle(args);
   for (const row of rows) {
-    if (row.notifyState !== "pending") continue;
+    if (row.notifyState !== "pending" || row.replyNotification) continue;
     if (
       row.mentionedRoleKey === EVERYBODY_MENTION_ROLE_KEY &&
       interactionTextContainsRoleMention(args.text, EVERYBODY_MENTION_ROLE_KEY)
@@ -226,7 +227,9 @@ async function mapMention(ctx: any, row: MentionRow, userIdCache?: Map<string, s
 
 export async function mapMentions(ctx: any, rows: MentionRow[], userIdCache?: Map<string, string | null>) {
   const mapped = [];
-  for (const row of rows) mapped.push(await mapMention(ctx, row, userIdCache));
+  for (const row of rows) {
+    if (!row.replyNotification) mapped.push(await mapMention(ctx, row, userIdCache));
+  }
   return mapped;
 }
 
@@ -330,6 +333,29 @@ export async function resolveMentionedUserIdsForInteractionWrite(args: {
     out.push(spec);
   }
   return out;
+}
+
+// Keep reply attention private to the direct parent author. Unlike explicit
+// tags, a recipient who has since left must never block a valid reply.
+export async function notifyReplyAuthor(args: {
+  ctx: any;
+  communityId: any;
+  channelId: any;
+  replyId: any;
+  parent: { actorType: string; actorUserId?: any };
+  actorUserId: any;
+  mentionedUserIds: InteractionMentionSpec[];
+  nowMs: number;
+}) {
+  const { ctx, communityId, channelId, replyId, parent, nowMs } = args;
+  const userId = parent.actorUserId;
+  if (parent.actorType !== "human" || !userId || userId === args.actorUserId ||
+      args.mentionedUserIds.some(spec => spec.kind === "user" && spec.userId === userId)) return;
+  if (!(await resolveNotificationRecipientSource({ ctx, communityId, channelId, replyId, userId }))) return;
+  await ctx.db.insert("communityInteractionMentions", {
+    communityId, channelId, replyId, mentionedUserId: userId, mentionKind: "user",
+    replyNotification: true, notifyState: "pending", createdAt: nowMs, updatedAt: nowMs,
+  });
 }
 
 export async function insertCommunityInteractionMentionRows(args: {

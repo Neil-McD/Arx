@@ -2,6 +2,7 @@ import { Resend } from "resend";
 
 export const EMAIL_TEMPLATE_KEYS = [
   "community_access_granted",
+  "community_join_request",
   "billing_issue",
   "weekly_member_digest",
   "event_reminder",
@@ -251,6 +252,14 @@ export function renderEmailTemplate(params: {
     }));
 
   switch (templateKey) {
+    case "community_join_request":
+      return renderTransactionalTemplate(
+        `New join request for ${communityName}`,
+        payload,
+        `Someone wants to join ${communityName}`,
+        "Review pending requests on your community Home page.",
+        "Review requests",
+      );
     case "community_access_granted":
       return renderTransactionalTemplate(
         `Your access to ${communityName} is ready`,
@@ -290,6 +299,15 @@ export function renderEmailTemplate(params: {
       const communityName = readString((payload as any)?.communityName) || "your community";
       const mentionerName = readString((payload as any)?.mentionerName) || "A community member";
       const snippet = readString((payload as any)?.snippet);
+      if (payload.replyNotification === true) {
+        return renderTransactionalTemplate(
+          `${mentionerName} replied to you in ${communityName}`,
+          payload,
+          `${mentionerName} replied to you`,
+          snippet ? `"${snippet}"` : "Open the conversation to read the reply.",
+          "Open thread",
+        );
+      }
       return renderTransactionalTemplate(
         `${mentionerName} mentioned you in ${communityName}`,
         payload,

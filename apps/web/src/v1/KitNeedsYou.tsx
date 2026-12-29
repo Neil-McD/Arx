@@ -71,7 +71,7 @@ const ICONS: Record<HomeThingIcon, ReactNode> = {
 };
 
 // `side`: the row's buttons, to the right of its words (under them on a phone).
-function Row(props: { icon: ReactNode; title: string; detail: string; open?: boolean; onToggle?: () => void; side?: ReactNode; children?: ReactNode }) {
+function Row(props: { icon: ReactNode; title: string; detail: string; open?: boolean; onToggle?: () => void; onOpen?: () => void; side?: ReactNode; children?: ReactNode }) {
   const text = (
     <>
       <span className={cx("nicon")} aria-hidden="true">{props.icon}</span>
@@ -84,6 +84,10 @@ function Row(props: { icon: ReactNode; title: string; detail: string; open?: boo
         <button type="button" className={cx("nhead")} aria-expanded={props.open === true} onClick={props.onToggle}>
           {text}<ChevronDown className={cx("nchev", props.open && "up")} size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
+      ) : props.onOpen ? (
+        <button type="button" className={cx("nhead")} onClick={props.onOpen}>
+          {text}{props.side}
+        </button>
       ) : <div className={cx("nhead")}>{text}{props.side ? <span className={cx("nside")}>{props.side}</span> : null}</div>}
       {props.children}
     </div>
@@ -92,6 +96,12 @@ function Row(props: { icon: ReactNode; title: string; detail: string; open?: boo
 
 export function NeedsYouPlainRow(props: { thing: HomeThing }) {
   const { thing } = props;
+  if (thing.icon === "tag") {
+    return (
+      <Row icon={ICONS.tag} title={thing.title} detail={thing.detail} onOpen={thing.onAction}
+        side={<span className={cx("btn", "sm")}>{thing.action}</span>} />
+    );
+  }
   return (
     <Row icon={ICONS[thing.icon]} title={thing.title} detail={thing.detail} side={<>
       {thing.onNotNow ? <Btn small txt onClick={thing.onNotNow}>Not now</Btn> : null}

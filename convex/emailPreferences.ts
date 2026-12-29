@@ -6,6 +6,7 @@ const DEFAULT_EMAIL_PREFERENCES = {
   weeklyDigestEnabled: true,
   eventReminderEnabled: true,
   founderAdminEmailsEnabled: true,
+  mentionEmailsEnabled: true,
 } as const;
 
 async function getEmailPreferencesRowByUserId(ctx: any, userId: any) {
@@ -33,6 +34,8 @@ function toPublicPreferences(row: any) {
       row?.weeklyDigestEnabled ?? DEFAULT_EMAIL_PREFERENCES.weeklyDigestEnabled,
     ),
     event_reminder_enabled: Boolean(row?.eventReminderEnabled ?? DEFAULT_EMAIL_PREFERENCES.eventReminderEnabled),
+    mention_emails_enabled: row?.mentionEmailsEnabled !== false,
+    founder_admin_emails_enabled: row?.founderAdminEmailsEnabled !== false,
     updated_at: typeof row?.updatedAt === "number" ? row.updatedAt : null,
   };
 }
@@ -55,6 +58,8 @@ export const updateMyEmailPreferences = mutation({
   args: {
     authSubject: v.optional(v.string()),
     weeklyDigestEnabled: v.optional(v.boolean()),
+    mentionEmailsEnabled: v.optional(v.boolean()),
+    founderAdminEmailsEnabled: v.optional(v.boolean()),
     eventReminderEnabled: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
@@ -70,13 +75,15 @@ export const updateMyEmailPreferences = mutation({
 async function updateEmailPreferencesForUser(
   ctx: any,
   userId: any,
-  args: { weeklyDigestEnabled?: boolean; eventReminderEnabled?: boolean },
+  args: { weeklyDigestEnabled?: boolean; eventReminderEnabled?: boolean; mentionEmailsEnabled?: boolean; founderAdminEmailsEnabled?: boolean },
 ) {
   const nowMs = Date.now();
   const existing = await ensureEmailPreferencesRow(ctx, userId, nowMs);
   const patch: Record<string, unknown> = {};
   if (typeof args.weeklyDigestEnabled === "boolean") patch.weeklyDigestEnabled = args.weeklyDigestEnabled;
   if (typeof args.eventReminderEnabled === "boolean") patch.eventReminderEnabled = args.eventReminderEnabled;
+  if (typeof args.mentionEmailsEnabled === "boolean") patch.mentionEmailsEnabled = args.mentionEmailsEnabled;
+  if (typeof args.founderAdminEmailsEnabled === "boolean") patch.founderAdminEmailsEnabled = args.founderAdminEmailsEnabled;
   if (Object.keys(patch).length === 0) return toPublicPreferences(existing);
   patch.updatedAt = nowMs;
   await ctx.db.patch(existing._id, patch);

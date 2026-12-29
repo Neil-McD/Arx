@@ -12,6 +12,8 @@ import {
 } from "../shared/communityLifecycle";
 import { communityMembershipRowIsActive } from "./communityCore";
 import { isEventCancellationStillActive } from "./communityEvents";
+import { buildCommunityTabPath } from "../shared/webAppRouteState";
+import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 import { resolveMentionEmailDelivery } from "./communityMentionEmailDelivery";
 
 const EMAIL_TEMPLATE_VALIDATOR = v.union(
@@ -30,6 +32,7 @@ export function emailPriorityRankForTemplate(templateKey: EmailTemplateKey): num
     return EMAIL_PRIORITY_BULK;
   }
   if (
+    templateKey === "community_join_request" ||
     templateKey === "mention_notification" ||
     templateKey === "member_coach_nudge" ||
     templateKey === "event_cancelled"
@@ -115,12 +118,14 @@ function isPreferenceControlledTemplate(templateKey: EmailTemplateKey): boolean 
     templateKey === "weekly_member_digest" ||
     templateKey === "event_reminder" ||
     templateKey === "event_cancelled" ||
+    templateKey === "community_join_request" ||
     templateKey === "mention_notification" ||
     templateKey === "member_coach_nudge"
   );
 }
 
 function preferenceAllowsTemplate(preferences: Record<string, unknown>, templateKey: EmailTemplateKey): boolean {
+  if (templateKey === "community_join_request") return preferences.founderAdminEmailsEnabled !== false;
   if (templateKey === "weekly_member_digest") {
     return preferences.weeklyDigestEnabled !== false;
   }
@@ -171,11 +176,13 @@ async function getEmailPreferencesByUserId(ctx: any, userId: any): Promise<Recor
         // Opt-out (absent = enabled): keeps the outbox-layer gate real so a
         // preference change between enqueue and send is still honored.
         mentionEmailsEnabled: row.mentionEmailsEnabled !== false,
+        founderAdminEmailsEnabled: row.founderAdminEmailsEnabled !== false,
       }
     : {
         weeklyDigestEnabled: true,
         eventReminderEnabled: true,
         mentionEmailsEnabled: true,
+        founderAdminEmailsEnabled: true,
       };
 }
 
@@ -308,6 +315,7 @@ export async function enqueueSingleEmailJob(
         deduped: true,
         outboxId: existing._id,
         status: normalizeStatus(existing.status),
+        ...(existing.failureReason ? { reason: existing.failureReason } : {}),
       };
     }
   }
@@ -376,7 +384,7 @@ export async function enqueueSingleEmailJob(
     recipientUserId: recipientUserId ?? undefined,
     recipientEmail,
     templateKey,
-    payload: templateKey === "mention_notification" ? {} : args.payload ?? {},
+    payload: needsFreshDelivery(templateKey) ? {} : args.payload ?? {},
     dedupeKey: dedupeKey ?? undefined,
     provider: "resend",
     status,
@@ -387,16 +395,40 @@ export async function enqueueSingleEmailJob(
     createdAt: nowMs,
     updatedAt: nowMs,
   });
-  return { ok: true, deduped: false, outboxId, status };
+  return { ok: true, deduped: false, outboxId, status, ...(suppressionReason ? { reason: suppressionReason } : {}) };
 }
 
-async function prepareMentionJob(ctx: any, row: any, nowMs: number, sealContent = false) {
-  const payload = await resolveMentionEmailDelivery({ ctx, ...row });
+function needsFreshDelivery(templateKey: string) {
+  return templateKey === "mention_notification" || templateKey === "community_join_request";
+}
+
+async function pendingJoinAlert(ctx: any, row: any) {
+  if (!row.communityId || !row.recipientUserId) return null;
+  const community = await ctx.db.get(row.communityId);
+  if (!community || community.ownerId !== row.recipientUserId || !communityIsActive(community) ||
+      !communityLifecycleGenerationMatches(community, row.communityLifecycleGeneration)) return null;
+  const pending = await ctx.db.query("communityJoinRequests")
+    .withIndex("by_community_status_createdAt", (q: any) =>
+      q.eq("communityId", row.communityId).eq("status", "pending")).first();
+  const path = buildCommunityTabPath(community.slug, "agent");
+  if (!pending || !path) return null;
+  try {
+    return { communityName: community.name, actionUrl: new URL(path, readCanonicalPublicAppOrigin()).toString() };
+  } catch {
+    // A missing public origin must not block the rest of the mail batch.
+    return null;
+  }
+}
+
+async function prepareNotificationJob(ctx: any, row: any, nowMs: number, sealContent = false) {
+  const payload = row.templateKey === "community_join_request"
+    ? await pendingJoinAlert(ctx, row)
+    : await resolveMentionEmailDelivery({ ctx, ...row });
   const preferences = row.recipientUserId ? await getEmailPreferencesByUserId(ctx, row.recipientUserId) : null;
   const email = row.recipientUserId ? await getUserEmailDeliveryState(ctx, row.recipientUserId) : null;
-  if (!payload || preferences?.mentionEmailsEnabled === false || !email?.verifiedEmail || email.verifiedEmail !== row.recipientEmail) {
+  if (!payload || !preferences || !preferenceAllowsTemplate(preferences, row.templateKey) || !email?.verifiedEmail || email.verifiedEmail !== row.recipientEmail) {
     await ctx.db.patch(row._id, {
-      status: "suppressed", payload: {}, failureReason: "mention_source_or_recipient_unavailable", updatedAt: nowMs,
+      status: "suppressed", payload: {}, failureReason: row.templateKey === "community_join_request" ? "join_request_or_owner_unavailable" : "mention_source_or_recipient_unavailable", updatedAt: nowMs,
     });
     return null;
   }
@@ -460,8 +492,8 @@ export const claimDueEmailOutboxBatchInternal = internalMutation({
     const claimedRows = [];
     for (const row of rows) {
       if (claimedRows.length >= limit) break;
-      if (row.templateKey === "mention_notification") {
-        const payload = await prepareMentionJob(ctx, row, nowMs);
+      if (needsFreshDelivery(row.templateKey)) {
+        const payload = await prepareNotificationJob(ctx, row, nowMs);
         if (!payload) continue;
         // Only the claimed response contains the freshly authorized preview.
         row.payload = payload;
@@ -556,14 +588,14 @@ export const claimDueEmailOutboxBatchInternal = internalMutation({
   },
 });
 
-// Recheck each mention immediately before the provider call, not merely when a
+// Recheck each notification immediately before the provider call, not merely when a
 // batch was claimed. The attempt check fences workers superseded by a retry.
 export const prepareMentionEmailDispatchInternal = internalMutation({
   args: { outboxId: v.id("emailOutbox"), attemptCount: v.number() },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.outboxId);
-    if (!row || row.templateKey !== "mention_notification" || row.status !== "sending" || row.attemptCount !== args.attemptCount) return null;
-    const payload = await prepareMentionJob(ctx, row, Date.now(), true);
+    if (!row || !needsFreshDelivery(row.templateKey) || row.status !== "sending" || row.attemptCount !== args.attemptCount) return null;
+    const payload = await prepareNotificationJob(ctx, row, Date.now(), true);
     return payload ? { recipientEmail: row.recipientEmail, payload } : null;
   },
 });
@@ -682,7 +714,7 @@ export const processPendingEmailOutboxInternal = internalAction({
           try {
             let recipientEmail = job.recipientEmail;
             let payload = job.payload;
-            if (job.templateKey === "mention_notification") {
+            if (needsFreshDelivery(job.templateKey)) {
               const prepared = await ctx.runMutation((internal as any).email.prepareMentionEmailDispatchInternal, {
                 outboxId: job._id,
                 attemptCount: job.attemptCount,

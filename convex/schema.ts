@@ -2915,6 +2915,8 @@ export default defineSchema({
     channelId: v.optional(v.id("communityChannels")),
     rootId: v.optional(v.id("communityInteractionRoots")),
     replyId: v.optional(v.id("communityInteractionReplies")),
+    // Delivery only. A direct reply is not an authored @mention.
+    replyNotification: v.optional(v.boolean()),
     sourceBroadcastId: v.optional(v.id("communityMentionBroadcasts")),
     mentionKind: v.union(
       v.literal("user"),

@@ -179,7 +179,7 @@ export async function resolveOptionalReplyTargetForCanonicalComposer(args: {
   root: InteractionRootRow;
   rootChannel: CommunityChannelLike;
   replyToMessageId?: string | null;
-}): Promise<{ targetReplyId?: any }> {
+}): Promise<{ targetReplyId?: any; targetReply?: InteractionReplyRow }> {
   const requestedTargetId = String(args.replyToMessageId ?? "").trim();
   if (!requestedTargetId) return {};
 
@@ -208,7 +208,8 @@ export async function resolveOptionalReplyTargetForCanonicalComposer(args: {
     const directReply = (await args.ctx.db.get(
       directReplyId,
     )) as InteractionReplyRow | null;
-    return { targetReplyId: requireValidTargetReply(directReply)._id };
+    const targetReply = requireValidTargetReply(directReply);
+    return { targetReplyId: targetReply._id, targetReply };
   }
 
   throw new Error("interaction_target_reply_invalid");

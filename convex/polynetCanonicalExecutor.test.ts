@@ -2514,7 +2514,11 @@ test.each([-1, 0, 1])("public reapplication at expiry %s ms preserves attempt an
   const second = await f.snapshot(); expect(second.audit).toHaveLength(2);
   expect(new Set(second.audit.map(x => x.eventKey)).size).toBe(2);
   expect(second.request!.reapplyAt).toBe(expiry + offset + COMMUNITY_JOIN_REAPPLY_COOLDOWN_MS);
-  expect(second.memberships).toHaveLength(0); expect(second.email).toEqual(denied.email);
+  expect(second.memberships).toHaveLength(0);
+  // Reopening queues one owner alert. This fixture has no verified owner email.
+  expect(reopened.email).toMatchObject([{ kind: "community_join_request", status: "suppressed",
+    failureReason: "email_recipient_unverified", payload: {} }]);
+  expect(second.email).toEqual(reopened.email);
   expect(second.activity).toEqual(denied.activity); expect(second.timers).toEqual(denied.timers);
 });
 

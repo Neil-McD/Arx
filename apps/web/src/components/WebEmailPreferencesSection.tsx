@@ -1,40 +1,32 @@
-import { SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsRows";
+import type { useWebEmailPreferencesController } from "../controllers/useWebEmailPreferencesController";
+import { SettingsGroup, SettingsNote, SettingsRow, SettingsSwitch } from "./SettingsRows";
 
-export type WebEmailPreferencesSectionProps = {
+export type WebEmailPreferencesSectionProps = ReturnType<typeof useWebEmailPreferencesController> & {
   isVisible: boolean;
-  weeklyDigestEnabled: boolean;
-  hasLoaded: boolean;
-  isLoading: boolean;
-  isSaving: boolean;
-  error: string | null;
-  onChangeWeeklyDigestEnabled: (enabled: boolean) => Promise<void> | void;
 };
 
-export function WebEmailPreferencesSection(
-  props: WebEmailPreferencesSectionProps,
-) {
-  if (!props.isVisible) return null;
+const choices = [
+  ["mentionEmailsEnabled", "Replies and mentions", "Unread replies, mentions and check-ins from your Guide."],
+  ["founderAdminEmailsEnabled", "Join requests", "When people ask to join a community you own."],
+  ["weeklyDigestEnabled", "Weekly digest", "A summary of what happened in your communities, once a week."],
+] as const;
 
-  const disabled = !props.hasLoaded || props.isLoading || props.isSaving;
+export function WebEmailPreferencesSection(props: WebEmailPreferencesSectionProps) {
+  if (!props.isVisible) return null;
+  const disabled = !props.preferences || props.isLoading || props.isSaving;
   return (
     <SettingsGroup label="Email">
-      <SettingsRow
-        label="Weekly digest"
-        help={
-          props.error ? (
-            <span className="settings-v1-error">{props.error}</span>
-          ) : (
-            "A summary of what happened in your communities, once a week."
-          )
-        }
-      >
-        <SettingsSwitch
-          label="Weekly digest"
-          checked={props.hasLoaded && props.weeklyDigestEnabled}
-          disabled={disabled}
-          onChange={(checked) => void props.onChangeWeeklyDigestEnabled(checked)}
-        />
-      </SettingsRow>
+      {choices.map(([key, label, help]) => (
+        <SettingsRow key={key} label={label} help={help}>
+          <SettingsSwitch
+            label={label}
+            checked={props.preferences?.[key] ?? false}
+            disabled={disabled}
+            onChange={(checked) => void props.updatePreference(key, checked)}
+          />
+        </SettingsRow>
+      ))}
+      {props.error && <SettingsNote tone="error">{props.error}</SettingsNote>}
     </SettingsGroup>
   );
 }

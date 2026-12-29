@@ -414,7 +414,6 @@ export default function App() {
   const isDirectMessagesOpen = inboxRoute.isOpen;
   const memberEntry = useWebMemberEntryController({
     session,
-    shellVariant,
     getSession: () => sessionRef.current ?? session,
     navigateTo,
     applyCommunityShellState,
@@ -653,7 +652,6 @@ export default function App() {
   );
   const enterJoinedCommunity = useWebJoinedCommunityEntryAction({
     session,
-    shellVariant,
     sessionRef,
     resolveKnownCommunitySlugById,
     syncCommunitySelection,

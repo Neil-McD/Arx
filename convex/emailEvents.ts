@@ -1,3 +1,5 @@
+import { normalizeCommunityLifecycle } from "../shared/communityLifecycle";
+import type { CommunityLike } from "./communityCore";
 import { internal } from "./_generated/api";
 import { buildCommunityTabPath } from "../shared/webAppRouteState";
 import { MEMBER_BILLING_PATH } from "../shared/memberBilling";
@@ -37,6 +39,26 @@ function buildAppUrl(path: string): string {
   return new URL(path, `${readPublicAppBaseUrl()}/`).toString();
 }
 
+// Coalesce a burst of applications into one reminder per community and hour.
+// No applicant details leave the community. The worker checks the queue again.
+export async function enqueueJoinRequestAlert(ctx: any, community: CommunityLike, nowMs: number) {
+  const generation = normalizeCommunityLifecycle(community).generation;
+  try {
+    await ctx.runMutation(internal.email.enqueueEmailJobInternal, {
+      kind: "community_join_request",
+      templateKey: "community_join_request",
+      recipientUserId: community.ownerId,
+      communityId: community._id,
+      communityLifecycleGeneration: generation,
+      payload: {},
+      dedupeKey: `community_join_request:${community._id}:${generation}:${community.ownerId}:${Math.floor(nowMs / 3_600_000)}`,
+      nowMs,
+    });
+  } catch (error) {
+    console.error("community_join_request_email_enqueue_failed", error);
+  }
+}
+
 export async function enqueueCommunityAccessGrantedEmailInternal(params: {
   ctx: any;
   userId: any;
@@ -53,7 +75,7 @@ export async function enqueueCommunityAccessGrantedEmailInternal(params: {
       String(community.name ?? community.slug ?? "").trim() || "your community";
     const communitySlug = String(community.slug ?? "").trim();
     const actionPath =
-      buildCommunityTabPath(communitySlug || null, "chat") || "/discover";
+      buildCommunityTabPath(communitySlug || null, "agent") || "/discover";
     return await params.ctx.runMutation(
       (internal as any).email.enqueueEmailJobInternal,
       {

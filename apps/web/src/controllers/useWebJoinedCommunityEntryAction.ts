@@ -5,11 +5,9 @@ import {
 
 import type { AuthSession } from "../auth";
 import type { AppView, CommunityTab } from "../../../../shared/appShellNavigation";
-import type { AppShellVariant } from "../../../../shared/webAppRouteState";
 
 export function useWebJoinedCommunityEntryAction(params: {
   session: AuthSession | null;
-  shellVariant: AppShellVariant;
   sessionRef: MutableRefObject<AuthSession | null>;
   resolveKnownCommunitySlugById: (
     communityId: string,
@@ -49,10 +47,10 @@ export function useWebJoinedCommunityEntryAction(params: {
       params.setPublicRoute({ kind: "app" });
       params.applyAppRouteState({
         page: "community",
-        view: params.shellVariant === "mobile" ? "community_home" : "home",
+        view: "home",
         settingsPage: "profile",
         communitySlug: slug || null,
-        communityTab: options.communityTab ?? "chat",
+        communityTab: options.communityTab ?? "agent",
       });
 
       const session = params.sessionRef.current ?? params.session;
@@ -66,7 +64,6 @@ export function useWebJoinedCommunityEntryAction(params: {
       params.loadCommunities,
       params.resolveKnownCommunitySlugById,
       params.session,
-      params.shellVariant,
       params.sessionRef,
       params.applyAppRouteState,
       params.setPublicRoute,
