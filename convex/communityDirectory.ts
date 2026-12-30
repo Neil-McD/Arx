@@ -401,6 +401,16 @@ export const searchCommunityMentionCandidates = query({
   },
 });
 
+// The shell follows membership changes without waiting for the next presence
+// heartbeat or reusing the total from an earlier directory read.
+export const getCommunityMemberCount = query({
+  args: { authSubject: v.optional(v.string()), communityId: v.id("communities") },
+  handler: async (ctx, args) => {
+    const { community } = await resolveCommunityDirectoryContext({ ctx, ...args });
+    return readCommunityActiveMemberCount(community);
+  },
+});
+
 export const listCommunityDirectoryPage = query({
   args: {
     userId: v.optional(v.id("users")),

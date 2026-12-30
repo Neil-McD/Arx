@@ -37,6 +37,7 @@ export type LiveQueryName =
   | "communityPods:getPod"
   | "communityPodNotes:listPodNotes"
   | "communityAdmin:listCommunityJoinRequests"
+  | "communityDirectory:getCommunityMemberCount"
   | "communityMemberRecords:getCommunityMemberSummary"
   | "communityResources:listCommunityResources"
   | "communityResources:listCommunityResourceModules"

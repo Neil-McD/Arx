@@ -42,7 +42,7 @@ export function KitHomeRail(props: {
   const settled = usePanelSettled(nextSettled && brainSettled);
   const faces = props.presence?.online_faces ?? [];
   const { snapshot } = props;
-  const members = snapshot.memberCount;
+  const members = props.presence?.member_count ?? snapshot.memberCount;
 
   if (!settled) return null;
   return (

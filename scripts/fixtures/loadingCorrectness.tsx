@@ -316,6 +316,8 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
     }
   }
   if (!baseline) {
+    const { proveMemberJourney } = await import("./memberJourney");
+    await proveMemberJourney({ root, test, tick, assert, mountHook });
     const founderDraft = {
       name: "Porch Notes", slug: "porch-notes", slug_edited: true, visibility: "unlisted" as const,
       one_liner: "Grow together", launch: { about: "Herbs", listed: false, monthlyCents: null, instantJoin: true },

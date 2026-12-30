@@ -17,6 +17,7 @@ const modules = import.meta.glob([
   "./communityActivity.ts",
   "./communityAdmin.ts",
   "./communityAccessQueries.ts",
+  "./communityDirectory.ts",
   "./communityCapabilityContext.ts",
   "./communityIntelligenceDirectory.ts",
   "./communityMemberWorkflows.ts",
@@ -221,6 +222,31 @@ async function executeSemanticList(args: {
     input: { path: "/" },
   });
 }
+
+test("the signed-in member counter follows an app join, repeat join and exit just like the roster", async () => {
+  vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");
+  const t = convexTest(schema, modules);
+  const { openCommunityId: communityId } = await createFixture(t);
+  const owner = t.withIdentity({ subject: OWNER_SUBJECT });
+  const member = t.withIdentity({ subject: MEMBER_SUBJECT });
+  const read = (actor: typeof owner) => actor.query(api.communityDirectory.getCommunityMemberCount, { communityId });
+  const check = async (total: number) => {
+    expect(await read(owner)).toBe(total);
+    const roster = await owner.query(api.communityDirectory.listCommunityDirectoryPage, { communityId });
+    expect(roster.totalCount).toBe(total);
+    expect(roster.page).toHaveLength(total);
+  };
+  await check(1);
+  await expect(read(member)).rejects.toThrow();
+  await siteJoin(t, MEMBER_SUBJECT, { communityId });
+  await check(2);
+  expect(await read(member)).toBe(2);
+  await siteJoin(t, MEMBER_SUBJECT, { communityId });
+  await check(2);
+  await member.mutation(api.communityAdmin.leaveCommunity, { communityId });
+  await check(1);
+  await expect(read(member)).rejects.toThrow();
+});
 
 test("open public join is authenticated, immediately authorized, and idempotent", async () => {
   vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");
@@ -681,6 +707,9 @@ test("approval join fails closed until manager approval and closes again after r
       .collect(),
   }));
   expect(pendingState.community?.activeMemberCount).toBe(1);
+  const countArgs = { communityId: fixture.approvalCommunityId };
+  expect(await asOwner.query(api.communityDirectory.getCommunityMemberCount, countArgs)).toBe(1);
+  await expect(asMember.query(api.communityDirectory.getCommunityMemberCount, countArgs)).rejects.toThrow();
   expect(pendingState.memberships).toHaveLength(0);
   expect(pendingState.requests).toHaveLength(1);
   expect(pendingState.requests[0].status).toBe("pending");
@@ -761,6 +790,7 @@ test("approval join fails closed until manager approval and closes again after r
       .collect(),
   }));
   expect(approvedState.community?.activeMemberCount).toBe(2);
+  expect(await asMember.query(api.communityDirectory.getCommunityMemberCount, countArgs)).toBe(2);
   expect(approvedState.request).toBeNull();
   expect(approvedState.memberships).toHaveLength(1);
   expect(approvedState.memberships[0]).toMatchObject({
@@ -816,6 +846,8 @@ test("approval join fails closed until manager approval and closes again after r
     membership: await ctx.db.get(membershipId),
   }));
   expect(revokedState.community?.activeMemberCount).toBe(1);
+  expect(await asOwner.query(api.communityDirectory.getCommunityMemberCount, countArgs)).toBe(1);
+  await expect(asMember.query(api.communityDirectory.getCommunityMemberCount, countArgs)).rejects.toThrow();
   expect(revokedState.membership).toMatchObject({
     state: "removed",
     activationSequence: 1,

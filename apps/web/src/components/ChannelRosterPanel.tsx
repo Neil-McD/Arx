@@ -184,6 +184,7 @@ function MembersPageSurface(props: RosterProps) {
   return (
     <>
       <KitMembersDirectory
+        memberCount={props.presenceSummary?.member_count}
         onMessage={props.onMessageUser}
         profileContainer={recordEl}
         getAvatarColor={props.getAvatarColor}

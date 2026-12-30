@@ -160,9 +160,10 @@ is the reason to upgrade.
   active, or the operator grant). Read with the community's access and sent to
   every page.
 - **Free (off): plain facts, no guide.**
-  - Home: a simple greeting and plain lists: recent posts, upcoming events,
-    new members, counts. No "Since you were last here" curation, no next-step
-    card, no guide eyebrow, no guide conversation, no chips.
+  - Home shows a simple greeting, recent posts, upcoming events, new members
+    and counts. Members can open a starting point from the inline welcome and
+    resume an unfinished course directly from their progress. Guide curation,
+    conversations and chips stay off.
   - Right columns: plain facts only: the next event, who is online, counts,
     the latest few posts or notes. No written summaries.
   - Search or ask is plain search ("Search").

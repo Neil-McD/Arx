@@ -26,7 +26,7 @@ function StartingPointIcon({ kind }: { kind: OnboardingStartingPoint["kind"] }) 
 export function KitOnboardingWelcome(props: {
   arrival: CommunityOnboardingArrival;
   onOpenChannelByName?: (channelName: string) => void;
-  onOpenKnowledge?: () => void;
+  onOpenKnowledge?: (moduleId?: string) => void;
   onOpenEvents?: () => void;
   onAskPrompt?: (prompt: string) => void;
   onDismiss?: () => void;
@@ -50,6 +50,8 @@ export function KitOnboardingWelcome(props: {
         setPreviewNotice(`Takes new members straight to #${point.target.name}.`);
       } else if (point.target.kind === "events") {
         setPreviewNotice("Takes new members straight to Events.");
+      } else if (point.target.moduleId) {
+        setPreviewNotice("Opens the first unfinished lesson in this course.");
       } else {
         setPreviewNotice("Takes new members straight to Courses & Knowledge.");
       }
@@ -61,7 +63,7 @@ export function KitOnboardingWelcome(props: {
       return;
     }
     if (point.target.kind === "knowledge") {
-      props.onOpenKnowledge?.();
+      props.onOpenKnowledge?.(point.target.moduleId);
       return;
     }
     if (point.target.kind === "events") {
@@ -76,8 +78,9 @@ export function KitOnboardingWelcome(props: {
   const intro = arrival.intro_post_enabled && !arrival.intro_posted
     ? arrival.starting_points.find(point => point.kind === "channel")
     : undefined;
-  const primary = intro ?? arrival.starting_points.find(point => point.kind !== "channel");
-  const otherPoints = arrival.starting_points.filter(point => point !== primary && point.kind !== "channel");
+  const eligible = arrival.starting_points.filter(point => point.kind !== "channel" || point === intro);
+  const primary = eligible.find(point => point.primary) ?? intro ?? eligible[0];
+  const otherPoints = eligible.filter(point => point !== primary);
   const pointButton = (point: OnboardingStartingPoint) => (
     <div className={cx("nrow")} key={point.key}>
       <button type="button" className={cx("nhead")} onClick={() => openPoint(point)}>
@@ -213,7 +216,7 @@ export function KitOnboardingActivePlan(props: {
   steps: OnboardingPersistedPlanStep[];
   onToggleStep: (stepKey: string, completed: boolean) => void;
   onOpenChannelByName?: (channelName: string) => void;
-  onOpenKnowledge?: () => void;
+  onOpenKnowledge?: (moduleId?: string) => void;
   onOpenEvents?: () => void;
   onDismiss: () => void;
 }) {
@@ -226,7 +229,7 @@ export function KitOnboardingActivePlan(props: {
       return;
     }
     if (step.target_kind === "knowledge") {
-      props.onOpenKnowledge?.();
+      props.onOpenKnowledge?.(step.target_value ?? undefined);
       return;
     }
     if (step.target_kind === "events") {

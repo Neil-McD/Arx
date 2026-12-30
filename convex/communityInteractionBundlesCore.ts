@@ -1,4 +1,5 @@
 import { type StoredInteractionActorType } from "../shared/communityAgentIdentity";
+import { COMMUNITY_WELCOME_TEXT, communityFounderWelcomeIdempotencyKey } from "../shared/communityFounderWelcome";
 import {
   normalizeIdValue,
   resolvePublicUserId,
@@ -526,6 +527,12 @@ export async function mapRootBundle(
   const recentReplyActorUserIds = Array.from(
     new Set(recentReplyPublicIds.filter((id): id is string => Boolean(id))),
   ).slice(0, MAX_RECENT_REPLY_ACTORS);
+  // Retire the old setup instructions in existing channels without rewriting
+  // posts, replies or pins. Only the machine-created, unedited welcome qualifies.
+  const legacyWelcome = root.actorType === "community_agent" && root.editedAt == null &&
+    root.idempotencyKey === composerIdempotencyKey(communityFounderWelcomeIdempotencyKey(root.communityId), "root", "community_agent") &&
+    blocks.length === 1 && blocks[0].blockType === "markdown_text" &&
+    blocks[0].text?.includes("To get going: invite people with Invite people");
   return {
     deduped,
     root: {
@@ -541,7 +548,7 @@ export async function mapRootBundle(
       status: root.status,
       visibility_scope: root.visibilityScope,
       title: root.title ?? null,
-      content_summary: root.contentSummary,
+      content_summary: legacyWelcome ? COMMUNITY_WELCOME_TEXT : root.contentSummary,
       reply_count: replyCount,
       reaction_summary: mapReactionSummary(root.reactionSummary),
       viewer_emojis: viewerEmojis ?? [],
@@ -559,7 +566,7 @@ export async function mapRootBundle(
       edited_at: typeof root.editedAt === "number" ? toIsoString(root.editedAt) : null,
       via_ai: root.viaAi === true,
     },
-    content_blocks: blocks.map(mapContentBlock),
+    content_blocks: legacyWelcome ? [{ ...mapContentBlock(blocks[0]), text: COMMUNITY_WELCOME_TEXT }] : blocks.map(mapContentBlock),
     embeds: [],
     mentions: mappedMentions,
     attachments,

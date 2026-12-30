@@ -42,6 +42,31 @@ function stubBrowser(args: {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Polynet distribution & acquisition attribution context', () => {
+  it.each(['tenant.authkit.app', 'authkit.app', 'api.workos.com', 'auth.workos.com'])(
+    'keeps a direct invitation direct on return from %s, including older saved sources',
+    (host) => {
+      const storage = stubBrowser({ pathname: '/c/direct' });
+      expect(captureDistributionAttributionFromLocation()).toBeNull();
+      stubBrowser({ pathname: '/c/direct', search: '?intent=join', referrer: `https://${host}/`, storage });
+      expect(captureDistributionAttributionFromLocation()).toBeNull();
+      expect(storage.size).toBe(0);
+      expect(resolveAcquisitionSource({ referrerHost: host }).source).toBe('direct');
+      expect(resolveAcquisitionSource({ referrerHost: host, utmSource: 'print_newsletter' }).label)
+        .toBe('Print Newsletter');
+    },
+  );
+
+  it('preserves a genuine source across hosted sign-in on mobile without leaking it to another community', () => {
+    const storage = stubBrowser({ pathname: '/m/c/garden', referrer: 'https://youtube.com/watch' });
+    captureDistributionAttributionFromLocation();
+    stubBrowser({ pathname: '/m/c/garden', search: '?intent=join', referrer: 'https://garden.authkit.app', storage });
+    captureDistributionAttributionFromLocation();
+    expect(readPersistedDistributionAttributionForCommunity('garden')).toEqual({ referrerHost: 'youtube.com' });
+    expect(readPersistedDistributionAttributionForCommunity('different')).toBeNull();
+    expect(resolveAcquisitionSource({ referrerHost: 'independent-authkit.app' }).source)
+      .toBe('site:independent-authkit.app');
+  });
+
   it('accepts opaque DE UUIDs alongside standard campaign, referral, and external referrer signals', () => {
     expect(parseDistributionAttributionSearch(`?de_aid=${AID}&de_cid=${CID}`)).toEqual({
       anonymousId: AID,

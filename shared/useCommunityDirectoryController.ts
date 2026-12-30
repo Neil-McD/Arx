@@ -16,7 +16,6 @@ export function useCommunityDirectoryController<SessionT extends SessionLike>(pa
   const [communityDirectoryMembers, setCommunityDirectoryMembers] = useState<
     CloudCommunityDirectoryMemberRow[]
   >([]);
-  const [communityDirectoryMemberCount, setCommunityDirectoryMemberCount] = useState<number | null>(null);
   const [presentationScope, setPresentationScope] = useState<string | null>(null);
   const communityDirectoryLoadSeqRef = useRef(0);
   const presentationScopeRef = useRef<string | null>(null);
@@ -63,7 +62,6 @@ export function useCommunityDirectoryController<SessionT extends SessionLike>(pa
       const stableRows = reuseEquivalentValue(communityDirectoryMembersRef.current, page.rows);
       communityDirectoryMembersRef.current = stableRows;
       setCommunityDirectoryMembers(stableRows);
-      setCommunityDirectoryMemberCount(page.totalCount);
       return true;
     } catch {
       // Best-effort mention/profile hydration. Keep the last scoped snapshot;
@@ -77,7 +75,6 @@ export function useCommunityDirectoryController<SessionT extends SessionLike>(pa
   );
   return {
     communityDirectoryMembers: isPresentationScoped ? communityDirectoryMembers : [],
-    communityDirectoryMemberCount: isPresentationScoped ? communityDirectoryMemberCount : null,
     loadCommunityDirectoryMembers,
   };
 }

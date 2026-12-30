@@ -352,7 +352,7 @@ async function seedCommunityFixture(
       updatedAt: nowMs - 1_000,
     });
 
-    await ctx.db.insert("communityChannels", {
+    const generalId = await ctx.db.insert("communityChannels", {
       communityId,
       name: "General",
       slug: "general",
@@ -366,7 +366,7 @@ async function seedCommunityFixture(
       updatedAt: nowMs - 9_000,
     });
 
-    await ctx.db.insert("communityChannels", {
+    const introId = await ctx.db.insert("communityChannels", {
       communityId,
       name: "Introductions",
       slug: "introductions",
@@ -403,7 +403,7 @@ async function seedCommunityFixture(
       updatedAt: nowMs - 8_000,
     });
 
-    await ctx.db.insert("communityResources", {
+    const lessonId = await ctx.db.insert("communityResources", {
       communityId,
       moduleId,
       title: "Day 1 Setup",
@@ -462,11 +462,88 @@ async function seedCommunityFixture(
       updatedAt: nowMs - 5_000,
     } as any);
 
-    return { ownerId, memberId, adminId, outsiderId, communityId, membershipId };
+    return { ownerId, memberId, adminId, outsiderId, communityId, membershipId, moduleId, lessonId, introId, generalId };
   });
 }
 
 describe("communityOnboarding Slice 1", () => {
+  test("a single live course leads to its first lesson, then Home resumes the first gap in course order", async () => {
+    const t = convexTest(schema, modules);
+    const { communityId, ownerId, memberId, moduleId, lessonId } = await seedCommunityFixture(t, "free");
+    const viewer = t.withIdentity({ subject: "member-free" });
+    const arrival = () => viewer.query(api.communityOnboarding.getMemberOnboardingArrival, { communityId });
+    const steps = () => viewer.query(api.communityHomeMoments.getMemberHomeSteps, { communityId });
+    const progressOnly = () => viewer.query(api.communityHomeMoments.getMemberHomeSteps, { communityId, courseOnly: true });
+    const now = Date.now();
+    const { second, last, other } = await t.run(async (ctx) => {
+      const other = await ctx.db.insert("communityResourceModules", {
+        communityId, createdByUserId: ownerId, status: "draft", name: "Unreleased", sortOrder: -1,
+        createdAt: now, updatedAt: now,
+      });
+      const add = (order: number, title: string, course = moduleId) => ctx.db.insert("communityResources", {
+        communityId, moduleId: course, title, type: "note", role: "page", status: "published", pinned: false,
+        sortOrder: order, bodyMd: "Reading", createdByUserId: ownerId, createdAt: now, updatedAt: now,
+      });
+      await add(0, "Private draft", other);
+      const last = await add(2, "Last");
+      const second = await add(1, "Middle");
+      return { second, last, other };
+    });
+    const welcome = await arrival();
+    expect(await progressOnly()).toEqual([]);
+    expect(welcome.starting_points[0]).toMatchObject({
+      primary: true, title: "Start Quickstart", detail: "Lesson 1 of 3 · Day 1 Setup",
+      target: { kind: "knowledge", moduleId },
+    });
+    expect(JSON.stringify(welcome)).not.toContain("Unreleased");
+    await t.run(async ctx => { await ctx.db.patch(other, { status: "live" }); });
+    expect((await arrival()).starting_points[0].primary).toBe(false);
+    await t.run(async ctx => { await ctx.db.patch(other, { status: "draft" }); });
+    const finish = (id: typeof lessonId) => t.run(async ctx => {
+      await ctx.db.insert("communityLessonProgress", { communityId, userId: memberId, resourceId: id, completedAt: Date.now() });
+    });
+    await finish(lessonId);
+    await finish(last);
+    expect((await arrival()).show).toBe(false);
+    expect((await steps())[0]).toMatchObject({
+      kind: "continue_lesson", detail: "Lesson 2 of 3: Middle.", target: { kind: "knowledge", moduleId },
+    });
+    expect(await progressOnly()).toEqual([(await steps())[0]]);
+    await t.run(async ctx => { await ctx.db.patch(moduleId, { status: "draft" }); });
+    expect((await steps()).some(s => s.kind === "continue_lesson")).toBe(false);
+    await t.run(async ctx => { await ctx.db.patch(moduleId, { status: "live" }); });
+    await finish(second);
+    expect(await progressOnly()).toEqual([]);
+    expect((await steps()).some(s => s.kind === "continue_lesson")).toBe(false);
+    await expect(t.withIdentity({ subject: "outsider-free" })
+      .query(api.communityHomeMoments.getMemberHomeSteps, { communityId })).rejects.toThrow();
+  });
+
+  test("arrival and later Home suggestions honor the intro room and skip read-only, private or disabled introductions", async () => {
+    const t = convexTest(schema, modules);
+    const { communityId, moduleId, introId, generalId } = await seedCommunityFixture(t, "free");
+    const viewer = t.withIdentity({ subject: "member-free" });
+    const owner = t.withIdentity({ subject: "owner-free" });
+    await t.run(async ctx => { await ctx.db.patch(moduleId, { status: "draft" }); });
+    const check = async (name: string | null) => {
+      const arrival = await viewer.query(api.communityOnboarding.getMemberOnboardingArrival, { communityId });
+      const steps = await viewer.query(api.communityHomeMoments.getMemberHomeSteps, { communityId });
+      const target = name ? { kind: "channel", name } : undefined;
+      expect(arrival.starting_points.find(p => p.kind === "channel")?.target).toEqual(target);
+      expect(steps.find(s => s.kind === "say_hello")?.target).toEqual(target);
+      expect(arrival.starting_points.some(p => p.title.includes("Quickstart"))).toBe(false);
+    };
+    await check("Introductions");
+    await owner.mutation(api.communityOnboarding.updateCommunityOnboardingSettings, { communityId, introChannelId: generalId });
+    await check("General");
+    await t.run(async ctx => { await ctx.db.patch(generalId, { postingPolicy: "managers" }); });
+    await check("Introductions");
+    await t.run(async ctx => { await ctx.db.patch(introId, { accessMode: "restricted" }); });
+    await check(null);
+    await t.run(async ctx => { await ctx.db.patch(generalId, { postingPolicy: "members" }); });
+    await owner.mutation(api.communityOnboarding.updateCommunityOnboardingSettings, { communityId, introPostEnabled: false });
+    await check(null);
+  });
   test("normalizes welcome notes, rejects unsafe app URLs, and builds calm defaults", () => {
     expect(normalizeOnboardingWelcomeNote("   ")).toBeNull();
     expect(
@@ -1393,6 +1470,38 @@ describe("communityOnboarding Slice 1", () => {
     );
     expect(afterContextCos.show).toBe(false);
     expect(afterContextCos.mode).toBe("none");
+  });
+
+  test("a saved course opens and checks off only its own live lessons, then disappears if unpublished", async () => {
+    const t = convexTest(schema, modules);
+    const { communityId, moduleId, lessonId, ownerId } = await seedCommunityFixture(t, "chief_of_staff");
+    const member = t.withIdentity({ subject: "member-chief_of_staff" });
+    const plan = async () => (await member.query(api.communityOnboarding.getMemberOnboardingArrival, { communityId })).starting_plan_steps;
+    const finish = (resourceId: string) => member.mutation(api.communityLessonProgress.setMyLessonDone, {
+      communityId, resourceId, done: true,
+    });
+    const otherLesson = await t.run(async ctx => {
+      const now = Date.now();
+      const otherId = await ctx.db.insert("communityResourceModules", {
+        communityId, name: "Another course", sortOrder: 1, status: "live",
+        createdByUserId: ownerId, createdAt: now, updatedAt: now,
+      });
+      return ctx.db.insert("communityResources", {
+        communityId, moduleId: otherId, title: "Elsewhere", role: "page", type: "note", status: "published",
+        sortOrder: 0, pinned: false, bodyMd: "Another lesson", createdByUserId: ownerId, createdAt: now, updatedAt: now,
+      });
+    });
+    await member.mutation(api.communityOnboarding.completeMemberConciergeOnboarding, {
+      communityId, facts: [], postIntro: false,
+      startingPlanSteps: [{ key: "course", kind: "course", title: "Start Quickstart", detail: "Day 1 Setup",
+        targetKind: "knowledge", targetValue: moduleId }],
+    });
+    await finish(otherLesson);
+    expect(await plan()).toMatchObject([{ target_value: moduleId, completed_at: null }]);
+    await finish(lessonId);
+    expect(await plan()).toMatchObject([{ target_value: moduleId, completed_at: expect.any(Number) }]);
+    await t.run(async ctx => { await ctx.db.patch(moduleId, { status: "draft" }); });
+    expect(await plan()).toEqual([]);
   });
 
   test("auto-checks starting plan boxes when the member posts in the target channel or completes a lesson", async () => {

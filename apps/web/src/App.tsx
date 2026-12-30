@@ -566,10 +566,7 @@ export default function App() {
     isSetting: isSettingCommunityFreeAccessMode,
     error: communityFreeAccessModeError,
   } = communityAdministration.freeAccess;
-  const {
-    communityDirectoryMembers,
-    communityDirectoryMemberCount,
-  } = communityAdministration.directory;
+  const { communityDirectoryMembers } = communityAdministration.directory;
   const {
     activeCommunityAccess,
     memberPreview,
@@ -1327,7 +1324,7 @@ export default function App() {
       hasResolvedCommunities,
       isLoadingCommunities,
       sessionUserId: canonicalSessionUserId,
-      communityMemberCount: communityDirectoryMemberCount ?? activeCommunitySocialMemberCount,
+      communityMemberCount: activeCommunitySocialMemberCount,
       isResolvingCommunityAccess: isLoadingCommunityAccess,
       communityAccessLoadError,
       onRetryCommunityAccess: retryActiveCommunityAccess,
@@ -1621,12 +1618,7 @@ export default function App() {
       canViewMembersActiveCommunity
         ? activeCommunityPresenceSummary?.online_faces ?? []
         : [],
-    activeCommunityMemberCount:
-      canViewMembersActiveCommunity
-        ? communityDirectoryMemberCount ??
-          activeCommunityPresenceSummary?.member_count ??
-          null
-        : null,
+    activeCommunityMemberCount: canViewMembersActiveCommunity ? activeCommunitySocialMemberCount : null,
     canOpenMobileMembers: canViewMembersActiveCommunity,
     handleExitMobileSettings,
     handleCloseMobileThreadPage: handleCloseCommunityInteractionDrawer,

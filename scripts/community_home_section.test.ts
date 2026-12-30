@@ -171,19 +171,21 @@ test("a host's rows open the right place; without a guide each says what a guide
 
 test("a member's list is everything that is for them, the first one first", () => {
   const all = memberNextSteps({
-    courseInProgress: { course: "Start Here", lessonNumber: 3, total: 5, lessonTitle: "Your first workflow" },
+    courseInProgress: { moduleId: "course-1", course: "Start Here", lessonNumber: 3, total: 5, lessonTitle: "Your first workflow" },
     hasPosted: false, joinedRecently: true, generalChannel: "General",
     nextEvent: { title: "Office hours", startsAt: "2026-11-19T22:00:00.000Z" },
   });
   expect(all.map((step) => [step.kind, step.title, step.action])).toEqual([
-    ["say_hello", "Say hello in #General", "Say hello"],
     ["continue_lesson", "Continue Start Here", "Continue"],
+    ["say_hello", "Say hello in #General", "Say hello"],
     ["next_event", "Office hours is coming up", "See the event"],
   ]);
   const actions = { onOpenJoinRequests: vi.fn(), onOpenChannelByName: vi.fn(), onOpenEvents: vi.fn(), onOpenKnowledge: vi.fn() };
   const rows = memberThingsFor(all, actions);
   expect(rows.map((row) => Boolean(row.strong))).toEqual([true, false, false]);
   expect(rows.every((row) => row.onNotNow === undefined)).toBe(true);
+  rows[0].onAction();
+  expect(actions.onOpenKnowledge).toHaveBeenCalledWith("course-1");
   rows[2].onAction();
   expect(actions.onOpenEvents).toHaveBeenCalledOnce();
   // Someone settled in with nothing on: nothing is for them, and no list is drawn.

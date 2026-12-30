@@ -51,6 +51,7 @@ function Face(props: {
 }
 
 export function KitMembersDirectory(props: {
+  memberCount?: number | null;
   onMessage?: (userId: string) => void;
   profileContainer: HTMLElement | null;
   getAvatarColor: (id: string) => string;
@@ -76,10 +77,10 @@ export function KitMembersDirectory(props: {
     if (!scope) return;
     let cancelled = false;
     listCloudCommunityMemberDirectory({ session: scope.session, communityId: scope.communityId })
-      .then((next) => { if (!cancelled) setRows(next); })
+      .then((next) => { if (!cancelled) { setRows(next); setFailed(false); } })
       .catch(() => { if (!cancelled) setFailed(true); });
     return () => { cancelled = true; };
-  }, [scope?.session, scope?.communityId]);
+  }, [scope?.session, scope?.communityId, props.memberCount]);
 
   // The host opens first: the person a newcomer most wants to know.
   useEffect(() => {
@@ -96,7 +97,7 @@ export function KitMembersDirectory(props: {
       .then((next) => { if (!cancelled) setProfile(next); })
       .catch(() => { if (!cancelled) setProfile(null); });
     return () => { cancelled = true; };
-  }, [scope?.session, scope?.communityId, openKey]);
+  }, [scope?.session, scope?.communityId, openKey, props.memberCount]);
 
   const shown = useMemo(() => (rows ? memberDirectoryRowsFor(rows, filter, search) : []), [rows, filter, search]);
   const hereCount = rows?.filter((row) => row.here_now).length ?? 0;

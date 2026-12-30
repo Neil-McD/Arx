@@ -23,7 +23,7 @@ export type MemberOnboardingDisplayMode =
 
 export type OnboardingStartingPointTarget =
   | { kind: "channel"; name: string }
-  | { kind: "knowledge" }
+  | { kind: "knowledge"; moduleId?: string }
   | { kind: "events" }
   | { kind: "app"; url: string; name: string };
 
@@ -33,6 +33,7 @@ export type OnboardingStartingPoint = {
   title: string;
   detail: string;
   target: OnboardingStartingPointTarget;
+  primary?: boolean;
   // ISO timestamp formatted in the reader's local timezone by the UI.
   when?: string;
 };
@@ -303,12 +304,16 @@ export function buildConciergeQuickReplies(): string[] {
   return ["Just getting started", "Already building something", "Mostly looking around"];
 }
 
+export type OnboardingStarterCourse = {
+  moduleId: string;
+  moduleName: string;
+  onlyCourse: boolean;
+  firstLessonTitle?: string | null;
+  totalLessons: number;
+};
+
 export function buildOnboardingStartingPoints(input: {
-  starterCourse?: {
-    moduleName: string;
-    firstLessonTitle?: string | null;
-    totalLessons: number;
-  } | null;
+  starterCourse?: OnboardingStarterCourse | null;
   introChannelName?: string | null;
   nextEvent?: {
     title: string;
@@ -333,7 +338,8 @@ export function buildOnboardingStartingPoints(input: {
       detail: lessonTitle
         ? `Lesson 1 of ${total} · ${lessonTitle}`
         : `${total} ${total === 1 ? "lesson" : "lessons"} ready in Courses`,
-      target: { kind: "knowledge" },
+      target: { kind: "knowledge", moduleId: input.starterCourse.moduleId },
+      primary: input.starterCourse.onlyCourse,
     });
   }
 
@@ -448,7 +454,7 @@ function toPersistedStep(
         ? point.target.name
         : point.target.kind === "app"
           ? point.target.url
-          : null,
+          : point.target.kind === "knowledge" ? point.target.moduleId ?? null : null,
     completed_at: null,
   };
 }
@@ -1083,11 +1089,7 @@ export function buildCommunityOnboardingArrival(input: {
   oneLiner?: string | null;
   description?: string | null;
   stageOneGoal?: string | null;
-  starterCourse?: {
-    moduleName: string;
-    firstLessonTitle?: string | null;
-    totalLessons: number;
-  } | null;
+  starterCourse?: OnboardingStarterCourse | null;
   introChannelId?: string | null;
   introChannelName?: string | null;
   introPostEnabled?: boolean;
@@ -1116,7 +1118,7 @@ export function buildCommunityOnboardingArrival(input: {
 
   const startingPoints = buildOnboardingStartingPoints({
     starterCourse: input.starterCourse,
-    introChannelName: input.introChannelName,
+    introChannelName: input.introPostEnabled === false || input.introPosted ? null : input.introChannelName,
     nextEvent: input.nextEvent,
     connectedApp: input.connectedApp,
     hasKnowledge: input.hasKnowledge,

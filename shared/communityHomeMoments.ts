@@ -109,15 +109,13 @@ export type MemberNextStep = {
   title: string;
   detail: string;
   action: string;
-  target: { kind: "knowledge" } | { kind: "channel"; name: string } | { kind: "events" };
+  target: { kind: "knowledge"; moduleId?: string } | { kind: "channel"; name: string } | { kind: "events" };
   when?: string;
 };
 
-// Everything that is for this member now, most useful first: say hello when
-// new, the lesson they are on, the event that is near. Home shows them as its
-// "For you" list.
+// A member who has already started a course can get back to it first.
 export function memberNextSteps(args: {
-  courseInProgress: { course: string; lessonNumber: number; total: number; lessonTitle: string } | null;
+  courseInProgress: { moduleId: string; course: string; lessonNumber: number; total: number; lessonTitle: string } | null;
   hasPosted: boolean;
   joinedRecently: boolean;
   generalChannel: string | null;
@@ -133,10 +131,10 @@ export function memberNextSteps(args: {
   }
   if (args.courseInProgress) {
     const course = args.courseInProgress;
-    steps.push({
+    steps.unshift({
       kind: "continue_lesson", title: `Continue ${course.course}`,
       detail: `Lesson ${course.lessonNumber} of ${course.total}: ${course.lessonTitle}.`,
-      action: "Continue", target: { kind: "knowledge" },
+      action: "Continue", target: { kind: "knowledge", moduleId: course.moduleId },
     });
   }
   if (args.nextEvent) {

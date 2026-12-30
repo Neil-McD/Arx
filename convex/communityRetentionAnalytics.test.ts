@@ -623,6 +623,8 @@ describe("Slice 4A: getCommunityRetentionAnalytics Convex query", () => {
         { sub: "m_ref_1", active: false, patch: { attributionReferralCode: "alex" } },
         { sub: "m_site_1", active: true, patch: { attributionReferrerHost: "mycoolapp.com" } },
         { sub: "m_direct_1", active: true, patch: {} },
+        { sub: "m_login", active: false, patch: { attributionReferrerHost: "example.authkit.app" } },
+        { sub: "m_tagged", active: true, patch: { attributionReferrerHost: "example.authkit.app", attributionUtmSource: "print_newsletter" } },
       ];
 
       for (const seed of seeds) {
@@ -657,10 +659,14 @@ describe("Slice 4A: getCommunityRetentionAnalytics Convex query", () => {
 
     expect(analytics.by_source.map((r: any) => ({ source: r.source, label: r.label, members: r.members }))).toEqual([
       { source: "youtube", label: "YouTube", members: 2 },
+      { source: "direct", label: "Direct & organic", members: 2 },
       { source: "distribution_engineer", label: "Distribution Engineer", members: 1 },
       { source: "site:mycoolapp.com", label: "mycoolapp.com", members: 1 },
+      { source: "utm:print_newsletter", label: "Print Newsletter", members: 1 },
       { source: "referral", label: "Referral", members: 1 },
-      { source: "direct", label: "Direct & organic", members: 1 },
     ]);
+    expect(analytics.by_source.find((r: any) => r.source === "direct")).toMatchObject({
+      members: 2, retained_members: 1, retention_rate: 0.5,
+    });
   });
 });

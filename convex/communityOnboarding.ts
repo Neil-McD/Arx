@@ -9,11 +9,10 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { communityAgentIsOn } from "./communityApps";
 import {
-  communityResourceIsLiveModulePage,
   communityResourceModuleIsLive,
   getUniqueCommunityMembershipByPair,
   normalizeCommunityRoleForOutput,
@@ -22,6 +21,8 @@ import {
   requireCommunityManager,
   resolveCommunityBrandingFields,
 } from "./communityCore";
+import { memberVisibleLessons } from "./communityLessonProgress";
+import { CHANNELS_SCAN_CAP, listMemberWritableChannels, resolveIntroChannel } from "./communityOnboardingChannels";
 import { eventViewer, visibleEvents } from "./communityEventAudience";
 import {
   expandCommunityEventRows,
@@ -37,6 +38,7 @@ import { deliverOnboardingExchangeToMemberCommunityThread } from "./threads";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import { renderCommunityHandbook } from "../shared/communityHandbook";
 import {
+  type OnboardingStarterCourse,
   buildCommunityOnboardingArrival,
   buildDefaultLearningFocus,
   buildDefaultWelcomeNote,
@@ -68,8 +70,6 @@ const DAY_MS = 86_400_000;
 const RETURNING_MEMBER_PRESENCE_AGE_MS = 12 * 60 * 60_000;
 const EVENT_LOOKAHEAD_DAYS = 14;
 const MODULES_SCAN_CAP = 30;
-const LESSONS_SCAN_CAP = 80;
-const CHANNELS_SCAN_CAP = 50;
 const APPS_SCAN_CAP = 20;
 const MAX_STORED_PLAN_STEPS = 4;
 const MAX_CHAT_TURNS = 8;
@@ -159,120 +159,28 @@ async function resolveCommunityOnboardingTier(
   return { tier, agentOn };
 }
 
-async function listMemberWritableChannels(
-  ctx: any,
-  communityId: any,
-): Promise<Array<{ id: Id<"communityChannels">; name: string; slug: string; systemRole?: string }>> {
-  const channels = await ctx.db
-    .query("communityChannels")
-    .withIndex("by_community_access_status_position", (q: any) =>
-      q
-        .eq("communityId", communityId)
-        .eq("accessMode", "all_members")
-        .eq("status", "active"),
-    )
-    .take(CHANNELS_SCAN_CAP);
-
-  return channels
-    .filter((ch: any) => ch.postingPolicy === "members")
-    .map((ch: any) => ({
-      id: ch._id as Id<"communityChannels">,
-      name: String(ch.name ?? "general"),
-      slug: String(ch.slug ?? ch.name ?? "general").trim().toLowerCase(),
-      systemRole: ch.systemRole ? String(ch.systemRole) : undefined,
-    }));
-}
-
-async function resolveIntroChannel(
-  ctx: any,
-  communityId: any,
-  configIntroChannelId?: any,
-): Promise<{ id: Id<"communityChannels">; name: string } | null> {
-  if (configIntroChannelId) {
-    const configured = await ctx.db.get(configIntroChannelId);
-    if (
-      configured &&
-      String(configured.communityId) === String(communityId) &&
-      configured.status === "active" &&
-      configured.accessMode === "all_members" &&
-      configured.postingPolicy === "members"
-    ) {
-      return { id: configured._id, name: String(configured.name ?? "general") };
-    }
-  }
-
-  const memberWritable = await listMemberWritableChannels(ctx, communityId);
-  const introNamed = memberWritable.find(
-    (ch) => ch.slug === "introductions" || ch.slug === "intro" || ch.slug === "welcome",
-  );
-  if (introNamed) {
-    return { id: introNamed.id, name: introNamed.name };
-  }
-  const general =
-    memberWritable.find((ch) => ch.systemRole === "general") ?? memberWritable[0];
-  if (general) {
-    return { id: general.id, name: general.name };
-  }
-
-  const allPublic = await ctx.db
-    .query("communityChannels")
-    .withIndex("by_community_access_status_position", (q: any) =>
-      q
-        .eq("communityId", communityId)
-        .eq("accessMode", "all_members")
-        .eq("status", "active"),
-    )
-    .take(5);
-  const fallback =
-    allPublic.find((ch: any) => ch.systemRole === "general") ?? allPublic[0];
-  return fallback ? { id: fallback._id, name: String(fallback.name ?? "general") } : null;
-}
-
 async function resolveStarterCourse(
-  ctx: any,
-  communityId: any,
+  ctx: QueryCtx,
+  communityId: Id<"communities">,
 ): Promise<{
-  starterCourse: {
-    moduleName: string;
-    firstLessonTitle: string | null;
-    totalLessons: number;
-  } | null;
+  starterCourse: OnboardingStarterCourse | null;
   hasKnowledge: boolean;
 }> {
-  const modules = (
-    await ctx.db
-      .query("communityResourceModules")
-      .withIndex("by_community_sortOrder", (q: any) => q.eq("communityId", communityId))
-      .take(MODULES_SCAN_CAP)
-  )
-    .filter((mod: any) => communityResourceModuleIsLive(mod))
-    .sort(
-      (a: any, b: any) =>
-        (a.sortOrder ?? Number.MAX_SAFE_INTEGER) -
-          (b.sortOrder ?? Number.MAX_SAFE_INTEGER) || a.createdAt - b.createdAt,
-    );
+  const candidates = await ctx.db
+    .query("communityResourceModules")
+    .withIndex("by_community_sortOrder", (q) => q.eq("communityId", communityId))
+    .take(MODULES_SCAN_CAP + 1);
+  const modules = candidates.slice(0, MODULES_SCAN_CAP)
+    .filter(communityResourceModuleIsLive)
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt || a._id.localeCompare(b._id));
 
   for (const mod of modules) {
-    const liveSet = new Set([normalizeIdValue(mod._id)]);
-    const lessons = (
-      await ctx.db
-        .query("communityResources")
-        .withIndex("by_community_module", (q: any) =>
-          q.eq("communityId", communityId).eq("moduleId", mod._id),
-        )
-        .take(LESSONS_SCAN_CAP)
-    )
-      .filter((row: any) => communityResourceIsLiveModulePage(row, liveSet))
-      .sort(
-        (a: any, b: any) =>
-          (a.sortOrder ?? Number.MAX_SAFE_INTEGER) -
-            (b.sortOrder ?? Number.MAX_SAFE_INTEGER) ||
-          a.createdAt - b.createdAt,
-      );
-
+    const lessons = await memberVisibleLessons(ctx, communityId, mod);
     if (lessons.length > 0) {
       return {
         starterCourse: {
+          moduleId: String(mod._id),
+          onlyCourse: modules.length === 1 && candidates.length <= MODULES_SCAN_CAP,
           moduleName: String(mod.name ?? "Quickstart"),
           firstLessonTitle: lessons[0]?.title ? String(lessons[0].title) : null,
           totalLessons: lessons.length,
@@ -605,6 +513,25 @@ function stepMatchesChannelName(
   return stepTarget === candidate;
 }
 
+// A saved course can be unpublished between visits. Keep only live targets
+// and count progress from the specific course, even in a multi-course plan.
+async function reconcileCourseTarget(
+  ctx: QueryCtx, communityId: Id<"communities">, userId: Id<"users">, step: OnboardingPersistedPlanStep,
+): Promise<OnboardingPersistedPlanStep | null> {
+  if (step.target_kind !== "knowledge" || !step.target_value) return step;
+  const moduleId = ctx.db.normalizeId("communityResourceModules", step.target_value);
+  if (!moduleId) return null;
+  const lessons = await memberVisibleLessons(ctx, communityId, await ctx.db.get(moduleId));
+  if (!lessons.length) return null;
+  if (step.completed_at !== null) return step;
+  const progress = await ctx.db.query("communityCourseProgress")
+    .withIndex("by_community_module_user", q => q.eq("communityId", communityId).eq("moduleId", moduleId).eq("userId", userId))
+    .first();
+  return progress && lessons.some(lesson => progress.doneResourceIds.includes(lesson._id))
+    ? { ...step, completed_at: progress.lastCompletedAt }
+    : step;
+}
+
 async function reconcileStartingPlanStepsWithMemberActivity(args: {
   ctx: any;
   communityId: any;
@@ -612,7 +539,9 @@ async function reconcileStartingPlanStepsWithMemberActivity(args: {
   steps: OnboardingPersistedPlanStep[];
   introPostedAt?: number | null;
 }): Promise<OnboardingPersistedPlanStep[]> {
-  const { ctx, communityId, userId, steps, introPostedAt } = args;
+  const { ctx, communityId, userId, introPostedAt } = args;
+  const steps = (await Promise.all(args.steps.map(step => reconcileCourseTarget(ctx, communityId, userId, step))))
+    .filter((step): step is OnboardingPersistedPlanStep => step !== null);
   if (steps.length === 0 || steps.every((step) => step.completed_at !== null)) {
     return steps;
   }
@@ -622,9 +551,10 @@ async function reconcileStartingPlanStepsWithMemberActivity(args: {
       step.completed_at === null &&
       (step.kind === "channel" || step.target_kind === "channel"),
   );
+  // Older plans linked to the whole library. Preserve their original rule.
   const needsCourseCheck = steps.some(
     (step) =>
-      step.completed_at === null &&
+      step.completed_at === null && !step.target_value &&
       (step.kind === "course" || step.target_kind === "knowledge"),
   );
 
@@ -738,7 +668,7 @@ async function reconcileStartingPlanStepsWithMemberActivity(args: {
       return matchedAt !== null ? { ...step, completed_at: matchedAt } : step;
     }
 
-    if (step.kind === "course" || step.target_kind === "knowledge") {
+    if (!step.target_value && (step.kind === "course" || step.target_kind === "knowledge")) {
       return lessonCompletedAt !== null
         ? { ...step, completed_at: lessonCompletedAt }
         : step;

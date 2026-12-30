@@ -98,7 +98,7 @@ export type WebCommunityHomeSectionProps = {
   onOpenMembers?: () => void;
   onOpenChannelByName: (channelName: string) => void;
   onOpenEvents: () => void;
-  onOpenKnowledge?: () => void;
+  onOpenKnowledge?: (moduleId?: string) => void;
   // A tag line opens its message (the thread, in its channel or pod); the
   // "and N more" line opens the next one's room (rootId null).
   onOpenTag?: (channelSlug: string, rootId: string | null) => void;
@@ -123,8 +123,7 @@ export type WebCommunityHomeSectionProps = {
     hasConversation?: boolean;
   } | null;
   // Whether the community's agent is on (docs/specs/community-agent-gateway-v0.md).
-  // Off: no brief and nothing "for you"; a host's noticed rows say what a
-  // guide would do, and the first offers to turn it on.
+  // Off: no brief. The member's own lesson progress is available on every tier.
   agentOn?: boolean;
   onTurnOnAgent?: () => void;
   // The people waiting to join, with approve and decline, so the host decides
@@ -181,7 +180,7 @@ type HomeTargets = Pick<WebCommunityHomeSectionProps, "onOpenJoinRequests" | "on
 function opener(target: OwnerNoticed["target"] | MemberNextStep["target"], actions: HomeTargets): () => void {
   return () => {
     if (target.kind === "channel") actions.onOpenChannelByName(target.name);
-    else if (target.kind === "knowledge") actions.onOpenKnowledge?.();
+    else if (target.kind === "knowledge") actions.onOpenKnowledge?.("moduleId" in target ? target.moduleId : undefined);
     else if (target.kind === "events") actions.onOpenEvents();
     // People who have joined are on the Members page; only requests are in its drawer.
     else (actions.onOpenMembers ?? actions.onOpenJoinRequests)();
@@ -402,10 +401,9 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
       const list = isHost
         ? fetchOwnerNoticed({ session, communityId: props.communityId }).then((rows) => { if (!cancelled) setNoticed(rows); })
           .catch(() => { if (!cancelled) setNoticed([]); })
-        : agentOn
-          ? fetchMemberHomeSteps({ session, communityId: props.communityId }).then((rows) => { if (!cancelled) setSteps(rows); })
-            .catch(() => { if (!cancelled) setSteps([]); })
-          : Promise.resolve().then(() => { if (!cancelled) setSteps([]); });
+        : fetchMemberHomeSteps({ session, communityId: props.communityId, courseOnly: !agentOn })
+            .then((rows) => { if (!cancelled) setSteps(rows); })
+            .catch(() => { if (!cancelled) setSteps([]); });
       const onboarding = isHost
         ? Promise.resolve().then(() => {
             if (!cancelled) {
@@ -823,7 +821,10 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
     ? hostThingsFor(effectiveNoticed, { agentOn, actions: props, onNotNow: notNow })
     : showOnboardingCard
       ? []
-      : memberThingsFor(steps ?? [], props);
+      : memberThingsFor((steps ?? []).filter(step => {
+          if (!agentOn) return step.kind === "continue_lesson";
+          return step.kind !== "say_hello" || (onboardingArrival?.status !== "dismissed" && !onboardingArrival?.intro_posted);
+        }), props);
   const tagThings = tagThingsFor(shownTags, (channelSlug, rootId) => {
     setHeldTags(null);
     props.onOpenTag?.(channelSlug, rootId);
@@ -874,7 +875,7 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
         {!ready && !failed ? <PanelBlockSkeleton label="Loading home…" rows={2} compact /> : null}
         {ready && onboardingMode === "inline_welcome" && !kit.talking && onboardingArrival ? (
           <KitOnboardingWelcome
-            arrival={onboardingArrival}
+            arrival={{ ...onboardingArrival, active_member_count: props.presence?.member_count ?? onboardingArrival.active_member_count }}
             onOpenChannelByName={props.onOpenChannelByName}
             onOpenKnowledge={props.onOpenKnowledge}
             onOpenEvents={props.onOpenEvents}

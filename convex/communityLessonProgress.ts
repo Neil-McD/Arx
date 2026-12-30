@@ -7,7 +7,7 @@
 // not the guide in a channel or in a member's talk.
 import { v } from "convex/values";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
@@ -243,8 +243,10 @@ function classroomSortOrder(value: unknown): number {
 }
 
 // A course's lessons as members see them, in the host's order.
-async function memberVisibleLessons(ctx: any, communityId: any, module: any) {
-  if (!module || !communityResourceModuleIsLive(module)) return [];
+export async function memberVisibleLessons(
+  ctx: QueryCtx, communityId: Id<"communities">, module: Doc<"communityResourceModules"> | null,
+) {
+  if (!module || module.communityId !== communityId || !communityResourceModuleIsLive(module)) return [];
   const rows = await orderedMemberLessons(ctx, communityId, module._id, LESSONS_PER_COURSE_CAP * 2);
   return rows.slice(0, LESSONS_PER_COURSE_CAP);
 }

@@ -88,9 +88,9 @@ function RetentionAnalyticsSection(props: { retention: CommunityRetentionAnalyti
   }
 
   return (
-    <section className="analytics-v1-retention" aria-label="Retention and lifetime value">
+    <section className="analytics-v1-retention" aria-label="Membership, activation and lifetime value">
       <div className="analytics-v1-head">
-        <span className={cx("lab")}>Retention &amp; activation</span>
+        <span className={cx("lab")}>Membership &amp; activation</span>
         {retention.is_capped ? (
           <span className="analytics-v1-subnote">Latest {formatCount(retention.sampled_members)} members</span>
         ) : null}
@@ -104,7 +104,7 @@ function RetentionAnalyticsSection(props: { retention: CommunityRetentionAnalyti
           {hasAnyMembers && milestoneLift.length > 0 ? (
             <div className="analytics-v1-block">
               <span className={cx("lab")} style={{ display: "block", marginBottom: 10 }}>
-                Milestone retention lift
+                Active membership by milestone
               </span>
               <div className="analytics-v1-table">
                 {milestoneLift.map((row) => (
@@ -115,7 +115,7 @@ function RetentionAnalyticsSection(props: { retention: CommunityRetentionAnalyti
                     </div>
                     <div className="analytics-v1-row-metrics">
                       <span>
-                        <b>{ratePercent(row.completed_retention_rate)}</b> retained ({formatCount(row.completed_count)} done)
+                        <b>{ratePercent(row.completed_retention_rate)}</b> still members ({formatCount(row.completed_count)} done)
                         {showPaidColumns && row.completed_avg_ltv_base_units != null
                           ? ` · ${formatRetentionMoney(row.completed_avg_ltv_base_units)} avg LTV`
                           : ""}
@@ -129,7 +129,7 @@ function RetentionAnalyticsSection(props: { retention: CommunityRetentionAnalyti
                     </div>
                     {row.retention_lift_multiple != null ? (
                       <span className={`analytics-v1-lift${row.retention_lift_multiple >= 1.2 ? " is-pos" : ""}`}>
-                        {row.retention_lift_multiple}× retention
+                        {row.retention_lift_multiple}× active rate
                       </span>
                     ) : null}
                   </div>
@@ -152,7 +152,7 @@ function RetentionAnalyticsSection(props: { retention: CommunityRetentionAnalyti
                     </div>
                     <div className="analytics-v1-row-metrics">
                       <span>
-                        <b>{ratePercent(row.activation_rate)}</b> activated · <b>{ratePercent(row.retention_rate)}</b> retained
+                        <b>{ratePercent(row.activation_rate)}</b> activated · Active memberships <b>{formatCount(row.retained_members)} of {formatCount(row.members)}</b>
                       </span>
                       {showPaidColumns ? (
                         <em>

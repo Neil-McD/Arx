@@ -732,7 +732,7 @@ function WelcomeLab() {
     founderName: "Neil McDevitt",
     activeMemberCount: 97,
     customWelcomeNote: params.get("note"),
-    starterCourse: { moduleName: "Moving your group over", firstLessonTitle: "Bring your members with you", totalLessons: 3 },
+    starterCourse: { moduleId: "moving", onlyCourse: true, moduleName: "Moving your group over", firstLessonTitle: "Bring your members with you", totalLessons: 3 },
     introChannelId: "intro",
     introChannelName: "introductions",
     introPostEnabled: true,

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { proveCommunityEntryRecovery } from "./fixtures/communityEntryRecovery.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(
@@ -34,6 +34,7 @@ const mocks = {
   ]),
   "shared/cloudFounderBillingGateway.ts": `export const EMPTY_FOUNDER_BILLING_OVERVIEW = { communities: [] };\n${gateway(["loadCloudFounderBillingOverview", "startCloudFounderBillingPortal", "startCloudFounderSubscriptionCheckout", "switchCloudFounderSubscriptionTier"])}`,
   "shared/cloudCommunityAdminGateway.ts": gateway([
+    "getCloudCommunityHomeSnapshot",
     "createCloudCommunity",
     "leaveCloudCommunity",
     "fetchCloudCommunitySettings",
@@ -44,6 +45,7 @@ const mocks = {
     "restoreCloudCommunityWithoutPayment",
     "banCloudCommunityMember",
     "fetchCloudCommunityAnalyticsSnapshot",
+    "fetchCloudCommunityMemberBillingHistory",
     "fetchCloudCommunityRetentionAnalytics",
     "removeCloudCommunityMember",
     "setCloudCommunityMemberRole",
@@ -68,7 +70,18 @@ const mocks = {
     "restoreCloudCommunityEvent",
   ]),
   "shared/cloudCommunityAccessGateway.ts": `export * from "./cloudCommunityAccessGateway.ts?real";
-    ${gateway(["fetchCloudMyCommunityAccessBySlug"])}`,
+    ${gateway(["fetchCloudMyCommunityAccessBySlug", "fetchCloudMyCommunityAccessById"])}`,
+  "shared/cloudPublicFunnelGateway.ts": `export * from "./cloudPublicFunnelGateway.ts?real";
+    ${gateway(["refreshCloudCommunityPresence"])}`,
+  "shared/cloudCommunityHomeMomentsGateway.ts": gateway(["fetchMemberHomeSteps"]),
+  "shared/cloudCommunityMemberRecordsGateway.ts": `export * from "./cloudCommunityMemberRecordsGateway.ts?real";
+    ${gateway(["listCloudCommunityMemberDirectory", "getCloudCommunityMemberProfile"])}`,
+  "shared/cloudCommunityOnboardingGateway.ts": `export * from "./cloudCommunityOnboardingGateway.ts?real";
+    ${gateway(["fetchMemberOnboardingArrival", "dismissMemberOnboardingArrival"])}`,
+  "shared/cloudCommunityClassroomGateway.ts": `export * from "./cloudCommunityClassroomGateway.ts?real";
+    ${gateway(["fetchMyLessonProgress"])}`,
+  "shared/cloudCommunityNotesGateway.ts": `export * from "./cloudCommunityNotesGateway.ts?real";
+    ${gateway(["fetchCommunityNotes"])}`,
   "shared/cloudCommunityMembershipGateway.ts": gateway([
     "listCloudCommunityMembershipRows",
     "countCloudCommunityMembershipRows",
@@ -149,11 +162,15 @@ if (process.argv.includes("--preview-events")) {
 }
 let browser;
 try {
-  browser = await chromium.launch({ headless: true });
+  const useWebKit = process.argv.includes("--webkit");
+  browser = await (useWebKit ? webkit : chromium).launch({ headless: true });
   const page = await browser.newPage({
     viewport: { width: 1280, height: 900 },
   });
   const errors = [];
+  await page.exposeFunction("setMemberViewport", (phone) => page.setViewportSize(
+    phone ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+  ));
   let pendingImage;
   let imageReady = false;
   const imageBody =
@@ -189,7 +206,7 @@ try {
   if (!baseline) results.push(...await proveCommunityEntryRecovery(browser, join(root, "apps/web/index.html")));
   console.log(JSON.stringify({ results, errors }, null, 2));
   await writeFile(
-    join(output, baseline ? "baseline.json" : "results.json"),
+    join(output, baseline ? "baseline.json" : useWebKit ? "webkit-results.json" : "results.json"),
     JSON.stringify({ results, errors }, null, 2),
   );
   if (!baseline) {

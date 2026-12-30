@@ -37,11 +37,10 @@ import {
 } from "./communityMentionBroadcasts";
 import { CANONICAL_COMMUNITY_AGENT_KEY } from "../shared/communityAgentToolProtocol";
 import {
-  buildCommunityFounderWelcomeText,
+  COMMUNITY_WELCOME_TEXT,
   communityFounderWelcomeIdempotencyKey,
 } from "../shared/communityFounderWelcome";
 import { scheduleCommunityInteractionEvidenceSync } from "./communityInteractionEvidence";
-import { readCanonicalUserIdentityProjection } from "./profileCore";
 import {
   clearPinnedRootIfMatches,
   ensureReplyChannelMatchesRoot,
@@ -627,18 +626,15 @@ export const createCommunityAgentCanonicalInteractionInternal = internalMutation
       ) {
         throw new Error("community_founder_welcome_contract_invalid");
       }
-      const [community, founderIdentity] = await Promise.all([
+      const [community, founder] = await Promise.all([
         ctx.db.get(args.communityId),
-        readCanonicalUserIdentityProjection(ctx, args.userId),
+        ctx.db.get(args.userId),
       ]);
-      if (!community || String(community.ownerId) !== String(args.userId) || !founderIdentity) {
+      if (!community || String(community.ownerId) !== String(args.userId) || !founder) {
         throw new Error("community_founder_welcome_owner_required");
       }
       sponsorUserId = args.userId;
-      canonicalText = buildCommunityFounderWelcomeText({
-        founderDisplayName: founderIdentity.displayName,
-        communityName: community.name,
-      });
+      canonicalText = COMMUNITY_WELCOME_TEXT;
     } else if (args.trustedOwnerReply === true) {
       if (!args.rootId) throw new Error("community_trusted_owner_reply_root_required");
       const community = await ctx.db.get(args.communityId);

@@ -21,8 +21,10 @@ import {
 } from "../../../../shared/cloudPublicFunnelGateway";
 import {
   resolveAuthPresentationIdentity,
+  resolveAuthSubject,
   type AuthSessionLike,
 } from "../../../../shared/authSession";
+import { useLiveQuery } from "../../../../shared/liveQuery";
 import { reuseEquivalentValue } from "../../../../shared/reuseEquivalentValue";
 import {
   canPreviewAsMember,
@@ -279,13 +281,21 @@ export function useWebActiveCommunityShellController<SessionT>(params: {
     reloadActiveCommunityAccess,
   ]);
 
+  // A membership change is independent of the viewer's heartbeat. Keep the
+  // presence snapshot for faces and use the live total even while idle.
+  const authSubject = resolveAuthSubject(params.session as AuthSessionLike);
+  const liveCount = useLiveQuery<number | null>(params.session, "communityDirectory:getCommunityMemberCount",
+    authSubject && params.activeCommunityId && activeCommunityAccess?.can_read_chat
+      ? { authSubject, communityId: params.activeCommunityId } : null);
   const activeCommunityPresenceSummary = useMemo(() => {
     const communityId = String(params.activeCommunityId ?? "").trim();
     if (!communityId) return null;
-    if (activeCommunityPresenceSummaryState?.communityId !== communityId) return null;
-    if (activeCommunityPresenceSummaryState.sessionIdentity !== sessionIdentity) return null;
-    return activeCommunityPresenceSummaryState.summary;
-  }, [activeCommunityPresenceSummaryState, params.activeCommunityId, sessionIdentity]);
+    const snapshot = activeCommunityPresenceSummaryState?.communityId === communityId &&
+      activeCommunityPresenceSummaryState.sessionIdentity === sessionIdentity
+      ? activeCommunityPresenceSummaryState.summary : null;
+    if (liveCount.error || liveCount.data == null || liveCount.data === snapshot?.member_count) return snapshot;
+    return { ...snapshot, member_count: liveCount.data };
+  }, [activeCommunityPresenceSummaryState, params.activeCommunityId, sessionIdentity, liveCount.data, liveCount.error]);
   const isLoadingActiveCommunityPresence = Boolean(
     sessionIdentity &&
     params.activeCommunityId &&

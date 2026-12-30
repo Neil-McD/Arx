@@ -5,7 +5,7 @@ import type {
   CommunityPresenceSummary,
   UserProfile,
 } from "../../../../shared/communityTypes";
-import { buildCommunityThreadPath } from "../../../../shared/webAppRouteState";
+import { buildCommunityTabPath, buildCommunityThreadPath, readRouteId } from "../../../../shared/webAppRouteState";
 import type { WebCommunityAgentDock } from "../components/WebCommunityAgentDock";
 import type { buildWebShellChromeHostProps } from "./buildWebShellChromeHostProps";
 
@@ -140,8 +140,13 @@ export function buildWebCommunityAgentHomeProps(params: {
       params.leavePhoneHome();
       params.onSelectCommunityTab("events");
     },
-    onOpenKnowledge: () => {
+    onOpenKnowledge: (moduleId?: string) => {
       params.leavePhoneHome();
+      // The classroom resolves the next unfinished lesson from the latest
+      // progress at open time, then fills in the lesson URL without a new step.
+      const course = readRouteId(moduleId);
+      const path = course && buildCommunityTabPath(params.selectedActiveCommunitySlug, "resources", course);
+      if (path) return params.navigateTo(path);
       params.onSelectCommunityTab("resources");
     },
     // The Agent plan is bought in Billing (no trial).

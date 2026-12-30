@@ -7,7 +7,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 import {
-  buildCommunityFounderWelcomeText,
+  COMMUNITY_WELCOME_TEXT,
   communityFounderWelcomeIdempotencyKey,
 } from "../shared/communityFounderWelcome";
 import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
@@ -132,13 +132,13 @@ test("founder bootstrap creates one deterministic canonical welcome root", async
     visibilityScope: "community",
   });
   expect(stored.blocks).toHaveLength(1);
-  expect(stored.blocks[0]?.text).toBe(buildCommunityFounderWelcomeText({
-    founderDisplayName: "Ada Founder",
-    communityName: "Founder Welcome",
-  }));
+  expect(stored.blocks[0]?.text).toBe(COMMUNITY_WELCOME_TEXT);
+  expect(stored.blocks[0]?.text).toContain("Say hello");
+  expect(stored.roots[0]?.contentSummary).toBe(COMMUNITY_WELCOME_TEXT);
+  expect(COMMUNITY_WELCOME_TEXT).not.toMatch(/Ada Founder|Stripe|Invite people|Settings|@polynet/i);
 });
 
-test("founder welcome prefers the canonical product profile over the auth identity name", async () => {
+test("an unedited legacy welcome reads as a group greeting without rewriting the thread or overriding edits", async () => {
   const t = convexTest(schema, modules);
   const fixture = await createFixture(t);
   await t.run(async (ctx) => {
@@ -159,9 +159,29 @@ test("founder welcome prefers the canonical product profile over the auth identi
       founderBootstrap: true,
     },
   );
-  const blocks = await t.run(async (ctx) => ctx.db.query("communityInteractionContentBlocks").collect());
-  expect(blocks[0]?.text).toContain("Hi Chosen Product Name");
-  expect(blocks[0]?.text).not.toContain("OAuth Provider Name");
+  const legacy = "Hi Chosen Product Name — welcome to Founder Welcome. To get going: invite people with Invite people, connect Stripe.";
+  const stored = await t.run(async (ctx) => {
+    const root = await ctx.db.query("communityInteractionRoots").unique();
+    const block = await ctx.db.query("communityInteractionContentBlocks").unique();
+    if (!root || !block) throw new Error("welcome_required");
+    expect(block.text).not.toMatch(/Chosen Product Name|OAuth Provider Name/);
+    await ctx.db.patch(root._id, { contentSummary: legacy });
+    await ctx.db.patch(block._id, { text: legacy });
+    return { root: root._id, block: block._id };
+  });
+  const owner = t.withIdentity({ subject: "founder-welcome-owner" });
+  const read = async () => (await owner.query(api.communityInteractions.listCommunityInteractionRoots, {
+    communityId: fixture.communityId, channelId: fixture.channelId,
+  })).roots[0];
+  expect(await read()).toMatchObject({
+    root: { id: stored.root, content_summary: COMMUNITY_WELCOME_TEXT },
+    content_blocks: [{ id: stored.block, text: COMMUNITY_WELCOME_TEXT }],
+  });
+  await t.run(async (ctx) => {
+    expect((await ctx.db.get(stored.block))?.text).toBe(legacy);
+    await ctx.db.patch(stored.root, { editedAt: Date.now() });
+  });
+  expect((await read()).content_blocks[0].text).toBe(legacy);
 });
 
 test("canonical community creation schedules the welcome without blocking durability", async () => {

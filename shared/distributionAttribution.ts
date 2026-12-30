@@ -7,7 +7,7 @@ const MAX_STORED_COMMUNITY_ATTRIBUTIONS = 50;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const COMMUNITY_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const COMMUNITY_PATH_RE = /^\/(?:v1\/)?c\/([a-z0-9][a-z0-9-]{0,62})(?:\/|$)/i;
+const COMMUNITY_PATH_RE = /^\/(?:(?:m|v1)\/)?c\/([a-z0-9][a-z0-9-]{0,62})(?:\/|$)/i;
 const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 const IGNORED_REFERRER_EXACT_HOSTS = new Set([
@@ -16,12 +16,16 @@ const IGNORED_REFERRER_EXACT_HOSTS = new Set([
   '127.0.0.1',
   'accounts.google.com',
   'appleid.apple.com',
+  'authkit.app',
+  'api.workos.com',
+  'auth.workos.com',
   'checkout.stripe.com',
   'billing.stripe.com',
 ]);
 
 const IGNORED_REFERRER_SUFFIXES = [
   '.polynet.ai',
+  '.authkit.app',
   '.clerk.accounts.dev',
   '.accounts.dev',
   '.stripe.com',

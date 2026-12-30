@@ -352,14 +352,16 @@ export function computeCommunityRetentionAnalytics(args: {
   const bySource: RetentionSourceRow[] = Array.from(groupedSources.entries())
     .map(([source, { label, rows }]) => {
       let activatedCount = 0;
-      let retainedCount = 0;
+      // The wire keys predate the activity reports. This is current membership
+      // status, including day-zero joins. It says nothing about a return visit.
+      let activeCount = 0;
       let paidCount = 0;
       let ltvSum = 0;
       let monthsSum = 0;
 
       for (const entry of rows) {
         if (entry.activated) activatedCount += 1;
-        if (entry.member.isActive) retainedCount += 1;
+        if (entry.member.isActive) activeCount += 1;
         monthsSum += entry.member.revenue.months_retained;
         if (!mixedCurrency && entry.member.revenue.realized_ltv_base_units > 0) {
           paidCount += 1;
@@ -373,8 +375,8 @@ export function computeCommunityRetentionAnalytics(args: {
         members: rows.length,
         activated_members: activatedCount,
         activation_rate: rows.length > 0 ? activatedCount / rows.length : null,
-        retained_members: retainedCount,
-        retention_rate: rows.length > 0 ? retainedCount / rows.length : null,
+        retained_members: activeCount,
+        retention_rate: rows.length > 0 ? activeCount / rows.length : null,
         paid_members: paidCount,
         avg_realized_ltv_base_units:
           hasPaidPlans && !mixedCurrency && paidCount > 0 ? Math.round(ltvSum / paidCount) : null,

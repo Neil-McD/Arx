@@ -46,7 +46,7 @@ describe("a member's next step", () => {
   const none = { courseInProgress: null, hasPosted: true, joinedRecently: false, generalChannel: "general", nextEvent: null };
   it("says hello first, then continues a course, then the next call; nothing when there's nothing real", () => {
     expect(memberNextStep({ ...none, hasPosted: false, joinedRecently: true })?.kind).toBe("say_hello");
-    expect(memberNextStep({ ...none, courseInProgress: { course: "Launch your community", lessonNumber: 3, total: 9, lessonTitle: "Choose your first ten" } }))
+    expect(memberNextStep({ ...none, courseInProgress: { moduleId: "course-1", course: "Launch your community", lessonNumber: 3, total: 9, lessonTitle: "Choose your first ten" } }))
       .toMatchObject({ kind: "continue_lesson", detail: "Lesson 3 of 9: Choose your first ten." });
     expect(memberNextStep({ ...none, nextEvent: { title: "Friday build call", startsAt: "2026-11-13T18:00:00.000Z" } })?.kind).toBe("next_event");
     expect(memberNextStep(none)).toBeNull();

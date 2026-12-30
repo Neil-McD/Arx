@@ -92,7 +92,10 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   app still calls; its stored copy is the `communityPublicPages` table),
   `communityCore`, `communityLifecycle`, `communityMembershipLifecycle`,
   `communityJoinRequestCore`, `communityAdmin`, `communityAdminAnalyticsCore`,
-  `communityAdminBillingHistoryCore`, `communityAdminAdmissionsCore`, `communityPublic`, `communityDirectory`,
+  `communityAdminBillingHistoryCore`, `communityAdminAdmissionsCore`, `communityPublic`, `communityDirectory`
+  (the signed-in shell subscribes to `getCommunityMemberCount` under directory
+  access checks. Home, the sidebar and mobile use the current active count.
+  Member lists refresh on changes. Presence supplies online faces independently),
   `communityMemberSearch` (per-community searchable member index for fast `@` mention autocomplete, synced on membership/profile writes and backfilled asynchronously),
   `communityColdArchive`, `communityCapabilityContext`, `communityPresenceCore` (90-second presence leases with 15-second server-side heartbeat write coalescing and parallel online-member resolution),
   `communityAccessAudit`, `communityAccessQueries`, `communityMembershipContextCore`,
@@ -678,9 +681,13 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   of `10` pages per run, up to `50` rounds, before draining refunds and
   abandoned checkouts).
   Table: `communityPodPayments`.
-- **Home moments:** `communityHomeMoments` ("since you were last here" from the
-  visit before this one, and a member's next step; ranked in
-  `shared/communityHomeMoments.ts`). Table: `communityMemberVisits`.
+- **Member arrival and return** use `communityOnboarding` and `communityHomeMoments`.
+  The inline welcome leads with a single live course or a writable introduction
+  room from `communityOnboardingChannels`. The classroom opens the first unfinished
+  lesson unless the link specifies a lesson. Every tier can resume a course.
+  The visit history in `communityMemberVisits` feeds “since you were last here”.
+  General displays a member greeting for new and unedited automatic welcomes.
+  See [community onboarding](specs/community-onboarding-v1.md).
 - **Agent on/off:** `agent_on` on the access record
   (`communityAccessQueries.getMyCommunityAccess`, from `communityApps.communityAgentIsOn`);
   pages show the guide only when the Agent plan is paid and the agent is enabled.
@@ -906,12 +913,19 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - **Code:** `operatorAccess`, `operatorEntitlementsCore`,
   `operatorGrantUsageCore`,
   `communityAnalyticsRollups` (daily community analytics rollups, live billing summaries, and 15-minute paginated Discover activity stats refresh for published communities with a 25-minute read-cache TTL in `communityPublic.listPublicDiscoverCommunities`),
-  `communityRetentionAnalytics` (bounded manager-only Retention & LTV Analytics and owner/admin Official Polynet MCP `builder/attribution.json`: activation rate, median TTFV, milestone-to-retention lift, multi-source acquisition LTV comparison including optional external-app sales revenue, and Chief of Staff verified saved MRR backed strictly by Stripe renewals),
+  `communityRetentionAnalytics` (bounded manager-only membership, activation
+  and LTV analytics and owner/admin Official Polynet MCP `builder/attribution.json`.
+  Source and milestone retention fields keep their existing wire names and
+  measure current active membership, including day-zero joins. They do not
+  measure day-seven or week-four visits. Saved MRR requires Stripe renewals),
   `platformDiagnostics`, `businessAnalytics*`, `distributionAttribution*` (per-community
   Distribution Engineer workspace connections encrypted at rest in Settings → Your app,
   community-scoped join/approval/checkout/OAuth acquisition attribution stamping across
   DE, UTM campaigns, referrals, and external referrers, Stripe membership/pod checkout
-  metadata handoff, outbound connected-app link tagging, and cron-backed delivery recovery),
+  metadata handoff, outbound connected-app link tagging, and cron-backed delivery recovery.
+  Desktop and mobile entry preserve campaign tags and external sources.
+  AuthKit and WorkOS sign-in redirects are excluded from referrers, including
+  when grouping historical joins),
   `criticalAudit`, `errorLogging`, `probe` (health check).
 - **Tables:** `operatorRoles`, `operatorGrantUsageCycles`, `platformDiagnosticEvents`,
   `criticalAuditEvents`, `communityAnalyticsEvents`, `communityDailyAnalytics`,

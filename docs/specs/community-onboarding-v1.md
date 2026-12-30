@@ -42,9 +42,12 @@ Polynet already has the canonical member ontology (`memberFacts` + `confirmMembe
 
 ## First contribution and return
 
-- The public join flow, approval email and ordinary member entry open community Home. Explicit links to threads keep their destination.
+- The public join flow, approval email and ordinary member entry open community Home. Explicit links to threads and lessons keep their destination.
 - A new or reopened application can alert the owner once per community per clock hour. The email links to Home without applicant details. Before sending, verify ownership, lifecycle, email, preferences and that requests are still pending.
-- The inline welcome gives the introduction channel priority when introductions are enabled. Invite the member to share what they are working on and one thing they need help with. Other available destinations expand under “More ways to get started”. Opening a channel leaves writing and posting to the member.
+- General greets the whole group. Founder setup, pricing and Stripe instructions stay in founder controls. An old automatic setup post displays the new greeting only when the original generated post is still unedited. The stored post, replies and pins are preserved.
+- When there is one live course with published lessons, the inline welcome leads with **Start**. Otherwise it leads with the configured introduction room when available. Other destinations appear under **More ways to get started**. Introductions use an active room open for all members to post in. If the configured room is unavailable, prefer an introduction room, then General, then the first eligible room. Omit the prompt if introductions are disabled, already posted or no room qualifies. The member chooses whether to post.
+- **Start** and **Continue** open the course directly. The classroom resolves the first unfinished lesson in course order from current progress. An explicit lesson link still opens that lesson. Saved course steps use the same route, disappear if unpublished and check off automatically only for progress in that course. Older steps without a course ID open the library.
+- Home keeps **Continue** available on every tier after the welcome retires. The free version reads only the member's lesson progress and live course content for this action. A dismissed welcome must not immediately reappear as a request to introduce yourself.
 - Human replies notify the direct parent author. Skip self-replies, inaccessible sources and duplicate alerts for an explicit tag. The entire Home row opens the original thread. A reply notification never appears as an authored mention in the message.
 - Unread replies and mentions share the existing 15-minute email delay and recipient cooldown. Recheck access and unread state before dispatch. Account settings control these emails separately from join requests and weekly digests. Turning email off preserves unread activity in the app.
 
