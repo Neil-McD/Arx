@@ -3,7 +3,6 @@ import Stripe from "stripe";
 import { Webhook } from "standardwebhooks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { mixedCheckPending } from "./communityCheckoutApproval";
 import { attachAppGrantsForVerifiedEmail } from "./communityAppSales";
 import { readOfferPage, verifyOffer } from "./externalOffers";
 import schema from "./schema";
@@ -75,7 +74,7 @@ async function setup(verified = true) {
     return body ? Response.json(body) : new Response(null, { status: 503 });
   });
   const options = (offer: typeof stripe | typeof whop) => ({
-    ...offer, communityId, grants: [offer.provider + ":paid"], podChannelIds: [], keepNativeJoins: true as const,
+    ...offer, communityId, grants: [offer.provider + ":paid"], podChannelIds: [], closePaidJoins: true as const,
   });
   const connect = (offer: typeof stripe | typeof whop) => owner.action(api.externalBilling.connect, options(offer));
   const source = async (provider = "stripe") => (await t.run(ctx => ctx.db.query("communityBillingSources").collect()))
@@ -108,7 +107,7 @@ test("owner-only binding rejects native prices, full keys, wrong modes and dupli
   await expect(connect(stripe)).rejects.toThrow("external_offer_in_use");
   const saved = await source();
   const settings = await owner.query(api.communityTiers.listCommunityTiers, { communityId });
-  expect(settings).toMatchObject({ mixed_checkout: true, tiers: [{ base: true }, { key: "studio", monthly_amount_base_units: null,
+  expect(settings).toMatchObject({ paid_joins_closed: true, sync_provider: "stripe", tiers: [{ base: true }, { key: "studio", monthly_amount_base_units: null,
     sync: { provider: "stripe", webhook: true } }] });
   for (const secret of [stripe.key, stripe.webhook]) expect(JSON.stringify([saved, settings])).not.toContain(secret);
   expect(JSON.stringify(settings)).not.toContain(saved.encryptedSecretHex);
@@ -149,22 +148,19 @@ test("verified signup, duplicate reads, failed renewal, restoration, refund, can
   expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toEqual([]);
 });
 
-test("a failed last page, stale response, rotated key and disconnect cannot erase an independent Whop seat", async () => {
+test("a failed last page, stale response and rotated key preserve access until disconnect", async () => {
   const { t, owner, buyer, response, source, access, connect, sync, options, communityId } = await setup();
   await connect(stripe);
-  await connect(whop);
-  await sync(); await sync("whop");
-  expect((await access()).grants.sort()).toEqual(["community", "stripe:paid", "whop:paid"]);
+  await sync();
+  expect((await access()).grants).toContain("stripe:paid");
   const row = await source();
   const id = row._id;
-  expect(await t.run(ctx => mixedCheckPending(ctx, communityId))).toBe(false);
   response["/v1/subscriptions"] = { ...list({ ...subscription(), id: "sub_Other", status: "canceled" }), has_more: true };
   await sync();
   expect((await source()).cursor).toBe("sub_Other");
   response["/v1/subscriptions"] = null;
   await sync();
   expect((await source()).lastErrorAt).toBe(now);
-  expect(await t.run(ctx => mixedCheckPending(ctx, communityId))).toBe(true);
   expect((await access()).grants).toContain("stripe:paid");
   response["/v1/subscriptions"] = list(subscription());
   await owner.action(api.externalBilling.connect, { ...options(stripe), replace: id, key: "rk_test_rotated_fixture" });
@@ -175,6 +171,10 @@ test("a failed last page, stale response, rotated key and disconnect cannot eras
   await owner.mutation(api.externalBilling.manage, remove);
   await sync();
   expect((await source()).encryptedSecretHex).toBe("");
+  expect(await access()).toMatchObject({ allowed: false });
+  expect((await owner.query(api.communityTiers.listCommunityTiers, { communityId })).paid_joins_closed).toBe(true);
+  await connect(whop);
+  await sync("whop");
   expect(await access()).toMatchObject({ allowed: true, grants: ["community", "whop:paid"] });
   response["/api/v1/memberships"] = memberships({ ...membership, status: "canceled" });
   await sync("whop");
@@ -194,9 +194,10 @@ test("Whop documented raw-secret signature verifies with the published timestamp
 });
 
 test("signed hooks wake a read, never trust the payload, and reject cross-account or forged notifications", async () => {
-  const { t, source, connect, grants, sync, response } = await setup();
-  await connect(whop);
-  await connect(stripe);
+  const s = await setup();
+  const w = await setup();
+  await w.connect(whop);
+  await s.connect(stripe);
   const hook = async (provider: string, body: object, valid = true) => {
     const raw = JSON.stringify(body);
     const headers: Record<string, string> = provider === "stripe" ? {
@@ -205,6 +206,7 @@ test("signed hooks wake a read, never trust the payload, and reject cross-accoun
       "webhook-id": "msg_One", "webhook-timestamp": String(now / 1000),
       "webhook-signature": new Webhook(whop.webhook, { format: "raw" }).sign("msg_One", new Date(now), raw),
     };
+    const { t, source } = provider === "stripe" ? s : w;
     return (await t.fetch("/billing/external/" + (await source(provider))._id, {
       method: "POST", headers, body: valid ? raw : raw + " ",
     })).status;
@@ -216,11 +218,12 @@ test("signed hooks wake a read, never trust the payload, and reject cross-accoun
   expect(await hook("stripe", { livemode: false, type: "invoice.paid" })).toBe(204);
   expect(await hook("whop", event)).toBe(204);
   expect(await hook("whop", event)).toBe(204);
-  expect(await grants()).toEqual([]);
-  response["/api/v1/memberships"] = memberships();
-  await sync("whop");
-  expect(await grants()).toEqual([]);
-  expect((await source("whop")).lastHookAt).toBe(now);
+  expect(await s.grants()).toEqual([]);
+  expect(await w.grants()).toEqual([]);
+  w.response["/api/v1/memberships"] = memberships();
+  await w.sync("whop");
+  expect(await w.grants()).toEqual([]);
+  expect((await w.source("whop")).lastHookAt).toBe(now);
 });
 
 test("provider reads reject wrong owners, malformed pagination and unauthorized email reads", async () => {
@@ -245,7 +248,6 @@ test("a paged import survives scheduled retries, two purchases for the same buye
   const { response, source, t, communityId, owner, connect, sync, grants, access } = await setup();
   await connect(stripe);
   const id = (await source())._id;
-  expect(await t.run(ctx => mixedCheckPending(ctx, communityId))).toBe(true);
   response["/v1/subscriptions"] = { ...list(subscription()), has_more: true };
   await sync();
   const second = subscription();
@@ -255,7 +257,6 @@ test("a paged import survives scheduled retries, two purchases for the same buye
   await t.mutation(internal.externalBilling.due, {});
   await sync();
   expect((await grants()).filter(row => row.active)).toHaveLength(2);
-  expect(await t.run(ctx => mixedCheckPending(ctx, communityId))).toBe(false);
   await owner.mutation(api.externalBilling.manage, { id, communityId, operation: "refresh" });
   await sync();
   expect((await grants()).filter(row => row.active).map(row => row.externalRef)).toEqual(["sub_Two"]);
@@ -263,4 +264,46 @@ test("a paged import survives scheduled retries, two purchases for the same buye
   response["/v1/subscriptions"] = list();
   await sync();
   expect(await access()).toMatchObject({ allowed: false });
+});
+
+
+test.each([[stripe, whop], [whop, stripe]] as const)("the community can use only one billing provider at a time (%s)", async (first, second) => {
+  const { t, owner, communityId, options, connect, sync, access, app } = await setup();
+  const args = options(first);
+  await expect(owner.action(api.externalBilling.connect, { ...args, closePaidJoins: false } as any)).rejects.toThrow();
+  await connect(first);
+  await expect(connect(second)).rejects.toThrow("community_checkout_app_unavailable");
+  await expect(owner.mutation(api.communityTiers.saveCommunityTier, {
+    communityId, name: "Other", grants: [], monthlyAmountBaseUnits: 4700,
+  })).rejects.toThrow("community_checkout_app_unavailable");
+  await expect(owner.mutation(api.communityTiers.saveCommunityTier, {
+    communityId, name: "App", grants: ["a:grant"], externalAppId: app.app_id, closePaidJoins: true,
+  })).rejects.toThrow("community_checkout_app_unavailable");
+  const settings = await owner.query(api.communityTiers.listCommunityTiers, { communityId });
+  expect(settings).toMatchObject({ paid_joins_closed: true, sync_provider: first.provider });
+  expect(settings.external_apps).toBeUndefined();
+  expect(await t.run(ctx => ctx.db.query("communityBillingSources").collect())).toHaveLength(1);
+  await sync(first.provider);
+  expect((await access()).grants).toContain(first.provider + ":paid");
+  expect(await access("&source=polynet")).toMatchObject({ allowed: false });
+  expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toEqual([]);
+});
+
+test("two plans on one provider keep separate access when one is disconnected", async () => {
+  const { owner, communityId, response, connect, options, t, sync, source, access } = await setup();
+  await connect(whop);
+  await sync("whop");
+  const original = await source("whop");
+  const offer = "plan_Second";
+  response["/api/v1/variants/" + offer] = { id: offer, account };
+  response["/api/v1/memberships"] = memberships({ ...membership, variant_id: offer, id: "mem_Second" });
+  await owner.action(api.externalBilling.connect, { ...options(whop), offer, name: "Second", grants: ["second:paid"] });
+  const second = await t.run(ctx => ctx.db.query("communityBillingSources")
+    .withIndex("by_offer", q => q.eq("communityId", communityId).eq("provider", "whop").eq("offer", offer)).unique());
+  await t.action(internal.externalBilling.sync, { id: second!._id, revision: second!.revision });
+  expect((await access()).grants.sort()).toEqual(["community", "second:paid", "whop:paid"]);
+  await owner.mutation(api.externalBilling.manage, { id: original._id, communityId, operation: "disconnect" });
+  await sync("whop");
+  expect((await access()).grants).toEqual(["community", "second:paid"]);
+  await expect(connect(stripe)).rejects.toThrow("community_checkout_app_unavailable");
 });

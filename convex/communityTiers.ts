@@ -17,7 +17,7 @@ import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
 // pods, never stored apart, so they can't drift from billing.
 import { v, type ObjectType } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { activeAttachedAppGrants, communityMembershipRowIsActive, requireCommunityManager, resolveCommunityEntryPolicy } from "./communityCore";
@@ -161,6 +161,18 @@ async function readCommunityTiers(ctx: any, communityId: any, owner = false) {
   return { tiers };
 }
 
+// The first external plan closes native membership sales. Additional plans
+// must use the same provider or reporting app. Read the bindings in the
+// same transaction as the save so concurrent setup cannot select both.
+async function checkoutBinding(ctx: QueryCtx, communityId: Id<"communities">, exclude?: Id<"communityBillingSources">) {
+  const app = await ctx.db.query("communityTiers").withIndex("by_community_key", q => q.eq("communityId", communityId))
+    .filter(q => q.and(q.neq(q.field("externalAppId"), undefined), q.eq(q.field("archivedAt"), undefined))).first();
+  const source = await ctx.db.query("communityBillingSources").withIndex("by_offer", q => q.eq("communityId", communityId))
+    .filter(q => q.and(q.neq(q.field("_id"), exclude),
+      q.or(q.eq(q.field("disconnectedAt"), undefined), q.eq(q.field("sweeping"), true)))).first();
+  return { appId: app?.externalAppId, provider: source?.provider };
+}
+
 // The builder's view: every tier, its current monthly price and grants, and
 // how many members hold it.
 export const listCommunityTiers = query({
@@ -168,16 +180,18 @@ export const listCommunityTiers = query({
   handler: async (ctx, args) => {
     const { community, userId } = await manager(ctx, args);
     const app = community.ownerId === userId ? await setupApp(ctx, community) : null;
-    const servers = community.ownerId === userId && !community.exclusiveCheckout &&
+    const binding = await checkoutBinding(ctx, args.communityId);
+    const servers = community.ownerId === userId && !community.exclusiveCheckout && !binding.provider &&
       (community.entryPolicy === "paid_subscription" || community.entryPolicy === "open")
       ? (await ctx.db.query("connectedApps").withIndex("by_community_active",
-        q => q.eq("communityId", args.communityId).eq("revokedAt", undefined)).collect()).filter(isServerApp) : [];
+        q => q.eq("communityId", args.communityId).eq("revokedAt", undefined)).collect()).filter(a => isServerApp(a) && (!binding.appId || binding.appId === a.appId)) : [];
     return {
       ...await readCommunityTiers(ctx, args.communityId, community.ownerId === userId),
-      ...(community.ownerId === userId && !community.exclusiveCheckout && !community.paidJoinsClosed &&
+      ...(community.ownerId === userId && !community.exclusiveCheckout && !binding.appId &&
         community.pendingLaunchMonthlyCents == null && resolveCommunityEntryPolicy(community) !== "approval" && { can_sync: true }),
       ...(community.ownerId === userId && { can_manage_sources: true }),
-      ...(community.mixedCheckout && { mixed_checkout: true }),
+      ...(binding.provider && { sync_provider: binding.provider }),
+      ...(binding.appId && { checkout_app_id: binding.appId }),
       ...(servers.length > 0 && { external_apps: servers.map(a => ({ id: a.appId, name: a.name })) }),
       ...(community.paidJoinsClosed && { paid_joins_closed: true }),
       ...(app && { private_checkout_app: { id: app.appId, name: app.name } }),
@@ -246,7 +260,6 @@ const tierArgs = {
     exclusiveCheckoutAppId: v.optional(v.string()),
     externalAppId: v.optional(v.string()),
     closePaidJoins: v.optional(v.boolean()),
-    keepNativeJoins: v.optional(v.boolean()),
     // The pods this plan includes (missing: unchanged).
     podChannelIds: v.optional(v.array(v.id("communityChannels"))),
 };
@@ -281,20 +294,25 @@ export async function saveTier(ctx: MutationCtx, args: ObjectType<typeof tierArg
     // Never convert or reassign a plan with an existing billing history.
     if (row?.externalAppId || row?.externalSourceId) throw new Error("community_existing_plan_terms");
     if (args.externalAppId !== undefined || source) {
-      const mixed = Boolean(args.keepNativeJoins);
+      const binding = await checkoutBinding(ctx, args.communityId, source);
       if (args.key !== undefined || key !== tierKeyFor(name) || community.ownerId !== userId ||
           args.exclusiveCheckoutAppId !== undefined || args.monthlyAmountBaseUnits !== undefined ||
-          mixed === Boolean(args.closePaidJoins) || community.exclusiveCheckout ||
-          (mixed && community.paidJoinsClosed) || (!mixed && community.mixedCheckout) ||
+          !args.closePaidJoins || community.exclusiveCheckout ||
           community.pendingLaunchMonthlyCents != null || resolveCommunityEntryPolicy(community) === "approval")
         throw new Error("community_checkout_app_unavailable");
       if (source) {
-        if (!mixed || args.externalAppId !== undefined) throw new Error("community_checkout_app_unavailable");
-      } else if (!args.externalAppId || !grants.length || !await serverApp(ctx, community, args.externalAppId) ||
+        const incoming = await ctx.db.get(source);
+        if (!incoming || incoming.communityId !== args.communityId || binding.appId ||
+            (binding.provider && binding.provider !== incoming.provider) || args.externalAppId !== undefined)
+          throw new Error("community_checkout_app_unavailable");
+      } else if (!args.externalAppId || binding.provider || (binding.appId && binding.appId !== args.externalAppId) ||
+          !grants.length || !await serverApp(ctx, community, args.externalAppId) ||
           !await externalPod(ctx, args.communityId, podChannelIds)) throw new Error("community_checkout_app_unavailable");
-      if (!community.mixedCheckout && await hasUnresolvedJoins(ctx, args.communityId)) throw new Error("community_checkout_pending");
-      await ctx.db.patch(args.communityId, mixed ? { mixedCheckout: true } : { paidJoinsClosed: true });
-    } else if (args.closePaidJoins || args.keepNativeJoins) throw new Error("community_checkout_app_unavailable");
+      if (await hasUnresolvedJoins(ctx, args.communityId)) throw new Error("community_checkout_pending");
+      await ctx.db.patch(args.communityId, { paidJoinsClosed: true });
+    } else if (args.closePaidJoins || (community.paidJoinsClosed && !row && key !== BASE_TIER_KEY)) {
+      throw new Error("community_checkout_app_unavailable");
+    }
     if (args.exclusiveCheckoutAppId !== undefined) {
       const app = await setupApp(ctx, community);
       if (row || key === BASE_TIER_KEY || key !== tierKeyFor(name) || community.ownerId !== userId ||

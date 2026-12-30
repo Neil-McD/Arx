@@ -1177,40 +1177,21 @@ test("the sign-in handler only attaches the outside purchase with verified ident
   expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toEqual([]);
 });
 
-test("coexisting checkouts require explicit app consent and resume only the buyer's exact Connect plan", async () => {
-  const { t, communityId, owner, plan, check, external, member, communitySlug, initialSession, sale, read } = await externalOffer(false);
-  await owner.mutation(api.communityTiers.saveCommunityTier, { ...plan, closePaidJoins: false, keepNativeJoins: true });
-  expect(await check()).toMatchObject({ status: "unavailable" });
-  const terms = { external, allow_native: true };
-  expect(await check(terms)).toMatchObject({ status: "clear", external });
-  expect(await check({})).toMatchObject({ status: "clear" });
-  expect(await t.run(ctx => ctx.db.query("communityCheckoutApprovals").collect())).toEqual([]);
-  const landing = await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug });
-  expect(landing).toMatchObject({ checkout_sign_in: true, plans: [{ plan: null }] });
-  const guest = await t.fetch("/runtime/landing/guest-checkout", {
-    method: "POST", headers: { "x-arx-auth-bridge-secret": "fixture", "content-type": "application/json" },
-    body: JSON.stringify({ communitySlug, billingPeriod: "monthly", visitorHash: "a".repeat(64) }),
-  });
-  expect(guest.ok).toBe(false);
-  const startCheckout = (key?: string) => member.action(api.communityLanding.startCommunityLandingCheckout, {
-    communitySlug, authSubject: "member", billingPeriod: "monthly", plan: key,
-  });
-  await expect(startCheckout("builder")).rejects.toThrow("community_tier_not_found");
-  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
-  stripe.customers.create.mockResolvedValue({ id: customer });
-  stripe.customers.retrieve.mockResolvedValue({ id: customer });
-  const result = await startCheckout();
-  const session = { ...initialSession, status: "open", client_reference_id: result.session_id, metadata: { local_session_id: result.session_id } };
-  stripe.checkout.sessions.retrieve.mockResolvedValue(session);
-  expect(await startCheckout()).toMatchObject({ session_id: result.session_id });
-  expect(await check(terms)).toMatchObject({ status: "pending" });
-  stripe.checkout.sessions.retrieve.mockResolvedValue({ ...session, status: "expired" });
-  expect(await check(terms)).toMatchObject({ status: "clear" });
-  expect(await sale(true, 10)).toBe("in");
-  expect(await sale(false, 9)).toBe("ignored_stale");
-  expect(await read()).toMatchObject({ allowed: true });
-  await expect(startCheckout()).rejects.toThrow("community_checkout_unavailable");
-  expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
-  await expect(owner.mutation(api.communityTiers.saveCommunityTier, { ...plan, name: "Another" }))
-    .rejects.toThrow("community_checkout_app_unavailable");
+test("one community checkout rejects mixed setup and a second seller while keeping the original app contract", async () => {
+  const { t, owner, plan, communityId, bind, check, external, communitySlug } = await externalOffer(false);
+  await expect(owner.mutation(api.communityTiers.saveCommunityTier, {
+    ...plan, closePaidJoins: false, keepNativeJoins: true,
+  } as any)).rejects.toThrow();
+  expect(await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug })).toMatchObject({ ok: true, plans: [{ plan: null }] });
+  await bind();
+  const other = await owner.mutation(api.connectedApps.registerConnectedApp, { communityId, name: "Second" });
+  await expect(owner.mutation(api.communityTiers.saveCommunityTier, {
+    ...plan, name: "Second", externalAppId: other.app_id,
+  })).rejects.toThrow("community_checkout_app_unavailable");
+  const settings = await owner.query(api.communityTiers.listCommunityTiers, { communityId });
+  expect(settings.external_apps?.map(app => app.id)).toEqual([plan.externalAppId]);
+  expect(settings.can_sync).toBeUndefined();
+  expect(await check({ external, allow_native: true })).toMatchObject({ status: "unavailable" });
+  expect(await check()).toMatchObject({ status: "clear", external });
+  expect(await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug })).toMatchObject({ paid_joins_closed: true, plans: [] });
 });

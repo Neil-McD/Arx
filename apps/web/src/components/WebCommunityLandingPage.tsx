@@ -607,8 +607,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         );
       }
       const wantsPlanChange = Boolean(
-        !d.paid_joins_closed && !d.app_checkout && requestedPlan &&
-          (!d.checkout_sign_in || (viewer.has_paid_subscription && (requestedTierPlan || normalizedRequestedPlan === "member"))) && !d.is_owner && (d.gate === "checkout" || viewer.has_paid_subscription),
+        !d.paid_joins_closed && !d.app_checkout && requestedPlan && !d.is_owner && (d.gate === "checkout" || viewer.has_paid_subscription),
       );
       return (
         <Card
@@ -685,28 +684,9 @@ function CommunityOffer(props: Props & { subject: string | null }) {
       return <Card title="Not this time" note={until ? `The host declined your request. You can ask again on ${until}.` : "The host declined your request."} />;
     }
 
-    if (d.checkout_sign_in && normalizedRequestedPlan && normalizedRequestedPlan !== "member" && !requestedTierPlan) {
-      return <Card title="This plan isn’t sold here" note="If you bought it elsewhere, sign in with the email you used there. Otherwise, ask the host for the correct link.">{signInLine}</Card>;
-    }
-    if (d.checking_purchases && (d.gate === "checkout" || requestedTierPlan)) {
-      return (
-        <Card title="Checking existing purchases" note="Paid joins are paused while we confirm access. If you already paid, sign in with your purchase email and don’t pay again.">
-          {signInLine}
-          {d.gate === "join" && <button type="button" className="cl-secondary" onClick={() => void join()}>Join free</button>}
-        </Card>
-      );
-    }
-    if (d.checkout_sign_in && !d.signed_in && ((d.gate === "checkout" && d.plans.length) || requestedTierPlan)) {
-      return (
-        <Card title="Check your access first" note="Sign in with your purchase email so we can check for an existing membership before checkout.">
-          <a href={loginHref(hereNow)} className="cl-primary">Sign in to continue</a>
-          {d.gate === "join" && <button type="button" className="cl-secondary" onClick={() => void join()}>Join free</button>}
-        </Card>
-      );
-    }
     if (d.gate === "checkout") {
       if (d.paid_joins_closed) return (
-        <Card title="Already purchased?" note="Use the same verified email you used in the host’s app. New payments are closed here.">
+        <Card title="Already purchased?" note="Sign in with the email you used to pay. The host handles purchases and billing outside Polynet.">
           {signInLine}
         </Card>
       );

@@ -62,8 +62,6 @@ export type CommunityLandingPage = {
   action_label: string;
   plans: CommunityLandingPlan[];
   app_checkout?: boolean;
-  checkout_sign_in?: boolean;
-  checking_purchases?: boolean;
   paid_joins_closed?: boolean;
   member_start?: { plan: string; pod_slug: string | null };
   resume_checkout?: boolean;

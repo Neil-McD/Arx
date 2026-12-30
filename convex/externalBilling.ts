@@ -35,7 +35,7 @@ async function bound(ctx: QueryCtx, source: Source) {
   const tier = await ctx.db.query("communityTiers").withIndex("by_community_key",
     q => q.eq("communityId", source.communityId).eq("key", source.tierKey)).unique();
   return community && communityIsActive(community) && community.ownerId === source.ownerId &&
-    community.mixedCheckout && !community.paidJoinsClosed && !community.exclusiveCheckout &&
+    community.paidJoinsClosed && !community.exclusiveCheckout &&
     resolveCommunityEntryPolicy(community) !== "approval" && tier && !tier.archivedAt && tier.externalSourceId === source._id ? tier : null;
 }
 
@@ -46,7 +46,7 @@ export const checkOwner = internalQuery({
 
 export const connect = action({
   args: { ...ownerArgs, ...offerArgs, ...planArgs, key: v.string(), webhook: v.optional(v.string()),
-    replace: v.optional(v.id("communityBillingSources")), keepNativeJoins: v.literal(true) },
+    replace: v.optional(v.id("communityBillingSources")), closePaidJoins: v.literal(true) },
   handler: async (ctx, args): Promise<void> => {
     const { key, webhook, replace, communityId, authSubject, name, grants, podChannelIds } = args;
     await ctx.runQuery(internal.externalBilling.checkOwner, { communityId, authSubject });
@@ -90,7 +90,7 @@ export const install = internalMutation({
     }
     if (prior) throw new Error("external_offer_in_use");
     const id = await ctx.db.insert("communityBillingSources", { ...credentials, communityId, ownerId, provider, offer, seller, tierKey: "" });
-    const plan = await saveTier(ctx, { communityId, authSubject, name, grants, podChannelIds, keepNativeJoins: true }, id);
+    const plan = await saveTier(ctx, { communityId, authSubject, name, grants, podChannelIds, closePaidJoins: true }, id);
     await ctx.db.patch(id, { tierKey: plan.key });
     await schedule(ctx, id, revision);
   },

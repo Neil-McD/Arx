@@ -12,7 +12,7 @@ import { action, internalQuery, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import {
-  communityMembershipRowIsActive, hasActiveAppGrant,
+  communityMembershipRowIsActive,
   communitySubscriptionStatusGrantsAccess,
   getUniqueCommunityMembershipByPair,
   resolveCommunityEntryPolicy,
@@ -132,7 +132,6 @@ export async function canUpgradePlanHere(ctx: any, communityId: any, userId: any
   if (membership.accessSource === "paid_subscription" || membership.accessSource === "app_grant") {
     return false;
   }
-  if (community.mixedCheckout && await hasActiveAppGrant(ctx, communityId, userId)) return false;
   // Comped/grandfathered members on a paid-door community keep their durable base
   // access rather than overwriting it with a self-serve Stripe subscription.
   if (resolveCommunityEntryPolicy(community) === "paid_subscription") {

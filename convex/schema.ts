@@ -899,7 +899,6 @@ export default defineSchema({
   communities: defineTable({
     // Optional owner-selected private intake. Existing memberships and billing
     // continue unchanged. Losing the app never silently reopens guest sales.
-    mixedCheckout: v.optional(v.boolean()),
     paidJoinsClosed: v.optional(v.boolean()),
     exclusiveCheckout: v.optional(v.object({ appId: v.string(), tierKey: v.string() })),
     integrationReadPilotEnabled: v.optional(v.boolean()),

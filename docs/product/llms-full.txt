@@ -1647,31 +1647,32 @@ calling the integration complete.
    A free seat, a comp, and an app-reported sale do not prove a PolyNet
    payment. Treat a checked connection alone as a partial installation.
 
-## Choose where each plan is sold
+## Choose one checkout for your community
 
-**Settings → Plans → Add plan** lets the community owner choose a billing
-source for each new plan. Use a separate offer for each checkout. Never
-sync an offer that a connected app already reports or that Polynet sells.
+In **Settings → Plans → Add plan**, choose the provider for new paid
+memberships. You can have several plans with the same provider.
 
-- **Stripe checkout** sells through Polynet using the founder’s Stripe
-  Connect account. Existing subscriptions and platform fees continue.
-- **Sync external Stripe** imports a recurring price from the founder’s
-  separate checkout. Enter its `price_…` ID and a restricted, read-only key
-  for prices, subscriptions, customers, invoices and charges.
-- **Sync Whop** imports one `plan_…` variant. Create an account API key with
-  only `plan:basic:read`, `member:basic:read` and `member:email:read`.
-- **External checkout** lets a connected server report its own sales.
-  Use this for custom bundles that also fund software or credits.
+- **Stripe Connect** sells through Polynet with your connected Stripe account.
+- **External Stripe** uses your own Stripe checkout. Under **Sync purchases**,
+  choose your connected app if it already reports sales. Otherwise enter a
+  recurring `price_…` ID and a restricted read-only key for prices,
+  subscriptions, customers, invoices and charges.
+- **Whop** imports a `plan_…` variant. Create an account API key with only
+  `plan:basic:read`, `member:basic:read` and `member:email:read`.
+
+Choosing an external provider closes new Polynet paid joins and plan
+switches for the entire community. Existing subscribers keep their billing
+and access. Resolve any pending payments before switching. Follow-up plans
+use the same provider and sync method. Disconnecting or stopping sales
+leaves Polynet checkout closed.
 
 ### Sync Stripe or Whop without writing code
 
-Choose your grants and optional pods, confirm **Keep Polynet checkout open
-for other plans**, then **Connect and import**. Use a new name. Polynet
-checks earlier payments and reads the offer before saving. Buyers claim
-access by signing in with the same verified email. Your provider handles all
-charges and refunds. Polynet creates no price, fee or purchase link for
-these plans. Other native plans remain available. Sign-in before Polynet
-checkout stays on even after you disconnect.
+Use a new plan name. Choose grants and optional pods, confirm closure
+of Polynet paid joins, then select **Connect and import**. Polynet checks
+earlier payments and reads the offer before saving. Buyers claim access by
+signing in with the same verified email. Your provider handles charges
+and refunds. Polynet creates no price, fee or purchase link for these plans.
 
 **Sync now** requests a fresh read. **Connection** shows the optional
 webhook URL. At Stripe, subscribe to subscription, invoice, charge refund
@@ -1681,12 +1682,9 @@ re-enter your API key in Polynet. Leaving the signing secret blank removes
 the webhook and keeps periodic sync. Never send keys to a chat or an agent.
 
 A signed event requests a fresh provider read. Periodic checks run roughly
-every 30–35 minutes for small offers. Large imports take longer. Until the
-first successful import or while a read is failing, new Polynet paid joins
-pause. Existing access remains on file if a scan fails. Check permissions,
-update credentials and sync again. An active outside purchase blocks a
-second Polynet checkout. Independent sellers can still charge at the same
-time, so avoid selling the same benefits through multiple checkouts.
+every 30–35 minutes for small offers. Large imports take longer. Existing
+access remains on file if a scan fails. Check permissions, update
+credentials and sync again.
 
 Stripe trials and active subscriptions with a paid latest invoice qualify
 until their current period ends. Pauses, past-due renewals, cancellations,
@@ -1702,21 +1700,14 @@ before disconnecting. Reconnecting requires a new plan name.
 ## External checkout
 
 If your app collects payment, its server can own a plan. The community
-owner chooses **Settings → Plans → Add plan → External checkout**, selects
-the connected server app, enters the grants, selects one hidden pod without
+owner chooses **Settings → Plans → Add plan → External Stripe**, selects
+the connected server app under **Sync purchases**, enters the grants, selects one hidden pod without
 a separate price and confirms closure of new Polynet paid joins and plan
 switches. This requires a new plan name. Check the saved key. The binding,
 grants and pod are fixed. Existing billing and access continue. Stopping
 sales leaves other checkout links closed. Resolve older checkouts first.
 Polynet checks Stripe for confirmed expirations and never cancels a payment
 during setup.
-
-For a separate offer that can coexist with native checkout, choose **Keep
-Polynet checkout open for other plans** instead. The server must then add
-`"allow_native": true` at the top level of the request below. Without it,
-the named check cannot clear while Polynet sales are open. Choose one
-policy for the community. A closed checkout cannot be reopened by adding
-a different plan.
 
 The selling app verifies the buyer's email. Before starting a purchase,
 send the expected plan key, exact set of grants and hidden pod slug.
