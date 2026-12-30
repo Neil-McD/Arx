@@ -38,6 +38,7 @@ export type CommunityLike = {
   lifecycleGeneration?: number;
   builderKnowledgeSetupPending?: boolean;
   pendingLaunchMonthlyCents?: number;
+  mixedCheckout?: boolean;
   paidJoinsClosed?: boolean;
   exclusiveCheckout?: { appId: string; tierKey: string };
   launchListingRequested?: boolean;

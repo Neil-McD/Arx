@@ -1,6 +1,6 @@
 import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
+import { type MutationCtx, action, internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
@@ -104,11 +104,11 @@ export const reviewPrior = internalAction({
 });
 
 export const reconcileVerified = internalMutation({
-  args: { ...ownerFields, externalAppId: v.optional(v.string()), expired: v.array(priorReceiptValidator) },
+  args: { ...ownerFields, externalAppId: v.optional(v.string()), providerSetup: v.optional(v.boolean()), expired: v.array(priorReceiptValidator) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args);
     const community = await ctx.db.get(args.communityId);
-    if (!community || !(args.externalAppId ? await serverApp(ctx, community, args.externalAppId) : await setupApp(ctx, community)))
+    if (!community || (!args.providerSetup && !(args.externalAppId ? await serverApp(ctx, community, args.externalAppId) : await setupApp(ctx, community))))
       throw new Error("community_checkout_app_unavailable");
     for (const proof of args.expired) {
       const row = await ctx.db.query("checkoutSessions").withIndex("by_sessionId", q => q.eq("sessionId", proof.sessionId)).unique();
@@ -124,13 +124,13 @@ export const reconcileVerified = internalMutation({
 });
 
 export const reconcilePrior = action({
-  args: { communityId: v.id("communities"), authSubject: v.optional(v.string()), externalAppId: v.optional(v.string()) },
-  handler: async (ctx, { communityId, authSubject, externalAppId }): Promise<void> => {
+  args: { communityId: v.id("communities"), authSubject: v.optional(v.string()), externalAppId: v.optional(v.string()), providerSetup: v.optional(v.boolean()) },
+  handler: async (ctx, { communityId, authSubject, externalAppId, providerSetup }): Promise<void> => {
     const actor = await ctx.runQuery(internal.authActor.resolveAuthenticatedActorInternal, { authSubject });
     const args = { communityId, ownerId: actor.dbUserId };
     const review = await ctx.runAction(internal.communityCheckoutApproval.reviewPrior, args);
     if (review.expired.length)
-      await ctx.runMutation(internal.communityCheckoutApproval.reconcileVerified, { ...args, externalAppId, expired: review.expired });
+      await ctx.runMutation(internal.communityCheckoutApproval.reconcileVerified, { ...args, externalAppId, providerSetup, expired: review.expired });
   },
 });
 
@@ -138,7 +138,7 @@ export const reconcilePrior = action({
 // must never reopen the old door or interrupt the existing purchase checks.
 export async function setupApp(ctx: QueryCtx, community: CommunityLike) {
   const appId = process.env.PRIVATE_CHECKOUT_APP_ID?.trim();
-  if (!appId || community.exclusiveCheckout || community.paidJoinsClosed) return null;
+  if (!appId || community.exclusiveCheckout || community.paidJoinsClosed || community.mixedCheckout) return null;
   return appFor(ctx, community, appId);
 }
 
@@ -224,12 +224,52 @@ export async function hasUnresolvedJoins(ctx: QueryCtx, id: Community["_id"]) {
     .filter(q => q.neq(q.field("communityHold"), "refunded")).first());
 }
 
+// An incomplete import cannot prove the buyer doesn't already own a seat.
+export async function mixedCheckPending(ctx: QueryCtx, communityId: Community["_id"], userId?: User) {
+  const unready = await ctx.db.query("communityBillingSources").withIndex("by_offer", q => q.eq("communityId", communityId))
+    .filter(q => q.and(q.eq(q.field("disconnectedAt"), undefined),
+      q.or(q.eq(q.field("lastSuccessAt"), undefined), q.neq(q.field("lastErrorAt"), undefined)))).first();
+  if (unready) return true;
+  if (!userId) return false;
+  return Boolean(await ctx.db.query("checkoutSessions").withIndex("by_owner_status",
+    q => q.eq("ownerUserId", userId).eq("status", "complete"))
+    .filter(q => q.and(q.eq(q.field("communityId"), communityId), q.eq(q.field("mode"), "community_join"),
+      q.eq(q.field("membershipGrantedAt"), undefined), q.neq(q.field("communityHold"), "refunded"))).first());
+}
+
+// Mixed communities can have a legitimate open Connect checkout. Only its
+// verified purchaser can resume it, and only for exactly the same price.
+async function mixedPending(ctx: MutationCtx, community: Community, userId: User, expired?: Receipt) {
+  const row = await otherPending(ctx, community, userId);
+  if (!row) return null;
+  const receipt = unpaidReceipt(row);
+  if (!receipt) return "pending" as const;
+  if (!expired) return { receipt, pricePointId: row.pricePointId };
+  if (receipt.sessionId !== expired.sessionId || receipt.account !== expired.account ||
+      receipt.providerId !== expired.providerId) return "pending" as const;
+  await ctx.db.patch(row._id, { status: "expired", updatedAt: Date.now() });
+  return await otherPending(ctx, community, userId) ? "pending" as const : null;
+}
+
+export const mixedSession = internalMutation({
+  args: { communityId: v.id("communities"), userId: v.id("users"), pricePointId: v.id("communityPricePoints"),
+    expired: v.optional(v.object(receiptFields)) },
+  handler: async (ctx, args) => {
+    const community = await ctx.db.get(args.communityId);
+    if (!community?.mixedCheckout) throw new Error("community_checkout_unavailable");
+    const pending = await mixedPending(ctx, community, args.userId, args.expired);
+    if (pending === "pending") throw new Error("community_checkout_unavailable");
+    return pending && { ...pending.receipt, samePlan: pending.pricePointId === args.pricePointId };
+  },
+});
+
 const externalTerms = v.object({ tier: v.string(), grants: v.array(v.string()), pod: v.string() });
 
-async function checkExternal(ctx: QueryCtx, community: Community, args: {
-  appId: string; secretHash: string; email: string; external?: Infer<typeof externalTerms>;
+async function checkExternal(ctx: MutationCtx, community: Community, args: {
+  appId: string; secretHash: string; email: string; external?: Infer<typeof externalTerms>; allowNative?: boolean; expired?: Receipt;
 }) {
-  if (!community.paidJoinsClosed) return "unavailable";
+  // Existing app clients (including Builder) never consented to concurrent native sales.
+  if (!community.paidJoinsClosed && !(community.mixedCheckout && (!args.external || args.allowNative))) return "unavailable";
   const app = await serverApp(ctx, community, args.appId);
   if (!app || app.secretHash !== args.secretHash) return "unavailable";
   const terms = args.external;
@@ -245,7 +285,7 @@ async function checkExternal(ctx: QueryCtx, community: Community, args: {
       q => q.eq("communityId", community._id).eq("isCurrent", true)).filter(q => q.eq(q.field("tierKey"), plan.key)).first();
     if (price) return "unavailable";
   }
-  if (await hasUnresolvedJoins(ctx, community._id)) return "pending";
+  if (community.paidJoinsClosed && await hasUnresolvedJoins(ctx, community._id)) return "pending";
   const users = await ctx.db.query("users").withIndex("by_normalizedEmail", q => q.eq("normalizedEmail", args.email)).take(2);
   if (users.length && (users.length !== 1 || typeof users[0].emailVerifiedAt !== "number")) return "unavailable";
   // An unattached purchase, or a purchase bound before a change of email,
@@ -253,7 +293,12 @@ async function checkExternal(ctx: QueryCtx, community: Community, args: {
   if (await ctx.db.query("communityAppGrants").withIndex("by_email", q => q.eq("email", args.email))
       .filter(q => q.and(q.eq(q.field("communityId"), community._id), q.eq(q.field("active"), true))).first()) return "held";
   const userId = users[0]?._id;
+  if (community.mixedCheckout && await mixedCheckPending(ctx, community._id, userId)) return "pending";
   if (userId) {
+    if (community.mixedCheckout) {
+      const pending = await mixedPending(ctx, community, userId, args.expired);
+      if (pending) return pending === "pending" ? pending : pending.receipt;
+    }
     const pair = { ctx, communityId: community._id, userId };
     const membership = await getUniqueCommunityMembershipByPair(pair);
     if (userId === community.ownerId || (membership && !["active", "lapsed"].includes(membership.state)) ||
@@ -267,7 +312,7 @@ async function checkExternal(ctx: QueryCtx, community: Community, args: {
 export const check = internalMutation({
   args: {
     communityId: v.id("communities"), appId: v.string(), secretHash: v.string(), email: v.string(),
-    external: v.optional(externalTerms),
+    external: v.optional(externalTerms), allowNative: v.optional(v.boolean()),
     expired: v.optional(v.object(receiptFields)),
     approve: v.optional(v.object({
       tier: v.string(), amount: v.number(), currency: v.string(), grants: v.array(v.string()), before: v.number(),
@@ -276,8 +321,8 @@ export const check = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
     const community = await ctx.db.get(args.communityId);
-    if (args.external || community?.paidJoinsClosed) {
-      if (!community || args.approve || args.expired) return "unavailable";
+    if (args.external || community?.paidJoinsClosed || community?.mixedCheckout) {
+      if (!community || args.approve || (args.expired && !community.mixedCheckout)) return "unavailable";
       return checkExternal(ctx, community, args);
     }
     const app = community && await appFor(ctx, community);

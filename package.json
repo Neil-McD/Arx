@@ -96,6 +96,7 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "resend": "^6.16.0",
+    "standardwebhooks": "^1.0.0",
     "stripe": "^20.4.1"
   },
   "devDependencies": {

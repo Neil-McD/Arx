@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { approvedCheckout } from "./communityCheckoutApproval";
+import { approvedCheckout, mixedCheckPending } from "./communityCheckoutApproval";
 import { heldTiers } from "./communityHeldTiers";
 import { internalMutation } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
@@ -108,7 +108,7 @@ export type CommunityAppJoinViewerState = "member" | "pending" | "denied" | "blo
 // name, and the pods it includes. Tiers are monthly only.
 async function tierPlans(ctx: any, communityId: any) {
   const tiers = (await ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) => q.eq("communityId", communityId)).collect())
-    .filter((tier: any) => !tier.archivedAt && !tier.externalAppId).sort((a: any, b: any) => a.rank - b.rank);
+    .filter((tier: any) => !tier.archivedAt && !tier.externalAppId && !tier.externalSourceId).sort((a: any, b: any) => a.rank - b.rank);
   const prices = (await ctx.db.query("communityPricePoints")
     .withIndex("by_community_current", (q: any) => q.eq("communityId", communityId).eq("isCurrent", true)).collect())
     .filter((row: any) => !row.archivedAt && row.tierKey && row.billingPeriod === "monthly");
@@ -142,6 +142,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
   // A plan is on sale only while the owner's Stripe account can take the payment;
   // otherwise the join card says checkout is unavailable instead of failing on click.
   const canTakePayments = await canTakeCommunityPayments(ctx, community);
+  const checkingPurchases = community.mixedCheckout && await mixedCheckPending(ctx, community._id, userId ?? undefined);
   const selling = gate === "checkout" && canTakePayments;
   const plans = selling ? plansByPeriod(await listCurrentCommunitySellablePlans(ctx, community._id)) : [];
   // The base membership's own name and pods (Manage → Plans), and every other plan on sale.
@@ -188,10 +189,11 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
     const accessSource = String((relevantMembership as any)?.accessSource ?? "");
     const canUpgradeDirect =
       state === "member" &&
-      !community.paidJoinsClosed &&
+      !community.paidJoinsClosed && !checkingPurchases &&
       !isOwner &&
       !hasPaidSubscription &&
       accessSource !== "app_grant" &&
+      (!community.mixedCheckout || !await hasActiveAppGrant(ctx, community._id, userId)) &&
       entryPolicy !== "paid_subscription";
     viewer = {
       state,
@@ -265,6 +267,8 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
     },
     gate,
     ...(privateDoor && { app_checkout: true }),
+    ...(community.mixedCheckout && { checkout_sign_in: true }),
+    ...(checkingPurchases && { checking_purchases: true }),
     ...(community.paidJoinsClosed && { paid_joins_closed: true }),
     ...(purchased && { member_start: { plan: purchased.name, pod_slug: podSlug } }),
     ...(approval?.sessionId && { resume_checkout: true }),

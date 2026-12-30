@@ -210,7 +210,7 @@ export const recordAppSaleInternal = internalMutation({
     }
     const community = await ctx.db.get(args.communityId);
     if (!community) throw new Error("app_scope_mismatch");
-    const ordered = community.paidJoinsClosed && await ctx.db.query("communityTiers")
+    const ordered = (community.paidJoinsClosed || community.mixedCheckout) && await ctx.db.query("communityTiers")
       .withIndex("by_community_key", q => q.eq("communityId", args.communityId))
       .filter(q => q.eq(q.field("externalAppId"), args.appId)).first();
     if (ordered) {
@@ -222,7 +222,7 @@ export const recordAppSaleInternal = internalMutation({
     if (tierKey !== "member") {
       const tier = await ctx.db.query("communityTiers")
         .withIndex("by_community_key", (q: any) => q.eq("communityId", args.communityId).eq("key", tierKey)).first();
-      if (!tier || (args.active && community.exclusiveCheckout?.tierKey === tierKey))
+      if (!tier || tier.externalSourceId || (args.active && community.exclusiveCheckout?.tierKey === tierKey))
         throw new Error("community_tier_not_found");
       if (tier.externalAppId) {
         if (tier.externalAppId !== args.appId) throw new Error("app_scope_mismatch");

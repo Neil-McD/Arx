@@ -411,8 +411,10 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
       const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
       const approve = body?.approve;
       const external = body?.external;
+      if (body?.allow_native !== undefined && (body.allow_native !== true || !external))
+        return json(200, { app_id: app.appId, status: "unavailable" });
       if (external !== undefined && (approve !== undefined || !external ||
-          Object.keys(body).some(k => !["email", "external"].includes(k)) ||
+          Object.keys(body).some(k => !["email", "external", "allow_native"].includes(k)) ||
           Object.keys(external).some(k => !["tier", "grants", "pod"].includes(k)) ||
           typeof external.tier !== "string" || typeof external.pod !== "string" ||
           !Array.isArray(external.grants) || !external.grants.every((g: unknown) => typeof g === "string") ||
@@ -426,7 +428,7 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
       }
       const input = {
         communityId: app.communityId, appId: app.appId, secretHash: app.appSecretHash, email,
-        ...(external && { external }),
+        ...(external && { external, allowNative: body.allow_native === true }),
         ...(approve && { approve: { tier: approve.tier, amount: approve.amount, currency: approve.currency, before: approve.before, grants: approve.grants } }),
       };
       let status = await ctx.runMutation(internal.communityCheckoutApproval.check, input);

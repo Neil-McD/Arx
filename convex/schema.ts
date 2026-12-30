@@ -899,6 +899,7 @@ export default defineSchema({
   communities: defineTable({
     // Optional owner-selected private intake. Existing memberships and billing
     // continue unchanged. Losing the app never silently reopens guest sales.
+    mixedCheckout: v.optional(v.boolean()),
     paidJoinsClosed: v.optional(v.boolean()),
     exclusiveCheckout: v.optional(v.object({ appId: v.string(), tierKey: v.string() })),
     integrationReadPilotEnabled: v.optional(v.boolean()),
@@ -1669,6 +1670,7 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_community", ["communityId"])
+    .index("by_provider_price", ["providerPriceId"])
     .index("by_community_billingPeriod", ["communityId", "billingPeriod"])
     .index("by_community_current", ["communityId", "isCurrent"])
     .index("by_providerAccountId", ["providerAccountId"]),
@@ -1686,6 +1688,7 @@ export default defineSchema({
     grants: v.array(v.string()),
     // External checkout is a permanent binding. There is no native price.
     externalAppId: v.optional(v.string()),
+    externalSourceId: v.optional(v.id("communityBillingSources")),
     // The pods this plan includes: whoever holds the plan has a seat in each
     // (communityPlanPods.ts). Missing means none.
     podChannelIds: v.optional(v.array(v.id("communityChannels"))),
@@ -1695,6 +1698,20 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_community_key", ["communityId", "key"]),
+
+  // One read-only upstream offer per external plan. Credentials never leave the backend.
+  communityBillingSources: defineTable({
+    communityId: v.id("communities"), ownerId: v.id("users"),
+    provider: v.union(v.literal("stripe"), v.literal("whop")),
+    offer: v.string(), seller: v.string(), tierKey: v.string(),
+    encryptedSecretHex: v.string(), secretIvHex: v.string(), secretVersion: v.number(),
+    hasWebhook: v.boolean(), revision: v.number(), nextAt: v.number(),
+    scanRevision: v.optional(v.number()), cursor: v.optional(v.string()),
+    sweeping: v.optional(v.boolean()), refreshAgain: v.optional(v.boolean()),
+    lastSuccessAt: v.optional(v.number()), lastErrorAt: v.optional(v.number()),
+    lastHookAt: v.optional(v.number()), disconnectedAt: v.optional(v.number()),
+  }).index("by_offer", ["communityId", "provider", "offer"])
+    .index("by_due", ["nextAt"]),
 
   // An app approval only permits opening checkout. It grants no membership.
   communityCheckoutApprovals: defineTable({
@@ -1900,6 +1917,8 @@ export default defineSchema({
   // (communityAppSales.ts): its latest word per email. No fee. userId is set
   // once an account with that verified email exists.
   communityAppGrants: defineTable({
+    // Provider purchases use a disjoint source namespace and a stable purchase ID.
+    sourceSeenRevision: v.optional(v.number()), sourceBuyer: v.optional(v.string()),
     appId: v.string(),
     communityId: v.id("communities"),
     email: v.string(),
@@ -1940,6 +1959,8 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_purchase", ["appId", "externalRef"])
+    .index("by_source_seen", ["appId", "active", "sourceSeenRevision"])
     .index("by_app_email", ["appId", "email"])
     .index("by_community_user", ["communityId", "userId"])
     .index("by_community_active_user", ["communityId", "active", "userId"])

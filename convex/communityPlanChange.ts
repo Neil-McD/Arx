@@ -12,7 +12,7 @@ import { action, internalQuery, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import {
-  communityMembershipRowIsActive,
+  communityMembershipRowIsActive, hasActiveAppGrant,
   communitySubscriptionStatusGrantsAccess,
   getUniqueCommunityMembershipByPair,
   resolveCommunityEntryPolicy,
@@ -38,7 +38,7 @@ async function plansOnSale(ctx: any, communityId: any): Promise<Plan[]> {
     .filter((row: any) => !row.archivedAt && row.billingPeriod === "monthly")
     .sort((a: any, b: any) => b.updatedAt - a.updatedAt);
   const tiers = (await ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) => q.eq("communityId", communityId)).collect())
-    .filter((tier: any) => !tier.archivedAt && !tier.externalAppId).sort((a: any, b: any) => a.rank - b.rank);
+    .filter((tier: any) => !tier.archivedAt && !tier.externalAppId && !tier.externalSourceId).sort((a: any, b: any) => a.rank - b.rank);
   const plans: Plan[] = [];
   const basePrice = prices.find((row: any) => !row.tierKey);
   const baseTier = tiers.find((tier: any) => tier.key === BASE);
@@ -96,7 +96,7 @@ export async function buildPlanNamesByPodMap(ctx: any, communityId: any): Promis
     .filter((row: any) => !row.archivedAt && row.billingPeriod === "monthly")
     .sort((a: any, b: any) => b.updatedAt - a.updatedAt);
   const activeTiers = tiers
-    .filter((tier: any) => !tier.archivedAt && !tier.externalAppId)
+    .filter((tier: any) => !tier.archivedAt && !tier.externalAppId && !tier.externalSourceId)
     .sort((a: any, b: any) => a.rank - b.rank);
   const basePrice = monthlyPrices.find((row: any) => !row.tierKey);
   for (const tier of activeTiers) {
@@ -132,6 +132,7 @@ export async function canUpgradePlanHere(ctx: any, communityId: any, userId: any
   if (membership.accessSource === "paid_subscription" || membership.accessSource === "app_grant") {
     return false;
   }
+  if (community.mixedCheckout && await hasActiveAppGrant(ctx, communityId, userId)) return false;
   // Comped/grandfathered members on a paid-door community keep their durable base
   // access rather than overwriting it with a self-serve Stripe subscription.
   if (resolveCommunityEntryPolicy(community) === "paid_subscription") {

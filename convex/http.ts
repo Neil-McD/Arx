@@ -1,3 +1,4 @@
+import { externalWebhook } from "./externalBilling";
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { httpRouter } from "convex/server";
@@ -233,6 +234,7 @@ async function actorForVerifiedIdentity(
 }
 
 const http = httpRouter();
+http.route({ pathPrefix: "/billing/external/", method: "POST", handler: externalWebhook });
 
 registerRuntimeAuthRoutes({
   http,

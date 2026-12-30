@@ -1647,6 +1647,58 @@ calling the integration complete.
    A free seat, a comp, and an app-reported sale do not prove a PolyNet
    payment. Treat a checked connection alone as a partial installation.
 
+## Choose where each plan is sold
+
+**Settings → Plans → Add plan** lets the community owner choose a billing
+source for each new plan. Use a separate offer for each checkout. Never
+sync an offer that a connected app already reports or that Polynet sells.
+
+- **Stripe checkout** sells through Polynet using the founder’s Stripe
+  Connect account. Existing subscriptions and platform fees continue.
+- **Sync external Stripe** imports a recurring price from the founder’s
+  separate checkout. Enter its `price_…` ID and a restricted, read-only key
+  for prices, subscriptions, customers, invoices and charges.
+- **Sync Whop** imports one `plan_…` variant. Create an account API key with
+  only `plan:basic:read`, `member:basic:read` and `member:email:read`.
+- **External checkout** lets a connected server report its own sales.
+  Use this for custom bundles that also fund software or credits.
+
+### Sync Stripe or Whop without writing code
+
+Choose your grants and optional pods, confirm **Keep Polynet checkout open
+for other plans**, then **Connect and import**. Use a new name. Polynet
+checks earlier payments and reads the offer before saving. Buyers claim
+access by signing in with the same verified email. Your provider handles all
+charges and refunds. Polynet creates no price, fee or purchase link for
+these plans. Other native plans remain available. Sign-in before Polynet
+checkout stays on even after you disconnect.
+
+**Sync now** requests a fresh read. **Connection** shows the optional
+webhook URL. At Stripe, subscribe to subscription, invoice, charge refund
+and dispute events on your own account. At Whop, subscribe to membership
+changes and pin the webhook to `2026-12-23`. Enter the signing secret and
+re-enter your API key in Polynet. Leaving the signing secret blank removes
+the webhook and keeps periodic sync. Never send keys to a chat or an agent.
+
+A signed event requests a fresh provider read. Periodic checks run roughly
+every 30–35 minutes for small offers. Large imports take longer. Until the
+first successful import or while a read is failing, new Polynet paid joins
+pause. Existing access remains on file if a scan fails. Check permissions,
+update credentials and sync again. An active outside purchase blocks a
+second Polynet checkout. Independent sellers can still charge at the same
+time, so avoid selling the same benefits through multiple checkouts.
+
+Stripe trials and active subscriptions with a paid latest invoice qualify
+until their current period ends. Pauses, past-due renewals, cancellations,
+full refunds or disputes on that payment stop access. Whop follows
+`active`, `trialing` and `completed` personal memberships until expiration.
+Past-due memberships do not qualify. For a Whop refund, end the membership
+at Whop if access should stop. Each purchase is tracked separately.
+
+**Disconnect** removes the stored key and ends only that plan’s access.
+It does not cancel anyone’s subscription. Handle billing at the provider
+before disconnecting. Reconnecting requires a new plan name.
+
 ## External checkout
 
 If your app collects payment, its server can own a plan. The community
@@ -1658,6 +1710,13 @@ grants and pod are fixed. Existing billing and access continue. Stopping
 sales leaves other checkout links closed. Resolve older checkouts first.
 Polynet checks Stripe for confirmed expirations and never cancels a payment
 during setup.
+
+For a separate offer that can coexist with native checkout, choose **Keep
+Polynet checkout open for other plans** instead. The server must then add
+`"allow_native": true` at the top level of the request below. Without it,
+the named check cannot clear while Polynet sales are open. Choose one
+policy for the community. A closed checkout cannot be reopened by adding
+a different plan.
 
 The selling app verifies the buyer's email. Before starting a purchase,
 send the expected plan key, exact set of grants and hidden pod slug.

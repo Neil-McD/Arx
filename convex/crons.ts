@@ -115,4 +115,5 @@ crons.interval("purge expired community changes", { hours: 1 },
 // outcomes to connected apps that configured a webhook.
 crons.interval("emit connected app member retention and save outcomes", { hours: 6 },
   (internal as any).connectedAppOutcomes.sweepConnectedAppMemberOutcomesInternal, {});
+crons.interval("reconcile external purchases", { minutes: 5 }, internal.externalBilling.due, {});
 export default crons;

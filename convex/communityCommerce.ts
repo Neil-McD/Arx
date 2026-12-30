@@ -1,6 +1,5 @@
 import { communityAtAddress } from "./communityAddresses";
-import { approvedCheckout, inspectCheckout } from "./communityCheckoutApproval";
-import { hasActiveAppGrant } from "./communityCore";
+import { approvedCheckout, inspectCheckout, mixedCheckPending } from "./communityCheckoutApproval";
 import { memberAccessChanged } from "./communityPlanPods";
 import { BASE_TIER_KEY } from "./communityHeldTiers";
 import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
@@ -29,6 +28,7 @@ import {
   communityMembershipState,
   communitySubscriptionStatusGrantsAccess,
   getUniqueCommunityMembershipByPair,
+  hasActiveAppGrant,
   normalizeCommunitySubscriptionStatus,
   parseIsoMs,
   requireCommunityChatAccess,
@@ -818,7 +818,7 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
     // Use the name shown at the door without changing which price is sold.
     const tier = await ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) =>
       q.eq("communityId", community._id).eq("key", args.tierKey || BASE_TIER_KEY)).first();
-    if (args.tierKey && (!tier || tier.archivedAt || tier.externalAppId)) throw new Error("community_tier_not_found");
+    if (args.tierKey && (!tier || tier.archivedAt || tier.externalAppId || tier.externalSourceId)) throw new Error("community_tier_not_found");
     const pricePoint = await resolveCheckoutPricePoint({
       ctx,
       community,
@@ -844,6 +844,7 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
       communitySlug: community.slug,
       communityName: community.name,
       ...(community.exclusiveCheckout && { appApprovalRequired: true }),
+      ...(community.mixedCheckout && { checkoutSignIn: true }),
       billingPeriod,
       pricePointId: pricePoint._id,
       amountBaseUnits: pricePoint.amountBaseUnits,
@@ -964,6 +965,8 @@ export const createPendingPublicCommunityCheckoutSessionInternal = internalMutat
     }
     // A checkout may have read prices just before the owner closed paid joins.
     if (community.paidJoinsClosed) throw new Error("community_checkout_unavailable");
+    if (community.mixedCheckout && (!args.ownerUserId || args.buyerSecretHash ||
+        !await mixedBuyerEligible(ctx, args.communityId, args.ownerUserId, true))) throw new Error("community_checkout_unavailable");
     // Every checkout belongs to someone: a signed-in buyer, or the browser that paid.
     if (!args.ownerUserId && !args.buyerSecretHash) throw new Error("checkout_buyer_required");
     // Re-check approval, owner self-checkout, and manager-removal boundaries transactionally.
@@ -1438,6 +1441,7 @@ export async function startCommunityJoinCheckoutCore(
     communityLifecycleGeneration: number;
     tierName: string | null;
     appApprovalRequired?: boolean;
+    checkoutSignIn?: boolean;
   };
   requireStripeConnectWebhookConfiguration();
   const sessionId = newOpaqueToken("chk");
@@ -1446,7 +1450,7 @@ export async function startCommunityJoinCheckoutCore(
   let stripeCustomerId: string | null = null;
   let buyerSecret: string | null = null;
   if (args.guest) {
-    if (checkoutConfig.appApprovalRequired) throw new Error("community_checkout_unavailable");
+    if (checkoutConfig.appApprovalRequired || checkoutConfig.checkoutSignIn) throw new Error("community_checkout_unavailable");
     // Unapproved strangers cannot bypass an approval-gated community via guest tier checkout.
     if (checkoutConfig.entryPolicy === "approval") {
       throw new Error("approval_required");
@@ -1488,6 +1492,7 @@ export async function startCommunityJoinCheckoutCore(
       hasActiveStripeSubscription: boolean;
       accessSource: string | null;
       requiresManagerReapproval: boolean;
+      mixedBuyerEligible?: boolean;
     };
     if (eligibility.isOwner) {
       throw new Error("already_member");
@@ -1500,6 +1505,7 @@ export async function startCommunityJoinCheckoutCore(
     if (checkoutConfig.entryPolicy !== "paid_subscription" && eligibility.requiresManagerReapproval) {
       throw new Error("approval_required");
     }
+    if (checkoutConfig.checkoutSignIn && !eligibility.mixedBuyerEligible) throw new Error("community_checkout_unavailable");
     // Already paying Polynet on Stripe: no second checkout (use plan change instead).
     if (eligibility.hasActiveStripeSubscription) {
       throw new Error("already_member");
@@ -1519,6 +1525,17 @@ export async function startCommunityJoinCheckoutCore(
     // Already a member and trying to check out the base membership (not a named paid upgrade tier).
     if (eligibility.hasCommunityAccess && !args.tierKey) {
       throw new Error("already_member");
+    }
+    if (checkoutConfig.checkoutSignIn) {
+      const input = { communityId: checkoutConfig.communityId, userId: ownerUserId, pricePointId: checkoutConfig.pricePointId };
+      const pending = await ctx.runMutation(internal.communityCheckoutApproval.mixedSession, input);
+      if (pending) {
+        const { samePlan, ...receipt } = pending;
+        const current = receipt.account === checkoutConfig.providerAccountId && await inspectCheckout(receipt).catch(() => null);
+        if (!current || (current.status === "open" && !samePlan)) throw new Error("community_checkout_unavailable");
+        if (current.status === "open") return { ok: true, session_id: receipt.sessionId, checkout_url: current.url };
+        await ctx.runMutation(internal.communityCheckoutApproval.mixedSession, { ...input, expired: receipt });
+      }
     }
     if (checkoutConfig.appApprovalRequired) {
       const permit = await ctx.runQuery(internal.communityCheckoutApproval.permitted, {
@@ -1686,6 +1703,21 @@ export async function startCommunityJoinCheckoutCore(
   }
 }
 
+async function mixedBuyerEligible(ctx: import("./_generated/server").QueryCtx,
+  communityId: import("./_generated/dataModel").Id<"communities">, userId: import("./_generated/dataModel").Id<"users">, inserting = false) {
+  const email = (await ctx.db.get(userId))?.normalizedEmail;
+  if (!email || await verifiedUserIdForEmail(ctx, email) !== userId || await hasActiveAppGrant(ctx, communityId, userId)) return false;
+  const byEmail = await ctx.db.query("communityAppGrants").withIndex("by_email", q => q.eq("email", email))
+    .filter(q => q.and(q.eq(q.field("communityId"), communityId), q.eq(q.field("active"), true))).first();
+  if (byEmail || await mixedCheckPending(ctx, communityId, userId)) return false;
+  const pending = inserting && await ctx.db.query("checkoutSessions").withIndex("by_owner_status",
+    q => q.eq("ownerUserId", userId).eq("status", "pending")).filter(q => q.eq(q.field("communityId"), communityId)).first();
+  if (pending) return false;
+  const subs = await ctx.db.query("communitySubscriptions").withIndex("by_community_user",
+    q => q.eq("communityId", communityId).eq("userId", userId)).collect();
+  return !subs.some(communitySubscriptionBlocksCheckout);
+}
+
 export const getMemberCheckoutUpgradeEligibilityInternal = internalQuery({
   args: { communityId: v.id("communities"), userId: v.id("users") },
   handler: async (ctx, args) => {
@@ -1718,6 +1750,7 @@ export const getMemberCheckoutUpgradeEligibilityInternal = internalQuery({
       isOwner,
       hasCommunityAccess,
       hasActiveStripeSubscription,
+      ...(community?.mixedCheckout && { mixedBuyerEligible: await mixedBuyerEligible(ctx, args.communityId, args.userId) }),
       accessSource: typeof membership?.accessSource === "string" ? membership.accessSource : null,
       requiresManagerReapproval,
     };

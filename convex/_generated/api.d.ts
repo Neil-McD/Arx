@@ -182,6 +182,8 @@ import type * as emailEvents from "../emailEvents.js";
 import type * as emailPreferences from "../emailPreferences.js";
 import type * as errorLogging from "../errorLogging.js";
 import type * as eventReminders from "../eventReminders.js";
+import type * as externalOffers from "../externalOffers.js";
+import type * as externalBilling from "../externalBilling.js";
 import type * as fallbackHtmlSearchTransport from "../fallbackHtmlSearchTransport.js";
 import type * as founderBilling from "../founderBilling.js";
 import type * as founderInference from "../founderInference.js";
@@ -446,6 +448,8 @@ declare const fullApi: ApiFromModules<{
   emailPreferences: typeof emailPreferences;
   errorLogging: typeof errorLogging;
   eventReminders: typeof eventReminders;
+  externalOffers: typeof externalOffers;
+  externalBilling: typeof externalBilling;
   fallbackHtmlSearchTransport: typeof fallbackHtmlSearchTransport;
   founderBilling: typeof founderBilling;
   founderInference: typeof founderInference;
