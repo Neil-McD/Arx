@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   assertMainRef,
   assertNoForbiddenConvexProdEnv,
+  fetchReleaseText,
   requireDeploySecrets,
   runCloudProductionDeploy,
+  verifyLiveWebRelease,
 } from "./deploy_production_ci.mjs";
 import { PRODUCTION_AUTHORITY } from "./lib/releaseProduction.mjs";
 
@@ -50,6 +52,21 @@ function defaultCapture(
       return "OPENAI_API_KEY=redacted\n";
     }
     return "";
+  };
+}
+
+function servingRelease(sha: string, entry = "fresh") {
+  return (url: string) => {
+    if (url.endsWith("/version.json")) return JSON.stringify({ buildId: sha });
+    if (url.endsWith("/assets/index-" + entry + ".js")) return JSON.stringify({ sha, url: PRODUCTION_AUTHORITY.convexUrl });
+    if (url.endsWith("/assets/shared-a.js")) return "shared chunk";
+    if (url.endsWith("/assets/index-a.css")) return "body {}";
+    if (url.endsWith("/") || url.includes("/c/")) return [
+      '<script type="module" src="/assets/index-' + entry + '.js"></script>',
+      '<link rel="modulepreload" href="/assets/shared-a.js">',
+      '<link rel="stylesheet" href="/assets/index-a.css">',
+    ].join("\n");
+    throw new Error("Unexpected URL " + url);
   };
 }
 
@@ -176,7 +193,7 @@ describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () =>
         mutated = true;
         return "";
       },
-      fetchText: async () => JSON.stringify({ buildId: SHA }),
+      fetchText: async (url: string) => servingRelease(SHA)(url),
     });
     expect(result.status).toBe("already_live");
     expect(mutated).toBe(false);
@@ -184,7 +201,6 @@ describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () =>
 
   it("runs preflight + build, deploys Convex first, polynet-agent second, polynet-web third, and verifies live", async () => {
     const order: string[] = [];
-    const convexHost = new URL(PRODUCTION_AUTHORITY.convexUrl).host;
     let cfDeployed = false;
     let wranglerDeployArgs: string[] = [];
 
@@ -238,9 +254,7 @@ describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () =>
         if (url === "https://www.polynet.ai/version.json" || url === "https://cf.polynet.ai/version.json") {
           return JSON.stringify({ buildId: cfDeployed ? SHA : PREV_SHA });
         }
-        if (url.endsWith("/")) return `<script src="/assets/index-abc.js"></script>`;
-        if (url.includes("/assets/index-abc.js")) return `const u = "https://${convexHost}";`;
-        return "";
+        return servingRelease(SHA)(url);
       },
     });
 
@@ -272,9 +286,8 @@ describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () =>
   });
 
   it("retries live bundle verification across transient edge switchover 404s", async () => {
-    const convexHost = new URL(PRODUCTION_AUTHORITY.convexUrl).host;
     let deployed = false;
-    let htmlFetches = 0;
+    let scriptFetches = 0;
 
     const result = await runCloudProductionDeploy({
       env: validEnv(),
@@ -290,23 +303,69 @@ describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () =>
       capture: defaultCapture(),
       fetchText: async (url: string) => {
         if (url.endsWith("/version.json")) return JSON.stringify({ buildId: deployed ? SHA : PREV_SHA });
-        if (url.endsWith("/")) {
-          htmlFetches += 1;
-          return htmlFetches === 1
-            ? `<script src="/assets/index-stale.js"></script>`
-            : `<script src="/assets/index-fresh.js"></script>`;
-        }
-        if (url.includes("/assets/index-stale.js")) {
+        if (url.endsWith("/assets/index-fresh.js") && ++scriptFetches === 1) {
           throw new Error("production_deploy_fetch_failed: 404");
         }
-        if (url.includes("/assets/index-fresh.js")) {
-          return `const u = "https://${convexHost}";`;
-        }
-        return "";
+        return servingRelease(SHA)(url);
       },
     });
 
-    expect(htmlFetches).toBe(2);
+    expect(scriptFetches).toBe(4);
     expect(result.status).toBe("released");
+  });
+
+  it("restarts the stability check on a stale tagged page, old entry, missing CSS or changed version", async () => {
+    let round = 0;
+    const checks: string[] = [];
+    await verifyLiveWebRelease({
+      sleep: async () => { round += 1; },
+      fetchText: async (url: string) => {
+        const path = url.slice(PRODUCTION_AUTHORITY.productionOrigin.length);
+        checks.push(round + path);
+        if (round === 1 && path.startsWith("/c/") && path.includes("?")) return servingRelease(PREV_SHA, "old")(url);
+        if (round === 3 && path === "/assets/index-fresh.js") return servingRelease(PREV_SHA)(url);
+        if (round === 5 && path === "/assets/index-a.css") throw new Error("404");
+        if (round === 7 && path === "/version.json") return servingRelease(PREV_SHA)(url);
+        return servingRelease(SHA)(url);
+      },
+    }, SHA);
+    expect(round).toBe(10);
+    expect(checks).toContain("10/assets/shared-a.js");
+    expect(checks).toContain("10/assets/index-a.css");
+    expect(checks).toContain("10/c/polynet");
+    expect(checks.some(s => s.startsWith("10/c/polynet?"))).toBe(true);
+  });
+
+  it("does not mark an old script on the correct backend as already live", async () => {
+    const unexpected = () => { throw new Error("unexpected production mutation"); };
+    await expect(runCloudProductionDeploy({
+      env: validEnv(), git: () => SHA, gitOk: () => true, sleep: async () => {}, log: () => {},
+      run: unexpected, capture: unexpected,
+      fetchText: async (url: string) => servingRelease(url.endsWith("/version.json") ? SHA : PREV_SHA)(url),
+    })).rejects.toThrow(/production_release_entry_mismatch/);
+  });
+
+  it("rejects an HTML fallback served with 200 instead of a script or stylesheet", async () => {
+    const origin = PRODUCTION_AUTHORITY.productionOrigin;
+    vi.stubGlobal("fetch", async () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }));
+    try {
+      await expect(fetchReleaseText(origin + "/assets/index-a.js")).rejects.toThrow("production_release_asset_type");
+      await expect(fetchReleaseText(origin + "/assets/index-a.css", "HEAD")).rejects.toThrow("production_release_asset_type");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("requires the production backend and matching files at a second configured origin", async () => {
+    const deps = {
+      sleep: async () => {},
+      fetchText: async (url: string) => servingRelease(SHA)(url).replace(PRODUCTION_AUTHORITY.convexUrl, "https://staging.invalid"),
+    };
+    await expect(verifyLiveWebRelease(deps, SHA)).rejects.toThrow("production_release_backend_mismatch");
+    const second = "https://cf.polynet.ai";
+    await expect(verifyLiveWebRelease({
+      ...deps,
+      fetchText: async (url: string) => servingRelease(SHA, url.startsWith(second) ? "other" : "fresh")(url),
+    }, SHA, second)).rejects.toThrow("production_release_mixed_origins");
   });
 });

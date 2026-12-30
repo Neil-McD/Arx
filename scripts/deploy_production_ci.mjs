@@ -5,10 +5,9 @@
 //   2. Deploy backend first (Convex prod:wry-hawk-715 via CONVEX_DEPLOY_KEY)
 //   3. Deploy Cloudflare Agent DO Worker (polynet-agent, production)
 //   4. Deploy Cloudflare Web Worker (polynet-web, production)
-//   5. Live health check: confirm www.polynet.ai (and optional CLOUDFLARE_VERIFY_ORIGIN)
-//      serves this exact SHA + production Convex URL
+//   5. Confirm consecutive matching production pages, entry bundle and assets.
 //
-// Runs inside GitHub Actions on push to main (after the PR already passed Release Gate).
+// Runs inside GitHub Actions on push to main.
 import { appendFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -27,8 +26,7 @@ import { FORBIDDEN_IN_PRODUCTION, settingNames } from "./lib/convexEnvParity.mjs
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LIVE_POLL_INTERVAL_MS = 10_000;
 const LIVE_POLL_ATTEMPTS = 18;
-const LIVE_BUNDLE_VERIFY_INTERVAL_MS = 3_000;
-const LIVE_BUNDLE_VERIFY_ATTEMPTS = 6;
+const LIVE_REQUIRED_MATCHES = 3;
 const MAX_BUNDLE_CHUNKS_SCANNED = 40;
 
 export function requireDeploySecrets(env) {
@@ -117,56 +115,81 @@ function normalizeOptionalOrigin(raw) {
   return parsed.origin;
 }
 
-async function pollOriginBuildId(deps, origin, headSha) {
-  for (let attempt = 0; attempt < LIVE_POLL_ATTEMPTS; attempt += 1) {
-    try {
-      const versionText = await deps.fetchText(`${origin}/version.json`);
-      if (parseLiveBuildId(versionText) === headSha) return true;
-    } catch {
-      // Retry until propagation settles.
-    }
-    await deps.sleep(LIVE_POLL_INTERVAL_MS);
+function entryAssets(html) {
+  const entry = html.match(/<script\b[^>]*\bsrc="(\/assets\/index-[\w-]+\.js)"/i)?.[1];
+  const preloads = [...new Set([...html.matchAll(
+    /<link\b[^>]*\brel="(?:modulepreload|stylesheet)"[^>]*\bhref="(\/assets\/[\w.-]+\.(?:js|css))"/gi,
+  )].map(match => match[1]))].sort();
+  if (!entry || !preloads.some(p => p.endsWith(".css")) || !preloads.some(p => p.endsWith(".js"))) {
+    throw new ReleaseError("production_release_incomplete_html");
   }
-  return false;
+  return { entry, preloads };
 }
 
-async function verifyOriginEmbedsProductionBackend(deps, origin, expectedConvexHost) {
-  let backendMatched = false;
-  let lastVerifyError = null;
-  for (let attempt = 0; attempt < LIVE_BUNDLE_VERIFY_ATTEMPTS; attempt += 1) {
-    lastVerifyError = null;
+async function sampleLiveWebRelease(deps, origin, headSha) {
+  const version = parseLiveBuildId(await deps.fetchText(origin + "/version.json"));
+  if (version !== headSha) throw new ReleaseError("production_release_not_live", origin);
+  // These are separate edge requests. A fresh version file can coexist with
+  // a previous community shell, even when both use the production backend.
+  const paths = origin === PRODUCTION_AUTHORITY.productionOrigin
+    ? ["/", "/c/polynet", "/c/polynet?utm_source=release-smoke"] : ["/"];
+  const [shell, ...others] = await Promise.all(paths.map(async path =>
+    entryAssets(await deps.fetchText(origin + path))));
+  const signature = JSON.stringify(shell);
+  if (others.some(assets => JSON.stringify(assets) !== signature)) {
+    throw new ReleaseError("production_release_mixed_assets", origin);
+  }
+  const script = await deps.fetchText(origin + shell.entry);
+  if (!script.includes(headSha)) throw new ReleaseError("production_release_entry_mismatch", shell.entry);
+  await Promise.all(shell.preloads.map(path => deps.fetchText(origin + path, "HEAD")));
+  const expectedHost = new URL(PRODUCTION_AUTHORITY.convexUrl).host;
+  if (!script.includes(expectedHost)) {
+    const chunks = new Set(script.match(/assets\/[\w-]+\.js/g) ?? []);
+    for (const chunk of [...chunks].slice(0, MAX_BUNDLE_CHUNKS_SCANNED)) {
+      if ((await deps.fetchText(origin + "/" + chunk)).includes(expectedHost)) return signature;
+    }
+    throw new ReleaseError("production_release_backend_mismatch", origin);
+  }
+  return signature;
+}
+
+// One healthy response doesn't establish that the rollout has settled.
+// Keep the existing polling budget and require consecutive matching samples.
+export async function verifyLiveWebRelease(deps, headSha, secondOrigin = null) {
+  const origins = [PRODUCTION_AUTHORITY.productionOrigin, ...(secondOrigin ? [secondOrigin] : [])];
+  let previous = null;
+  let matches = 0;
+  let failure;
+  for (let attempt = 0; attempt < LIVE_POLL_ATTEMPTS; attempt++) {
     try {
-      const html = await deps.fetchText(`${origin}/`);
-      const entry = html.match(/\/assets\/index-[A-Za-z0-9_-]+\.js/)?.[0];
-      if (entry) {
-        const entryText = await deps.fetchText(`${origin}${entry}`);
-        if (entryText.includes(expectedConvexHost)) {
-          backendMatched = true;
-          break;
-        }
-        const chunks = [...new Set(entryText.match(/assets\/[A-Za-z0-9_-]+\.js/g) ?? [])].slice(
-          0,
-          MAX_BUNDLE_CHUNKS_SCANNED,
-        );
-        for (const chunk of chunks) {
-          if ((await deps.fetchText(`${origin}/${chunk}`)).includes(expectedConvexHost)) {
-            backendMatched = true;
-            break;
-          }
-        }
-        if (backendMatched) break;
-      }
+      const samples = await Promise.all(origins.map(origin => sampleLiveWebRelease(deps, origin, headSha)));
+      if (samples.some(sample => sample !== samples[0])) throw new ReleaseError("production_release_mixed_origins");
+      matches = samples[0] === previous ? matches + 1 : 1;
+      previous = samples[0];
+      if (matches === LIVE_REQUIRED_MATCHES) return;
+      failure = undefined;
     } catch (error) {
-      lastVerifyError = error;
+      matches = 0;
+      failure = error;
+      deps.log?.({ stage: "waiting_for_web", attempt: attempt + 1, reason: error?.code ?? "fetch_failed" });
     }
-    if (attempt + 1 < LIVE_BUNDLE_VERIFY_ATTEMPTS) {
-      await deps.sleep(LIVE_BUNDLE_VERIFY_INTERVAL_MS);
-    }
+    if (attempt + 1 < LIVE_POLL_ATTEMPTS) await deps.sleep(LIVE_POLL_INTERVAL_MS);
   }
-  if (!backendMatched) {
-    if (lastVerifyError) throw lastVerifyError;
-    throw new ReleaseError("production_release_backend_mismatch", `${origin} -> ${expectedConvexHost}`);
+  throw failure ?? new ReleaseError("production_release_unstable", headSha);
+}
+
+export async function fetchReleaseText(url, method = "GET") {
+  const response = await fetch(url, {
+    method, headers: { "cache-control": "no-cache" }, signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new ReleaseError("production_deploy_fetch_failed", response.status + " " + url);
+  const path = new URL(url).pathname;
+  const mime = response.headers.get("content-type") ?? "";
+  if ((path.endsWith(".js") && !/javascript/i.test(mime)) ||
+    (path.endsWith(".css") && !/^text\/css\b/i.test(mime))) {
+    throw new ReleaseError("production_release_asset_type", path);
   }
+  return method === "HEAD" ? "" : response.text();
 }
 
 export async function runCloudProductionDeploy(deps) {
@@ -210,6 +233,7 @@ export async function runCloudProductionDeploy(deps) {
     }
   }
   if (liveSha === headSha && cloudflareAlreadyLive) {
+    await verifyLiveWebRelease(deps, headSha, distinctCloudflareOrigin);
     deps.log({ stage: "already_live", headSha });
     return {
       status: "already_live",
@@ -340,22 +364,8 @@ export async function runCloudProductionDeploy(deps) {
     headSha,
   });
 
-  // 5. Live verification: poll /version.json and confirm production Convex URL is embedded.
-  const live = await pollOriginBuildId(deps, PRODUCTION_AUTHORITY.productionOrigin, headSha);
-  if (!live) {
-    throw new ReleaseError("production_release_not_live", headSha);
-  }
-
-  const expectedConvexHost = new URL(PRODUCTION_AUTHORITY.convexUrl).host;
-  await verifyOriginEmbedsProductionBackend(deps, PRODUCTION_AUTHORITY.productionOrigin, expectedConvexHost);
-
-  if (distinctCloudflareOrigin) {
-    const cfLive = await pollOriginBuildId(deps, distinctCloudflareOrigin, headSha);
-    if (!cfLive) {
-      throw new ReleaseError("production_release_cloudflare_not_live", distinctCloudflareOrigin);
-    }
-    await verifyOriginEmbedsProductionBackend(deps, distinctCloudflareOrigin, expectedConvexHost);
-  }
+  // 5. Verify the public entry, handoff assets and live backend together.
+  await verifyLiveWebRelease(deps, headSha, distinctCloudflareOrigin);
 
   deps.log({
     stage: "live_verified",
@@ -390,11 +400,7 @@ if (isDirectRun) {
       if (result.status !== 0) throw new ReleaseError("production_deploy_step_failed", `${command} ${args[0] ?? ""}`);
       return result.stdout;
     },
-    fetchText: async (url) => {
-      const response = await fetch(url, { headers: { "cache-control": "no-cache" } });
-      if (!response.ok) throw new ReleaseError("production_deploy_fetch_failed", `${response.status} ${url}`);
-      return await response.text();
-    },
+    fetchText: fetchReleaseText,
   };
 
   runCloudProductionDeploy(deps)

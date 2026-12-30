@@ -17,7 +17,7 @@ Pushing directly to `main` automatically deploys production through
 1. Run local verification (~20s): typechecks, `npm run test:unit`,
    `npm run check:invariants`, and `npm run build && npm run check:web-bundle-budget`.
 2. Commit and `git push origin main` directly.
-3. GitHub Actions automatically deploys `main` in ~90–120 seconds:
+3. GitHub Actions automatically deploys `main` and checks the live release.
 
 | Stage | Proves |
 |---|---|
@@ -25,7 +25,17 @@ Pushing directly to `main` automatically deploys production through
 | Convex | `npx convex deploy --yes --typecheck enable` to `prod:wry-hawk-715` via `CONVEX_DEPLOY_KEY`. |
 | Agent Worker | `wrangler deploy --config workers/polynet-agent/wrangler.jsonc --env production` deploys `CommunityAgentDO` before `polynet-web`. |
 | Web Worker | `wrangler deploy --env production` deploys `polynet-web` (`apps/web/dist` + `workers/polynet-edge/src/index.ts`) with exact commit SHA build identity. |
-| Live check | `www.polynet.ai/version.json` reports the exact commit SHA and the live bundle embeds `wry-hawk-715.convex.cloud`. |
+| Live check | Three consecutive samples ten seconds apart must agree. The version response and entry script must identify the deployed commit. The bundle must use `wry-hawk-715.convex.cloud`. |
+
+The release check compares the homepage with direct and campaign-tagged
+`/c/polynet` links. They must serve the same script and preload list. Each
+startup stylesheet and JavaScript preload must resolve with its expected
+content type. A configured secondary origin must serve the same files.
+Mixed versions or a missing file restart the count within the 18-attempt
+limit. Repeating a run for an already deployed commit repeats verification
+without redeploying. This samples the network from the runner. A visitor
+can still hit a different edge during propagation, so keep the one-retry
+community entry recovery in place.
 
 Required GitHub Actions secrets (set once):
 - `CONVEX_DEPLOY_KEY` (production deploy key for `prod:wry-hawk-715`)
