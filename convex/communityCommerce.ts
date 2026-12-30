@@ -805,6 +805,7 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
     if (lifecycle.status !== "active") throw new Error("community_archived");
     const entryPolicy = resolveCommunityEntryPolicy(community as any);
     if (community.pendingLaunchMonthlyCents != null) throw new Error("community_launch_pending");
+    if (community.paidJoinsClosed) throw new Error("community_checkout_unavailable");
     if (community.exclusiveCheckout && (args.tierKey !== community.exclusiveCheckout.tierKey || billingPeriod !== "monthly"))
       throw new Error("community_checkout_unavailable");
     // Base membership checkout requires a paid community door; named paid tiers
@@ -817,7 +818,7 @@ export const resolvePublicCommunityCheckoutConfigInternal = internalQuery({
     // Use the name shown at the door without changing which price is sold.
     const tier = await ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) =>
       q.eq("communityId", community._id).eq("key", args.tierKey || BASE_TIER_KEY)).first();
-    if (args.tierKey && (!tier || tier.archivedAt)) throw new Error("community_tier_not_found");
+    if (args.tierKey && (!tier || tier.archivedAt || tier.externalAppId)) throw new Error("community_tier_not_found");
     const pricePoint = await resolveCheckoutPricePoint({
       ctx,
       community,
@@ -961,6 +962,8 @@ export const createPendingPublicCommunityCheckoutSessionInternal = internalMutat
     ) {
       throw new Error("community_lifecycle_generation_mismatch");
     }
+    // A checkout may have read prices just before the owner closed paid joins.
+    if (community.paidJoinsClosed) throw new Error("community_checkout_unavailable");
     // Every checkout belongs to someone: a signed-in buyer, or the browser that paid.
     if (!args.ownerUserId && !args.buyerSecretHash) throw new Error("checkout_buyer_required");
     // Re-check approval, owner self-checkout, and manager-removal boundaries transactionally.

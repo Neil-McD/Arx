@@ -67,7 +67,7 @@ async function resolvePublicProfileFaceFields(ctx: any, userId: any): Promise<Om
 // One payment decision for Discover, link previews and the join page.
 // Never send the connected account or its requirements to a visitor.
 export async function canTakeCommunityPayments(ctx: QueryCtx, community: CommunityLike): Promise<boolean> {
-  if (community.pendingLaunchMonthlyCents != null) return false;
+  if (community.paidJoinsClosed || community.pendingLaunchMonthlyCents != null) return false;
   const account = await ctx.db.query("userStripeConnectAccounts")
     .withIndex("by_user", q => q.eq("userId", community.ownerId)).first();
   return canReceiveCommunityRevenue(account);

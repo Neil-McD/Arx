@@ -657,6 +657,7 @@ export default defineSchema({
     .index("by_owner_status", ["ownerUserId", "status"])
     .index("by_mode_status", ["mode", "status"])
     .index("by_community_status", ["communityId", "status"])
+    .index("by_join_settlement", ["communityId", "mode", "status", "membershipGrantedAt"])
     .index("by_createdAt", ["createdAt"]),
 
   userStripeCustomers: defineTable({
@@ -898,6 +899,7 @@ export default defineSchema({
   communities: defineTable({
     // Optional owner-selected private intake. Existing memberships and billing
     // continue unchanged. Losing the app never silently reopens guest sales.
+    paidJoinsClosed: v.optional(v.boolean()),
     exclusiveCheckout: v.optional(v.object({ appId: v.string(), tierKey: v.string() })),
     integrationReadPilotEnabled: v.optional(v.boolean()),
     ownerId: v.id("users"),
@@ -1682,6 +1684,8 @@ export default defineSchema({
     name: v.string(),
     rank: v.number(),
     grants: v.array(v.string()),
+    // External checkout is a permanent binding. There is no native price.
+    externalAppId: v.optional(v.string()),
     // The pods this plan includes: whoever holds the plan has a seat in each
     // (communityPlanPods.ts). Missing means none.
     podChannelIds: v.optional(v.array(v.id("communityChannels"))),

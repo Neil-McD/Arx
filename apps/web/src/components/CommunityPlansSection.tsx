@@ -13,9 +13,9 @@ import {
   type CloudCommunityTier,
 } from "../../../../shared/cloudCommunityTiersGateway";
 import { fetchCloudCommunityPods, type CloudCommunityPod } from "../../../../shared/cloudCommunityPodsGateway";
-import { SettingsButton, SettingsCheckbox, SettingsGroup, SettingsNote, SettingsRow } from "./SettingsRows";
+import { SettingsButton, SettingsCheckbox, SettingsGroup, SettingsNote, SettingsRow, SettingsSelect } from "./SettingsRows";
 
-type Draft = { key: string | null; base: boolean; name: string; price: string; grants: string; pods: string[]; privateApp?: string };
+type Draft = { key: string | null; base: boolean; name: string; price: string; grants: string; pods: string[]; privateApp?: string; externalApp?: string; closePaidJoins?: boolean };
 
 const money = (cents: number | null) => (cents === null ? "Not set" : `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}/month`);
 
@@ -25,6 +25,7 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
   const app = settings?.private_checkout_app;
   const [pods, setPods] = useState<CloudCommunityPod[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const availablePods = draft?.externalApp ? pods.filter(p => p.visibility === "hidden" && !p.price) : pods;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,15 +50,18 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
       const session = await props.ensureSession(props.session);
       if (!session) return;
       const cents = usdPriceCents(draft.price);
-      if (!draft.base && !isPlanOrPodPrice(cents)) throw new Error("community_tier_price_invalid");
+      if (!draft.base && !draft.externalApp && !isPlanOrPodPrice(cents)) throw new Error("community_tier_price_invalid");
+      if (draft.externalApp && (!draft.closePaidJoins || !draft.grants.trim() || draft.pods.length !== 1))
+        throw new Error("community_checkout_app_unavailable");
       if (draft.privateApp && (app?.id !== draft.privateApp || !draft.grants.trim() || !draft.pods.length))
         throw new Error("community_checkout_app_unavailable");
       await saveCloudCommunityTier({
         session, communityId: props.communityId, name: draft.name,
         grants: draft.grants.split(/[\s,]+/), ...(draft.key ? { key: draft.key } : {}),
-        ...(draft.base || cents === null ? {} : { monthlyAmountBaseUnits: cents }),
+        ...(draft.base || draft.externalApp || cents === null ? {} : { monthlyAmountBaseUnits: cents }),
         podChannelIds: draft.pods,
         exclusiveCheckoutAppId: draft.privateApp,
+        externalAppId: draft.externalApp, closePaidJoins: draft.closePaidJoins,
       });
       setDraft(null);
       await load();
@@ -96,23 +100,27 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
   return (
     <>
       <SettingsGroup label="Plans">
+        {settings?.paid_joins_closed ? <SettingsNote>New paid joins and plan switches are closed. Current subscriptions continue. Stopping an external plan keeps checkout closed.</SettingsNote> : null}
         {settings?.private_plan ? <SettingsNote>New purchases require app approval. Existing members keep their plans. Stopping sales keeps other checkout links closed.</SettingsNote> : null}
         {live.map((tier) => {
           const includes = podNames(tier.pod_channel_ids);
           return (
             <SettingsRow key={tier.key} label={tier.name}
               help={<>
-                {money(tier.monthly_amount_base_units)}{tier.base ? " (the base price, below)" : ""} · {tier.members} {tier.members === 1 ? "member" : "members"}
+                {tier.external_app_id
+                  ? `External checkout · ${settings?.external_apps?.find(a => a.id === tier.external_app_id)?.name ?? "App unavailable"} · ${tier.key}`
+                  : <>{money(tier.monthly_amount_base_units)}{tier.base ? " (the base price, below)" : ""}</>}
+                {" · "}{tier.members} {tier.members === 1 ? "member" : "members"}
                 <br />Grants: {["community", ...tier.grants].join(", ")}{includes.length ? <><br />Includes: {includes.join(", ")}</> : null}
               </>}>
-              <SettingsButton disabled={busy || Boolean(draft)} onClick={() => edit(tier)}>Edit</SettingsButton>
+              {!tier.external_app_id && <SettingsButton disabled={busy || Boolean(draft)} onClick={() => edit(tier)}>Edit</SettingsButton>}
               {tier.base ? null : <SettingsButton variant="quiet" disabled={busy || Boolean(draft)} onClick={() => void archive(tier.key)}>Stop selling</SettingsButton>}
             </SettingsRow>
           );
         })}
-        {draft ? null : (
-          <SettingsRow label="Add a plan" help="Another level with its own price, grants and pods. Members keep the price they joined at.">
-            <SettingsButton onClick={() => { setError(null); setDraft({ key: null, base: false, name: "", price: "", grants: "", pods: [] }); }}>Add plan</SettingsButton>
+        {draft || (settings?.paid_joins_closed && !settings.external_apps?.length) ? null : (
+          <SettingsRow label="Add a plan" help="Choose where members pay and what they get.">
+            <SettingsButton onClick={() => { setError(null); setDraft({ key: null, base: false, name: "", price: "", grants: "", pods: [], externalApp: settings?.paid_joins_closed ? settings.external_apps?.[0]?.id : undefined }); }}>Add plan</SettingsButton>
           </SettingsRow>
         )}
       </SettingsGroup>
@@ -123,7 +131,19 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
             <input id="plan-name" className="settings-v1-input" value={draft.name} maxLength={40} placeholder="e.g. Setter" autoFocus
               onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
           </SettingsRow>
-          {draft.base ? null : (
+          {!draft.key && settings?.external_apps?.length ? (
+            <SettingsRow label="Checkout" htmlFor="plan-checkout" help={draft.externalApp
+              ? "Your app handles payment, renewals and refunds. No Polynet price or fee. The app, grants and pod are fixed once saved."
+              : "Members pay through Polynet with Stripe."}>
+              <SettingsSelect id="plan-checkout" value={draft.externalApp ?? ""}
+                onChange={event => setDraft({ ...draft, privateApp: undefined, externalApp: event.target.value || undefined,
+                  closePaidJoins: false, pods: [], price: "" })}>
+                {!settings.paid_joins_closed && <option value="">Stripe checkout</option>}
+                {settings.external_apps.map(a => <option key={a.id} value={a.id}>External checkout · {a.name}</option>)}
+              </SettingsSelect>
+            </SettingsRow>
+          ) : null}
+          {draft.base || draft.externalApp ? null : (
             <SettingsRow label="Monthly price" htmlFor="plan-price">
               <span className="settings-v1-prefixed"><span aria-hidden="true">$</span>
                 <input id="plan-price" className="settings-v1-input" inputMode="decimal" placeholder="197" value={draft.price}
@@ -135,7 +155,15 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
             <input id="plan-grants" className="settings-v1-input" placeholder="de:connect, de:setter" value={draft.grants}
               onChange={(event) => setDraft({ ...draft, grants: event.target.value })} />
           </SettingsRow>
-          {pods.length ? (
+          {draft.externalApp ? (
+            <SettingsRow label="Included pod" htmlFor="plan-pod" help="Select one hidden pod with no separate price.">
+              <SettingsSelect id="plan-pod" value={draft.pods[0] ?? ""}
+                onChange={event => setDraft({ ...draft, pods: event.target.value ? [event.target.value] : [] })}>
+                <option value="">{availablePods.length ? "Choose a pod" : "Create a hidden pod first"}</option>
+                {availablePods.map(p => <option key={p.channel_id} value={p.channel_id}>{p.name} · {p.slug}</option>)}
+              </SettingsSelect>
+            </SettingsRow>
+          ) : pods.length ? (
             <SettingsRow label="Includes pods" help="Everyone on this plan gets a seat in these, and loses it when they leave the plan." stacked>
               <div className="settings-v1-checklist">
                 {pods.map((pod) => (
@@ -145,7 +173,12 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
               </div>
             </SettingsRow>
           ) : null}
-          {!draft.key && app ? (
+          {draft.externalApp ? (
+            <SettingsRow label="Paid joins" help="Existing billing and access continue. We check older checkouts with Stripe first. Any unresolved payment blocks setup. Stopping sales later keeps checkout closed." stacked>
+              <SettingsCheckbox label="Close new Polynet paid joins and plan switches for this community" checked={Boolean(draft.closePaidJoins)}
+                onChange={checked => setDraft({ ...draft, closePaidJoins: checked })} />
+            </SettingsRow>
+          ) : !draft.key && app ? (
             <SettingsRow label="Private checkout" help="This closes other paid joins and plan switches across this community. Existing members keep their benefits. We’ll check older sessions with Stripe and mark confirmed expirations here." stacked>
               <SettingsCheckbox label={`Require ${app.name} approval for all new purchases`} checked={draft.privateApp === app.id}
                 onChange={(checked) => setDraft({ ...draft, privateApp: checked ? app.id : undefined })} />
@@ -153,7 +186,7 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
           ) : null}
           <SettingsRow label="" help={error ? <span className="settings-v1-error" role="alert">{error}</span> : undefined}>
             <SettingsButton variant="quiet" onClick={() => { setDraft(null); setError(null); }}>Cancel</SettingsButton>
-            <SettingsButton variant="primary" disabled={busy || !draft.name.trim()} onClick={() => void save()}>{busy ? "Saving…" : draft.privateApp ? "Save and close other checkouts" : "Save plan"}</SettingsButton>
+            <SettingsButton variant="primary" disabled={busy || !draft.name.trim() || Boolean(draft.externalApp && (!draft.closePaidJoins || !draft.grants.trim() || !draft.pods.length))} onClick={() => void save()}>{busy ? "Saving…" : draft.privateApp || draft.externalApp ? "Save and close other checkouts" : "Save plan"}</SettingsButton>
           </SettingsRow>
         </SettingsGroup>
       ) : null}

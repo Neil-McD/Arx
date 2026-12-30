@@ -10,6 +10,7 @@
 // Someone who left or was removed is not put back by an app sale; a blocked
 // person never is.
 import { v } from "convex/values";
+import { externalPod } from "./communityCheckoutApproval";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { resolveConnectedAppBySecret } from "./connectedApps";
 import { internal } from "./_generated/api";
@@ -202,18 +203,36 @@ export const recordAppSaleInternal = internalMutation({
     const latest = await ctx.db.query("communityAppGrants")
       .withIndex("by_app_email", q => q.eq("appId", args.appId).eq("email", email)).order("desc").first();
     if (latest && latest.communityId !== args.communityId) throw new Error("app_scope_mismatch");
-    // Equal or absent timestamps retain arrival order. Legacy reports never erase the watermark.
+    // Legacy integrations retain arrival order for ties. Configured external
+    // sellers use an ordered stream, including tier-less cancellations.
     if (occurredAtMs !== undefined && latest?.externalEventAtMs !== undefined && occurredAtMs < latest.externalEventAtMs) {
       return { outcome: "ignored_stale" };
+    }
+    const community = await ctx.db.get(args.communityId);
+    if (!community) throw new Error("app_scope_mismatch");
+    const ordered = community.paidJoinsClosed && await ctx.db.query("communityTiers")
+      .withIndex("by_community_key", q => q.eq("communityId", args.communityId))
+      .filter(q => q.eq(q.field("externalAppId"), args.appId)).first();
+    if (ordered) {
+      if (occurredAtMs === undefined) throw new Error("occurred_at_ms_invalid");
+      // A cancellation wins a tie, including when it arrived before the purchase.
+      if (latest?.externalEventAtMs === occurredAtMs && (args.active || !latest.active)) return { outcome: "ignored_stale" };
     }
     const tierKey = args.tierKey ? args.tierKey.trim().toLowerCase() : "member";
     if (tierKey !== "member") {
       const tier = await ctx.db.query("communityTiers")
         .withIndex("by_community_key", (q: any) => q.eq("communityId", args.communityId).eq("key", tierKey)).first();
-      // The private tier is sold exclusively through native checkout. An
-      // external sale can still grant every previously available tier.
-      if (!tier || (args.active && (await ctx.db.get(args.communityId))?.exclusiveCheckout?.tierKey === tierKey))
+      if (!tier || (args.active && community.exclusiveCheckout?.tierKey === tierKey))
         throw new Error("community_tier_not_found");
+      if (tier.externalAppId) {
+        if (tier.externalAppId !== args.appId) throw new Error("app_scope_mismatch");
+        // Renewals of a stopped plan and cancellations remain deliverable.
+        // A new purchase cannot silently attach to a broken workshop.
+        if (args.active && (!ordered || community.exclusiveCheckout ||
+            (!(latest?.active && latest.tierKey === tierKey) &&
+              (tier.archivedAt || !await externalPod(ctx, args.communityId, tier.podChannelIds)))))
+          throw new Error("community_tier_not_found");
+      }
     }
     const externalRef = args.externalRef ? args.externalRef.trim().slice(0, EXTERNAL_REF_MAX) : undefined;
     const normalizedAttribution = normalizeCommunityAcquisitionAttribution(args.attribution);

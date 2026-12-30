@@ -31,13 +31,14 @@ type Plan = { key: string | null; name: string; price: any; includes: string[] }
 // The plans on sale, monthly: the base membership, then every live named plan, in order.
 async function plansOnSale(ctx: any, communityId: any): Promise<Plan[]> {
   // Changing a subscription must not bypass a connected app's admission.
-  if ((await ctx.db.get(communityId))?.exclusiveCheckout) return [];
+  const community = await ctx.db.get(communityId);
+  if (community?.exclusiveCheckout || community?.paidJoinsClosed) return [];
   const prices = (await ctx.db.query("communityPricePoints")
     .withIndex("by_community_current", (q: any) => q.eq("communityId", communityId).eq("isCurrent", true)).collect())
     .filter((row: any) => !row.archivedAt && row.billingPeriod === "monthly")
     .sort((a: any, b: any) => b.updatedAt - a.updatedAt);
   const tiers = (await ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) => q.eq("communityId", communityId)).collect())
-    .filter((tier: any) => !tier.archivedAt).sort((a: any, b: any) => a.rank - b.rank);
+    .filter((tier: any) => !tier.archivedAt && !tier.externalAppId).sort((a: any, b: any) => a.rank - b.rank);
   const plans: Plan[] = [];
   const basePrice = prices.find((row: any) => !row.tierKey);
   const baseTier = tiers.find((tier: any) => tier.key === BASE);
@@ -84,6 +85,7 @@ export async function plansIncludingPod(ctx: any, communityId: any, channelId: a
 /** One-shot map of channelId -> plan names that include that pod (avoids per-pod N+1 tier/price scans). */
 export async function buildPlanNamesByPodMap(ctx: any, communityId: any): Promise<Map<string, string[]>> {
   const result = new Map<string, string[]>();
+  if ((await ctx.db.get(communityId))?.paidJoinsClosed) return result;
   const [prices, tiers] = await Promise.all([
     ctx.db.query("communityPricePoints")
       .withIndex("by_community_current", (q: any) => q.eq("communityId", communityId).eq("isCurrent", true)).collect(),
@@ -94,7 +96,7 @@ export async function buildPlanNamesByPodMap(ctx: any, communityId: any): Promis
     .filter((row: any) => !row.archivedAt && row.billingPeriod === "monthly")
     .sort((a: any, b: any) => b.updatedAt - a.updatedAt);
   const activeTiers = tiers
-    .filter((tier: any) => !tier.archivedAt)
+    .filter((tier: any) => !tier.archivedAt && !tier.externalAppId)
     .sort((a: any, b: any) => a.rank - b.rank);
   const basePrice = monthlyPrices.find((row: any) => !row.tierKey);
   for (const tier of activeTiers) {
@@ -116,13 +118,13 @@ export async function buildPlanNamesByPodMap(ctx: any, communityId: any): Promis
 
 /** Whether this member can change their plan here (they pay Polynet monthly for it). */
 export async function canChangePlanHere(ctx: any, communityId: any, userId: any): Promise<boolean> {
-  return (await payingNow(ctx, communityId, userId)).reason === null;
+  return !(await ctx.db.get(communityId))?.paidJoinsClosed && (await payingNow(ctx, communityId, userId)).reason === null;
 }
 
 /** Whether an active free/approved member can upgrade to a paid tier via Polynet checkout here. */
 export async function canUpgradePlanHere(ctx: any, communityId: any, userId: any): Promise<boolean> {
   const community = (await ctx.db.get(communityId)) as any;
-  if (!community || !communityIsActive(community)) return false;
+  if (!community || community.paidJoinsClosed || !communityIsActive(community)) return false;
   if (String(community.ownerId ?? "") === String(userId)) return false;
   const membership = await getUniqueCommunityMembershipByPair({ ctx, communityId, userId });
   if (!membership || !communityMembershipRowIsActive(membership)) return false;

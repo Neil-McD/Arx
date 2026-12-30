@@ -539,7 +539,7 @@ function CommunityMonetizationConfigSection({
   };
   const canConnectExistingStripe = accountCommerceStatus?.stripe_connect.can_connect_existing_stripe === true;
   const connectedAccountIsStandard = accountCommerceStatus?.stripe_connect.account_type === "standard";
-  const feeLine = `Paid memberships: ${platformFeePercent.toFixed(1)}% Polynet fee, plus Stripe's.`;
+  const feeLine = `Polynet checkout: ${platformFeePercent.toFixed(1)}% Polynet fee, plus Stripe's.`;
   return (
     <>
       {state.pendingMonthlyCents != null && !canManagePayoutAccount ? (

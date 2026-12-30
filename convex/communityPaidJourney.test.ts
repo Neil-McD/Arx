@@ -863,3 +863,316 @@ test.each(["listed", "hidden"] as const)("exclusive checkout binds one payment a
   await owner.mutation(api.communityTiers.archiveCommunityTier, { communityId, key: plan });
   expect(await proof()).toMatchObject({ allowed: true, grants: ["community", ...grants] });
 });
+
+async function externalOffer(save = true) {
+  const fixture = await setup(true);
+  const { t, owner, communityId, app } = fixture;
+  const external = { tier: "builder", grants: ["de:connect", "de:builder-v1"], pod: "builder-workshop" };
+  const { workshop, pod, buyer } = await t.run(async ctx => {
+    const workshop = await ctx.db.insert("communityChannels", {
+      communityId, slug: external.pod, name: "Builder workshop", accessMode: "restricted", postingPolicy: "members",
+      status: "active", position: 3, createdAt: start, updatedAt: start,
+    });
+    const pod = await ctx.db.insert("communityPods", { communityId, channelId: workshop, purpose: "Review",
+      visibility: "hidden", createdAt: start, updatedAt: start });
+    const buyer = await ctx.db.query("users").withIndex("by_normalizedEmail", q => q.eq("normalizedEmail", memberEmail)).unique();
+    return { workshop, pod, buyer: buyer!._id };
+  });
+  const plan = { communityId, name: "Builder", grants: external.grants, podChannelIds: [workshop],
+    externalAppId: app.app_id, closePaidJoins: true };
+  const bind = () => owner.mutation(api.communityTiers.saveCommunityTier, plan);
+  if (save) expect(await bind()).toEqual({ key: "builder" });
+  const post = (path: string, body: object, secret = app.secret) => t.fetch("/apps/v1/" + path, {
+    method: "POST", headers: { authorization: "Bearer " + secret, "content-type": "application/json" },
+    body: JSON.stringify({ email: memberEmail, ...body }),
+  });
+  const check = async (body: object = { external }, secret = app.secret) => (await post("checkout", body, secret)).json();
+  const sale = async (active: boolean, occurred_at_ms: number, email = memberEmail) => {
+    const response = await post("sales", { email, active, occurred_at_ms, ...(active && { tier: external.tier }) });
+    expect(response.status).toBe(200);
+    return (await response.json()).outcome;
+  };
+  const read = async (email = memberEmail, source = "") => (await t.fetch(
+    "/apps/v1/access?email=" + encodeURIComponent(email) + source, { headers: { authorization: "Bearer " + app.secret } })).json();
+  return { ...fixture, workshop, buyer, pod, external, plan, bind, post, check, sale, read };
+}
+
+test("external checkout needs explicit owner closure, a live server and verified resolution of old checkouts", async () => {
+  const { t, owner, member, communityId, app, plan, bind, check, pod, initialSession } = await externalOffer(false);
+  expect(await check()).toMatchObject({ status: "unavailable" });
+  expect((await owner.query(api.communityTiers.listCommunityTiers, { communityId })).external_apps)
+    .toEqual([{ id: app.app_id, name: "Club app" }]);
+  await expect(member.mutation(api.communityTiers.saveCommunityTier, plan)).rejects.toThrow();
+  for (const change of [{ externalAppId: "unknown" }, { monthlyAmountBaseUnits: 9700 }, { closePaidJoins: false },
+    { exclusiveCheckoutAppId: app.app_id }, { grants: [] }, { podChannelIds: [] }]) {
+    await expect(owner.mutation(api.communityTiers.saveCommunityTier, { ...plan, ...change })).rejects.toThrow();
+  }
+  await t.run(ctx => ctx.db.patch(pod, { visibility: "listed" }));
+  await expect(bind()).rejects.toThrow();
+  const id = await t.run(async ctx => {
+    await ctx.db.patch(pod, { visibility: "hidden" });
+    return ctx.db.insert("checkoutSessions", {
+      communityId, mode: "community_join", provider: "stripe", status: "complete", sessionId: "older",
+      providerAccountId: account, providerCheckoutSessionId: initialSession.id,
+      expiresAt: start - 1, createdAt: start - day, updatedAt: start - day,
+    });
+  });
+  await expect(bind()).rejects.toThrow("community_checkout_pending");
+  await t.run(ctx => ctx.db.patch(id, { status: "pending" }));
+  const review = () => owner.action(api.communityCheckoutApproval.reconcilePrior, { communityId, externalAppId: app.app_id });
+  stripe.checkout.sessions.retrieve.mockResolvedValue({ ...initialSession, status: "open",
+    client_reference_id: "older", metadata: { local_session_id: "older" } });
+  await review();
+  await expect(bind()).rejects.toThrow("community_checkout_pending");
+  expect((await t.run(ctx => ctx.db.get(communityId)) as any).paidJoinsClosed).toBeUndefined();
+  stripe.checkout.sessions.retrieve.mockResolvedValue({ ...initialSession, status: "expired",
+    client_reference_id: "older", metadata: { local_session_id: "older" } });
+  await review();
+  expect(await bind()).toEqual({ key: "builder" });
+  expect(await check()).toMatchObject({ status: "clear" });
+  await t.run(ctx => ctx.db.patch(id, { status: "pending" }));
+  expect(await check()).toMatchObject({ status: "pending" });
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+});
+
+test("external check matches exact terms and never issues approval, prices, checkout or a plan switch", async () => {
+  const { t, owner, member, communityId, communitySlug, app, plan, check, post, buyer, workshop, pod, external } = await externalOffer();
+  expect(await check()).toEqual({ app_id: app.app_id, status: "clear", external });
+  expect(await check({})).toEqual({ app_id: app.app_id, status: "clear" });
+  const other = await owner.mutation(api.connectedApps.registerConnectedApp, { communityId, name: "Other" });
+  expect(await check({ external }, other.secret)).toMatchObject({ status: "unavailable" });
+  expect((await post("sales", { tier: "builder", active: true, occurred_at_ms: start }, other.secret)).status).toBe(403);
+  const approve = { tier: "builder", amount: 9700, grants: external.grants, currency: "usd", before: start + 60_000 };
+  for (const body of [{ approve }, { approve, external }, { external: null }, { external: {} },
+    ...[{ tier: "member" }, { pod: "other" }, { grants: ["de:connect"] }, { grants: [...external.grants, "de:connect"] },
+      { amount: 9700 }].map(delta => ({ external: { ...external, ...delta } }))]) {
+    expect(await check(body)).toEqual({ app_id: app.app_id, status: "unavailable" });
+  }
+  expect(await check({ email: "founder@example.com", external })).toMatchObject({ status: "held" });
+  await t.run(ctx => ctx.db.patch(communityId, { paidJoinsClosed: false }));
+  expect(await check()).toMatchObject({ status: "unavailable" });
+  await t.run(ctx => ctx.db.patch(communityId, { paidJoinsClosed: true }));
+  await t.run(ctx => ctx.db.patch(pod, { visibility: "listed" }));
+  expect(await check()).toMatchObject({ status: "unavailable" });
+  await t.run(ctx => ctx.db.patch(pod, { visibility: "hidden" }));
+  await t.run(ctx => ctx.db.patch(workshop, { status: "archived" }));
+  expect(await check()).toMatchObject({ status: "unavailable" });
+  await t.run(ctx => ctx.db.patch(workshop, { status: "active" }));
+  await expect(owner.mutation(api.communityTiers.saveCommunityTier, { ...plan, key: "builder", monthlyAmountBaseUnits: 9700 }))
+    .rejects.toThrow("community_existing_plan_terms");
+  expect(await member.query(api.communityLanding.getCommunityLandingPage, { communitySlug })).toMatchObject({ paid_joins_closed: true, plans: [] });
+  expect(await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug })).toMatchObject({ plans: [] });
+  for (const key of [undefined, "builder", "member"]) {
+    const guest = await t.fetch("/runtime/landing/guest-checkout", {
+      method: "POST", headers: { "x-arx-auth-bridge-secret": "fixture", "content-type": "application/json" },
+      body: JSON.stringify({ communitySlug, billingPeriod: "monthly", visitorHash: "a".repeat(64), plan: key, appId: app.app_id }),
+    });
+    expect(guest.ok).toBe(false);
+    await expect(member.action(api.communityLanding.startCommunityLandingCheckout, {
+      communitySlug, authSubject: "member", billingPeriod: "monthly", plan: key, appId: app.app_id,
+    })).rejects.toThrow("community_checkout_unavailable");
+  }
+  const prices = await t.run(ctx => ctx.db.query("communityPricePoints").collect());
+  expect(prices.some(p => p.tierKey === "builder")).toBe(false);
+  await expect(t.mutation(internal.communityCommerce.createPendingPublicCommunityCheckoutSessionInternal, {
+    communityId, communityLifecycleGeneration: 0, sessionId: "raced", ownerUserId: buyer,
+    billingPeriod: "monthly", pricePointId: prices[0]._id, amountBaseUnits: 4700, currency: "usd",
+    currencyDecimals: 2, providerAccountId: account, providerPriceId: "price_previous", expiresAt: start + day,
+  })).rejects.toThrow("community_checkout_unavailable");
+  expect(await t.run(ctx => ctx.db.query("communityCheckoutApprovals").collect())).toEqual([]);
+  expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toEqual([]);
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  expect(stripe.prices.create).not.toHaveBeenCalled();
+  expect(stripe.customers.create).not.toHaveBeenCalled();
+});
+
+test("external Builder lifecycle orders failures, restoration, cancellation and refund without funding a native workspace", async () => {
+  const { t, owner, member, communityId, check, post, sale, read, external, access } = await externalOffer();
+  const workshop = () => member.query(api.communityPods.getPodPage, { communityId, podSlug: external.pod });
+  expect((await post("sales", { active: true, tier: "builder" })).status).toBe(400);
+  expect(await sale(true, 10)).toBe("in");
+  await access(true);
+  expect(await workshop()).toMatchObject({ kind: "inside" });
+  expect((await read()).grants).toEqual(["community", ...external.grants, "pod:builder-workshop"]);
+  const { tiers } = await owner.query(api.communityTiers.listCommunityTiers, { communityId });
+  expect(tiers.find(tier => tier.external_app_id)).toMatchObject({ members: 1, monthly_amount_base_units: null });
+  expect(await read(memberEmail, "&source=polynet")).toMatchObject({ allowed: false });
+  expect((await read(memberEmail, "&source=polynet")).monthly_funding).toBeUndefined();
+  expect(await check()).toMatchObject({ status: "held" });
+  expect(await check({})).toMatchObject({ status: "held" });
+  expect(await sale(true, 10)).toBe("ignored_stale");
+  expect(await sale(false, 9)).toBe("ignored_stale");
+  expect(await sale(true, 11)).toBe("in");
+  expect(await sale(false, 12)).toBe("ended"); // renewal failure
+  await access(false);
+  expect(await sale(true, 12)).toBe("ignored_stale");
+  expect(await sale(true, 13)).toBe("in");
+  expect(await workshop()).toMatchObject({ kind: "inside" });
+  expect(await sale(false, 12)).toBe("ignored_stale");
+  expect(await sale(false, 14)).toBe("ended"); // cancellation
+  expect(await sale(false, 14)).toBe("ignored_stale");
+  expect(await sale(true, 15)).toBe("in");
+  expect(await sale(false, 15)).toBe("ended"); // same-timestamp refund wins
+  expect(await sale(true, 15)).toBe("ignored_stale");
+  await access(false);
+  expect(await t.run(ctx => ctx.db.query("communitySubscriptions").collect())).toEqual([]);
+  expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toEqual([]);
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+});
+
+test("verified signup claims a pending Builder sale once and a recycled address cannot take it", async () => {
+  const { t, sale, check, external, read } = await externalOffer();
+  const email = "buyer@example.com";
+  expect(await check({ email, external })).toMatchObject({ status: "clear", external });
+  expect(await sale(true, 10, email)).toBe("waiting_for_account");
+  expect(await check({ email, external })).toMatchObject({ status: "held" });
+  const userId = await t.run(ctx => ctx.db.insert("users", { authSubject: "buyer", handle: "buyer", normalizedHandle: "buyer",
+    displayName: "Buyer", email, normalizedEmail: email, createdAt: start, updatedAt: start }));
+  const claim = () => t.mutation(internal.communityCheckoutBuyer.attachPaidCheckoutsForVerifiedEmailInternal, { email, userId });
+  expect(await claim()).toEqual({ attached: 0 });
+  expect(await read(email)).toMatchObject({ allowed: false });
+  await t.run(ctx => ctx.db.patch(userId, { emailVerifiedAt: start }));
+  expect(await claim()).toEqual({ attached: 1 });
+  expect(await claim()).toEqual({ attached: 0 });
+  expect((await read(email)).grants).toContain("pod:builder-workshop");
+  const moved = "changed@example.com";
+  await t.run(async ctx => {
+    await ctx.db.patch(userId, { email: moved, normalizedEmail: moved });
+    await ctx.db.insert("users", { authSubject: "second", handle: "second", normalizedHandle: "second",
+      displayName: "Second", email, normalizedEmail: email, emailVerifiedAt: start, createdAt: start, updatedAt: start });
+  });
+  expect(await check({ email, external })).toMatchObject({ status: "held" });
+  expect(await sale(true, 11, email)).toBe("in");
+  expect(await read(email)).toMatchObject({ allowed: false });
+  expect((await read(moved)).grants).toContain("pod:builder-workshop");
+  expect(await sale(false, 12, email)).toBe("ended");
+  expect(await read(moved)).toMatchObject({ allowed: false });
+  expect(await sale(true, 13, email)).toBe("in");
+  expect(await sale(false, 12, email)).toBe("ignored_stale");
+  expect((await read(email)).grants).toContain("pod:builder-workshop");
+});
+
+test("existing Connect billing stays independent and retains only its own grants after a Builder refund", async () => {
+  const { t, buyer, communityId, member, owner, check, sale, read, bind, external } = await externalOffer(false);
+  await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, key: "member", name: "Connect", grants: ["de:connect"] });
+  const id = await t.run(async ctx => {
+    const price = (await ctx.db.query("communityPricePoints").first())!;
+    await ctx.db.patch(price._id, { providerAccountId: account });
+    const membershipId = await ctx.db.insert("communityMemberships", {
+      communityId, userId: buyer, role: "member", accessSource: "paid_subscription", pricePointId: price._id,
+      state: "active", activationSequence: 1, activatedAt: start, createdAt: start, updatedAt: start,
+    });
+    return ctx.db.insert("communitySubscriptions", {
+      communityId, userId: buyer, membershipId, pricePointId: price._id, source: "stripe", status: "active",
+      providerSubscriptionId: subscription, providerAccountId: account, currentPeriodStartAt: start, currentPeriodEndAt: start + 30 * day,
+      cancelAtPeriodEnd: false, createdAt: start, updatedAt: start,
+    });
+  });
+  const snapshot = () => t.run(async ctx => ({ sub: await ctx.db.get(id), prices: await ctx.db.query("communityPricePoints").collect() }));
+  const before = await snapshot();
+  const native = () => read(memberEmail, "&source=polynet");
+  const proof = await native();
+  expect(proof).toMatchObject({ allowed: true, grants: ["community", "de:connect"], monthly_funding: { start_ms: start } });
+  await bind();
+  expect(await check()).toMatchObject({ status: "held" });
+  expect(await check({})).toMatchObject({ status: "held" });
+  expect(await member.query(api.communityPlanChange.getMyCommunityPlan, { communityId })).toMatchObject({ can_change: false, plans: [] });
+  await expect(t.query(internal.communityPlanChange.planChangeTargetInternal, { userId: buyer, communityId, plan: "builder" }))
+    .rejects.toThrow("plan_unavailable");
+  const workshop = () => member.query(api.communityPods.getPodPage, { communityId, podSlug: external.pod });
+  expect(await workshop()).toMatchObject({ kind: "not_found" });
+  // A report is authoritative about an outside purchase already made, even
+  // when the preflight would have held a new sale.
+  expect(await sale(true, 100)).toBe("in");
+  expect(await workshop()).toMatchObject({ kind: "inside" });
+  expect(await native()).toEqual(proof);
+  expect(await sale(false, 101)).toBe("kept_by_other_access");
+  expect(await workshop()).toMatchObject({ kind: "not_found" });
+  expect((await read()).grants).toEqual(["community", "de:connect"]);
+  expect(await native()).toEqual(proof);
+  expect(await snapshot()).toEqual(before);
+  expect(stripe.subscriptions.update).not.toHaveBeenCalled();
+  expect(stripe.subscriptions.cancel).not.toHaveBeenCalled();
+});
+
+test("an external plan never needs a Polynet seller and stopping sales preserves existing app rights", async () => {
+  const { t, communityId, owner, app, bind, check, sale, read, post } = await externalOffer(false);
+  await t.run(async ctx => { await ctx.db.delete((await ctx.db.query("userStripeConnectAccounts").unique())!._id); });
+  await bind();
+  expect(await check()).toMatchObject({ status: "clear" });
+  expect(await sale(true, 100)).toBe("in");
+  const other = await owner.mutation(api.connectedApps.registerConnectedApp, { communityId, name: "Independent" });
+  expect((await post("sales", { active: true }, other.secret)).ok).toBe(true);
+  await owner.mutation(api.communityTiers.archiveCommunityTier, { communityId, key: "builder" });
+  expect(await check()).toEqual({ app_id: app.app_id, status: "unavailable" });
+  expect((await post("sales", { email: "new@example.com", tier: "builder", active: true, occurred_at_ms: 101 })).status).toBe(400);
+  expect(await sale(true, 102)).toBe("in");
+  expect((await read()).grants).toContain("pod:builder-workshop");
+  expect(await sale(false, 103)).toBe("in");
+  expect(await read()).toMatchObject({ allowed: true, grants: ["community"] });
+  expect((await owner.query(api.communityTiers.listCommunityTiers, { communityId })).paid_joins_closed).toBe(true);
+});
+
+test("external checkout holds blocked, removed and payment-held buyers and rejects ambiguous identity", async () => {
+  const { t, buyer, communityId, check, external, post, sale, read } = await externalOffer();
+  const id = await t.run(ctx => ctx.db.insert("communityMemberships", {
+    communityId, userId: buyer, role: "member", accessSource: "app_grant", state: "left",
+    activationSequence: 1, activatedAt: start, createdAt: start, updatedAt: start,
+  }));
+  for (const state of ["left", "removed", "payment_hold"] as const) {
+    await t.run(ctx => ctx.db.patch(id, { state }));
+    expect(await check()).toMatchObject({ status: "held" });
+  }
+  const block = await t.run(async ctx => {
+    await ctx.db.patch(id, { state: "lapsed" });
+    const founder = await ctx.db.query("users").withIndex("by_normalizedEmail", q => q.eq("normalizedEmail", "founder@example.com")).unique();
+    return ctx.db.insert("communityBlocks", { communityId, userId: buyer, createdByUserId: founder!._id, createdAt: start, updatedAt: start });
+  });
+  expect(await check()).toMatchObject({ status: "held" });
+  expect(await sale(true, 1)).toBe("kept_out");
+  expect(await read()).toMatchObject({ allowed: false });
+  await sale(false, 2);
+  await t.run(async ctx => {
+    await ctx.db.patch(block, { liftedAt: start });
+    await ctx.db.patch(buyer, { emailVerifiedAt: undefined });
+  });
+  expect(await check()).toMatchObject({ status: "unavailable" });
+  await t.run(async ctx => {
+    await ctx.db.patch(buyer, { emailVerifiedAt: start });
+    await ctx.db.insert("users", { authSubject: "duplicate", handle: "duplicate", normalizedHandle: "duplicate",
+      displayName: "Duplicate", email: memberEmail, normalizedEmail: memberEmail, emailVerifiedAt: start, createdAt: start, updatedAt: start });
+  });
+  expect(await check()).toMatchObject({ status: "unavailable" });
+  expect((await post("checkout", { external }, "psk_" + "0".repeat(48))).status).toBe(401);
+});
+
+test("a native approval cannot be smuggled into a malformed external check", async () => {
+  const { t, app, approve, check } = await privateOffer("hidden");
+  for (const external of [null, false, {}, { tier: "builder", grants: approve.grants, pod: "workshop" }]) {
+    const result = await t.fetch("/apps/v1/checkout", {
+      method: "POST", headers: { authorization: "Bearer " + app.secret, "content-type": "application/json" },
+      body: JSON.stringify({ email: memberEmail, approve, external }),
+    });
+    expect(await result.json()).toEqual({ app_id: app.app_id, status: "unavailable" });
+  }
+  expect(await check()).toBe("clear");
+  expect(await t.run(ctx => ctx.db.query("communityCheckoutApprovals").collect())).toEqual([]);
+});
+
+test("the sign-in handler only attaches the outside purchase with verified identity", async () => {
+  const { t, sale, external, read, communityId } = await externalOffer();
+  const email = "signup@example.com";
+  expect(await sale(true, start, email)).toBe("waiting_for_account");
+  const subject = "signup";
+  const signIn = (emailVerified: boolean) => t.withIdentity({ email, emailVerified, subject, name: "New buyer" })
+    .mutation(api.auth.bootstrapActor, { authState: "authenticated", authSubject: subject, email });
+  await signIn(false);
+  expect(await read(email)).toMatchObject({ allowed: false });
+  await signIn(true);
+  await signIn(true);
+  const signedIn = t.withIdentity({ email, emailVerified: true, subject });
+  expect(await signedIn.query(api.communityPods.getPodPage, { communityId, podSlug: external.pod })).toMatchObject({ kind: "inside" });
+  expect(await read(email)).toMatchObject({ allowed: true, tier: { key: "builder" } });
+  expect(await read(email, "&source=polynet")).toMatchObject({ allowed: false });
+  expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toEqual([]);
+});

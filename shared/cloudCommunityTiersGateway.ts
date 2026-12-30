@@ -10,6 +10,7 @@ export type CloudCommunityTier = {
   pod_channel_ids?: string[];
   base: boolean;
   archived: boolean;
+  external_app_id?: string;
   monthly_amount_base_units: number | null;
   currency: string;
   members: number;
@@ -21,10 +22,13 @@ export type CommunityPlanSettings = {
   tiers: CloudCommunityTier[];
   private_checkout_app?: { id: string; name: string };
   private_plan?: string;
+  external_apps?: { id: string; name: string }[];
+  paid_joins_closed?: boolean;
 };
 
 export async function fetchCloudCommunityTiers(params: TiersCall): Promise<CloudCommunityTier[]> {
-  return (await fetchCloudCommunityPlanSettings(params)).tiers;
+  const settings = await fetchCloudCommunityPlanSettings(params);
+  return settings.paid_joins_closed ? [] : settings.tiers.filter(tier => !tier.external_app_id);
 }
 
 export async function fetchCloudCommunityPlanSettings(params: TiersCall): Promise<CommunityPlanSettings> {
@@ -33,12 +37,15 @@ export async function fetchCloudCommunityPlanSettings(params: TiersCall): Promis
   return Array.isArray(result?.tiers) ? result : { tiers: [] };
 }
 
-export async function saveCloudCommunityTier(params: TiersCall & { key?: string; name: string; grants: string[]; monthlyAmountBaseUnits?: number; podChannelIds?: string[]; exclusiveCheckoutAppId?: string }): Promise<{ key: string }> {
+export async function saveCloudCommunityTier(params: TiersCall & { key?: string; name: string; grants: string[]; monthlyAmountBaseUnits?: number; podChannelIds?: string[]; exclusiveCheckoutAppId?: string; externalAppId?: string; closePaidJoins?: boolean }): Promise<{ key: string }> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session as any);
-  if (params.exclusiveCheckoutAppId)
-    await client.action("communityCheckoutApproval:reconcilePrior" as any, { authSubject, communityId: params.communityId });
+  if (params.exclusiveCheckoutAppId || (params.externalAppId && params.closePaidJoins))
+    await client.action("communityCheckoutApproval:reconcilePrior" as any, {
+      authSubject, communityId: params.communityId, ...(params.externalAppId && { externalAppId: params.externalAppId }),
+    });
   return await client.mutation("communityTiers:saveCommunityTier" as any, {
     authSubject, communityId: params.communityId, name: params.name, grants: params.grants,
+    ...(params.externalAppId && { externalAppId: params.externalAppId, closePaidJoins: params.closePaidJoins }),
     ...(params.exclusiveCheckoutAppId ? { exclusiveCheckoutAppId: params.exclusiveCheckoutAppId } : {}),
     ...(params.key ? { key: params.key } : {}),
     ...(typeof params.monthlyAmountBaseUnits === "number" ? { monthlyAmountBaseUnits: params.monthlyAmountBaseUnits } : {}),

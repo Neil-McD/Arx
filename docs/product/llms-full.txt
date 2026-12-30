@@ -1576,8 +1576,8 @@ and the app name. Use `client_kind: "public"` for a browser app. For a
 server use `client_kind: "confidential"` and the optional `launch_path`
 for the return link. Send `redirect_paths` only for actual sign-in callbacks.
 Use an existing community. App registration alone does not connect purchases.
-Read the deployed plan list on both sides. Preserve both checkouts when the
-product already sells its own subscriptions. Map every shared plan and verify
+Read the deployed plan list on both sides. Preserve existing checkout choices
+unless the owner explicitly selects External checkout. Map every shared plan and verify
 each purchase direction. Keep prices unchanged unless the owner explicitly
 approved a pricing change. Report a missing match as incomplete setup.
 
@@ -1647,6 +1647,41 @@ calling the integration complete.
    A free seat, a comp, and an app-reported sale do not prove a PolyNet
    payment. Treat a checked connection alone as a partial installation.
 
+## External checkout
+
+If your app collects payment, its server can own a plan. The community
+owner chooses **Settings → Plans → Add plan → External checkout**, selects
+the connected server app, enters the grants, selects one hidden pod without
+a separate price and confirms closure of new Polynet paid joins and plan
+switches. This requires a new plan name. Check the saved key. The binding,
+grants and pod are fixed. Existing billing and access continue. Stopping
+sales leaves other checkout links closed. Resolve older checkouts first.
+Polynet checks Stripe for confirmed expirations and never cancels a payment
+during setup.
+
+The selling app verifies the buyer's email. Before starting a purchase,
+send the expected plan key, exact set of grants and hidden pod slug.
+
+```http
+POST {POLYNET_API_ORIGIN}/apps/v1/checkout
+Authorization: Bearer {POLYNET_APP_SECRET}
+Content-Type: application/json
+
+{"email":"buyer@example.com","external":{"tier":"builder","grants":["example:access","example:builder"],"pod":"workshop"}}
+```
+
+Proceed only on a successful response with your app ID, `status: "clear"`
+and matching `external` terms. Hold on `held`, `pending`, `unavailable`,
+errors or an unexpected response. An email-only check for an ordinary
+sale cannot verify a named external plan. Never send `approve` here.
+This check creates no reservation. Prevent duplicate purchases in your
+billing system and handle payment, renewal, cancellation and refunds there.
+
+Report confirmed access through the sales endpoint below. Include the
+plan key while active. A buyer who has yet to sign up can claim access
+with the same verified email. Use the member link after payment. No
+Polynet price, checkout session, application fee or subscription is created.
+
 ## 1. Report Your Own Sales
 
 Whenever a subscription in your billing system is created, renewed, changes plan,
@@ -1683,11 +1718,13 @@ Content-Type: application/json
   `past_due`), `false` once it ends (`canceled`, `unpaid`, `incomplete_expired`).
 - `tier`: the plan key in Polynet. Leave it out for the base membership.
 - `external_ref`: optional, your own subscription id, for tracing.
-- `occurred_at_ms` is the optional original event time in Unix milliseconds
-  (a nonnegative safe integer). An older report for this app and email returns
-  `ignored_stale` with no changes to access, attribution or revenue. Equal
-  timestamps and reports without a timestamp use arrival order. Omitting the
-  timestamp preserves the latest recorded event time.
+- `occurred_at_ms` is the original event time in Unix milliseconds
+  (a nonnegative safe integer). External checkout apps must send it on
+  every report, including cancellations. Older reports and duplicates
+  return `ignored_stale`. Cancellation wins ties. Use a later event time
+  for restoration. Legacy integrations retain optional timestamps and
+  arrival order for ties. Each app reports one current state per email.
+  If multiple products qualify, report the remaining plan when one ends.
 - `attribution`: optional first-touch acquisition and Distribution Engineer tags
   (`de_aid`, `de_cid`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`,
   `referrer_host`, `referral_code`). Stored on the grant until the buyer signs

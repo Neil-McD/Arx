@@ -108,7 +108,7 @@ export type CommunityAppJoinViewerState = "member" | "pending" | "denied" | "blo
 // name, and the pods it includes. Tiers are monthly only.
 async function tierPlans(ctx: any, communityId: any) {
   const tiers = (await ctx.db.query("communityTiers").withIndex("by_community_key", (q: any) => q.eq("communityId", communityId)).collect())
-    .filter((tier: any) => !tier.archivedAt).sort((a: any, b: any) => a.rank - b.rank);
+    .filter((tier: any) => !tier.archivedAt && !tier.externalAppId).sort((a: any, b: any) => a.rank - b.rank);
   const prices = (await ctx.db.query("communityPricePoints")
     .withIndex("by_community_current", (q: any) => q.eq("communityId", communityId).eq("isCurrent", true)).collect())
     .filter((row: any) => !row.archivedAt && row.tierKey && row.billingPeriod === "monthly");
@@ -188,6 +188,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
     const accessSource = String((relevantMembership as any)?.accessSource ?? "");
     const canUpgradeDirect =
       state === "member" &&
+      !community.paidJoinsClosed &&
       !isOwner &&
       !hasPaidSubscription &&
       accessSource !== "app_grant" &&
@@ -264,6 +265,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
     },
     gate,
     ...(privateDoor && { app_checkout: true }),
+    ...(community.paidJoinsClosed && { paid_joins_closed: true }),
     ...(purchased && { member_start: { plan: purchased.name, pod_slug: podSlug } }),
     ...(approval?.sessionId && { resume_checkout: true }),
     available: communityIsActive(community) && community.pendingLaunchMonthlyCents == null,

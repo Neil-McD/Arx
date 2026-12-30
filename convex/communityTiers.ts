@@ -1,6 +1,6 @@
 import { isPlanOrPodPrice } from "../shared/communityPricing";
 import { heldTiers } from "./communityHeldTiers";
-import { setupApp } from "./communityCheckoutApproval";
+import { externalPod, hasUnresolvedJoins, isServerApp, serverApp, setupApp } from "./communityCheckoutApproval";
 import { tierHoldersChanged } from "./communityPlanPods";
 import { markCommunityMemberViewCountsStale } from "./communityMemberRecords";
 import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
@@ -9,7 +9,7 @@ import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
 // connected app reads (for Distribution Engineer: de:connect, de:setter,
 // de:cris). Apps never read prices. The base membership is the tier
 // "member": its price is the one Settings edits; it gets a communityTiers row
-// only once the builder names it or gives it grants. Every other tier's price
+// only once the builder names it or gives it grants. Each named native tier's price
 // is a communityPricePoints row carrying the tier's key, so a new amount is a
 // new price and members keep the one they joined at.
 //
@@ -18,7 +18,7 @@ import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
 import { v } from "convex/values";
 import { internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
-import { communityMembershipRowIsActive, requireCommunityManager } from "./communityCore";
+import { activeAttachedAppGrants, communityMembershipRowIsActive, requireCommunityManager } from "./communityCore";
 import { BASE_TIER_KEY } from "./communityHeldTiers";
 
 export { BASE_TIER_KEY };
@@ -108,15 +108,29 @@ async function readCommunityTiers(ctx: any, communityId: any) {
     .withIndex("by_community", (q: any) => q.eq("communityId", communityId)).take(5000);
   const priceTier = new Map<string, string>();
   const counts = new Map<string, number>();
+  // Count an app-only buyer under their app plan, never as a native
+  // subscriber. A person can hold independent plans at the same time.
+  const externalKeys = new Map<string, Set<string>>();
+  if (rows.some((row: any) => row.externalAppId)) {
+    for (const sale of await activeAttachedAppGrants(ctx, communityId).take(5000)) {
+      const id = String(sale.userId);
+      const keys = externalKeys.get(id) ?? new Set<string>();
+      keys.add(sale.tierKey);
+      externalKeys.set(id, keys);
+    }
+  }
   for (const membership of memberships) {
     if (!communityMembershipRowIsActive(membership)) continue;
+    const keys = externalKeys.get(String(membership.userId)) ?? new Set<string>();
+    for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (membership.accessSource === "app_grant" && keys.size) continue;
     let key = BASE_TIER_KEY;
     if (membership.pricePointId) {
       const id = String(membership.pricePointId);
       if (!priceTier.has(id)) priceTier.set(id, ((await ctx.db.get(membership.pricePointId)) as any)?.tierKey ?? BASE_TIER_KEY);
       key = priceTier.get(id)!;
     }
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!keys.has(key)) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const tiers = [];
   const all = [
@@ -127,6 +141,7 @@ async function readCommunityTiers(ctx: any, communityId: any) {
     const price = await currentTierPrice(ctx, communityId, tier.key);
     tiers.push({
       key: tier.key, name: tier.name, rank: tier.rank, grants: tier.grants,
+      ...(tier.externalAppId && { external_app_id: tier.externalAppId }),
       pod_channel_ids: (tier.podChannelIds ?? []).map(String),
       base: tier.key === BASE_TIER_KEY, archived: Boolean(tier.archivedAt),
       monthly_amount_base_units: price ? price.amountBaseUnits : null,
@@ -144,8 +159,14 @@ export const listCommunityTiers = query({
   handler: async (ctx, args) => {
     const { community, userId } = await manager(ctx, args);
     const app = community.ownerId === userId ? await setupApp(ctx, community) : null;
+    const servers = community.ownerId === userId && !community.exclusiveCheckout &&
+      (community.entryPolicy === "paid_subscription" || community.entryPolicy === "open")
+      ? (await ctx.db.query("connectedApps").withIndex("by_community_active",
+        q => q.eq("communityId", args.communityId).eq("revokedAt", undefined)).collect()).filter(isServerApp) : [];
     return {
       ...await readCommunityTiers(ctx, args.communityId),
+      ...(servers.length > 0 && { external_apps: servers.map(a => ({ id: a.appId, name: a.name })) }),
+      ...(community.paidJoinsClosed && { paid_joins_closed: true }),
       ...(app && { private_checkout_app: { id: app.appId, name: app.name } }),
       ...(community.exclusiveCheckout && { private_plan: community.exclusiveCheckout.tierKey }),
     };
@@ -211,6 +232,8 @@ export const saveCommunityTier = mutation({
     // Owner opt-in when creating a private plan. All new joins then require
     // this confidential app's checkout approval for the verified buyer.
     exclusiveCheckoutAppId: v.optional(v.string()),
+    externalAppId: v.optional(v.string()),
+    closePaidJoins: v.optional(v.boolean()),
     // The pods this plan includes (missing: unchanged).
     podChannelIds: v.optional(v.array(v.id("communityChannels"))),
   },
@@ -235,6 +258,16 @@ export const saveCommunityTier = mutation({
     const grantsChanged = JSON.stringify(row?.grants ?? []) !== JSON.stringify(grants);
     const podsChanged = podChannelIds !== undefined &&
       JSON.stringify((row?.podChannelIds ?? []).map(String).sort()) !== JSON.stringify(podChannelIds.map(String).sort());
+    // Never convert or reassign a plan with an existing billing history.
+    if (row?.externalAppId) throw new Error("community_existing_plan_terms");
+    if (args.externalAppId !== undefined) {
+      if (args.key !== undefined || key !== tierKeyFor(name) || community.ownerId !== userId ||
+          args.exclusiveCheckoutAppId !== undefined || args.monthlyAmountBaseUnits !== undefined ||
+          !args.closePaidJoins || !grants.length || !await serverApp(ctx, community, args.externalAppId) ||
+          !await externalPod(ctx, args.communityId, podChannelIds)) throw new Error("community_checkout_app_unavailable");
+      if (await hasUnresolvedJoins(ctx, args.communityId)) throw new Error("community_checkout_pending");
+      await ctx.db.patch(args.communityId, { paidJoinsClosed: true });
+    } else if (args.closePaidJoins) throw new Error("community_checkout_app_unavailable");
     if (args.exclusiveCheckoutAppId !== undefined) {
       const app = await setupApp(ctx, community);
       if (row || key === BASE_TIER_KEY || key !== tierKeyFor(name) || community.ownerId !== userId ||
@@ -255,10 +288,14 @@ export const saveCommunityTier = mutation({
     if (row) await ctx.db.patch(row._id, { name, grants, ...(podChannelIds !== undefined ? { podChannelIds } : {}), updatedAt: nowMs });
     else {
       const rank = key === BASE_TIER_KEY ? 0 : Math.max(0, ...rows.map((tier: any) => tier.rank)) + 1;
-      await ctx.db.insert("communityTiers", { communityId: args.communityId, key, name, rank, grants, ...(podChannelIds?.length ? { podChannelIds } : {}), createdAt: nowMs, updatedAt: nowMs });
+      await ctx.db.insert("communityTiers", {
+        communityId: args.communityId, key, name, rank, grants,
+        ...(args.externalAppId && { externalAppId: args.externalAppId }),
+        ...(podChannelIds?.length ? { podChannelIds } : {}), createdAt: nowMs, updatedAt: nowMs,
+      });
     }
     // A tier's monthly price. The base membership's is Settings' to change.
-    if (key !== BASE_TIER_KEY) {
+    if (key !== BASE_TIER_KEY && !args.externalAppId) {
       const amount = args.monthlyAmountBaseUnits;
       if (!isPlanOrPodPrice(amount)) throw new Error("community_tier_price_invalid");
       const current = await currentTierPrice(ctx, args.communityId, key);
@@ -289,10 +326,10 @@ export const saveCommunityTier = mutation({
 export const archiveCommunityTier = mutation({
   args: { authSubject: v.optional(v.string()), communityId: v.id("communities"), key: v.string() },
   handler: async (ctx, args) => {
-    await manager(ctx, args);
+    const { community, userId } = await manager(ctx, args);
     if (args.key === BASE_TIER_KEY) throw new Error("community_tier_base_required");
     const row = (await tierRows(ctx, args.communityId)).find((tier: any) => tier.key === args.key);
-    if (!row) throw new Error("community_tier_not_found");
+    if (!row || (row.externalAppId && community.ownerId !== userId)) throw new Error("community_tier_not_found");
     const nowMs = Date.now();
     await ctx.db.patch(row._id, { archivedAt: nowMs, updatedAt: nowMs });
     const current = await currentTierPrice(ctx, args.communityId, args.key);

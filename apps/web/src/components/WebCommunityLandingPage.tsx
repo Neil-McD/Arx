@@ -607,7 +607,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         );
       }
       const wantsPlanChange = Boolean(
-        !d.app_checkout && requestedPlan && !d.is_owner && (d.gate === "checkout" || viewer.has_paid_subscription),
+        !d.paid_joins_closed && !d.app_checkout && requestedPlan && !d.is_owner && (d.gate === "checkout" || viewer.has_paid_subscription),
       );
       return (
         <Card
@@ -685,6 +685,11 @@ function CommunityOffer(props: Props & { subject: string | null }) {
     }
 
     if (d.gate === "checkout") {
+      if (d.paid_joins_closed) return (
+        <Card title="Already purchased?" note="Use the same verified email you used in the host’s app. New payments are closed here.">
+          {signInLine}
+        </Card>
+      );
       if (d.app_checkout && !d.signed_in) return (
         <Card title="Confirm your membership offer" note="Sign in with the email you used to start your purchase.">
           <a href={loginHref(hereNow)} className="cl-primary">Sign in to continue</a>

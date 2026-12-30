@@ -410,6 +410,14 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
       try { body = JSON.parse(raw); } catch { return json(400, { error: "invalid_request" }); }
       const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
       const approve = body?.approve;
+      const external = body?.external;
+      if (external !== undefined && (approve !== undefined || !external ||
+          Object.keys(body).some(k => !["email", "external"].includes(k)) ||
+          Object.keys(external).some(k => !["tier", "grants", "pod"].includes(k)) ||
+          typeof external.tier !== "string" || typeof external.pod !== "string" ||
+          !Array.isArray(external.grants) || !external.grants.every((g: unknown) => typeof g === "string") ||
+          !/^[^\s@]+@[^\s@]+$/.test(email) || email.length > 320))
+        return json(200, { app_id: app.appId, status: "unavailable" });
       if (!email.includes("@") || email.length > 320 || (approve !== undefined &&
           (!approve || typeof approve.tier !== "string" || !Number.isSafeInteger(approve.amount) ||
            typeof approve.currency !== "string" || !Number.isSafeInteger(approve.before) ||
@@ -418,6 +426,7 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
       }
       const input = {
         communityId: app.communityId, appId: app.appId, secretHash: app.appSecretHash, email,
+        ...(external && { external }),
         ...(approve && { approve: { tier: approve.tier, amount: approve.amount, currency: approve.currency, before: approve.before, grants: approve.grants } }),
       };
       let status = await ctx.runMutation(internal.communityCheckoutApproval.check, input);
@@ -427,6 +436,7 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
           ? await ctx.runMutation(internal.communityCheckoutApproval.check, { ...input, expired: status })
           : current?.status === "open" && approve ? "resume" : "pending";
       }
+      if (external && status === "clear") return json(200, { app_id: app.appId, status, external });
       return json(200, { app_id: app.appId, status: typeof status === "string" ? status : "pending" });
     }),
   });
@@ -550,6 +560,7 @@ export function registerConnectedAppRoutes(args: { http: any; httpAction: any })
         const code = error instanceof Error ? error.message : "";
         if (code.includes("app_scope_mismatch")) return json(403, { error: "app_scope_mismatch" });
         if (code.includes("app_secret_invalid")) return json(401, { error: "app_secret_invalid" });
+        if (code.includes("occurred_at_ms_invalid")) return json(400, { error: "occurred_at_ms_invalid" });
         if (code.includes("community_tier_not_found")) return json(400, { error: "tier_not_found" });
         throw error;
       }

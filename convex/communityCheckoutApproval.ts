@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import { communityIsActive } from "../shared/communityLifecycle";
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
 import { communitySubscriptionBlocksCheckout } from "./communitySubscriptionLifecycle";
-import { hasActiveAppGrant, resolveCommunityEntryPolicy, type CommunityLike } from "./communityCore";
+import { getActiveCommunityBlock, getUniqueCommunityMembershipByPair, hasActiveAppGrant, resolveCommunityEntryPolicy, type CommunityLike } from "./communityCore";
 import { getStripeClient, readStripeExpectsLiveMode } from "./stripeCore";
 
 // Only a community whose owner explicitly selected an exclusive checkout app
@@ -47,7 +47,7 @@ const ownerFields = { communityId: v.id("communities"), ownerId: v.id("users") }
 async function requireOwner(ctx: QueryCtx, args: { communityId: Id<"communities">; ownerId: User }) {
   const community = await ctx.db.get(args.communityId);
   if (!community || !communityIsActive(community) || community.ownerId !== args.ownerId ||
-      community.exclusiveCheckout || resolveCommunityEntryPolicy(community) !== "paid_subscription")
+      community.exclusiveCheckout || resolveCommunityEntryPolicy(community) === "approval")
     throw new Error("community_checkout_app_unavailable");
 }
 
@@ -104,11 +104,12 @@ export const reviewPrior = internalAction({
 });
 
 export const reconcileVerified = internalMutation({
-  args: { ...ownerFields, expired: v.array(priorReceiptValidator) },
+  args: { ...ownerFields, externalAppId: v.optional(v.string()), expired: v.array(priorReceiptValidator) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args);
     const community = await ctx.db.get(args.communityId);
-    if (!community || !await setupApp(ctx, community)) throw new Error("community_checkout_app_unavailable");
+    if (!community || !(args.externalAppId ? await serverApp(ctx, community, args.externalAppId) : await setupApp(ctx, community)))
+      throw new Error("community_checkout_app_unavailable");
     for (const proof of args.expired) {
       const row = await ctx.db.query("checkoutSessions").withIndex("by_sessionId", q => q.eq("sessionId", proof.sessionId)).unique();
       if (!row || row.communityId !== args.communityId) continue;
@@ -123,13 +124,13 @@ export const reconcileVerified = internalMutation({
 });
 
 export const reconcilePrior = action({
-  args: { communityId: v.id("communities"), authSubject: v.optional(v.string()) },
-  handler: async (ctx, { communityId, authSubject }): Promise<void> => {
+  args: { communityId: v.id("communities"), authSubject: v.optional(v.string()), externalAppId: v.optional(v.string()) },
+  handler: async (ctx, { communityId, authSubject, externalAppId }): Promise<void> => {
     const actor = await ctx.runQuery(internal.authActor.resolveAuthenticatedActorInternal, { authSubject });
     const args = { communityId, ownerId: actor.dbUserId };
     const review = await ctx.runAction(internal.communityCheckoutApproval.reviewPrior, args);
     if (review.expired.length)
-      await ctx.runMutation(internal.communityCheckoutApproval.reconcileVerified, { ...args, expired: review.expired });
+      await ctx.runMutation(internal.communityCheckoutApproval.reconcileVerified, { ...args, externalAppId, expired: review.expired });
   },
 });
 
@@ -137,12 +138,12 @@ export const reconcilePrior = action({
 // must never reopen the old door or interrupt the existing purchase checks.
 export async function setupApp(ctx: QueryCtx, community: CommunityLike) {
   const appId = process.env.PRIVATE_CHECKOUT_APP_ID?.trim();
-  if (!appId || community.exclusiveCheckout) return null;
+  if (!appId || community.exclusiveCheckout || community.paidJoinsClosed) return null;
   return appFor(ctx, community, appId);
 }
 
 async function appFor(ctx: QueryCtx, community: CommunityLike, appId = community.exclusiveCheckout?.appId) {
-  if (!appId || !communityIsActive(community) || resolveCommunityEntryPolicy(community) !== "paid_subscription") return null;
+  if (!appId || community.paidJoinsClosed || !communityIsActive(community) || resolveCommunityEntryPolicy(community) !== "paid_subscription") return null;
   const app = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", appId)).unique();
   if (!app || app.revokedAt !== undefined || app.communityId !== community._id ||
       app.clientKind === "public" || !app.secretHash || !app.appUrl || !app.webhookUrl || !app.signingSecret) return null;
@@ -192,11 +193,81 @@ async function pendingReceipt(ctx: QueryCtx, community: Community, approval: Doc
   return unpaidReceipt(row);
 }
 
+// External plans use the connected server's credential. They need neither
+// Stripe onboarding nor the native approval setup variable.
+export function isServerApp(app: Doc<"connectedApps">) {
+  return app.clientKind !== "public" && app.revokedAt === undefined && Boolean(app.secretHash);
+}
+
+export async function serverApp(ctx: QueryCtx, community: CommunityLike, appId: string) {
+  if (!communityIsActive(community) || community.exclusiveCheckout || community.pendingLaunchMonthlyCents != null ||
+      resolveCommunityEntryPolicy(community) === "approval") return null;
+  const app = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", appId)).unique();
+  return app && app.communityId === community._id && isServerApp(app) ? app : null;
+}
+
+export async function externalPod(ctx: QueryCtx, communityId: Community["_id"], channels?: Id<"communityChannels">[]) {
+  if (channels?.length !== 1) return null;
+  const room = await ctx.db.get(channels[0]);
+  if (!room || room.communityId !== communityId || room.status !== "active" || room.accessMode !== "restricted") return null;
+  const pod = await ctx.db.query("communityPods").withIndex("by_community_channel",
+    q => q.eq("communityId", communityId).eq("channelId", room._id)).unique();
+  return pod && pod.visibility === "hidden" && pod.priceAmountBaseUnits === undefined ? room : null;
+}
+
+export async function hasUnresolvedJoins(ctx: QueryCtx, id: Community["_id"]) {
+  const pending = await ctx.db.query("checkoutSessions").withIndex("by_join_settlement",
+    q => q.eq("communityId", id).eq("mode", "community_join").eq("status", "pending")).first();
+  if (pending) return true;
+  return Boolean(await ctx.db.query("checkoutSessions").withIndex("by_join_settlement",
+    q => q.eq("communityId", id).eq("mode", "community_join").eq("status", "complete").eq("membershipGrantedAt", undefined))
+    .filter(q => q.neq(q.field("communityHold"), "refunded")).first());
+}
+
+const externalTerms = v.object({ tier: v.string(), grants: v.array(v.string()), pod: v.string() });
+
+async function checkExternal(ctx: QueryCtx, community: Community, args: {
+  appId: string; secretHash: string; email: string; external?: Infer<typeof externalTerms>;
+}) {
+  if (!community.paidJoinsClosed) return "unavailable";
+  const app = await serverApp(ctx, community, args.appId);
+  if (!app || app.secretHash !== args.secretHash) return "unavailable";
+  const terms = args.external;
+  const plans = await ctx.db.query("communityTiers").withIndex("by_community_key",
+    q => q.eq("communityId", community._id)).collect();
+  const plan = plans.find(p => p.externalAppId === args.appId && !p.archivedAt && (!terms || p.key === terms.tier));
+  if (!plan) return "unavailable";
+  if (terms) {
+    const pod = await externalPod(ctx, community._id, plan.podChannelIds);
+    if (!pod || pod.slug !== terms.pod || !plan.grants.length ||
+        JSON.stringify([...terms.grants].sort()) !== JSON.stringify([...plan.grants].sort())) return "unavailable";
+    const price = await ctx.db.query("communityPricePoints").withIndex("by_community_current",
+      q => q.eq("communityId", community._id).eq("isCurrent", true)).filter(q => q.eq(q.field("tierKey"), plan.key)).first();
+    if (price) return "unavailable";
+  }
+  if (await hasUnresolvedJoins(ctx, community._id)) return "pending";
+  const users = await ctx.db.query("users").withIndex("by_normalizedEmail", q => q.eq("normalizedEmail", args.email)).take(2);
+  if (users.length && (users.length !== 1 || typeof users[0].emailVerifiedAt !== "number")) return "unavailable";
+  // An unattached purchase, or a purchase bound before a change of email,
+  // also prevents selling twice. Never identify the buyer to the caller.
+  if (await ctx.db.query("communityAppGrants").withIndex("by_email", q => q.eq("email", args.email))
+      .filter(q => q.and(q.eq(q.field("communityId"), community._id), q.eq(q.field("active"), true))).first()) return "held";
+  const userId = users[0]?._id;
+  if (userId) {
+    const pair = { ctx, communityId: community._id, userId };
+    const membership = await getUniqueCommunityMembershipByPair(pair);
+    if (userId === community.ownerId || (membership && !["active", "lapsed"].includes(membership.state)) ||
+        await getActiveCommunityBlock(pair) || await billingHeld(ctx, community._id, userId)) return "held";
+  }
+  return "clear";
+}
+
 // Called by the authenticated app both before it sells directly and when it
 // hands a verified new buyer to Polynet. Never expose accounts or provider ids.
 export const check = internalMutation({
   args: {
     communityId: v.id("communities"), appId: v.string(), secretHash: v.string(), email: v.string(),
+    external: v.optional(externalTerms),
     expired: v.optional(v.object(receiptFields)),
     approve: v.optional(v.object({
       tier: v.string(), amount: v.number(), currency: v.string(), grants: v.array(v.string()), before: v.number(),
@@ -205,6 +276,10 @@ export const check = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
     const community = await ctx.db.get(args.communityId);
+    if (args.external || community?.paidJoinsClosed) {
+      if (!community || args.approve || args.expired) return "unavailable";
+      return checkExternal(ctx, community, args);
+    }
     const app = community && await appFor(ctx, community);
     if (!community || !app || app.appId !== args.appId || app.secretHash !== args.secretHash) return "unavailable";
     const users = await ctx.db.query("users").withIndex("by_normalizedEmail", q => q.eq("normalizedEmail", args.email)).take(2);
