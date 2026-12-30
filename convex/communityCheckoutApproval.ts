@@ -150,7 +150,7 @@ async function appFor(ctx: QueryCtx, community: CommunityLike, appId = community
   return app;
 }
 
-async function privatePlan(ctx: QueryCtx, community: Community) {
+async function privatePlan(ctx: QueryCtx, community: CommunityLike) {
   const gate = community.exclusiveCheckout;
   if (!gate) return null;
   const plan = await ctx.db.query("communityTiers").withIndex("by_community_key",
@@ -180,13 +180,13 @@ async function billingHeld(ctx: QueryCtx, communityId: Id<"communities">, userId
 
 // An email change cannot turn a pending session for this signed-in account
 // into a second checkout. A paid guest purchase is held at opt-in too.
-async function otherPending(ctx: QueryCtx, community: Community, userId: User, sessionId?: string) {
+async function otherPending(ctx: QueryCtx, community: CommunityLike, userId: User, sessionId?: string) {
   return ctx.db.query("checkoutSessions").withIndex("by_owner_status",
     q => q.eq("ownerUserId", userId).eq("status", "pending"))
     .filter(q => q.and(q.eq(q.field("communityId"), community._id), q.neq(q.field("sessionId"), sessionId))).first();
 }
 
-async function pendingReceipt(ctx: QueryCtx, community: Community, approval: Doc<"communityCheckoutApprovals">, userId: User) {
+async function pendingReceipt(ctx: QueryCtx, community: CommunityLike, approval: Doc<"communityCheckoutApprovals">, userId: User) {
   if (!approval.sessionId) return null;
   const row = await ctx.db.query("checkoutSessions").withIndex("by_sessionId", q => q.eq("sessionId", approval.sessionId!)).unique();
   if (!row || row.communityId !== community._id || row.ownerUserId !== userId || row.pricePointId !== approval.pricePointId) return null;
@@ -226,6 +226,17 @@ export async function hasUnresolvedJoins(ctx: QueryCtx, id: Community["_id"]) {
 
 const externalTerms = v.object({ tier: v.string(), grants: v.array(v.string()), pod: v.string() });
 
+// Discovery and preflight must agree about the exact external product. This
+// describes a binding only. It never clears a particular buyer for checkout.
+export async function externalPlanTerms(ctx: QueryCtx, plan: Doc<"communityTiers">) {
+  if (!plan.externalAppId || plan.archivedAt || !plan.grants.length) return null;
+  const pod = await externalPod(ctx, plan.communityId, plan.podChannelIds);
+  if (!pod) return null;
+  const price = await ctx.db.query("communityPricePoints").withIndex("by_community_current",
+    q => q.eq("communityId", plan.communityId).eq("isCurrent", true)).filter(q => q.eq(q.field("tierKey"), plan.key)).first();
+  return price ? null : { tier: plan.key, grants: plan.grants, pod: pod.slug };
+}
+
 async function checkExternal(ctx: QueryCtx, community: Community, args: {
   appId: string; secretHash: string; email: string; external?: Infer<typeof externalTerms>;
 }) {
@@ -238,12 +249,9 @@ async function checkExternal(ctx: QueryCtx, community: Community, args: {
   const plan = plans.find(p => p.externalAppId === args.appId && !p.archivedAt && (!terms || p.key === terms.tier));
   if (!plan) return "unavailable";
   if (terms) {
-    const pod = await externalPod(ctx, community._id, plan.podChannelIds);
-    if (!pod || pod.slug !== terms.pod || !plan.grants.length ||
-        JSON.stringify([...terms.grants].sort()) !== JSON.stringify([...plan.grants].sort())) return "unavailable";
-    const price = await ctx.db.query("communityPricePoints").withIndex("by_community_current",
-      q => q.eq("communityId", community._id).eq("isCurrent", true)).filter(q => q.eq(q.field("tierKey"), plan.key)).first();
-    if (price) return "unavailable";
+    const expected = await externalPlanTerms(ctx, plan);
+    if (!expected || expected.pod !== terms.pod ||
+        JSON.stringify([...terms.grants].sort()) !== JSON.stringify([...expected.grants].sort())) return "unavailable";
   }
   if (await hasUnresolvedJoins(ctx, community._id)) return "pending";
   const users = await ctx.db.query("users").withIndex("by_normalizedEmail", q => q.eq("normalizedEmail", args.email)).take(2);
@@ -327,7 +335,7 @@ export const check = internalMutation({
   },
 });
 
-export async function approvedCheckout(ctx: QueryCtx, community: Community, userId?: User | null, resume = false) {
+export async function approvedCheckout(ctx: QueryCtx, community: CommunityLike, userId?: User | null, resume = false) {
   if (!userId || !community.exclusiveCheckout) return null;
   const buyer = await ctx.db.get(userId);
   const email = buyer?.normalizedEmail;

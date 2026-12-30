@@ -1,6 +1,8 @@
+import { communityIsActive } from "../shared/communityLifecycle";
 import { isPlanOrPodPrice } from "../shared/communityPricing";
 import { heldTiers } from "./communityHeldTiers";
-import { externalPod, hasUnresolvedJoins, isServerApp, serverApp, setupApp } from "./communityCheckoutApproval";
+import { publicAdmission } from "./communityOffers";
+import { externalPlanTerms, externalPod, hasUnresolvedJoins, isServerApp, serverApp, setupApp } from "./communityCheckoutApproval";
 import { tierHoldersChanged } from "./communityPlanPods";
 import { markCommunityMemberViewCountsStale } from "./communityMemberRecords";
 import { markCommunityBillingSummaryStale } from "./communityAnalyticsRollups";
@@ -20,7 +22,7 @@ import type { Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
-import { activeAttachedAppGrants, communityMembershipRowIsActive, requireCommunityManager, resolveCommunityEntryPolicy } from "./communityCore";
+import { type CommunityLike, activeAttachedAppGrants, communityMembershipRowIsActive, requireCommunityManager, resolveCommunityEntryPolicy } from "./communityCore";
 import { BASE_TIER_KEY } from "./communityHeldTiers";
 import { whopEnvironment } from "./externalOffers";
 
@@ -32,22 +34,6 @@ const NAME_MAX = 40;
 // Grants the community gives itself: every member holds "community", and a
 // pod's members "pod:<slug>". Builders name the rest.
 const GRANT_PATTERN = /^[a-z0-9][a-z0-9:_.-]{0,39}$/;
-// A named plan's key, as checkout and plan change accept it.
-export const PLAN_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
-
-// The names of the live pods a plan includes, at most four. Pass maxNameLength
-// to cut each name; leave it out to keep names whole.
-export async function planPodNames(ctx: any, communityId: any, channelIds: any[] | undefined, maxNameLength?: number): Promise<string[]> {
-  const names: string[] = [];
-  for (const channelId of channelIds ?? []) {
-    const room = await ctx.db.get(channelId) as any;
-    if (room && String(room.communityId) === String(communityId) && room.status === "active" && room.accessMode === "restricted") {
-      const name = String(room.name ?? "");
-      names.push(maxNameLength === undefined ? name : name.slice(0, maxNameLength));
-    }
-  }
-  return names.filter(Boolean).slice(0, 4);
-}
 
 export function normalizeTierGrants(raw: string[]): string[] {
   const grants: string[] = [];
@@ -229,16 +215,72 @@ export async function listEffectiveCommunityPlans(ctx: any, communityId: any, op
   return plans;
 }
 
+// Managers and server apps can distinguish an inventory of existing rights
+// from the offers a stranger can buy. A checkout link is never a grant.
+export async function describeCheckout(ctx: QueryCtx, community: CommunityLike, callerAppId?: string) {
+  const admission = await publicAdmission(ctx, community);
+  const closed = Boolean(community.paidJoinsClosed);
+  const base = { ...admission, paid_joins_closed: closed };
+  if (!communityIsActive(community)) return { ...base, status: "paused", provider: null };
+  if (!closed) {
+    const privatePlan = community.exclusiveCheckout;
+    const status = privatePlan ? "app_approval" : admission.selling ? "native"
+      : admission.entry === "paid" || community.pendingLaunchMonthlyCents != null ? "paused" : "none";
+    return { ...base, provider: status === "none" ? null : "stripe_connect", status,
+      ...(privatePlan && (!callerAppId || callerAppId === privatePlan.appId) &&
+        { app_id: privatePlan.appId, approval_plan: privatePlan.tierKey }) };
+  }
+
+  // One binding per community. Disconnected imports can still be draining.
+  // They must never generate a link or accidentally re-enable native sales.
+  const binding = await checkoutBinding(ctx, community._id);
+  const tiers = await ctx.db.query("communityTiers").withIndex("by_community_key",
+    q => q.eq("communityId", community._id)).filter(q => q.eq(q.field("archivedAt"), undefined)).collect();
+  if (binding.appId && !binding.provider) {
+    const app = await serverApp(ctx, community, binding.appId);
+    const visible = !callerAppId || callerAppId === binding.appId;
+    const pending = await hasUnresolvedJoins(ctx, community._id);
+    const external_plans = await Promise.all(tiers.filter(t => t.externalAppId === binding.appId).map(async plan => {
+      const external = app && await externalPlanTerms(ctx, plan);
+      return { key: plan.key, status: !external ? "unavailable" : pending ? "pending" : "check_required",
+        ...(visible && external && { external }) };
+    }));
+    return { ...base, status: "external", provider: "external_stripe", sync: "connected_app",
+      ...(visible && { app_id: binding.appId }), external_plans };
+  }
+  if (binding.provider && !binding.appId && !community.exclusiveCheckout && admission.entry !== "approval") {
+    const whop = binding.provider === "whop";
+    const environment = whop ? whopEnvironment() : null;
+    const external_plans = [];
+    for (const plan of tiers) {
+      if (!plan.externalSourceId) continue;
+      const source = await ctx.db.get(plan.externalSourceId);
+      if (!source || source.communityId !== community._id || source.tierKey !== plan.key ||
+          source.provider !== binding.provider || source.disconnectedAt) continue;
+      external_plans.push({ key: plan.key,
+        status: source.ownerId !== community.ownerId || (whop && !environment) || source.lastErrorAt !== undefined
+          ? "unavailable" : source.lastSuccessAt !== undefined ? "synced" : "pending",
+        last_success_ms: source.lastSuccessAt ?? null });
+    }
+    if (external_plans.length) return { ...base, status: "external",
+      provider: whop ? "whop" : "external_stripe", sync: "provider",
+      ...(whop && { whop_environment: environment }), external_plans };
+  }
+  return { ...base, status: "paused", provider: null };
+}
+
 export const listCommunityTiersForTrustedManagerInternal = internalQuery({
   args: { userId: v.id("users"), communityId: v.id("communities") },
   handler: async (ctx, args) => {
-    await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
-    const [plans, raw] = await Promise.all([
+    const { community } = await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
+    const [plans, raw, checkout] = await Promise.all([
       listEffectiveCommunityPlans(ctx, args.communityId, { includeArchived: true }),
       readCommunityTiers(ctx, args.communityId),
+      describeCheckout(ctx, community),
     ]);
     const countsByKey = new Map(raw.tiers.map((tier: any) => [tier.key, tier.members]));
     return {
+      checkout,
       tiers: plans.map((plan) => ({
         ...plan,
         members: countsByKey.get(plan.key) ?? 0,

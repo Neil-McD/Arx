@@ -34,11 +34,6 @@ export type CommunityPlanSettings = {
   can_manage_sources?: boolean;
 };
 
-export async function fetchCloudCommunityTiers(params: TiersCall): Promise<CloudCommunityTier[]> {
-  const settings = await fetchCloudCommunityPlanSettings(params);
-  return settings.paid_joins_closed ? [] : settings.tiers.filter(tier => !tier.external_app_id && !tier.external_source && !tier.sync);
-}
-
 export async function fetchCloudCommunityPlanSettings(params: TiersCall): Promise<CommunityPlanSettings> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session as any);
   const result = await client.query("communityTiers:listCommunityTiers" as any, { authSubject, communityId: params.communityId });

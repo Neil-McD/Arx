@@ -1742,7 +1742,7 @@ async function executeCanonicalList(args: {
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_JOURNEY_PATH), kind: "document", type: "builder", name: "The Member Board: stages, checkpoints, member placement, statuses, wins, and Guide notes" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_JOURNEY_DIRECTORY_PATH), kind: "directory", type: "builder", name: "Filtered Member Board slices by stage or status" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_PODS_PATH), kind: "document", type: "builder", name: "Pods: details, hosts, members, pending join requests, and AI seating" },
-          { path: mountedPath(target.communitySlug, POLYNET_BUILDER_PLANS_PATH), kind: "document", type: "builder", name: "Membership plans: tier keys, prices, grants, included pods, and active member counts" },
+          { path: mountedPath(target.communitySlug, POLYNET_BUILDER_PLANS_PATH), kind: "document", type: "builder", name: "Checkout provider, public offers and join links, external sync, tier keys, grants, pods and member counts" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_APPS_PATH), kind: "document", type: "builder", name: "Connected apps: public browser worlds and server apps (never secrets)" },
           { path: mountedPath(target.communitySlug, POLYNET_BUILDER_CHARACTERS_PATH), kind: "document", type: "builder", name: "Managed characters: named personas of this community's Guide for connected apps" },
           joinRequests,

@@ -3,7 +3,7 @@ id: product.guide.connect_your_app
 title: Connect Your App
 audience: builder, llm
 status: alpha-current
-last_verified: 2026-12-29
+last_verified: 2026-12-30
 ---
 
 # Connect Your App
@@ -39,10 +39,11 @@ and the app name. Use `client_kind: "public"` for a browser app. For a
 server use `client_kind: "confidential"` and the optional `launch_path`
 for the return link. Send `redirect_paths` only for actual sign-in callbacks.
 Use an existing community. App registration alone does not connect purchases.
-Read the deployed plan list on both sides. Preserve existing checkout choices
-unless the owner explicitly selects External checkout. Map every shared plan and verify
-each purchase direction. Keep prices unchanged unless the owner explicitly
-approved a pricing change. Report a missing match as incomplete setup.
+Read `/communities/<slug>/builder/plans.json` and `/communities/<slug>/builder/apps.json` first.
+Use the selected provider for new joins. Keep existing subscriptions, access,
+keys and prices intact. For a landing page without a backend, follow the
+[browser guide](build-a-connected-member-app.md). Only the server setup
+needs the following credential step.
 
 First omit `secret_sha256`. If the response says `existing`, verify the
 deployed app ID and reuse the existing key. If it says `needs_credential`,
@@ -59,21 +60,33 @@ using the bearer key and compare the returned `app_id`, plans, and webhook readi
 app. This check needs no email and changes no memberships. Report sign-in,
 payment or deployment steps you could not verify separately.
 
-## Goal
+## Read the current checkout
 
-Your product and your Polynet community, with one set of plans. Someone who buys
-from you gets your community too; someone who belongs to your community gets the
-plan they paid for in your app. Your app keeps its own sign-in and checkout.
+The builder’s `plans.json` and the authenticated `GET /apps/v1/doctor`
+both include `checkout`. The separate tier inventory describes existing
+rights. Never generate a purchase URL from that inventory.
 
-## The One Rule
+| `checkout.status` | What to show for new paid joins |
+|---|---|
+| `native` | Use only `checkout.plans`. Each offer includes an exact `checkout_url`, `key`, `title`, `price` and `billing_period`. PolyNet’s Stripe Connect checkout carries the 2.9% platform fee. |
+| `external` | Keep the purchase at the verified merchant for `external_stripe` or `whop`. PolyNet imports or receives access and charges no checkout fee. |
+| `app_approval` | Keep the existing app’s approval flow. There is no public native offer. |
+| `paused` or `none` | Hide paid buttons. Keep member sign-in and any available free or approval path. |
 
-The commission follows the checkout:
+If a read fails or the response is unknown, leave purchases disabled.
+`checkout.paid_joins_closed` prevents new native purchases and switches.
+It does not cancel older subscriptions. Continue honoring all independent
+rights and let each buyer manage billing where they paid.
 
-- Sold through **your own checkout** (and reported to Polynet): no Polynet fee.
-- Sold through **Polynet's checkout**: Polynet's 2.9% platform fee.
+For `sync: "provider"`, each entry in `external_plans` describes the last
+Stripe or Whop sync. Check `status` and `last_success_ms`. A successful
+sync describes a past import. It neither verifies an individual buyer
+nor supplies a checkout URL. Treat pending and failed imports as incomplete.
+Never send a second sales report for provider imports.
 
-A person's access is the union of both: whichever side sold them a plan, they
-have it. Nothing is copied back and forth.
+For `sync: "connected_app"`, only the authorized app and community managers
+see the expected private terms. `check_required` means the selling server
+must still check the verified buyer before any purchase.
 
 ## What You Need
 
@@ -85,17 +98,17 @@ keys when shown. For agent setup, check the server's secret store.
 - `POLYNET_WEBHOOK_SECRET`: starts with `whsec_`. For checking Polynet's
   webhooks. Only needed if you set a webhook address.
 - `POLYNET_API_ORIGIN`: PolyNet's API origin — defaults to `https://www.polynet.ai` in production (also shown under Your app).
-- Optional SDK: `npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.2.1.tgz` provides typed helpers (`createPolynetApp`, `connection.doctor()`, `purchases.getPolynetPurchase()`, `sales.report()`, and `verifyPolynetWebhook()`).
+- Optional SDK: `npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz` provides typed helpers (`createPolynetApp`, `connection.doctor()`, `checkout.checkExternal()`, `purchases.getPolynetPurchase()`, `sales.report()`, and `verifyPolynetWebhook()`).
 
 Your **plans** are in Manage → **Plans**. Each has a key (the base membership
 is always `member`) and **grants**: the names your app checks, such as
 `yourapp:pro`. Every member also holds `community`, and `pod:<slug>` for each pod
 they are in. Gate features on grants, never on prices.
 
-## When the product and community sell the same bundle
+## Honor existing purchases of a shared bundle
 
-A buyer pays once, wherever they start. Use the following checks before
-calling the integration complete.
+A buyer pays once. Check both sources for existing purchases even after
+choosing one checkout for new sales.
 
 1. Match each public product plan to its PolyNet plan key and named grants
    under **Plans**. Higher product-only plans can include the community
@@ -124,6 +137,8 @@ memberships. You can have several plans with the same provider.
   `plan:basic:read`, `member:basic:read` and `member:email:read`.
 
 Check the Whop label before entering a key or updating a connection.
+For an existing Whop import check `checkout.whop_environment`. Use only
+`live` for real sales. A missing environment means stop and verify setup.
 **Whop sandbox** on staging accepts test variants and keys from
 [sandbox.whop.com](https://sandbox.whop.com/dashboard/developer).
 **Whop live** on production imports real memberships from
@@ -198,8 +213,18 @@ sale cannot verify a named external plan. Never send `approve` here.
 This check creates no reservation. Prevent duplicate purchases in your
 billing system and handle payment, renewal, cancellation and refunds there.
 
+The server SDK checks the returned app ID and exact terms for you. Pass
+your product’s expected mapping from trusted server configuration.
+
+```ts
+const check = await polynet.checkout.checkExternal(verifiedEmail, {
+  tier: "builder", grants: ["example:access", "example:builder"], pod: "workshop",
+});
+if (check.status !== "clear") throw new Error("Hold this purchase");
+```
+
 Report confirmed access through the sales endpoint below. Include the
-plan key while active. A buyer who has yet to sign up can claim access
+original `occurred_at_ms` on every report and the plan key while active. A buyer who has yet to sign up can claim access
 with the same verified email. Use the member link after payment. No
 Polynet price, checkout session, application fee or subscription is created.
 
@@ -460,8 +485,10 @@ If you are building a new app and want Polynet to be your only sign-in and check
    ```
    The response returns `{ "user": { "id", "email", "email_verified", "name", "avatar_url" }, "access": { "allowed", "tier", "grants" } }`. Keep checking `GET /apps/v1/access?email=...` for live grant authority (never store permanent grants in a cookie).
    Users must have a verified email and completed Polynet account setup (profile and platform terms) to authorize; new users are guided through setup or community join automatically and returned straight back to `/oauth/authorize` to complete sign-in. Removing a callback URL in Settings immediately invalidates any unredeemed codes issued for that URL.
-4. To send a user straight to a specific plan and return them to your app automatically after buying, link to:
-   `https://www.polynet.ai/c/{community-slug}?plan={tier_key}&app={APP_ID}`
+4. Use only an offer’s returned `checkout_url` for native paid joins.
+   A confidential app with a registered app address can append its public
+   `app` ID to return there. Preserve the plan and period. For a signed-in
+   browser return use [app.join](build-a-connected-member-app.md).
 5. To report key product milestones, wins, or daily active usage onto a member's Member Board card (and keep active app users marked active for Chief of Staff even when they don't post in channels):
    ```http
    POST {POLYNET_API_ORIGIN}/apps/v1/milestones
@@ -479,7 +506,7 @@ If you are building a new app and want Polynet to be your only sign-in and check
 
 - The secrets live in server environment variables only.
 - Only send emails your sign-in has verified.
-- Never let a Polynet call fail or block your own billing or sign-in.
+- Hold a new external purchase if its eligibility check fails. Queue retries for a confirmed purchase. Keep account sign-in and existing billing available.
 - Gate on grants, not prices or plan names.
 - Polynet never needs your users' passwords, and you never need theirs.
 - Test against Polynet's staging with test purchases only. Never send real
@@ -488,13 +515,13 @@ If you are building a new app and want Polynet to be your only sign-in and check
 
 ## Check It Works
 
-1. Verify the server key, community, plans, and webhook readiness with `GET /apps/v1/doctor` (or `GET /apps/v1/connection`) and confirm `app_id`. If you configured a webhook URL, send a signed zero-PII test event with `POST /apps/v1/doctor/test-event` and verify your signature check accepts it.
+1. Verify the server key, community, plans, and webhook readiness with `GET /apps/v1/doctor` (or `GET /apps/v1/connection`) and confirm `app_id` and `checkout`. In an authorized test environment with a webhook URL, send a signed zero-PII test event with `POST /apps/v1/doctor/test-event` and verify your signature check accepts it.
    Run the following purchase checks in a test environment only.
 2. For bundle apps that also sell their own subscriptions, verify `GET /apps/v1/access?email=<verified_email>&source=polynet` returns `source: "polynet"` and your exact `app_id` (and never echoes your own app sale back).
 3. Make a test purchase in your app (test mode). Polynet's response should be
    `in`, and the buyer appears in Members as "Through your app".
 4. Call the access check for that email: `allowed: true` with your plan's grants.
 5. Cancel the test subscription: the report returns `ended` and the access check
-   returns `allowed: false`.
+   removes those grants. Independent rights must remain.
 6. Open your community: your app's link is in the left column. Click the
    community link in your app: it opens your community.

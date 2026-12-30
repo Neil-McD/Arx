@@ -82,6 +82,7 @@ export type CommunityLandingPage = {
   events: Array<{ title: string; starts_at: string; place: string | null; repeats: string | null }>;
   guide: Record<string, never> | null;
   app: { name: string; url: string; host: string } | null;
+  public_redirect_urls?: string[];
   return_app?: { app_id: string; name: string; url: string } | null;
 };
 

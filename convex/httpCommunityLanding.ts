@@ -6,10 +6,9 @@
 // (communityCheckoutBuyer.guestCheckoutAllowed). The buyer's secret goes back
 // to that browser, which keeps it until it signs in and claims the payment.
 import { internal } from "./_generated/api";
-import { buildLandingCheckoutReturnQuery } from "./communityLanding";
+import { landingCheckoutUrls } from "./communityLanding";
 import { startCommunityJoinCheckoutCore } from "./communityCommerce";
 import { normalizeCommunityAcquisitionAttribution } from "./distributionAttributionCore";
-import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 
 export const COMMUNITY_LANDING_GUEST_CHECKOUT_PATH = "/runtime/landing/guest-checkout";
 
@@ -50,16 +49,10 @@ export function registerCommunityLandingRoutes(args: { http: any; httpAction: an
       const verifiedApp = requestedAppId
         ? await ctx.runQuery(internal.communityLanding.resolveReturnAppForLandingInternal, { communitySlug: slug, appId: requestedAppId })
         : null;
-      const returnQuery = buildLandingCheckoutReturnQuery({
-        plan,
-        billingPeriod: period,
-        appId: verifiedApp?.app_id ?? null,
-      });
-      const page = `${readCanonicalPublicAppOrigin()}/c/${encodeURIComponent(slug)}`;
       try {
         const started = await startCommunityJoinCheckoutCore(ctx, {
           communitySlug: slug, billingPeriod: period, guest: true, visitorHash,
-          successUrl: `${page}?checkout={CHECKOUT_SESSION_ID}${returnQuery}`, cancelUrl: `${page}?checkout=canceled${returnQuery}`,
+          ...landingCheckoutUrls(slug, plan, period, verifiedApp?.app_id ?? null),
           ...(plan ? { tierKey: plan } : {}),
           ...(distributionAttribution ? { distributionAttribution } : {}),
         });

@@ -13,6 +13,11 @@ test("the first prompt can be copied before registration without member, plan or
   const requestId = crypto.randomUUID();
   const prompt = buildAppInstallPrompt({ requestId, community: "studio-club", webOrigin: "https://polynet.ai" });
   expect(prompt).toContain("https://www.polynet.ai/runtime/mcp");
+  expect(prompt).toContain("checkout.plans");
+  expect(prompt).toContain("checkout.checkExternal");
+  expect(prompt).toContain("occurred_at_ms");
+  expect(prompt).toContain("app.join({ plan: offer.key");
+  expect(prompt).not.toContain("preserve both native sales channels");
   expect(prompt).toContain("polynet_connect_app");
   expect(prompt).toContain(JSON.stringify({ community: "studio-club", setup_id: requestId, create_if_missing: false }));
   expect(prompt).toContain("https://www.polynet.ai/c/studio-club/settings/app");
@@ -65,6 +70,9 @@ test("the unified setup prompt supports confidential server apps with live markd
   expect(prompt).toContain("Connect: tier key `member`");
   expect(prompt).toContain("Setter: tier key `setter`; grants `community`, `de:setter`");
   expect(prompt).toContain("POLYNET_WEBHOOK_SECRET");
+  expect(prompt).not.toContain("?plan=");
+  expect(prompt).toContain("checkout.provider");
+  expect(prompt).toContain("occurred_at_ms");
   expect(prompt).toContain("`launched_campaign` — Launched first campaign (Stage: Getting started)");
   expect(prompt).toContain("GET https://www.polynet.ai/apps/v1/doctor");
   expect(prompt).toContain("Polynet already links members to this app");
@@ -88,27 +96,23 @@ test("the unified setup prompt supports zero-secret public browser apps using @p
     tiers: [],
   });
   expect(prompt).toContain("@polynet/app-sdk/browser");
+  expect(prompt).toContain("app.join({ plan: offer.key");
+  expect(prompt).toContain("app.signIn()");
+  expect(prompt).toContain("checkout.plans");
+  expect(prompt).toContain("state.me.access.grants");
   expect(prompt).toContain("https://www.polynet.ai/docs/guides/build-a-connected-member-app.md");
   expect(prompt).toContain("https://eoncity.io/");
   expect(prompt).toContain("Never invent a server-side auth proxy or ask for a `POLYNET_APP_SECRET`");
   expect(prompt).not.toContain("POST https://www.polynet.ai/apps/v1/sales");
 });
 
-test("direct plan checkout URLs omit member and preserve app binding", () => {
-  expect(
-    buildCommunityPlanCheckoutUrl({
-      communityUrl: "https://www.polynet.ai/c/de",
-      tierKey: "member",
-      appId: "app_0123456789abcdef0123",
-    }),
-  ).toBe("https://www.polynet.ai/c/de?app=app_0123456789abcdef0123");
-  expect(
-    buildCommunityPlanCheckoutUrl({
-      communityUrl: "https://www.polynet.ai/c/de",
-      tierKey: "pro",
-      appId: "app_0123456789abcdef0123",
-    }),
-  ).toBe("https://www.polynet.ai/c/de?plan=pro&app=app_0123456789abcdef0123");
+test("copying a live checkout preserves the exact offer and adds only the selected app", () => {
+  for (const query of ["plan=member&period=annual", "plan=member&period=monthly", "plan=pro&period=monthly"]) {
+    const checkoutUrl = "https://www.polynet.ai/c/de?" + query;
+    expect(buildCommunityPlanCheckoutUrl({ checkoutUrl })).toBe(checkoutUrl);
+    expect(buildCommunityPlanCheckoutUrl({ checkoutUrl, appId: "app_0123456789abcdef0123" }))
+      .toBe(checkoutUrl + "&app=app_0123456789abcdef0123");
+  }
 });
 
 test("the guide's code uses the routes Polynet serves and its webhook signature matches production", async () => {

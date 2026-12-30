@@ -18,17 +18,17 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { createCommunityForOwner } from "./communityLifecycle";
 import { takeAccessBudgets } from "./accessBudgets";
-import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { loadAccountSetupStatusForUserId, requireAccountSetupCompleteForUser } from "./accountSetupCore";
 import { normalizeSlug, getActiveCommunityBlock, getUniqueCommunityMembershipByPair, requireCommunityChatAccess, requireCommunityManager, resolveCommunityEntryPolicy } from "./communityCore";
-import { communityAppJoinProjection } from "./communityAppJoin";
+import { APP_SDK_INSTALL } from "../shared/connectedAppSdk";
+import { publicAdmission, publicAppOrigin } from "./communityOffers";
 import { joinPublicCommunityInternal } from "./communityPublic";
 import { communityMembershipRequiresManagerReapproval } from "./platformHomeCommunity";
 import { sha256Hex, verifiedUserIdForEmail } from "./communityCheckoutBuyer";
-import { listEffectiveCommunityPlans, resolveMemberGrants } from "./communityTiers";
+import { describeCheckout, listEffectiveCommunityPlans, resolveMemberGrants } from "./communityTiers";
 import { heldTiers } from "./communityHeldTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import {
@@ -157,8 +157,8 @@ function normalizeWebhookUrl(raw: string | undefined | null): string | undefined
 
 async function manager(ctx: any, args: { authSubject?: string; communityId: any }) {
   const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
-  await requireCommunityManager({ ctx, communityId: args.communityId, userId });
-  return userId;
+  const { community } = await requireCommunityManager({ ctx, communityId: args.communityId, userId });
+  return { userId, community };
 }
 
 async function appsOf(ctx: QueryCtx, communityId: Id<"communities">) {
@@ -178,8 +178,9 @@ function appView(row: Doc<"connectedApps">) {
 export const listConnectedApps = query({
   args: { authSubject: v.optional(v.string()), communityId: v.id("communities") },
   handler: async (ctx, args) => {
-    await manager(ctx, args);
-    return { apps: (await appsOf(ctx, args.communityId)).map(appView) };
+    const { community } = await manager(ctx, args);
+    const apps = (await appsOf(ctx, args.communityId)).map(appView);
+    return { apps, checkout_plans: apps.length ? (await publicAdmission(ctx, community)).plans : [] };
   },
 });
 
@@ -230,7 +231,7 @@ export const registerConnectedApp = mutation({
     redirectUrls: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    const userId = await manager(ctx, args);
+    const { userId } = await manager(ctx, args);
     const appUrl = normalizeAppUrl(args.appUrl);
     const redirectUrls = normalizeRedirectUrls(args.redirectUrls);
     const name = args.name.replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
@@ -312,10 +313,6 @@ export const registerPublicConnectedApp = mutation({
   },
 });
 
-function readPublicAppBaseUrl() {
-  try { return readCanonicalPublicAppOrigin(); } catch { return "https://www.polynet.ai"; }
-}
-
 function setupFor(ctx: QueryCtx, communityId: Id<"communities">, userId: Id<"users">) {
   return ctx.db.query("connectedAppSetups").withIndex("by_manager",
     q => q.eq("communityId", communityId).eq("userId", userId)).unique();
@@ -326,7 +323,7 @@ function setupFor(ctx: QueryCtx, communityId: Id<"communities">, userId: Id<"use
 export const beginAppSetup = mutation({
   args: { authSubject: v.optional(v.string()), communityId: v.id("communities"), requestId: v.string() },
   handler: async (ctx, args) => {
-    const userId = await manager(ctx, args);
+    const { userId } = await manager(ctx, args);
     await requireAccountSetupCompleteForUser(ctx, userId);
     if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(args.requestId))
       throw new Error("connected_app_setup_invalid");
@@ -391,7 +388,7 @@ async function connectServerApp(ctx: MutationCtx, userId: Id<"users">, input: {
     ...(redirects.length ? { redirectUrls: redirects } : {}),
   });
   if (approved) await ctx.db.delete(setup._id);
-  const base = readPublicAppBaseUrl();
+  const base = publicAppOrigin();
   return {
     status: existing ? "existing" as const : "connected" as const,
     community: { slug }, api_origin: base,
@@ -417,7 +414,7 @@ export const connectServerAppInternal = internalMutation({
 export const finishAppSetup = mutation({
   args: { authSubject: v.optional(v.string()), communityId: v.id("communities"), ...serverSetupArgs },
   handler: async (ctx, args) => {
-    const userId = await manager(ctx, args);
+    const { userId } = await manager(ctx, args);
     const community = await ctx.db.get(args.communityId);
     if (community?.slug !== args.community) throw new Error("connected_app_setup_invalid");
     return connectServerApp(ctx, userId, args);
@@ -459,12 +456,14 @@ export const connectPublicAppInternal = internalMutation({
         }
       }
       const app = await upsertPublicApp(ctx, user._id, community._id, args.origin, redirects, args.name);
-      const webOrigin = readPublicAppBaseUrl();
+      const webOrigin = publicAppOrigin();
       const apiOrigin = webOrigin;
       const options = { community: slug, apiOrigin, redirectUri: redirects[0] };
       return {
         community: { slug, name: community.name, created: !existing }, app,
         api_origin: apiOrigin, web_origin: webOrigin,
+        admission: await publicAdmission(ctx, community),
+        install: APP_SDK_INSTALL,
         snippet: `import { connect } from "@polynet/app-sdk/browser";\nconst app = connect(${JSON.stringify(options)});\nconst state = await app.ready();`,
       };
     } catch (error) {
@@ -487,29 +486,16 @@ export const resolvePublicAppInternal = internalQuery({
       if (!community || !communityIsActive(community)) return null;
       const app = (await appsOf(ctx, community._id)).find(app => allowsBrowserOrigin(app, origin));
       if (!app) return null;
-      const webOrigin = readPublicAppBaseUrl();
-      const join = await communityAppJoinProjection(ctx, community, null);
-      const entry = join.gate === "join" ? "open" : join.gate === "checkout" ? "paid" : "approval";
-      const plans = join.gate === "checkout"
-        ? join.plans.map(plan => ({
-            name: plan.name,
-            price: plan.price,
-            billing_period: plan.billing_period,
-            label: plan.label,
-          }))
-        : [];
+      const webOrigin = publicAppOrigin();
       return {
         client_id: app.appId,
         community: { slug: community.slug, name: community.name },
+        ...(community.slug !== slug && { requested_slug: slug }),
         web_origin: webOrigin,
         scopes: LIVE_CONNECTED_APP_MEMBER_SCOPES,
         ...(origin === DESKTOP_ORIGIN && app.redirectUrls?.includes(DESKTOP_CALLBACK) ? { desktop_posting: true } : {}),
-        admission: {
-          entry,
-          selling: join.gate === "checkout" && plans.length > 0,
-          plans,
-          join_url: `${webOrigin}/c/${encodeURIComponent(community.slug)}`,
-        },
+        redirect_urls: app.redirectUrls ?? [],
+        admission: await publicAdmission(ctx, community),
       };
     }
     const session = tokenHash ? await ctx.db.query("connectedAppMemberSessions")
@@ -667,6 +653,7 @@ export const connectedAppDoctorInternal = internalQuery({
         last_delivery_status: latestDelivery?.status ?? null,
         last_delivery_at: latestDelivery ? new Date(latestDelivery.updatedAt ?? latestDelivery.createdAt).toISOString() : null,
       },
+      checkout: await describeCheckout(ctx, community, args.appId),
       plans: plans.map((plan) => ({
         key: plan.key,
         name: plan.name,

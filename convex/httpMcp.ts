@@ -434,7 +434,7 @@ export function forOutsideAi(value: unknown): unknown {
 const connectAppTool = {
   name: "polynet_connect_app",
   title: "Connect an app",
-  description: "Connect a website to an owner or admin's community. Browser sign-in is the default. For a server reporting paid access, use the builder's copied setup prompt. First omit secret_sha256 to check for an existing connection. Never paste a key. Only create a missing community for browser apps when requested.",
+  description: "Connect the founder’s own domain to an owner or admin’s community. Public browser setup returns an SDK install command, snippet and available offers. Read builder/plans.json before wiring payments. A static checkout link alone needs no app. For a server reporting paid access, use the builder's copied setup prompt. First omit secret_sha256 to check for an existing connection. Never paste a key. Only create a missing community for browser apps when requested.",
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: {
     type: "object", additionalProperties: false, required: ["community", "origin"],

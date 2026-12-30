@@ -1,0 +1,29 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.5 system-ui, sans-serif;
+  background: #f8f7f2;
+  color: #152b2a;
+}
+* { box-sizing: border-box }
+body { margin: 0; min-height: 100svh; display: grid; place-items: center }
+main { width: min(38rem, 89vw); padding-block: 3rem; overflow-wrap: anywhere }
+header, .offer, #actions { display: flex; align-items: center; gap: 1rem }
+header { font-size: .75rem; letter-spacing: .16em; font-weight: 650; text-transform: uppercase }
+svg { color: #196355 }
+h1 { font: normal clamp(3.35rem, 11vw, 5.75rem)/.99 Georgia, serif; letter-spacing: -.055em; margin: .43em 0 .72em; text-wrap: balance }
+.offer { border-top: 1px solid #c4ccc4; justify-content: space-between; padding-block: 1.1rem }
+.offer:last-child { border-bottom: 1px solid #c4ccc4 }
+strong, small { display: block }
+strong { font-size: 1.2rem; font-weight: 600 }
+small, p { color: #425854; font-size: 1rem }
+p { margin: 1.6rem 0 .9rem }
+#actions { flex-wrap: wrap }
+button, a { font: inherit; font-weight: 600; cursor: pointer; text-align: center; border: 0; border-radius: .55rem; color: #fff; background: #175a4c; text-decoration: none; min-height: 46px; padding: .7rem 1.3rem }
+button:hover, a:hover { background: #0d3f35 }
+button:disabled { opacity: .6; cursor: wait }
+button.secondary { color: #175a4c; background: transparent; text-decoration: underline; text-underline-offset: .28em; padding-inline: .15rem }
+button:focus-visible, a:focus-visible { outline: 3px solid #cc680d; outline-offset: 4px }
+.offer button { flex: none }
+@media (max-width: 340px) {
+  .offer { align-items: stretch; flex-direction: column }
+}

@@ -529,6 +529,14 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   Confidential apps (including legacy rows without a client kind) require
   the server secret and a separate member token for eight-hour sessions.
   Only confidential apps can use access, sales, milestones and webhooks.
+- **Founder-hosted landing pages** share `communityOffers` with the PolyNet
+  join page, Studio’s copyable links, browser config, builder `plans.json` and
+  the authenticated app doctor. Public native offers carry a key, period and
+  URL. Only the manager and authorized server app can read the external terms.
+  The browser SDK’s `app.join` uses `shared/publicPlanJoin.ts` on the hosted
+  confirmation page to continue to existing OAuth consent after verified
+  access. The founder keeps hosting, domain, verifier and private drafts.
+  [Browser starter and guide](product/guides/build-a-connected-member-app.md)
 - **Public browser apps** use `GET /apps/v1/public/config?community=<slug>`
   from a registered origin. Discovery varies by origin and caches for 60 seconds.
   Each public client owns one exact HTTPS origin or local HTTP loopback port.

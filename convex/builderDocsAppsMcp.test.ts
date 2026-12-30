@@ -99,6 +99,9 @@ test("external MCP exposes /docs/ and builder plans.json + apps.json (fail-close
   const plansDoc: any = await call("owner-sub", ids.ownerId, "polynet_read", "/communities/eon-mcp/builder/plans.json");
   expect(plansDoc.ok).toBe(true);
   const plansPayload = JSON.parse(plansDoc.value.body);
+  expect(plansPayload.checkout).toMatchObject({
+    status: "none", entry: "open", paid_joins_closed: false, provider: null, selling: false, plans: [],
+  });
   expect(
     plansPayload.tiers.some(
       (tier: any) =>

@@ -732,3 +732,41 @@ describe("@polynet/app-sdk", () => {
     ]);
   });
 });
+
+describe("server app external checkout", () => {
+  const external = { tier: "builder", grants: ["de:connect", "de:builder-v1"], pod: "builder-workshop" };
+  const id = TEST_APP_ID;
+  const apiOrigin = "https://www.polynet.ai";
+  const create = (fetch: typeof globalThis.fetch) => createPolynetApp({ appId: id, appSecret: TEST_APP_SECRET, apiOrigin, fetch });
+
+  test.each(["held", "pending", "unavailable", "clear"])("preflight returns %s without starting a checkout", async status => {
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe(apiOrigin + "/apps/v1/checkout");
+      expect(init?.method).toBe("POST");
+      expect(init?.redirect).toBe("error");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + TEST_APP_SECRET);
+      expect(JSON.parse(String(init?.body))).toEqual({ email: "buyer@example.com", external });
+      return Response.json({ app_id: id, status, ...(status === "clear" && { external: { ...external, grants: [...external.grants].reverse() } }) });
+    });
+    const result = await create(fetch).checkout.checkExternal(" Buyer@Example.com ", external);
+    expect(result).toEqual({ app_id: id, status });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test("a mismatched app, unsupported status or incomplete confirmation never clears a purchase", async () => {
+    for (const overrides of [{ app_id: "other" }, { status: "approved" }, { external: undefined },
+      { external: { ...external, pod: "elsewhere" } }, { external: { ...external, tier: "other" } },
+      { external: { ...external, grants: ["de:connect", "de:connect"] } },
+      { external: { ...external, grants: [...external.grants, "extra"] } }, { external: { ...external, extra: true } }]) {
+      const app = create(async () => Response.json({ app_id: id, status: "clear", external, ...overrides }));
+      await expect(app.checkout.checkExternal("buyer@example.com", external)).rejects.toMatchObject({ code: "checkout_unconfirmed" });
+    }
+    const fetch = vi.fn(async () => { throw new Error("offline"); });
+    const app = create(fetch);
+    await expect(app.checkout.checkExternal("", external)).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(app.checkout.checkExternal("buyer@example.com", { ...external, grants: [] })).rejects.toMatchObject({ code: "invalid_request" });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(app.checkout.checkExternal("buyer@example.com", external)).rejects.toThrow("offline");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});

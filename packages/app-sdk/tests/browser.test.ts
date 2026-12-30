@@ -712,3 +712,91 @@ test("member entry keeps a sign-in path when sales are paused or discovery is pe
   expect(memberEntryLabel({ entry: "paid", selling: true })).toBe("View plans or sign in");
   expect(memberEntryLabel({ entry: "paid", selling: false })).toBe("Continue with Polynet");
 });
+
+describe("founder-hosted offers", () => {
+  const origin = "https://studio.example";
+  const web = "https://www.polynet.ai";
+  const monthly = { key: "member", billing_period: "monthly", checkout_url: web + "/c/studio?plan=member&period=monthly" };
+  const yearly = { key: "member", billing_period: "annual", checkout_url: web + "/c/studio?plan=member&period=annual" };
+  function setup() {
+    const browser = makeFakeBrowser(origin + "/plans?ref=private#draft");
+    const storage = createMemoryStorage();
+    const config = {
+      client_id: "app_" + "a".repeat(20), community: { slug: "studio", name: "Studio" },
+      scopes: ["member:read"], web_origin: web, redirect_urls: [origin + "/"],
+      admission: { entry: "paid", selling: true, plans: [{ ...monthly }] },
+    };
+    const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json(config));
+    const app = connect({ community: "studio", ...browser, storage, fetch });
+    return { app, config, browser, storage, fetch };
+  }
+
+  test("an annual buyer chooses the period, sees the current offer first, and keeps their draft private", async () => {
+    const { app, config, browser, storage, fetch } = setup();
+    config.admission.plans.push(yearly);
+    await expect(app.join({ plan: "member" })).rejects.toMatchObject({ code: "plan_unavailable" });
+    expect(browser.getAssignedUrl()).toBeNull();
+    expect(storage.length).toBe(0);
+    const url = await app.join({ plan: "member", billingPeriod: "annual", continuation: { draft: "story" } });
+    expect(fetch).toHaveBeenLastCalledWith(web + "/apps/v1/public/config?community=studio",
+      expect.objectContaining({ credentials: "omit", cache: "no-store" }));
+    expect(url.pathname + url.search).toBe("/c/studio?plan=member&period=annual&app=" + config.client_id);
+    expect(browser.getAssignedUrl()).toBe(url.href);
+    expect(url.href).not.toMatch(/draft|private|story|code_verifier|returnTo|psk_/);
+    const params = new URLSearchParams(url.hash.split("?")[1]);
+    expect(params.get("redirect_uri")).toBe(origin + "/");
+    expect(params.get("scope")).toBe("member:read");
+    expect(JSON.parse(storage.getItem("polynet.pkce.tx.v1:studio")!)).toMatchObject({
+      state: params.get("state"), clientId: config.client_id, returnTo: "/plans?ref=private#draft", continuation: { draft: "story" },
+    });
+  });
+
+  test.each(["closed", "delisted", "external", "bad link", "wrong period"])("refresh before navigation catches %s", async (change) => {
+    const { app, config, browser, storage, fetch } = setup();
+    expect((await app.ready()).status).toBe("guest");
+    if (change === "closed") config.admission.selling = false;
+    if (change === "delisted") config.admission.plans = [];
+    if (change === "external") config.admission.plans[0].checkout_url = "https://merchant.example/c/studio?plan=member&period=monthly";
+    if (change === "bad link") config.admission.plans[0].checkout_url = "";
+    if (change === "wrong period") config.admission.plans[0].checkout_url = yearly.checkout_url;
+    await expect(app.join({ plan: "member" })).rejects.toMatchObject({
+      code: change === "closed" || change === "delisted" ? "plan_unavailable" : "invalid_config",
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(browser.getAssignedUrl()).toBeNull();
+    expect(storage.length).toBe(0);
+  });
+
+  test("a server-confirmed rename keeps the same community and uses its current checkout URL", async () => {
+    const { app, config, browser } = setup();
+    config.community.slug = "studio-renamed";
+    config.admission.plans[0].checkout_url = monthly.checkout_url.replace("/studio?", "/studio-renamed?");
+    await expect(app.join({ plan: "member" })).rejects.toMatchObject({ code: "invalid_config" });
+    expect(browser.getAssignedUrl()).toBeNull();
+    Object.assign(config, { requested_slug: "studio" });
+    expect((await app.join({ plan: "member" })).pathname).toBe("/c/studio-renamed");
+  });
+
+  test("a unique callback works from a nested page, ambiguous and cross-origin callbacks stop before checkout", async () => {
+    const { app, config, browser } = setup();
+    config.redirect_urls = [origin + "/callback", origin + "/welcome"];
+    await expect(app.join({ plan: "member" })).rejects.toMatchObject({ code: "invalid_redirect_uri" });
+    config.redirect_urls = ["https://different.example/"];
+    await expect(app.join({ plan: "member" })).rejects.toMatchObject({ code: "invalid_redirect_uri" });
+    expect(browser.getAssignedUrl()).toBeNull();
+    config.redirect_urls = [origin + "/callback"];
+    const link = await app.join({ plan: "member" });
+    expect(new URLSearchParams(link.hash.split("?")[1]).get("redirect_uri")).toBe(origin + "/callback");
+  });
+
+  test("unusable storage, insufficient scopes and off-site continuations do not send a buyer to pay", async () => {
+    const { app, browser, storage } = setup();
+    for (const returnTo of ["//other.example", "/\\other.example", "/a/..//other.example", "https://other.example/"]) {
+      await expect(app.join({ plan: "member", returnTo })).rejects.toMatchObject({ code: "invalid_return_path" });
+    }
+    await expect(app.join({ plan: "member", scopes: [] })).rejects.toMatchObject({ code: "invalid_scope" });
+    storage.setItem = () => {};
+    await expect(app.join({ plan: "member" })).rejects.toMatchObject({ code: "storage_unavailable" });
+    expect(browser.getAssignedUrl()).toBeNull();
+  });
+});

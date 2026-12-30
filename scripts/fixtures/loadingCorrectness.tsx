@@ -1,3 +1,5 @@
+import { connect } from "../../packages/app-sdk/src/browser";
+import { OAUTH_JOIN_RETURN_STORAGE_KEY } from "../../shared/webAppRouteState";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -1889,6 +1891,83 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       } finally {
         delete globals.fixtureWatch;
         globals.__ARX_RUNTIME__ = runtime;
+        history.replaceState(null, "", before);
+      }
+    });
+  }
+  for (const scenario of ["paid", "member", "canceled", "missing", "period", "callback", "closed"] as const) {
+    await test("founder site · " + scenario, async () => {
+      const before = location.href;
+      const site = "https://join.swim.example";
+      const callback = site + "/welcome";
+      const appId = "app_" + "7".repeat(20);
+      const offer = { key: "studio", title: "Studio", price: "$97", billing_period: "monthly",
+        checkout_url: location.origin + "/c/swim?plan=studio&period=monthly" };
+      const app = connect({
+        community: "swim", apiOrigin: location.origin,
+        location: Object.assign(new URL(site + "/pricing"), { assign() {} }) as unknown as Location,
+        fetch: async () => Response.json({ client_id: appId, community: { slug: "swim", name: "Swim" },
+          web_origin: location.origin, redirect_urls: [callback], scopes: ["member:read"],
+          admission: { entry: "paid", selling: true, plans: [offer] } }),
+      });
+      const loadOffer = async (link: URL, member = false) => {
+        history.replaceState(null, "", link);
+        flushSync(() => root.render(<WebCommunityLandingPage key={link.href} communitySlug="swim" session={member ? session("buyer") : null} />));
+        await tick();
+        pending.filter(p => p.kind === "fetchCommunityLanding").at(-1)!.resolve({
+          ok: true, available: true, signed_in: member, gate: "checkout", events: [], guide: {},
+          community: { name: "Swim", slug: "swim", member_count: 12, courses: [] },
+          public_redirect_urls: [scenario === "callback" ? site + "/different" : callback],
+          return_app: { app_id: appId, url: site, name: "Swim Club" },
+          viewer: member ? { state: "member", has_paid_subscription: true } : null,
+          paid_joins_closed: scenario === "closed",
+          plans: scenario === "closed" ? [] : [
+            { plan: null, title: "Basic", price: "$20", billing_period: "monthly", includes: [], label: "Join $20/month" },
+            { plan: "studio", title: offer.title, price: offer.price, billing_period: "monthly", includes: [], label: "Join $97/month" },
+          ],
+        });
+        await tick();
+      };
+      const card = () => document.querySelector<HTMLElement>(".cl-card")!;
+      const checkouts = () => pending.filter(p => p.kind === "startCommunityLandingCheckout");
+      try {
+        const link = await app.join({ plan: offer.key, returnTo: "/home", continuation: { draft: "Private" } });
+        if (scenario === "missing") link.searchParams.set("plan", "retired");
+        if (scenario === "period") link.searchParams.set("period", "annual");
+        await loadOffer(link);
+        assert(!checkouts().length, "opened checkout without a click");
+        if (scenario === "callback") {
+          assert(card().textContent?.includes("Couldn’t connect") && !card().querySelector("button"), "unregistered callback accepted");
+          return;
+        }
+        assert(!location.hash && !location.href.includes("code_challenge"), "public handoff was not scrubbed");
+        if (scenario === "missing" || scenario === "period" || scenario === "closed") {
+          assert(card().textContent?.includes(scenario === "closed" ? "Already purchased?" : "no longer available") &&
+            !card().querySelector("button"), "silently offered a different price");
+          return;
+        }
+        if (scenario === "member" || scenario === "canceled") {
+          const back = new URL(location.href);
+          if (scenario === "canceled") back.searchParams.set("checkout", "canceled");
+          await loadOffer(back, scenario === "member");
+          assert(!checkouts().length, "return opened another checkout");
+        }
+        if (scenario === "member") {
+          const next = card().querySelector<HTMLAnchorElement>("a.cl-primary");
+          assert(next?.pathname === "/oauth/authorize" && next.textContent?.includes("Continue sign-in") &&
+            new URLSearchParams(next.search).get("redirect_uri") === callback &&
+            !next.href.includes("Private"), "lost the registered sign-in return");
+          return;
+        }
+        assert(card().querySelector("label.is-on")?.textContent?.includes("Studio"), "wrong offer selected");
+        card().querySelector<HTMLButtonElement>("button.cl-primary")!.click();
+        await tick();
+        const started = checkouts()[0]?.args;
+        assert(checkouts().length === 1 && started.plan === "studio" && started.billingPeriod === "monthly" &&
+          started.appId === appId && started.communitySlug === "swim", "wrong checkout started");
+      } finally {
+        sessionStorage.removeItem(OAUTH_JOIN_RETURN_STORAGE_KEY);
+        sessionStorage.removeItem("polynet.pkce.tx.v1:swim");
         history.replaceState(null, "", before);
       }
     });

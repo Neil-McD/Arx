@@ -1,4 +1,7 @@
 import Stripe from "stripe";
+import { connect } from "../packages/app-sdk/src/browser";
+import { createPolynetApp } from "../packages/app-sdk/src/client";
+import { planAuthorizationPath } from "../shared/publicPlanJoin";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PLATFORM_LEGAL_DOCUMENTS } from "../shared/legalDocuments";
@@ -138,6 +141,7 @@ async function paidCheckout(deferSignIn = false) {
   expect(checkout.status, started.code).toBe(200);
   expect(stripe.prices.create.mock.calls[0][0]).toMatchObject({ currency: "usd", unit_amount: 2950 });
   const [params, options] = stripe.checkout.sessions.create.mock.calls[0];
+  expect(params.cancel_url).toContain("&period=monthly");
   expect(params).toMatchObject({
     client_reference_id: started.session_id, line_items: [{ price: "price_pilot", quantity: 1 }],
     subscription_data: { application_fee_percent: 2.9 },
@@ -724,6 +728,11 @@ test("a disputed private sale holds the workshop and software together, and a re
 test.each(["listed", "hidden"] as const)("exclusive checkout binds one payment and private workshop (%s)", async (visibility) => {
   const { t, owner, member, communityId, communitySlug, app, event, initialSession, bill,
     grants, savedPlan, workshop, plan, approve, check, landing, startCheckout } = await privateOffer(visibility);
+  const appDoctor = await t.fetch("/apps/v1/doctor", { headers: { authorization: "Bearer " + app.secret } });
+  expect((await appDoctor.json()).checkout).toMatchObject({
+    status: "app_approval", provider: "stripe_connect", selling: false, plans: [], app_id: app.app_id, approval_plan: plan,
+  });
+  expect((await owner.query(api.connectedApps.listConnectedApps, { communityId })).checkout_plans).toEqual([]);
   expect(await landing()).toMatchObject({ app_checkout: true, plans: [] });
   expect(await check()).toBe("clear");
   expect(await check({ ...approve, amount: 4700 })).toBe("unavailable");
@@ -896,6 +905,144 @@ async function externalOffer(save = true) {
     "/apps/v1/access?email=" + encodeURIComponent(email) + source, { headers: { authorization: "Bearer " + app.secret } })).json();
   return { ...fixture, workshop, buyer, pod, external, plan, bind, post, check, sale, read };
 }
+
+test.each(["https://join.frontier.example", "http://localhost:4422"])("paid SDK join on %s returns the buyer to the registered site with verified access", async origin => {
+  const { owner, member, communityId, communitySlug, event, t, initialSession, access } = await setup();
+  await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, name: "Builder", grants: ["studio:builder"], monthlyAmountBaseUnits: 9700 });
+  const { client_id } = await owner.mutation(api.connectedApps.registerPublicConnectedApp, { communityId, origin, redirectPaths: ["/welcome"] });
+  const bytes = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => bytes.get(key) ?? null,
+    setItem: (key: string, value: string) => { bytes.set(key, value); },
+    removeItem: (key: string) => { bytes.delete(key); },
+  } as Storage;
+  const location = Object.assign(new URL("/pricing", origin), { assign: vi.fn() });
+  const browser = () => connect({
+    community: communitySlug, location: location as unknown as Location, storage,
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe("https://www.polynet.ai");
+      expect(init?.credentials).toBe("omit");
+      const headers = new Headers(init?.headers);
+      headers.set("origin", origin);
+      return t.fetch(url.pathname + url.search, { ...init, headers });
+    },
+  });
+  const app = browser();
+  expect((await app.ready()).status).toBe("guest");
+  const link = await app.join({ plan: "builder", returnTo: "/first-lesson", continuation: { goal: "Create a desk" } });
+  expect(location.assign).toHaveBeenCalledWith(link.href);
+  expect(link.pathname + link.search).toBe("/c/morning-club?plan=builder&period=monthly&app=" + client_id);
+  expect(link.href).not.toMatch(/desk|first-lesson|code_verifier|pmem_|psk_/);
+  const page = await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug, appId: client_id });
+  if (!page.ok) throw new Error("missing offer");
+  const chosen = page.plans.find(p => p.plan === link.searchParams.get("plan") && p.billing_period === link.searchParams.get("period"));
+  expect(chosen?.price).toBe("$97");
+  const path = planAuthorizationPath(link.hash, client_id, page.public_redirect_urls);
+  expect(path).toMatch(/^\/oauth\/authorize\?/);
+  const auth = new URL(path!, link.origin).searchParams;
+  expect(auth.get("redirect_uri")).toBe(origin + "/welcome");
+  expect(planAuthorizationPath(link.hash, client_id, [origin + "/elsewhere"])).toBeNull();
+  expect(planAuthorizationPath(link.hash, "app_" + "0".repeat(20), page.public_redirect_urls)).toBeNull();
+
+  // Only the buyer's confirmation on the hosted page starts a payment.
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  const result = await t.fetch("/runtime/landing/guest-checkout", {
+    method: "POST", headers: { "x-arx-auth-bridge-secret": "fixture", "content-type": "application/json" },
+    body: JSON.stringify({ communitySlug, billingPeriod: chosen!.billing_period, plan: chosen!.plan,
+      visitorHash: "f".repeat(64), appId: client_id }),
+  });
+  expect(result.status).toBe(200);
+  const started = await result.json();
+  const [params] = stripe.checkout.sessions.create.mock.calls[0];
+  expect(params.success_url).toBe(link.origin + link.pathname + "?checkout=" + started.session_id + "&plan=builder&app=" + client_id);
+  expect(params.cancel_url).toBe(link.origin + link.pathname + "?checkout=canceled&plan=builder&app=" + client_id);
+  expect(stripe.prices.create.mock.calls[0][0].unit_amount).toBe(9700);
+  await access(false);
+  const paid = { ...initialSession, client_reference_id: started.session_id, metadata: params.metadata,
+    payment_status: "paid", subscription, customer, customer_details: { email: memberEmail } };
+  stripe.checkout.sessions.retrieve.mockResolvedValue(paid);
+  const record = providerRecord(0, true);
+  record.latest_invoice.amount_paid = 9700;
+  stripe.subscriptions.retrieve.mockResolvedValue(record);
+  await event("checkout.session.completed", paid);
+  await event("checkout.session.completed", paid);
+  expect(await member.action(api.communityLanding.finishCommunityLandingCheckout, {
+    communitySlug, sessionId: started.session_id, buyerSecret: started.buyer_secret, authSubject: "member",
+  })).toEqual({ status: "joined" });
+  await t.run(async ctx => {
+    const user = (await ctx.db.query("users").withIndex("by_authSubject", q => q.eq("authSubject", "member")).unique())!;
+    for (const doc of PLATFORM_LEGAL_DOCUMENTS)
+      await ctx.db.insert("legalAcceptances", { userId: user._id, documentKey: doc.key, documentVersion: doc.version,
+        acceptedAt: start, source: "test", createdAt: start });
+  });
+  const approved = await member.mutation(api.connectedApps.approveConnectedAppAuthorization, {
+    clientId: auth.get("client_id")!, redirectUri: auth.get("redirect_uri")!,
+    scope: auth.get("scope")!, codeChallenge: auth.get("code_challenge")!, codeChallengeMethod: auth.get("code_challenge_method")!,
+  });
+  location.href = approved.redirect_uri + "?code=" + approved.code + "&state=" + auth.get("state");
+  const returned = await browser().ready();
+  expect(returned).toMatchObject({ status: "member", fromCallback: true, returnTo: "/first-lesson",
+    continuation: { goal: "Create a desk" }, me: { access: { allowed: true, grants: ["community", "studio:builder"] } } });
+  expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
+  expect(await t.run(ctx => ctx.db.query("communitySubscriptions").collect())).toHaveLength(1);
+});
+
+test("a founder site, builder and server discover the same native offers, then only the authorized seller sees external terms", async () => {
+  const { t, owner, communityId, communitySlug, app, bind, external, pod } = await externalOffer(false);
+  const origin = "https://frontier.example";
+  const site = await owner.mutation(api.connectedApps.registerPublicConnectedApp, { communityId, origin, redirectPaths: ["/start"] });
+  const other = await owner.mutation(api.connectedApps.registerConnectedApp, { communityId, name: "Other server" });
+  const config = async () => (await t.fetch("/apps/v1/public/config?community=" + communitySlug, { headers: { origin } })).json();
+  const doctor = async (secret = app.secret) => (await t.fetch("/apps/v1/doctor", { headers: { authorization: "Bearer " + secret } })).json();
+  const ownerId = await t.run(async ctx => (await ctx.db.get("communities", communityId))!.ownerId);
+  const inspect = async () => (await t.query(internal.communityTiers.listCommunityTiersForTrustedManagerInternal, { communityId, userId: ownerId })).checkout;
+  await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, name: "Club", monthlyAmountBaseUnits: 9700, grants: ["private:software"] });
+  await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, name: "Old", monthlyAmountBaseUnits: 4900, grants: [] });
+  await owner.mutation(api.communityTiers.archiveCommunityTier, { communityId, key: "old" });
+  await t.run(async ctx => {
+    await ctx.db.insert("communityPricePoints", { communityId, name: "Annual", amountBaseUnits: 47000, billingPeriod: "annual",
+      currency: "usd", currencyDecimals: 2, isCurrent: true, createdAt: start, updatedAt: start });
+  });
+  const studio = () => owner.query(api.connectedApps.listConnectedApps, { communityId });
+  const native = await inspect();
+  expect((await studio()).checkout_plans).toEqual(native.plans);
+  expect(native).toMatchObject({ status: "native", provider: "stripe_connect", paid_joins_closed: false, selling: true });
+  expect(native.plans.map(p => [p.key, p.billing_period, p.price])).toEqual([
+    ["member", "monthly", "$47"], ["member", "annual", "$470"], ["club", "monthly", "$97"],
+  ]);
+  const page = await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug });
+  expect(page).toMatchObject({ plans: native.plans.map(p => ({ plan: p.key === "member" ? null : p.key, billing_period: p.billing_period, price: p.price })) });
+  const client = await config();
+  expect(client).toMatchObject({ client_id: site.client_id, redirect_urls: [origin + "/start"], admission: { plans: native.plans } });
+  expect(JSON.stringify(client)).not.toContain("private:software");
+  expect((await doctor()).checkout).toEqual(native);
+  expect(native.plans[2].checkout_url).toBe("https://www.polynet.ai/c/morning-club?plan=club&period=monthly");
+
+  await bind();
+  const outside = await inspect();
+  expect((await studio()).checkout_plans).toEqual([]);
+  expect(outside).toMatchObject({ status: "external", provider: "external_stripe", sync: "connected_app", app_id: app.app_id,
+    paid_joins_closed: true, selling: false, plans: [], external_plans: [{ key: "builder", status: "check_required", external }] });
+  expect((await doctor()).checkout).toEqual(outside);
+  const sdk = createPolynetApp({ appId: app.app_id, appSecret: app.secret, apiOrigin: "https://www.polynet.ai",
+    fetch: (input, init) => t.fetch(new URL(String(input)).pathname, init) });
+  expect(await sdk.checkout.checkExternal(memberEmail, external)).toEqual({ app_id: app.app_id, status: "clear" });
+  expect(await sdk.checkout.checkExternal(memberEmail, { ...external, pod: "wrong" })).toMatchObject({ status: "unavailable" });
+  const unrelated = (await doctor(other.secret)).checkout;
+  expect(unrelated.app_id).toBeUndefined();
+  expect(unrelated.external_plans[0].external).toBeUndefined();
+  expect(JSON.stringify(unrelated)).not.toContain(external.pod);
+  const closed = await config();
+  expect(closed.admission).toMatchObject({ selling: false, plans: [] });
+  expect(JSON.stringify(closed)).not.toMatch(/private:software|builder-workshop|checkout_url|de:connect/);
+  await t.run(ctx => ctx.db.patch(pod, { visibility: "listed" }));
+  expect((await doctor()).checkout.external_plans).toEqual([{ key: "builder", status: "unavailable" }]);
+  await owner.mutation(api.communityTiers.archiveCommunityTier, { communityId, key: "builder" });
+  expect(await inspect()).toMatchObject({ status: "paused", provider: null, paid_joins_closed: true, plans: [] });
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  expect(await t.run(ctx => ctx.db.query("communityCheckoutApprovals").collect())).toEqual([]);
+});
 
 test("external checkout needs explicit owner closure, a live server and verified resolution of old checkouts", async () => {
   const { t, owner, member, communityId, app, plan, bind, check, pod, initialSession } = await externalOffer(false);

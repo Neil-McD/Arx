@@ -8,6 +8,18 @@
 > 3. **Direct member-post Guide approval answers** (`POST /guide/approvals/:id/answer`) restricted strictly to `member`-level `post` cards (no extra first-party confirmation redirect needed since `member:write` already permits posting).
 > 4. **Keep `convex/httpAuth.ts` 100% stateless** (no local WorkOS session revocation fence in v1; delegated tokens expire in 8h and revoke immediately on app logout, app disconnect, secret rotation, leave/remove/block, or archive).
 
+## Browser entry update · 2026-12-30
+
+A founder’s site can use the public browser SDK without the server adapter
+described below. `GET /apps/v1/public/config?community=<slug>` returns the
+registered callbacks and current `admission`. `app.join({ plan, billingPeriod })`
+selects an exact native offer before sign-in. `app.signIn()` remains the free,
+approval and existing-member path. Both end at the registered callback where
+`app.ready()` revalidates membership via `GET /apps/v1/member/me`. The
+public client never handles server credentials, raw sales or buyer preflight.
+See the [current guide](../product/guides/build-a-connected-member-app.md)
+and [server checkout guide](../product/guides/connect-your-app.md).
+
 ## 1. Architecture decision
 
 Build a thin, typed member API over PolyNet’s existing domain owners.

@@ -8,6 +8,7 @@
     "dev": "npm run dev:web",
     "dev:web": "npm --prefix apps/web run dev -- --port 5174 --strictPort",
     "test": "vitest run",
+    "check:app-sdk-starter": "npm --prefix packages/app-sdk run build && node scripts/connected_app_starter_browser_proof.mjs",
     "check:loading-correctness": "node scripts/loading_correctness_browser_proof.mjs",
     "brand:icons": "node scripts/generate_brand_icons.mjs",
     "build": "npm --prefix apps/web run build",

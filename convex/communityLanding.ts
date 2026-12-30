@@ -50,6 +50,17 @@ export function buildLandingCheckoutReturnQuery(args: {
   return parts.length ? `&${parts.join("&")}` : "";
 }
 
+// Keep established success links intact. On cancel retain even the monthly
+// base period so that removing it never substitutes an annual charge.
+export function landingCheckoutUrls(slug: string, plan: string | null, billingPeriod: "monthly" | "annual", appId: string | null) {
+  const page = readCanonicalPublicAppOrigin() + "/c/" + encodeURIComponent(slug);
+  const query = buildLandingCheckoutReturnQuery({ plan, billingPeriod, appId });
+  return {
+    successUrl: page + "?checkout={CHECKOUT_SESSION_ID}" + query,
+    cancelUrl: page + "?checkout=canceled" + query + (!plan && billingPeriod === "monthly" ? "&period=monthly" : ""),
+  };
+}
+
 export const resolveReturnAppForLandingInternal = internalQuery({
   args: { communitySlug: v.string(), appId: v.string() },
   handler: async (ctx, args) => {
@@ -62,6 +73,9 @@ export const resolveReturnAppForLandingInternal = internalQuery({
       .withIndex("by_appId", (q: any) => q.eq("appId", appId))
       .first();
     if (!row || row.revokedAt || String(row.communityId) !== String(community._id)) return null;
+    // A loopback development site has no public home link. Its registered
+    // callback can still resume consent by id after payment on this tab.
+    if (row.clientKind === "public" && row.redirectUrls?.length) return { app_id: row.appId };
     if (typeof row.appUrl !== "string" || !webhookUrlIsAllowed(row.appUrl)) return null;
     return { app_id: row.appId as string, name: String(row.name ?? "").slice(0, 80), url: row.appUrl as string };
   },
@@ -162,6 +176,8 @@ export const getCommunityLandingPage = query({
     let appHost: string | null = null;
     try { appHost = app ? new URL(app.appUrl).host : null; } catch { appHost = null; }
     const requestedAppId = cleanAppId(args.appId);
+    const publicClient = !privateApp && requestedAppId
+      ? apps.find(row => row.appId === requestedAppId && row.clientKind === "public" && row.revokedAt === undefined) : null;
     const returnAppRow = privateApp
       ? (requestedAppId === privateApp || join.member_start ? app : null)
       : requestedAppId ? activeApps.find((row) => row.appId === requestedAppId) ?? null : null;
@@ -196,6 +212,7 @@ export const getCommunityLandingPage = query({
       // memory, not something the page counts for visitors.
       guide: agentOn ? {} : null,
       app: app && appHost ? { name: String(app.name ?? "").slice(0, 80), url: app.appUrl, host: appHost } : null,
+      ...(publicClient && { public_redirect_urls: publicClient.redirectUrls ?? [] }),
       return_app: returnAppRow
         ? { app_id: String(returnAppRow.appId), name: String(returnAppRow.name ?? "").slice(0, 80), url: String(returnAppRow.appUrl) }
         : null,
@@ -256,18 +273,10 @@ export const startCommunityLandingCheckout = action({
     const verifiedApp = requestedAppId
       ? await ctx.runQuery(internal.communityLanding.resolveReturnAppForLandingInternal, { communitySlug: slug, appId: requestedAppId })
       : null;
-    const returnQuery = buildLandingCheckoutReturnQuery({
-      plan,
-      billingPeriod: args.billingPeriod,
-      appId: verifiedApp?.app_id ?? null,
-    });
-    const origin = readCanonicalPublicAppOrigin();
-    const page = `${origin}/c/${encodeURIComponent(slug)}`;
     const started = await startCommunityJoinCheckoutCore(ctx, {
       communitySlug: slug,
       billingPeriod: args.billingPeriod,
-      successUrl: `${page}?checkout={CHECKOUT_SESSION_ID}${returnQuery}`,
-      cancelUrl: `${page}?checkout=canceled${returnQuery}`,
+      ...landingCheckoutUrls(slug, plan, args.billingPeriod, verifiedApp?.app_id ?? null),
       ...(plan ? { tierKey: plan } : {}),
       ...(args.distributionAttribution ? { distributionAttribution: args.distributionAttribution } : {}),
       authSubject: args.authSubject,

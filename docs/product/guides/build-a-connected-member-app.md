@@ -1,82 +1,159 @@
 ---
 id: product.guide.build_connected_member_app
-title: Build a World or Custom App on PolyNet
+title: Build a landing page or member app on your domain
 audience: builder, llm
 status: alpha-current
-last_verified: 2026-12-14
+last_verified: 2026-12-30
 ---
 
-# Build a World or Custom App on PolyNet
+# Build a landing page or member app on your domain
 
-**Build a world for your community.** PolyNet *is* the backend — powering members, conversations, courses, pods, live call rooms, and your community's AI Guide. You control every pixel, 3D scene, and interaction.
+You host your page. PolyNet checks membership, handles sign-in and returns
+the member to your site. Keep using your existing site, framework and domain.
 
-Works on pure static sites, Three.js / WebGL / WebGPU worlds, Vite, React, Next.js, or Cloudflare Workers — with **zero backend auth server and zero API secrets to copy-paste.**
+## Start with one prompt
 
-## 1. Connect in One Step via PolyNet MCP (Zero Secrets)
+In **Settings → Your app → Copy setup prompt**, copy the prompt into your coding
+agent with the website project open. Add the site address and the experience
+you want. For a site with no backend, this is enough.
 
-In Claude, Codex, or Cursor with the official **PolyNet MCP** connected, ask your agent to connect your website or world:
+> Build a landing page for my existing community at https://join.example.com.
+> Read the current offers with PolyNet MCP. Use a live price and period for
+> each native plan. Keep any external purchase with the existing seller.
+> Give members a sign-in button and return them here after verified access.
+> Use the starter if this project is empty. Check the mobile experience,
+> cancellation and a failed return without charging or enrolling anyone.
+
+## 1. Choose the shortest route
+
+Read `/communities/<slug>/builder/plans.json` with `polynet_read`. Only the
+owner or an admin sees this file. Its `tiers` describe existing rights.
+Its `checkout` describes new joins.
+
+- **Just a link into PolyNet** — use `checkout.join_url` for the membership
+  page or a specific `checkout.plans[].checkout_url` for a native offer.
+  A normal link needs no app, key, JavaScript or return callback.
+- **Return to your own site signed in** — use a public browser app below.
+- **External Stripe or Whop** — link only to the seller’s verified checkout.
+  No native offer appears for a plan billed elsewhere. Let returning buyers
+  sign in after their access syncs. [See how to check billing](connect-your-app.md).
+
+Never build a Buy button from `tiers` alone. A paused, unavailable, archived
+or approval-only plan has no public checkout URL. An open community can
+have both a free join and separately priced upgrades.
+
+## 2. Connect your domain
+
+Choose the final HTTPS origin after redirects. Your host manages DNS, TLS
+and publishing. Verify that the callback loads your site directly, including
+on a fresh visit. A redirect to another hostname loses the original tab’s
+sign-in state. Configure the callback before sending buyers to checkout.
+
+Call `polynet_connect_app` through the [official MCP](connect-polynet-mcp.md)
+using your actual community and domain. Include `setup_id` when using a
+copied setup prompt. Use `create_if_missing: false` for an existing community.
 
 ```json
-polynet_connect_app({
-  "community": "eon-city",
-  "create_if_missing": true,
+{
+  "community": "my-club",
+  "create_if_missing": false,
   "client_kind": "public",
-  "name": "Eon City",
-  "origin": "https://eoncity.io",
-  "redirect_paths": ["/", "/explore"]
-})
+  "origin": "https://join.example.com",
+  "redirect_paths": ["/"]
+}
 ```
 
-PolyNet creates or selects your community, registers your exact website origin as a **Public Browser App** (no `app_secret`, no `SESSION_SECRET`, no server proxy), and returns public config pointing at `https://www.polynet.ai`.
+The response includes the registered client, callbacks, `install`, `snippet`
+and current `admission`. Reuse the existing registration for this exact
+origin. A public client has one origin and up to five exact callback paths.
+For development, a separate `http://localhost:5173` origin needs a separate
+registration. Each community can connect up to three apps. Never register
+a wildcard, temporary preview or unrelated site.
 
-## 2. Install & Connect Your Frontend (`@polynet/app-sdk/browser`)
+## 3. Start with plain HTML or use your own app
 
-```bash
-npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.2.1.tgz
+**Empty project** — Download the [SDK and starter](https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz).
+In an empty folder extract the browser files. Set `YOUR-SLUG` in `landing.js`
+and serve that folder at your registered origin. The starter uses `/` as its
+callback and needs no build step.
+
+```sh
+curl -fsSLo polynet.tgz https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz
+tar -xzf polynet.tgz --strip-components=1 package/index.html package/landing.js package/landing.css package/dist
 ```
 
-Add a button with `id="member-entry"` to the guest view. Restore the intended destination on return and keep any draft private until the member submits it.
+**Existing project** — Install the browser SDK.
 
-```ts
+```sh
+npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz
+```
+
+Add `<div id="membership"></div>` and run the following module on both your
+landing page and the registered callback. The starter includes the full
+error and retry handling.
+
+```js
 import { connect, memberEntryLabel } from "@polynet/app-sdk/browser";
 
-const city = connect({ community: "eon-city" });
-
-// On page load: discovers config + admission offer, handles OAuth callback,
-// restores any tab session, and revalidates live access via /member/me.
-const state = await city.ready();
-
-// Use one same-tab button for new and returning visitors. Don't open join_url first.
-if (state.status === "guest" || state.status === "denied") {
-  const button = document.querySelector<HTMLButtonElement>("#member-entry")!;
-  button.textContent = memberEntryLabel(state.config.admission);
-  button.onclick = async () => {
-    button.disabled = true;
-    try {
-      await city.signIn(); // Optionally pass { continuation: { draft } } for private review on return.
-    } catch {
-      button.disabled = false;
-      button.textContent = "Try signing in again";
-    }
+const app = connect({ community: "my-club", scopes: ["member:read"] });
+const state = await app.ready();
+const panel = document.querySelector("#membership");
+function button(text, run) {
+  const node = document.createElement("button");
+  node.textContent = text;
+  node.onclick = async () => {
+    node.disabled = true;
+    try { await run(); }
+    catch { panel.textContent = "Couldn’t continue. Refresh to check current options."; }
   };
+  panel.append(node);
 }
 
 if (state.status === "member") {
-  const channels = await city.channels.list({ section: "shared" });
-  const courses = await city.courses.list();
-  // Start Guide turns only from an explicit user action (never automatically on mount):
-  async function askGuide(text: string) {
-    if (!state.me.guide.available) return;
-    const turn = await city.guide.sendTurn({
-      text,
-      surface_context: { location: "promenade" },
-    });
-    return city.guide.streamTurn(turn.id, {
-      onDelta: (_delta, fullText) => renderGuideStream(fullText),
-    });
+  panel.textContent = "Welcome to " + state.me.community.name;
+  // Show restricted features only with the matching live state.me.access.grants.
+} else if (state.status === "guest") {
+  const { admission } = state.config;
+  for (const offer of admission.plans) {
+    const period = offer.billing_period === "annual" ? "year" : "month";
+    button(offer.title + " · " + offer.price + "/" + period, () =>
+      app.join({ plan: offer.key, billingPeriod: offer.billing_period }));
   }
+  button(admission.entry === "paid" ? "Sign in" : memberEntryLabel(admission), () => app.signIn());
+} else if (state.status === "denied") {
+  button("Try signing in again", () => app.signIn());
+} else {
+  panel.textContent = "Couldn’t check membership. Please try again.";
 }
 ```
+
+`app.join({ plan })` refreshes the offer, then opens the selected plan for
+confirmation in this tab. Supply `billingPeriod` when one key has monthly
+and annual prices. The base key is `member`. If a plan disappears, refresh
+the options and let the visitor decide. Never substitute another price.
+
+A new buyer confirms the price, pays through Stripe Connect, signs in to
+PolyNet and consents to your site. Existing members can continue sign-in
+without paying again. After the return, `app.ready()` verifies live access.
+Use `app.signIn()` for a free join, request or returning member. Ask for
+`member:write` or `guide:chat` only when those features are needed.
+
+The SDK uses the current registered path, then a registered root or unique
+callback. Set `redirectUri` explicitly if several choices remain. A local
+`returnTo` path and a private JSON `continuation` (up to 32 KiB) stay in
+the original tab. The handoff lasts 30 minutes. If it expires or the buyer
+changes tabs, sign in again with the email used to pay. Never ask a paid
+buyer to pay again to restore a session.
+
+### Verify before launch
+
+Check DNS, a valid certificate and the exact callback on the deployed host.
+Request `GET https://www.polynet.ai/apps/v1/public/config?community=<slug>`
+with the site’s `Origin`. Expect its own `Access-Control-Allow-Origin`,
+the expected client ID and `redirect_urls`. An unregistered origin gets
+404. Test the selected plan, cancellation, an existing member and loss of
+access with test identities and simulated payments. A redirect or URL
+parameter grants no access.
 
 ### Browser Security Guarantees
 - **OAuth 2.1 PKCE S256** + random `state` (35-minute sign-in transaction) + exact registered redirect URL.
@@ -87,7 +164,7 @@ if (state.status === "member") {
 - **Pure-query edge reads & fetch-SSE** — requests to `https://www.polynet.ai/apps/v1/*` run GET reads as pure Convex queries with Cloudflare edge rate limiting and stream Guide turns over `fetch`-SSE (`Authorization` header, never query strings).
 - If your site sets a `Content-Security-Policy`, allow PolyNet's exact API origin in `connect-src` (e.g. `connect-src 'self' https://www.polynet.ai`). Keep `script-src 'self'`.
 
-## 3. Available Member API Capabilities (All 28 Operations + Managed Characters + Live Guide SSE)
+## 4. Add member features
 
 All three delegated scopes (`member:read`, `member:write`, `guide:chat`) are live:
 
@@ -116,7 +193,7 @@ When opening a thread, stream its `active_turn_id` if present. After
 `guide.answerApproval`, both `done` and `declined` describe the card decision.
 Call `guide.streamTurn(answer.turn_id)` to receive the follow-up.
 
-## 4. Three.js / WebGL World Recipe
+## 5. Three.js / WebGL World Recipe
 
 1. **Map world landmarks to PolyNet primitives in your app config** (e.g. Forum → `#general`, Academy → Courses, Societies → Pods, Amphitheatre → Live Events, Guide → Eon).
 2. **Fetch on entry, window focus, and user actions — never inside `requestAnimationFrame`.**
@@ -125,10 +202,9 @@ Call `guide.streamTurn(answer.turn_id)` to receive the follow-up.
    - Open a clean HTML overlay on landmark click.
    - Unlock visual world states (lights, badges, private zones) from `me.access.grants` and `course.completed_count === course.lesson_count`.
 
-## 5. Advanced: Confidential Server Mode (Custom Billing / Webhooks)
+## 6. Connect a backend when needed
 
-Only needed if your product runs its **own checkout or Stripe webhooks**. Register a confidential app under **Manage → Your app** and use `@polynet/app-sdk` + `@polynet/app-sdk/worker` for OAuth, access checks (`GET /apps/v1/access?email=`), and member operations with stateless AES-256-GCM sealed HttpOnly cookies (8-hour sessions). Server-only reporting endpoints (`POST /apps/v1/sales`, `POST /apps/v1/milestones`) and incoming `access.changed` webhooks are called directly over HTTP with your app secret / webhook signing secret. Confidential apps never downgrade to public browser mode.
-
-## Copyable Prompt for Coding Agents (Codex / Claude)
-
-> Use the PolyNet MCP tool `polynet_connect_app` to connect this website or Three.js world to my PolyNet community (creating the community if needed) for my exact origin. Then integrate `@polynet/app-sdk/browser` (`connect({ community })`) with zero backend auth proxy and zero API secrets. Call `await app.ready()` on load, wire Sign in (with optional `continuation`) / Sign out, check `state.me.guide.available` before sending Guide turns with `guide.streamTurn()`, map my custom UI or 3D landmarks to PolyNet's default primitives (channels, courses, pods, events, Guide), fetch only on entry/focus/user actions (never in animation loops), preserve the signed-out experience, and allow `https://www.polynet.ai` in CSP `connect-src`.
+If your product already handles purchases, use the
+[server integration guide](connect-your-app.md). Billing checks, sales reports,
+milestones and webhook credentials belong on a trusted server. Keep server
+credentials out of all browser builds.

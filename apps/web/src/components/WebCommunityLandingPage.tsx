@@ -2,6 +2,7 @@ import { buildCommunityTabPath } from "../../../../shared/webAppRouteState";
 import { communityCheckoutReturnId } from "../../../../shared/publicEntryRoute";
 import { visitorJoinLabel } from "../../../../shared/communityFunnelUi";
 import { isValidCommunitySlug } from "../../../../shared/communitySlug";
+import { isPlanJoin, pendingAuthorization, planAuthorizationPath, rememberAuthorization } from "../../../../shared/publicPlanJoin";
 import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
 // A community's landing page, /c/<slug> (Neil, Nov 13; mock: "Community
 // landing page"). It replaces sending visitors to the community's site: the
@@ -33,7 +34,6 @@ import {
 import {
   OAUTH_JOIN_RETURN_STORAGE_KEY,
   buildOnboardingUrlForCommunityReturn,
-  sanitizeOAuthAuthorizeReturnPath,
 } from "../../../../shared/webAppRouteState";
 import {
   buildPolynetOutboundAppUrl,
@@ -191,7 +191,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
   const [page, setPage] = useState<CommunityLandingPage | null | "missing" | "unreachable">(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
-  const [planIndex, setPlanIndex] = useState(0);
+  const [chosenPlan, setChosenPlan] = useState<CommunityLandingPlan | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [light, setLight] = useState(() =>
     (parseAppTheme(readStored("polynet.public-theme")) ?? parseAppTheme(readStored(APP_THEME_STORAGE_KEY)) ?? "light") === "light"
@@ -207,23 +207,30 @@ function CommunityOffer(props: Props & { subject: string | null }) {
   const requestedPlan = params.get("plan");
   const requestedPeriod = params.get("period");
   const appParam = params.get("app")?.trim() ?? "";
-  const requestedAppId = /^app_[a-f0-9]{20}$/.test(appParam) ? appParam : null;
-  const initializedPlanSelection = useRef(false);
+  const requestedAppId = params.getAll("app").length === 1 && /^app_[a-f0-9]{20}$/.test(appParam) ? appParam : null;
   const postJoinTimerRef = useRef<number | null>(null);
 
-  const oauthReturnPath = useMemo(() => {
-    if (!requestedAppId) return null;
-    try {
-      const raw = window.sessionStorage.getItem(OAUTH_JOIN_RETURN_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as { appId?: string; path?: string; savedAt?: number };
-      if (!parsed || parsed.appId !== requestedAppId) return null;
-      if (typeof parsed.savedAt === "number" && Date.now() - parsed.savedAt > 30 * 60_000) return null;
-      return sanitizeOAuthAuthorizeReturnPath(parsed.path, requestedAppId);
-    } catch {
-      return null;
+  const [incomingHash] = useState(() => isPlanJoin(window.location.hash) ? window.location.hash : null);
+  const [storageFailed, setStorageFailed] = useState(false);
+  const callbacks = typeof page === "object" ? page?.public_redirect_urls : undefined;
+  const oauthReturnPath = useMemo(() => incomingHash
+    ? planAuthorizationPath(incomingHash, requestedAppId, callbacks)
+    : pendingAuthorization(requestedAppId, slug, callbacks), [incomingHash, requestedAppId, slug, callbacks]);
+  useEffect(() => {
+    if (!incomingHash || !requestedAppId || !oauthReturnPath) return;
+    if (!rememberAuthorization(requestedAppId, slug, oauthReturnPath, true)) {
+      setStorageFailed(true);
+      return;
     }
-  }, [requestedAppId]);
+    if (window.location.hash === incomingHash) {
+      try {
+        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      } catch {
+        // Restricted browsers can block history changes. The public fragment
+        // contains no verifier or private return state.
+      }
+    }
+  }, [incomingHash, requestedAppId, oauthReturnPath, slug]);
 
   const clearPostJoinTimer = useCallback(() => {
     if (postJoinTimerRef.current !== null) {
@@ -294,16 +301,6 @@ function CommunityOffer(props: Props & { subject: string | null }) {
       void load("request");
     }
   }, [waiting, access.data, phase.kind, load]);
-
-  useEffect(() => {
-    initializedPlanSelection.current = false;
-  }, [slug, requestedPlan, requestedPeriod]);
-
-  useEffect(() => {
-    if (!data || initializedPlanSelection.current || data.plans.length === 0) return;
-    initializedPlanSelection.current = true;
-    setPlanIndex(selectInitialLandingPlanIndex(data.plans, requestedPlan, requestedPeriod));
-  }, [data, requestedPlan, requestedPeriod]);
 
   useEffect(() => {
     if (data) document.title = `${data.community.name} · Polynet`;
@@ -429,10 +426,8 @@ function CommunityOffer(props: Props & { subject: string | null }) {
     setPhase({ kind: "idle" });
   }, [props.session, slug, load, data?.community.name]);
 
-  const checkout = useCallback(async (explicitPlan?: CommunityLandingPlan | null) => {
-    if (!data || props.sessionCheckPending) return;
-    const plan = explicitPlan ?? data.plans[planIndex] ?? data.plans[0];
-    if (!plan) return;
+  const checkout = useCallback(async (plan: CommunityLandingPlan) => {
+    if (!data || props.sessionCheckPending || phase.kind === "busy" || data.paid_joins_closed) return;
     setPhase({ kind: "busy" }); setError(null);
     try {
       const started = await startCommunityLandingCheckout(props.session, {
@@ -447,12 +442,12 @@ function CommunityOffer(props: Props & { subject: string | null }) {
       setError(joinErrorText(checkoutError, data.community.name));
       setPhase({ kind: "idle" });
     }
-  }, [data, planIndex, props.session, props.sessionCheckPending, slug, requestedAppId]);
+  }, [data, phase.kind, props.session, props.sessionCheckPending, slug, requestedAppId]);
 
   // Consume the sign-in intent once, even if a request is already pending.
   // Otherwise withdrawing it changes the viewer to a visitor and submits again.
   useEffect(() => {
-    if (initialCheckoutParam || autoActed.current || intent !== "join" || props.sessionCheckPending ||
+    if (incomingHash || initialCheckoutParam || autoActed.current || intent !== "join" || props.sessionCheckPending ||
       !props.session || !data?.signed_in || !data.viewer || data.viewer.setup_required) return;
     autoActed.current = true;
     const clean = new URL(window.location.href);
@@ -461,7 +456,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
     if (data.viewer.state !== "visitor" || data.viewer.has_paid_subscription || !data.available) return;
     if (data.gate !== "join" && data.gate !== "request_access") return;
     void join();
-  }, [initialCheckoutParam, intent, data, props.session, props.sessionCheckPending, join]);
+  }, [incomingHash, initialCheckoutParam, intent, data, props.session, props.sessionCheckPending, join]);
 
   if (page === null) return <div className="cl-page cl-loading" aria-busy="true" />;
   if (page === "missing" || page === "unreachable") {
@@ -567,11 +562,17 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         </Card>
       );
     }
-    const normalizedRequestedPlan = String(requestedPlan ?? "").trim().toLowerCase();
-    const requestedTierPlan =
-      normalizedRequestedPlan && normalizedRequestedPlan !== "member"
-        ? d.plans.find((plan) => plan.plan === normalizedRequestedPlan) ?? null
-        : null;
+    if (incomingHash && (!oauthReturnPath || storageFailed)) {
+      return <Card title="Couldn’t connect to the site" note={storageFailed
+        ? "Allow session storage and try again in the same tab."
+        : "Return to the site and start again. Its sign-in settings may have changed."} />;
+    }
+    const key = (requestedPlan ?? "member").trim().toLowerCase();
+    const period = requestedPeriod?.trim().toLowerCase();
+    const requestedOffer = params.getAll("plan").length <= 1 && params.getAll("period").length <= 1
+      ? d.plans.find(plan => (plan.plan ?? "member") === key &&
+          (period === undefined || period === plan.billing_period)) : null;
+    const requestedTierPlan = requestedOffer?.plan ? requestedOffer : null;
 
     if (viewer?.state === "member") {
       if (showMemberStart && d.member_start) return <MemberStart page={d} />;
@@ -607,7 +608,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         );
       }
       const wantsPlanChange = Boolean(
-        !d.paid_joins_closed && !d.app_checkout && requestedPlan && !d.is_owner && (d.gate === "checkout" || viewer.has_paid_subscription),
+        !oauthReturnPath && !d.paid_joins_closed && !d.app_checkout && requestedPlan && !d.is_owner && (d.gate === "checkout" || viewer.has_paid_subscription),
       );
       return (
         <Card
@@ -623,11 +624,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
           {wantsPlanChange ? (
             <>
               <a className="cl-primary" href={`/c/${encodeURIComponent(slug)}/settings`}>Manage plan in Settings</a>
-              {oauthReturnPath ? (
-                <a className="cl-secondary" href={oauthReturnPath} onClick={clearStoredOAuthReturn}>
-                  Continue sign-in{returnApp ? ` to ${returnApp.name}` : ""}
-                </a>
-              ) : returnApp ? (
+              {returnApp ? (
                 <a className="cl-secondary" href={returnApp.url}>Return to {returnApp.name}</a>
               ) : (
                 <button type="button" className="cl-secondary" onClick={openCommunity}>Open community</button>
@@ -684,6 +681,17 @@ function CommunityOffer(props: Props & { subject: string | null }) {
       return <Card title="Not this time" note={until ? `The host declined your request. You can ask again on ${until}.` : "The host declined your request."} />;
     }
 
+    // A saved landing link must never silently select a different price.
+    if ((requestedPlan !== null || requestedPeriod !== null) && !requestedOffer &&
+        !d.app_checkout && !d.paid_joins_closed && (d.gate === "checkout" || d.gate === "join")) {
+      const current = new URLSearchParams(params);
+      current.delete("plan");
+      current.delete("period");
+      return <Card title="That offer is no longer available" note="Check the current membership options before continuing.">
+        <a className="cl-secondary" href={"/c/" + encodeURIComponent(slug) + "?" + current}>See current options</a>
+        {signInLine}
+      </Card>;
+    }
     if (d.gate === "checkout") {
       if (d.paid_joins_closed) return (
         <Card title="Already purchased?" note="Sign in with the email you used to pay. The host handles purchases and billing outside Polynet.">
@@ -703,7 +711,11 @@ function CommunityOffer(props: Props & { subject: string | null }) {
           {signInLine}
         </Card>
       );
-      const chosen = d.plans[planIndex] ?? d.plans[0];
+      // Select from the current offers during render, including the first
+      // render after discovery. A stored array index could point at a new tier.
+      const planIndex = selectInitialLandingPlanIndex(d.plans,
+        chosenPlan ? chosenPlan.plan ?? "member" : requestedPlan, chosenPlan?.billing_period ?? requestedPeriod);
+      const chosen = d.plans[planIndex];
       return (
         <Card compact={!d.signed_in && d.plans.length === 1} title={d.app_checkout ? chosen.title : "Paid membership"} note={null}>
           {!d.signed_in && d.plans.length === 1 && <MobileOfferFacts page={d} label={planPrice(chosen)} />}
@@ -712,7 +724,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
               <legend>Choose a plan</legend>
               {d.plans.map((plan, index) => (
                 <label key={`${plan.plan ?? "base"}:${plan.billing_period}`} className={index === planIndex ? "is-on" : ""}>
-                  <input type="radio" name="cl-plan" checked={index === planIndex} onChange={() => setPlanIndex(index)} />
+                  <input type="radio" name="cl-plan" checked={index === planIndex} onChange={() => setChosenPlan(plan)} />
                   <span className="cl-plan-name">{plan.title}{plan.billing_period === "annual" ? " · yearly" : ""}</span>
                   <span className="cl-plan-price">{planPrice(plan)}</span>
                 </label>

@@ -4,6 +4,8 @@ import type {
   AppDoctorTestEventResult,
   AppSurfaceContext,
   ChannelListOptions,
+  CheckoutCheck,
+  ExternalCheckoutTerms,
   CourseProgressPage,
   EventListOptions,
   GuideAnswer,
@@ -182,6 +184,10 @@ export interface PolynetApp {
     verify(options?: RequestOptions): Promise<AppConnectionInfo>;
     doctor(options?: RequestOptions): Promise<AppDoctorReport>;
     sendTestWebhook(options?: RequestOptions): Promise<AppDoctorTestEventResult>;
+  };
+  checkout: {
+    /** Server-only preflight. Never starts checkout or grants a membership. */
+    checkExternal(email: string, expected: ExternalCheckoutTerms, options?: RequestOptions): Promise<CheckoutCheck>;
   };
   purchases: {
     getAccess(email: string, options?: RequestOptions): Promise<MemberAccess>;
@@ -449,6 +455,36 @@ export function createPolynetApp(config: AppConfig): PolynetApp {
           throw await parsePolynetError(response);
         }
         return (await response.json()) as AppDoctorTestEventResult;
+      },
+    },
+    checkout: {
+      async checkExternal(email, expected, options) {
+        const buyer = typeof email === "string" ? email.trim().toLowerCase() : "";
+        if (!buyer || typeof expected?.tier !== "string" || !expected.tier.trim() ||
+            typeof expected.pod !== "string" || !expected.pod.trim() ||
+            !Array.isArray(expected.grants) || !expected.grants.length ||
+            expected.grants.some(grant => typeof grant !== "string" || !grant.trim()) ||
+            new Set(expected.grants).size !== expected.grants.length) {
+          throw new PolynetError({ status: 400, code: "invalid_request", message: "Buyer email, external plan, grants and pod are required." });
+        }
+        const external = { tier: expected.tier, grants: [...expected.grants], pod: expected.pod };
+        const response = await fetchImpl(apiOrigin + "/apps/v1/checkout", {
+          method: "POST", redirect: "error",
+          headers: { authorization: "Bearer " + appSecret, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ email: buyer, external }),
+          ...(options?.signal ? { signal: options.signal } : {}),
+        });
+        if (!response.ok) throw await parsePolynetError(response);
+        const result = await response.json() as CheckoutCheck & { external?: ExternalCheckoutTerms };
+        const terms = result?.external;
+        if (result?.app_id !== appId || !["clear", "pending", "held", "unavailable"].includes(result.status) ||
+            (result.status === "clear" && (terms?.tier !== external.tier || terms.pod !== external.pod ||
+              Object.keys(terms).length !== 3 ||
+              !Array.isArray(terms?.grants) || terms.grants.length !== external.grants.length ||
+              !external.grants.every(g => terms.grants.includes(g))))) {
+          throw new PolynetError({ status: 502, code: "checkout_unconfirmed", message: "PolyNet did not confirm this checkout." });
+        }
+        return { app_id: appId, status: result.status };
       },
     },
     purchases: {

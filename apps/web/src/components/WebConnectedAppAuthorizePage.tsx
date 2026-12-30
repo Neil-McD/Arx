@@ -9,11 +9,11 @@ import {
   type ConnectedAppAuthorizeContext,
 } from "../../../../shared/cloudConnectedAppsGateway";
 import {
-  OAUTH_JOIN_RETURN_STORAGE_KEY,
   SETUP_RETURN_TARGET_STORAGE_KEY,
   sanitizeOAuthAuthorizeReturnPath,
   stripShellVariantFromPathname,
 } from "../../../../shared/webAppRouteState";
+import { rememberAuthorization } from "../../../../shared/publicPlanJoin";
 import { parseConnectedAppScopes, requestsDesktopPosting, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
 import { bindGlobalAttributionToCommunity } from "../../../../shared/distributionAttribution";
 import "./WebCommunityLandingPage.css";
@@ -313,15 +313,7 @@ export function WebConnectedAppAuthorizePage() {
       app.app_id,
     );
     const rememberAuthorizeForJoin = () => {
-      if (!currentAuthorizePath) return;
-      try {
-        window.sessionStorage.setItem(
-          OAUTH_JOIN_RETURN_STORAGE_KEY,
-          JSON.stringify({ appId: app.app_id, path: currentAuthorizePath, savedAt: Date.now() }),
-        );
-      } catch {
-        // Storage blocked: fall back to direct /c/:slug?app=...
-      }
+      if (currentAuthorizePath) rememberAuthorization(app.app_id, community.slug, currentAuthorizePath);
     };
     const handleFinishSetup = () => {
       if (currentAuthorizePath) {

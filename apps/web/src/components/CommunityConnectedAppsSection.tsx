@@ -8,7 +8,6 @@ import { useAppInstallPrompt } from "./useAppInstallPrompt";
 import { tryCopyTextToClipboard } from "../../../../shared/chatUi";
 import { announceCommunityAppLinksChanged, COMMUNITY_PLANS_CHANGED_EVENT } from "../controllers/communityAppLinks";
 import { buildCommunityPlanCheckoutUrl } from "../../../../shared/connectedAppSetupPrompt";
-import { fetchCloudCommunityTiers, type CloudCommunityTier } from "../../../../shared/cloudCommunityTiersGateway";
 import {
   fetchCloudConnectedApps,
   finishCloudAppSetup,
@@ -18,6 +17,7 @@ import {
   rotateCloudConnectedAppSecret,
   updateCloudConnectedApp,
   type CloudConnectedApp,
+  type ConnectedAppOffer,
 } from "../../../../shared/cloudConnectedAppsGateway";
 import { SettingsButton, SettingsGroup, SettingsNote, SettingsRow, settingsButtonClass } from "./SettingsRows";
 import { CommunityDistributionEngineerSection } from "./CommunityDistributionEngineerSection";
@@ -45,7 +45,8 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tiers, setTiers] = useState<CloudCommunityTier[]>([]);
+  const [offers, setOffers] = useState<ConnectedAppOffer[]>([]);
+  const latestRead = useRef(0);
   const [copied, setCopied] = useState<string | null>(null);
 
   const withSession = async <T,>(work: (session: any) => Promise<T>): Promise<T | null> => {
@@ -53,26 +54,32 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
     return session ? await work(session) : null;
   };
   const load = useCallback(async () => {
+    const read = ++latestRead.current;
     setLoadFailed(false);
+    setOffers([]);
     try {
       const current = await withSession(session => fetchCloudConnectedApps({ session, communityId: props.communityId }));
       if (!current) throw new Error("signed_out");
-      setApps(current);
+      if (read !== latestRead.current) return;
+      setApps(current.apps);
+      setOffers(current.offers);
     } catch {
-      setLoadFailed(true);
-      return;
+      if (read === latestRead.current) setLoadFailed(true);
     }
-    try { setTiers((await withSession((session) => fetchCloudCommunityTiers({ session, communityId: props.communityId }))) ?? []); } catch { setTiers([]); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.communityId]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    setApps(null);
+    void load();
+    return () => { latestRead.current++; };
+  }, [load]);
   useEffect(() => {
     if (setup.state !== "ready") return;
     const reload = () => { void load(); };
     window.addEventListener("focus", reload);
     return () => window.removeEventListener("focus", reload);
   }, [setup.state, load]);
-  // Plans edited alongside: the setup prompt carries them as they are now.
+  // Refresh the copyable offers after a change to plans or billing.
   useEffect(() => {
     const reload = () => { void load(); };
     window.addEventListener(COMMUNITY_PLANS_CHANGED_EVENT, reload);
@@ -117,7 +124,6 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
   if (!apps) return <SettingsNote>Checking connected apps…</SettingsNote>;
   const origin = apiOrigin();
   const communityUrl = props.communitySlug ? `${window.location.origin}/c/${encodeURIComponent(props.communitySlug)}` : null;
-  const activeTiers = tiers.filter((tier) => !tier.archived).map((tier) => ({ key: tier.key, name: tier.name, grants: tier.grants }));
   const copyText = (key: string, text: string, fallbackError = "Couldn't copy. Try again.") => {
     void tryCopyTextToClipboard(text).then((ok) => {
       if (copyTimerRef.current !== null) {
@@ -166,7 +172,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
     <>
       {props.communitySlug && !shown && !adding && !editing ? (
         <SettingsGroup>
-          <SettingsRow label="Connect your app" help={<span role="status">{setup.help}</span>}>
+          <SettingsRow label="Connect your website or app" help={<span role="status">{setup.help}</span>}>
             <SettingsButton variant="primary" disabled={busy || setup.state === "copying"} onClick={() => void setup.copy()}>
               {setup.label}
             </SettingsButton>
@@ -425,8 +431,8 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
       {apps.length && origin ? (
         <SettingsGroup label="Integration details">
           <SettingsRow label="API address"><span className="settings-v1-value is-mono">{origin}</span></SettingsRow>
-          {communityUrl ? <SettingsRow label="Link to your community" help="Put it in your app; buyers return here or bounce straight back to your app after checkout."><span className="settings-v1-value is-mono">{communityUrl}</span></SettingsRow> : null}
-          {communityUrl && activeTiers.length > 0 ? (() => {
+          {communityUrl ? <SettingsRow label="Link to your community" help="Share this page for membership options and member sign-in."><span className="settings-v1-value is-mono">{communityUrl}</span></SettingsRow> : null}
+          {communityUrl && offers.length > 0 ? (() => {
             const linkedApps = apps.filter((item) => Boolean(item.app_url));
             const linkTargets: Array<CloudConnectedApp | null> = linkedApps.length > 0 ? linkedApps : [null];
             return linkTargets.map((targetApp) => (
@@ -439,23 +445,19 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
                 }
                 help={
                   targetApp
-                    ? `Pre-select a plan and return buyers to ${targetApp.name} after checkout.`
-                    : "Pre-select a plan for buyers on your community checkout page."
+                    ? `Select a plan and return buyers to ${targetApp.name} after checkout.`
+                    : "Select a plan on your community checkout page."
                 }
                 stacked
               >
                 <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}>
-                  {activeTiers.map((tier) => {
-                    const link = buildCommunityPlanCheckoutUrl({
-                      communityUrl,
-                      tierKey: tier.key,
-                      appId: targetApp?.app_id ?? null,
-                    });
-                    const copyKey = `plan:${targetApp?.app_id ?? "none"}:${tier.key}`;
+                  {offers.map((offer) => {
+                    const link = buildCommunityPlanCheckoutUrl({ checkoutUrl: offer.checkout_url, appId: targetApp?.app_id });
+                    const copyKey = [targetApp?.app_id, offer.key, offer.billing_period].join(":");
                     return (
-                      <div key={tier.key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <div key={copyKey} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                         <span className="settings-v1-value is-mono" style={{ overflowWrap: "anywhere" }}>
-                          {tier.name}: {link}
+                          {offer.title} · {offer.price}/{offer.billing_period === "annual" ? "year" : "month"} · {link}
                         </span>
                         <SettingsButton onClick={() => copyText(copyKey, link)}>
                           {copied === copyKey ? "Copied" : "Copy link"}

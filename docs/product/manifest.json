@@ -235,16 +235,16 @@
     {
       "id": "product.guide.build_connected_member_app",
       "slug": "guides/build-a-connected-member-app",
-      "title": "Build a World or Custom App on PolyNet",
+      "title": "Build a landing page or member app on your domain",
       "section": "Builder Guides",
-      "summary": "Build a custom browser app, 3D world, or static frontend on PolyNet using @polynet/app-sdk/browser with OAuth PKCE and zero backend secrets.",
+      "summary": "Build a landing page on your own domain with live offers, checkout and verified sign-in using the HTML starter or @polynet/app-sdk/browser.",
       "audience": ["builder", "llm"],
       "status": "alpha-current",
       "source": "docs/product/guides/build-a-connected-member-app.md",
       "search": {
-        "aliases": ["build a world", "browser app", "app sdk", "custom frontend", "public browser app", "pkce"],
-        "keywords": ["app-sdk", "browser", "pkce", "public client", "world", "static site", "three.js", "guide sse", "member api", "polynet_connect_app"],
-        "queries": ["how do I build a custom app on polynet", "how do I use @polynet/app-sdk", "connect a browser world without secrets"],
+        "aliases": ["custom domain", "external landing page", "build a world", "browser app", "app sdk", "custom frontend", "public browser app", "pkce"],
+        "keywords": ["app.join", "checkout", "own domain", "landing page", "app-sdk", "browser", "pkce", "public client", "world", "static site", "three.js", "guide sse", "member api", "polynet_connect_app"],
+        "queries": ["build a landing page on my domain with checkout", "how do I build a custom app on polynet", "how do I use @polynet/app-sdk", "connect a browser world without secrets"],
         "relatedSlugs": ["guides/connect-your-app", "guides/connect-polynet-mcp", "primitives/agent"],
         "boost": 1.25
       }

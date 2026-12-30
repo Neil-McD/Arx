@@ -94,6 +94,33 @@ async function setup(verified = true) {
   return { t, communityId, userId, owner, buyer, app, response, options, connect, sync, grants, access, source };
 }
 
+test.each([stripe, whop])("the $provider import shows sync health without exposing a native offer or credentials", async offer => {
+  const { t, app, connect, sync, source } = await setup();
+  await connect(offer);
+  const { tierKey } = await source(offer.provider);
+  const doctor = async () => (await (await t.fetch("/apps/v1/doctor", {
+    headers: { authorization: "Bearer " + app.secret },
+  })).json()).checkout;
+  const checkout = await doctor();
+  expect(checkout).toMatchObject({
+    provider: offer.provider === "stripe" ? "external_stripe" : "whop", sync: "provider", status: "external",
+    selling: false, paid_joins_closed: true, plans: [], external_plans: [{ key: tierKey, status: "pending" }],
+  });
+  expect(checkout.whop_environment).toBe(offer.provider === "whop" ? "sandbox" : undefined);
+  expect(JSON.stringify(checkout)).not.toContain(offer.key);
+  expect(JSON.stringify(checkout)).not.toContain(offer.offer);
+  await sync(offer.provider);
+  expect((await doctor()).external_plans).toMatchObject([{ key: tierKey, status: "synced" }]);
+  if (offer.provider === "whop") {
+    vi.stubEnv("CONVEX_CLOUD_URL", "https://unknown.convex.cloud");
+    expect(await doctor()).toMatchObject({ whop_environment: null, external_plans: [{ key: tierKey, status: "unavailable" }] });
+    vi.stubEnv("CONVEX_CLOUD_URL", staging);
+  }
+  remote.mockRejectedValueOnce(new Error("offline"));
+  await sync(offer.provider);
+  expect((await doctor()).external_plans).toMatchObject([{ key: tierKey, status: "unavailable" }]);
+});
+
 test("owner-only binding rejects native prices, full keys, wrong modes and duplicate mappings", async () => {
   const { owner, buyer, communityId, options, connect, t, source, app } = await setup();
   await expect(buyer.action(api.externalBilling.connect, options(stripe))).rejects.toThrow("external_source_unavailable");

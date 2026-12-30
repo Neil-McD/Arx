@@ -1,3 +1,4 @@
+import { BROWSER_APP_SETUP, SELLER_SETUP } from "./connectedAppSdk";
 // One door: the single prompt builder for an already-registered connected app
 // (either a zero-secret public browser world or a confidential server app).
 // Points the coding agent at the live Markdown docs instead of pasting hundreds
@@ -5,6 +6,8 @@
 
 export type SetupPromptTier = { key: string; name: string; grants: string[] };
 export type SetupPromptMilestone = { key: string; label: string; stageName: string };
+
+const quote = (text: string) => '`' + text + '`';
 
 function formatPromptMilestonesSection(args: {
   appName: string;
@@ -27,16 +30,10 @@ function formatPromptMilestonesSection(args: {
    - Non-blocking & fail-safe: fire-and-forget with a ~5s timeout; never block user actions if Polynet is unreachable.`;
 }
 
-export function buildCommunityPlanCheckoutUrl(args: {
-  communityUrl: string;
-  tierKey?: string | null;
-  appId?: string | null;
-}): string {
-  const url = new URL(args.communityUrl);
-  const tierKey = args.tierKey?.trim();
-  if (tierKey && tierKey !== "member") {
-    url.searchParams.set("plan", tierKey);
-  }
+// Only decorate a URL provided by the current admission read. A tier in the
+// grant inventory does not mean there is a corresponding checkout.
+export function buildCommunityPlanCheckoutUrl(args: { checkoutUrl: string; appId?: string | null }): string {
+  const url = new URL(args.checkoutUrl);
   const appId = args.appId?.trim();
   if (appId) {
     url.searchParams.set("app", appId);
@@ -85,37 +82,10 @@ ${args.communityUrl ? `- Community page: ${args.communityUrl}\n` : ""}
 Registered callback URLs:
 ${callbacks}
 
-Install with npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.2.1.tgz. Add a button with id="member-entry".
-Quickstart (\`@polynet/app-sdk/browser\`):
-\`\`\`ts
-import { connect, memberEntryLabel } from "@polynet/app-sdk/browser";
-
-const app = connect({
-  community: "${communitySlug}",
-  apiOrigin: "${apiOrigin}",
-  redirectUri: "${primaryRedirect}",
-});
-
-const state = await app.ready();
-// Use one same-tab button for new and returning visitors. Don't open join_url first.
-if (state.status === "guest" || state.status === "denied") {
-  const button = document.querySelector<HTMLButtonElement>("#member-entry")!;
-  button.textContent = memberEntryLabel(state.config.admission);
-  button.onclick = async () => {
-    button.disabled = true;
-    try {
-      await app.signIn(); // Optionally pass { continuation: { draft } } for private review on return.
-    } catch {
-      button.disabled = false;
-      button.textContent = "Try signing in again";
-    }
-  };
-}
-if (state.status === "member") {
-  const channels = await app.channels.list({ section: "shared" });
-  // Trigger Guide turns only on explicit user action (never on initial page load).
-}
-\`\`\`
+${BROWSER_APP_SETUP}
+Read /communities/${communitySlug}/builder/plans.json before showing purchase options.
+${SELLER_SETUP}
+Use connect({ community: "${communitySlug}", apiOrigin: "${apiOrigin}", redirectUri: "${primaryRedirect}" }) from @polynet/app-sdk/browser. Request only the scopes this site uses. Start Guide turns only on explicit user action.
 
 Rules:
 - Use \`credentials: "omit"\`, tab-scoped \`sessionStorage\` or memory only (never \`localStorage\`), and \`Idempotency-Key\` on writes.
@@ -125,19 +95,9 @@ Rules:
   }
 
   const plans = args.tiers.length
-    ? args.tiers
-        .map((tier) => {
-          const checkoutLink = args.communityUrl
-            ? ` -> Polynet checkout link: ${buildCommunityPlanCheckoutUrl({
-                communityUrl: args.communityUrl,
-                tierKey: tier.key,
-                appId: args.appId,
-              })}`
-            : "";
-          return `- ${tier.name}: tier key \`${tier.key}\`${tier.key === "member" ? " (base membership: omit \`tier\` on POST /apps/v1/sales)" : ""}; grants ${["community", ...tier.grants].map((grant) => `\`${grant}\``).join(", ")}${checkoutLink}`;
-        })
-        .join("\n")
-    : `- (No plans named yet: everyone holds the base membership \`member\` and grant \`community\`.${args.communityUrl ? ` Polynet join/checkout link: ${buildCommunityPlanCheckoutUrl({ communityUrl: args.communityUrl, appId: args.appId })}` : ""})`;
+    ? args.tiers.map(tier => "- " + tier.name + ": tier key " + quote(tier.key) + "; grants " +
+        ["community", ...tier.grants].map(quote).join(", ")).join("\n")
+    : "- Check the live grants before enabling any paid features.";
 
   const redirectUrls = (args.redirectUrls ?? []).filter(Boolean);
   const milestonesSection = formatPromptMilestonesSection({
@@ -150,25 +110,24 @@ Rules:
 
 Read the live Markdown guide first: ${webOrigin}/docs/guides/connect-your-app.md (or via MCP: \`polynet_read /docs/guides/connect-your-app.md\`, plus \`/communities/${communitySlug}/builder/plans.json\` and \`/communities/${communitySlug}/builder/apps.json\`).
 
-Choose the right mode after inspecting this repository:
-- **Keep your own sign-in & Stripe (One Door):** your own checkout stays 0% Polynet fee (report to \`POST ${apiOrigin}/apps/v1/sales\` with optional \`attribution\` & \`revenue\`); Polynet-originated visitors (\`?polynet_community=${communitySlug}\`) or Polynet buyers use Polynet checkout (2.9% fee). Verify Polynet-bought bundles with \`GET ${apiOrigin}/apps/v1/access?email=<verified_email>&source=polynet\` and gate strictly on \`grants\` (never hardcoded tier keys).
-- **Or use Polynet as the single sign-in & checkout gate:** wire OAuth 2.1 + PKCE S256 via \`${webOrigin}/oauth/authorize\` and \`POST ${apiOrigin}/apps/v1/oauth/token\`, and gate features server-side on \`GET ${apiOrigin}/apps/v1/access?email=<verified_email>\`.
+${SELLER_SETUP}
+Use the verified email and granted rights for access. For independent PolyNet purchases check GET ${apiOrigin}/apps/v1/access?email=<verified_email>&source=polynet, verify source and app_id and honor access_until_ms. Never report them as app sales. Keep existing login or use the registered OAuth 2.1 sign-in with PKCE if this app needs it.
 
 Values for this community:
 - POLYNET_API_ORIGIN = ${apiOrigin}
 - App: ${args.appName} (${args.appId})
 - Community link: ${args.communityUrl ?? "(shown under Your app in Polynet)"}
-${redirectUrls.length ? `- Registered sign-in callbacks:\n${redirectUrls.map((url) => `  - ${url}`).join("\n")}\n` : ""}${args.hasAppLink ? "- Polynet already links members to this app from the community's left column (tagged with `polynet_community`).\n" : "- Polynet doesn't link to this app yet: I'll set its address under Your app.\n"}- POLYNET_APP_SECRET: I will set this myself in the server environment. Read it from process.env; never hard-code, log or commit it, and never expose it to browser code.
+${redirectUrls.length ? `- Registered sign-in callbacks:\n${redirectUrls.map((url) => `  - ${url}`).join("\n")}\n` : ""}${args.hasAppLink ? "- Polynet already links members to this app from the community's left column (tagged with `polynet_community`).\n" : "- Polynet doesn't link to this app yet: I'll set its address under Your app.\n"}- POLYNET_APP_SECRET: Use the existing secret store and process.env. If missing, use the server setup guide. Never expose it to a browser and never hard-code, log or commit it.
 ${args.hasWebhook ? "- POLYNET_WEBHOOK_SECRET: same, for Standard Webhooks verification (`webhook-id`, `webhook-timestamp`, `webhook-signature` using base64-decoded `whsec_` bytes).\n" : ""}
 Plans (gate strictly on \`grants\`, never hardcoded tier keys):
 ${plans}
 
 Integration checklist:
-1. **Access & sales sync:** wire \`POST ${apiOrigin}/apps/v1/sales\` and/or \`GET ${apiOrigin}/apps/v1/access\` (use \`source=polynet\` for bundle purchases so you never echo your own sale back). Preserve renewal grace and fail closed when Polynet is unreachable.
+1. Report only purchases owned by this app through POST ${apiOrigin}/apps/v1/sales. Send verified email, active, occurred_at_ms and the named tier when active. Omit the tier for a base membership. Keep the original event time on retries. Preserve independent rights when one ends. Do not charge anyone or change prices.
 2. ${args.hasWebhook ? "**Standard Webhooks receiver:** verify signatures and refresh cached access on `access.changed` (without locking out mid-flight); optionally ingest `member.joined`, `member.activated`, `member.retained_30d`, `member.retained_90d`, `member.saved`, and `member.churned`." : "(Optional) If a webhook URL is added later, verify Standard Webhooks signatures to refresh access on `access.changed` and optionally ingest member outcome events."}
 3. **Link to the community:** inspect this app's screens and propose the best placements before adding links.
 4. **Milestones & daily active ping:**
    ${milestonesSection}
-5. **Verify live connection:** run \`GET ${apiOrigin}/apps/v1/doctor\` from your backend with \`Authorization: Bearer \${POLYNET_APP_SECRET}\` and confirm \`app_id\`, plans, and webhook readiness. Add unit tests covering sales reporting, grant checks, and failure handling.
+5. **Verify live connection:** run \`GET ${apiOrigin}/apps/v1/doctor\` from your backend with \`Authorization: Bearer \${POLYNET_APP_SECRET}\` and confirm \`app_id\`, checkout, plans and webhook readiness. Add unit tests covering sales reporting, grant checks, and failure handling.
 `;
 }

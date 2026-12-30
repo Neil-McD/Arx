@@ -37,10 +37,21 @@ async function client(session: unknown) {
   return await bootstrapConvexAuthenticatedClient(session as any);
 }
 
-export async function fetchCloudConnectedApps(params: AppsCall): Promise<CloudConnectedApp[]> {
+export type ConnectedAppOffer = {
+  key: string;
+  title: string;
+  price: string;
+  billing_period: "monthly" | "annual";
+  checkout_url: string;
+};
+
+export async function fetchCloudConnectedApps(params: AppsCall): Promise<{ apps: CloudConnectedApp[]; offers: ConnectedAppOffer[] }> {
   const { client: convex, authSubject } = await client(params.session);
   const result = await convex.query("connectedApps:listConnectedApps" as any, { authSubject, communityId: params.communityId });
-  return Array.isArray(result?.apps) ? result.apps : [];
+  return {
+    apps: Array.isArray(result?.apps) ? result.apps : [],
+    offers: Array.isArray(result?.checkout_plans) ? result.checkout_plans : [],
+  };
 }
 
 // The secret and signing secret come back this once.

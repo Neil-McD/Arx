@@ -1,11 +1,13 @@
 ---
 name: build-with-polynet
-description: Build a custom browser world, frontend app, or One-Door SaaS integration backed by a PolyNet community. Use when connecting a website, static app, 3D world, or paid SaaS product to PolyNet via MCP, @polynet/app-sdk, OAuth PKCE, sales reporting, access grants, or Standard Webhooks.
+description: Build a landing page on the founder’s domain, browser world, frontend app, or server integration backed by a PolyNet community. Use when connecting a website, static app, 3D world, or paid SaaS product to PolyNet via MCP, @polynet/app-sdk, OAuth PKCE, sales reporting, access grants, or Standard Webhooks.
 ---
 
 # Build with PolyNet
 
-Follow this workflow to connect any frontend world or backend SaaS product to a PolyNet community safely and deterministically.
+Start with the founder’s desired outcome. For a link into PolyNet, read the builder’s `plans.json` and use `checkout.join_url` or a returned native `checkout_url`. Skip registration and the SDK if the buyer stays on PolyNet.
+
+For a signed-in return use a public app on the founder’s own domain. Verify the exact origin after redirects, HTTPS and callback on the founder’s host. Ask before changing DNS or billing. For server-side app sales use an authorized confidential app.
 
 ## 1. Choose the right mode (never mix both unnecessarily)
 
@@ -32,10 +34,18 @@ With the official PolyNet MCP (`https://www.polynet.ai/runtime/mcp`):
    - **Browser mode:** `client_kind: "public"`, exact HTTPS `origin`, and `redirect_paths` (e.g. `["/"]`).
    - **SaaS mode:** `client_kind: "confidential"`, exact HTTPS `origin`, optional `launch_path`. Omit `secret_sha256` first to check for an existing connection. If `needs_credential`, generate `psk_` + 24 random bytes (lowercase hex) inside a single secret-manager script, store it as `POLYNET_APP_SECRET`, and pass only its lowercase SHA-256 hex digest as `secret_sha256`. Never print, log, or commit `psk_` or `whsec_` values.
 
-## 3. Non-negotiable invariants
+## 3. Read the seller before building payment buttons
+
+- Read `checkout.status` and `checkout.provider` in `plans.json` or `GET /apps/v1/doctor`. Use one provider for new purchases. Preserve all independent rights and existing subscriptions.
+- `native` — Use only `checkout.plans` or the browser’s `admission.plans`. Tier inventory is not a list of sale links.
+- `external` — Use the merchant’s verified checkout. For `sync: "provider"` let PolyNet import outside Stripe or Whop purchases. For `sync: "connected_app"` require the authorized backend to call `checkout.checkExternal(verifiedEmail, expectedTerms)` before payment. Only `clear` with the right app, tier, grants and pod may proceed. Report verified access via `sales.report` with original `occurred_at_ms` for every change including retries and cancellations. Never report a provider import.
+- `app_approval` — preserve the existing private approval flow. Hide purchase buttons on `none`, `paused`, unavailable sync, errors or unknown states. Never infer checkout from a referral tag.
+
+## 4. Non-negotiable invariants
 
 ### For Browser Worlds (`client_kind: "public"`)
-- Use `@polynet/app-sdk/browser` (`connect({ community })`, `await app.ready()`).
+- Install with `npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz`. For an empty project copy `index.html`, `landing.js`, `landing.css` and `dist/` from the package into the site root, replace `YOUR-SLUG` in `landing.js` and serve the callback at `/`.
+- Use `@polynet/app-sdk/browser` and call `await app.ready()` on the page and callback. Ask for the fewest scopes needed. For free joins, approval and returning members use `app.signIn()`. Render the current offer’s title, price and period. On click use `app.join({ plan: offer.key, billingPeriod: offer.billing_period })` in the same tab. Verify `state.status === "member"` and `state.me.access.grants` before showing member features. Keep drafts private.
 - Always send `credentials: "omit"`; store 4-hour `pmem_` tokens in tab-scoped `sessionStorage` or memory only (never `localStorage` or cookies).
 - Include `https://www.polynet.ai` in your site's CSP `connect-src` header if a CSP is set.
 - Start Community Guide turns (`guide.sendTurn` + `guide.streamTurn`) ONLY from an explicit user action — never automatically on page load.
@@ -48,7 +58,7 @@ With the official PolyNet MCP (`https://www.polynet.ai/runtime/mcp`):
 - **Event-driven webhooks (no 24/7 polling, no flicker):** verify Standard Webhooks signatures (`verifyPolynetWebhook` using base64-decoded `whsec_` bytes and ±5m timestamp check). On `access.changed`, trigger an immediate async re-read while keeping cached access live until the re-read finishes (capped at 15 minutes if the refresh fails so revocations never linger 24h). Use a daily safety-net recheck rather than minute-by-minute polling.
 - **Never change prices, charge real cards, or enroll users in bulk** without explicit owner approval.
 
-## 4. Verify before declaring done
+## 5. Verify before declaring done
 
-- **Browser mode:** verify `GET https://www.polynet.ai/apps/v1/public/config?community=<slug>` with your `Origin` header returns `200` + matching `Access-Control-Allow-Origin`, while an unregistered origin returns `404` with no CORS header. Verify your site's CSP allows `https://www.polynet.ai`.
-- **SaaS mode:** call `GET https://www.polynet.ai/apps/v1/doctor` (or `polynet.connection.doctor()`) from your backend to confirm `app_id`, `community.slug`, `plans`, and `webhook` status, and call `POST https://www.polynet.ai/apps/v1/doctor/test-event` (or `polynet.connection.sendTestWebhook()`) to verify your webhook signature handler end-to-end without buying. Add unit tests for sales reporting, grant-based plan mapping, renewal grace, webhook signature verification, and fail-closed outage handling.
+- **Browser mode:** verify `GET https://www.polynet.ai/apps/v1/public/config?community=<slug>` with your `Origin` header returns `200` + matching `Access-Control-Allow-Origin`, while an unregistered origin returns `404` with no CORS header. Verify your site's CSP allows `https://www.polynet.ai`. Test a chosen plan and period, cancellation, stale offers, closed checkout, sign-in and verified return with synthetic buyers.
+- **SaaS mode:** call `GET https://www.polynet.ai/apps/v1/doctor` (or `polynet.connection.doctor()`) from your backend to confirm `app_id`, `community.slug`, `checkout`, `plans` and `webhook` status. In an authorized test environment call `POST https://www.polynet.ai/apps/v1/doctor/test-event` (or `polynet.connection.sendTestWebhook()`) to verify your webhook signature handler end-to-end without buying. Add unit tests for sales reporting, grant-based plan mapping, renewal grace, webhook signature verification, and fail-closed outage handling.

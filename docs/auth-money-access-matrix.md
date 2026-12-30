@@ -67,6 +67,23 @@ Archive is the outer authority boundary and always wins over payment, grandfathe
 - Bundles: the authenticated server access check with `source=polynet` returns only grants on the matching, active PolyNet-billed subscription, plus an app-scoped member ID and period end. Unknown emails, blocks, holds, expired periods, comps and app-only grants do not prove a purchase. The default access check still returns the union.
 - Paid pods (Nov 12, [pods spec](specs/pods-v0.md)): a pod's monthly price is charged **on top of** membership, as its own subscription on the builder's Connect account with the same 2.9% fee (`convex/communityPodPayments.ts`, table `communityPodPayments`, kept apart from `communitySubscriptions`). Signed-in community members only. Stripe's verified notice (or Polynet asking Stripe on return) puts the payer on the pod room's access list; an ended subscription takes them off. Active, past due and stopping at period end keep access, as for communities. A price change is for new joins only. One checkout per member and pod: it is reserved in one transaction (two tabs share one Stripe checkout) and reused while open (35 minutes, over Stripe's 30-minute minimum); a full pod refuses checkout. A payment that can't let its payer in (the community was archived, they left, the pod closed, or they already pay for that pod) is never granted: it ends and `refundDue` stays on it until Stripe has cancelled and refunded in full, retried hourly whatever the status. A full refund or an opened or lost dispute ends that pod's access and cancels its subscription (a won dispute doesn't reopen it; the member can join again); Polynet's fee is reversed on a pod refund exactly as for a community one (the refund path recognises pod payments). One rule stops pod billing: a pod payment is reachable while the community runs, the member is active, the pod's room is open and they are on its list under their current membership. The code that may end access (leaving, removal or ban, a lapse or payment hold, a host taking someone off a pod, archiving) schedules that check at once for the people affected; an hourly pass over every paying row is the safety net (`sweepUnreachablePodPaymentsInternal`). Unreachable: cancelled keeping what was paid, or cancelled and refunded in full if the payment never let them in; someone put back before the check runs keeps paying. Unpaid checkouts are marked expired a day after Stripe closes them. Leaving a paid pod (`leavePod`) tells Stripe to stop renewing and keeps access to the end of the paid period, as leaving a community does; with no payment, the member is off the pod at once. A failed pod payment sends the same billing email as a community, naming the pod. A grant stops at once when the membership does (it is bound to the membership's activation).
 
+### Founder-hosted pages
+
+The shared `communityOffers` projection lists only public Stripe Connect
+offers. Check `checkout.status` in `builder/plans.json` or the confidential
+app doctor. External, paused and app-approved offers never produce a public
+native checkout link. For an app-reported sale the bound server must verify
+the separate buyer preflight. A successful provider sync is only evidence
+of the last import.
+
+`app.join` uses the same hosted checkout and membership checks as `/c/<slug>`.
+Its fragment carries public PKCE parameters for the registered app in this
+community. Only the original site holds the verifier and private continuation.
+The hosted page can resume its own OAuth consent screen for 30 minutes.
+Returning members sign in without another payment. Payment redirects, links
+and cached plan data never authorize access. See the
+[landing guide](product/guides/build-a-connected-member-app.md).
+
 ### External checkout through a connected app
 
 - The owner of an open or paid community can create a new named plan bound to one active confidential app. The owner confirms closure of new native paid joins and plan switches across the community. A native exclusive checkout is mutually exclusive. The saved external plan has grants, one hidden restricted pod without separate billing and no price. It cannot be converted, reassigned or sold by join link. Stopping sales retains the binding for renewals and cancellations and preserves the selected checkout policy.

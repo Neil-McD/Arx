@@ -68,6 +68,7 @@ test("discovery and all four preflights match exact active origins and never all
     cors(res, "public, max-age=60", site);
     expect(await res.json()).toEqual({
       client_id: id,
+      redirect_urls: [site + "/"],
       community: { slug: "club", name: "Test Club" },
       web_origin: "https://www.polynet.ai",
       scopes: full.split(" "),
@@ -446,9 +447,11 @@ test("MCP lists connect for a first-time account and atomically creates one cano
   const data = result.structuredContent;
   expect(data).toEqual({
     community: { slug: input.community, name: input.name, created: true },
+    admission: { entry: "approval", selling: false, plans: [], join_url: "https://www.polynet.ai/c/eon-city" },
     app: { name: input.name, client_id: expect.stringMatching(/^app_/), client_kind: "public",
       allowed_origins: [origin], redirect_urls: [origin + "/"] },
     api_origin: expect.stringMatching(/^https:\/\//), web_origin: expect.stringMatching(/^https:\/\//),
+    install: "npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz",
     snippet: expect.stringContaining("@polynet/app-sdk/browser"),
   });
   const again = await rpc(first._id, { ...input, redirect_paths: ["/", "/world", "/world"] });
@@ -647,6 +650,8 @@ test("public config exposes canonical admission policy and sellable paid plans o
     plans: [
       {
         name: "Citizenship",
+        key: "member", title: "Citizenship",
+        checkout_url: "https://www.polynet.ai/c/club?plan=member&period=monthly",
         price: "$29",
         billing_period: "monthly",
         label: "Join $29/month",
@@ -666,7 +671,7 @@ test("a connected site configured before a rename still gets the current join li
   const res = await t.fetch(config, { headers: { origin } });
   expect(res.status).toBe(200);
   expect(await res.json()).toMatchObject({
-    client_id: clientId, community: { slug: "renamed-club" },
+    client_id: clientId, requested_slug: "club", community: { slug: "renamed-club" },
     admission: { entry: "open", join_url: "https://www.polynet.ai/c/renamed-club" },
   });
   noCors(await t.fetch(config, { headers: { origin: "https://other.example.com" } }));

@@ -115,9 +115,14 @@ export type MemberReaction = {
 };
 
 export type PublicAppAdmissionPlan = {
+  /** Stable tier key. Monthly and annual base offers share the key "member". */
+  key: string;
+  title: string;
+  /** For a plain website linking to PolyNet. Use app.join for a signed-in return. */
+  checkout_url: string;
   name: string;
   price: string;
-  billing_period: string | null;
+  billing_period: "monthly" | "annual";
   label: string;
 };
 
@@ -416,6 +421,33 @@ export type AppDoctorPlan = {
   currency: string;
 };
 
+export type ExternalCheckoutTerms = {
+  tier: string;
+  grants: string[];
+  pod: string;
+};
+
+export type CheckoutCheck = {
+  app_id: string;
+  status: "clear" | "pending" | "held" | "unavailable";
+};
+
+export type CheckoutInfo = PublicAppAdmission & {
+  status: "native" | "external" | "paused" | "none" | "app_approval";
+  provider: "stripe_connect" | "external_stripe" | "whop" | null;
+  paid_joins_closed: boolean;
+  app_id?: string;
+  approval_plan?: string;
+  sync?: "provider" | "connected_app";
+  whop_environment?: "sandbox" | "live" | null;
+  external_plans?: Array<{
+    key: string;
+    status: "pending" | "unavailable" | "synced" | "check_required";
+    last_success_ms?: number | null;
+    external?: ExternalCheckoutTerms;
+  }>;
+};
+
 export type AppDoctorReport = {
   ok: true;
   app_id: string;
@@ -434,7 +466,9 @@ export type AppDoctorReport = {
     last_delivery_status: "pending" | "delivered" | "failed" | null;
     last_delivery_at: string | null;
   };
+  /** Existing entitlements. Only checkout.plans lists public native offers. */
   plans: AppDoctorPlan[];
+  checkout: CheckoutInfo;
   checked_at: string;
 };
 

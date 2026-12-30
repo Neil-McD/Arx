@@ -37,7 +37,7 @@ import type {
   WriteOptions,
 } from "./contracts.js";
 import { parsePolynetError, PolynetError } from "./errors.js";
-import { buildAuthorizeUrl, createPkcePair, randomBase64Url } from "./oauth.js";
+import { buildAuthorizeUrl, createPkcePair, randomBase64Url, sanitizeReturnPath } from "./oauth.js";
 import { parseSseStream, SseCallbackError } from "./sse.js";
 
 export type {
@@ -76,6 +76,7 @@ export type {
   Page,
   PodJoinResult,
   PublicAppAdmission,
+  PublicAppAdmissionPlan,
   ReactionResult,
   RequestOptions,
   StreamTurnOptions,
@@ -87,9 +88,12 @@ export { PolynetError, parsePolynetError, redactPolynetSecrets } from "./errors.
 export type PublicAppConfig = {
   client_id: string;
   community: { slug: string; name: string };
+  /** Only present when PolyNet resolved an existing community’s previous address. */
+  requested_slug?: string;
   web_origin: string;
   scopes: MemberScope[];
   admission: PublicAppAdmission;
+  redirect_urls: string[];
 };
 
 /** One same-tab signIn action for both newcomers and returning members.
@@ -143,6 +147,12 @@ export type BrowserSignInOptions = {
   continuation?: unknown;
 };
 
+export type BrowserJoinOptions = BrowserSignInOptions & {
+  /** A key from admission.plans. Explicitly select the period for a multi-price plan. */
+  plan: string;
+  billingPeriod?: "monthly" | "annual";
+};
+
 export type BrowserCallbackResult =
   | { status: "none" }
   | { status: "signed_in"; session: PublicBrowserSession; returnTo: string | null; continuation: unknown | null }
@@ -170,6 +180,8 @@ export interface PolynetBrowserClient {
   ready(options?: RequestOptions): Promise<BrowserReadyState>;
   discover(options?: RequestOptions): Promise<PublicAppConfig>;
   signIn(options?: BrowserSignInOptions): Promise<URL>;
+  /** Open a native offer before sign-in and resume this tab after verified access. */
+  join(options: BrowserJoinOptions): Promise<URL>;
   handleCallback(options?: RequestOptions): Promise<BrowserCallbackResult>;
   signOut(options?: RequestOptions): Promise<void>;
   isSignedIn(): boolean;
@@ -519,8 +531,8 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     throw err;
   }
 
-  async function discover(options?: RequestOptions): Promise<PublicAppConfig> {
-    if (discovered && Date.now() - discoveredAtMs < DISCOVERY_CACHE_TTL_MS) {
+  async function discover(options?: RequestOptions, refresh = false): Promise<PublicAppConfig> {
+    if (!refresh && discovered && Date.now() - discoveredAtMs < DISCOVERY_CACHE_TTL_MS) {
       return discovered;
     }
     const res = await fetchImpl(
@@ -528,6 +540,7 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       {
         method: "GET",
         credentials: "omit",
+        ...(refresh && { cache: "no-store" }),
         headers: { accept: "application/json" },
         ...(options?.signal ? { signal: options.signal } : {}),
       },
@@ -540,7 +553,8 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       !data.client_id.trim() ||
       !data.community ||
       typeof data.community.slug !== "string" ||
-      data.community.slug.trim().toLowerCase() !== community
+      !data.community.slug.trim() ||
+      (data.community.slug.trim().toLowerCase() !== community && data.requested_slug !== community)
     ) {
       throw new PolynetError({
         status: 502,
@@ -674,11 +688,9 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
 
     // Immediately scrub OAuth parameters from the browser address bar while keeping other query params,
     // even if browser storage threw.
-    const cleanTarget = cleanReturnToFromLocation(loc);
-    const targetUrl =
-      tx?.returnTo && tx.returnTo.startsWith("/") && !tx.returnTo.startsWith("//")
-        ? tx.returnTo
-        : cleanTarget;
+    const cleanTarget = sanitizeReturnPath(cleanReturnToFromLocation(loc));
+    const returnTo = sanitizeReturnPath(tx?.returnTo, "") || null;
+    const targetUrl = returnTo ?? cleanTarget;
     try {
       getHistory()?.replaceState(null, "", targetUrl);
     } catch {
@@ -755,7 +767,7 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       token: data.member_token,
       clientId: tx.clientId,
       session,
-      returnTo: tx.returnTo,
+      returnTo,
       continuation: tx.continuation ?? null,
     };
   }
@@ -1031,6 +1043,86 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     });
   }
 
+  async function beginAuthorization(pub: PublicAppConfig, options?: BrowserSignInOptions, checkout?: URL) {
+    const { codeVerifier, codeChallenge } = await createPkcePair();
+    const state = randomBase64Url(32);
+    const loc = getLocation();
+    let redirectUri = defaultRedirectUri();
+    if (pub.redirect_urls && !pub.redirect_urls.includes(redirectUri)) {
+      // A landing page can live at /pricing while its callback lives at /.
+      const root = loc && loc.origin + "/";
+      const fallback = root && pub.redirect_urls.includes(root) ? root
+        : pub.redirect_urls.length === 1 ? pub.redirect_urls[0] : null;
+      if (config.redirectUri || !fallback || !loc || new URL(fallback).origin !== loc.origin) {
+        throw new PolynetError({ status: 400, code: "invalid_redirect_uri",
+          message: "Register this site's callback with PolyNet or set redirectUri to a registered URL." });
+      }
+      redirectUri = fallback;
+    }
+    if (loc && new URL(redirectUri).origin !== loc.origin) {
+      throw new PolynetError({ status: 400, code: "invalid_redirect_uri",
+        message: "The callback must be on this site's origin." });
+    }
+    const scopes = options?.scopes ?? config.scopes ?? pub.scopes ?? DEFAULT_SCOPES;
+    if (checkout && (!scopes.includes("member:read") || scopes.some(scope => !pub.scopes.includes(scope)))) {
+      throw new PolynetError({ status: 400, code: "invalid_scope", message: "Joining requires member:read and supported scopes." });
+    }
+    const webOrigin = config.webOrigin ?? pub.web_origin;
+    const returnTo = sanitizeReturnPath(options?.returnTo ?? (loc && cleanReturnToFromLocation(loc)), "") || null;
+    if (options?.returnTo !== undefined && !returnTo) {
+      throw new PolynetError({ status: 400, code: "invalid_return_path", message: "Use a local return path starting with /." });
+    }
+
+    let continuation: unknown = undefined;
+    if (options?.continuation !== undefined) {
+      const serialized = JSON.stringify(options.continuation);
+      const byteLen = serialized ? new TextEncoder().encode(serialized).byteLength : 0;
+      if (byteLen > MAX_CONTINUATION_BYTES) {
+        throw new PolynetError({
+          status: 400,
+          code: "payload_too_large",
+          message: "Sign-in continuation payload exceeds 32 KiB limit.",
+        });
+      }
+      continuation = options.continuation;
+    }
+
+    const tx: StoredPkceTx = {
+      state,
+      codeVerifier,
+      clientId: pub.client_id,
+      redirectUri,
+      returnTo,
+      ...(continuation !== undefined ? { continuation } : {}),
+      expiresAt: Date.now() + PKCE_TX_TTL_MS,
+    };
+    try {
+      const storage = getStorage();
+      if (!storage) throw new Error();
+      const raw = JSON.stringify(tx);
+      storage.setItem(txKey, raw);
+      if (storage.getItem(txKey) !== raw) throw new Error();
+    } catch {
+      throw new PolynetError({ status: 400, code: "storage_unavailable",
+        message: "Allow session storage before continuing in this tab." });
+    }
+
+    const authorize = buildAuthorizeUrl({
+      appId: pub.client_id,
+      webOrigin,
+      redirectUri,
+      state,
+      codeChallenge,
+      scopes,
+    });
+    // Keep the verifier, continuation and return path in this tab on the
+    // founder's origin. The fragment contains only public OAuth parameters.
+    if (checkout) checkout.hash = "polynet-join?" + authorize.searchParams.toString();
+    const url = checkout ?? authorize;
+    if (loc && typeof loc.assign === "function") loc.assign(url.toString());
+    return url;
+  }
+
   return {
     community,
     apiOrigin,
@@ -1089,6 +1181,9 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
           }
           return { status: "guest", config: pub };
         }
+        if (liveMe?.community?.slug !== pub.community.slug || liveMe.access?.allowed !== true) {
+          throw new PolynetError({ status: 403, code: "member_access_denied", message: "Could not confirm access to this community." });
+        }
         const refreshed: PublicBrowserSession = {
           user: liveMe.user,
           access: liveMe.access,
@@ -1134,52 +1229,29 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
       }
     },
     async signIn(options) {
-      const pub = await discover();
-      const { codeVerifier, codeChallenge } = await createPkcePair();
-      const state = randomBase64Url(32);
-      const redirectUri = defaultRedirectUri();
-      const scopes = options?.scopes ?? config.scopes ?? pub.scopes ?? DEFAULT_SCOPES;
-      const webOrigin = config.webOrigin ?? pub.web_origin;
-      const loc = getLocation();
-      const returnTo = options?.returnTo ?? (loc ? cleanReturnToFromLocation(loc) : null);
-
-      let continuation: unknown = undefined;
-      if (options?.continuation !== undefined) {
-        const serialized = JSON.stringify(options.continuation);
-        const byteLen = serialized ? new TextEncoder().encode(serialized).byteLength : 0;
-        if (byteLen > MAX_CONTINUATION_BYTES) {
-          throw new PolynetError({
-            status: 400,
-            code: "payload_too_large",
-            message: "Sign-in continuation payload exceeds 32 KiB limit.",
-          });
-        }
-        continuation = options.continuation;
+      return beginAuthorization(await discover(), options);
+    },
+    async join(options) {
+      const pub = await discover(undefined, true);
+      const candidates = pub.admission.plans.filter(offer => offer.key === options.plan &&
+        (options.billingPeriod === undefined || offer.billing_period === options.billingPeriod));
+      if (!pub.admission.selling || !options.plan || candidates.length !== 1 || !pub.redirect_urls?.length) {
+        throw new PolynetError({ status: 409, code: "plan_unavailable",
+          message: "Choose an available plan and billing period on this site." });
       }
-
-      const tx: StoredPkceTx = {
-        state,
-        codeVerifier,
-        clientId: pub.client_id,
-        redirectUri,
-        returnTo,
-        ...(continuation !== undefined ? { continuation } : {}),
-        expiresAt: Date.now() + PKCE_TX_TTL_MS,
-      };
-      getStorage()?.setItem(txKey, JSON.stringify(tx));
-
-      const url = buildAuthorizeUrl({
-        appId: pub.client_id,
-        webOrigin,
-        redirectUri,
-        state,
-        codeChallenge,
-        scopes,
-      });
-      if (loc && typeof loc.assign === "function") {
-        loc.assign(url.toString());
+      const offer = candidates[0]!;
+      let checkout: URL;
+      try { checkout = new URL(offer.checkout_url); } catch {
+        throw new PolynetError({ status: 502, code: "invalid_config", message: "Missing PolyNet checkout destination." });
       }
-      return url;
+      const web = new URL(config.webOrigin ?? pub.web_origin);
+      if (checkout.origin !== web.origin || checkout.pathname !== "/c/" + encodeURIComponent(pub.community.slug) ||
+          checkout.searchParams.get("plan") !== offer.key || checkout.searchParams.get("period") !== offer.billing_period ||
+          !["monthly", "annual"].includes(offer.billing_period) || checkout.username || checkout.password || checkout.hash) {
+        throw new PolynetError({ status: 502, code: "invalid_config", message: "Invalid PolyNet checkout destination." });
+      }
+      checkout.search = new URLSearchParams({ plan: offer.key, period: offer.billing_period, app: pub.client_id }).toString();
+      return beginAuthorization(pub, options, checkout);
     },
     handleCallback,
     async signOut(options) {
@@ -1356,6 +1428,7 @@ export function createMockBrowserClient(options: MockBrowserClientOptions = {}):
     const pathname = new URL(String(input)).pathname;
     if (pathname === "/apps/v1/public/config") {
       return Response.json({
+        redirect_urls: ["http://127.0.0.1:5173/"],
         client_id: `app_mock_${community}`,
         community: { slug: community, name: community },
         web_origin: DEFAULT_API_ORIGIN,

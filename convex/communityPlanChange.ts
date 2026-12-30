@@ -20,7 +20,7 @@ import {
 import { communityIsActive } from "../shared/communityLifecycle";
 import { getStripeClient } from "./stripeCore";
 import { ensureCommunityProviderPrice } from "./communityCommerce";
-import { PLAN_KEY_PATTERN as PLAN_KEY, planPodNames as podNames } from "./communityTiers";
+import { PLAN_KEY_PATTERN as PLAN_KEY, planPodNames as podNames } from "./communityOffers";
 import { canReceiveCommunityRevenue } from "./stripeConnectAccountCore";
 import { communitySubscriptionBlocksCheckout, communitySubscriptionIsCurrent } from "./communitySubscriptionLifecycle";
 

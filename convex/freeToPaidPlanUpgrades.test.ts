@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { grantCommunityCheckout } from "./billingCore";
+import { publicAdmission } from "./communityOffers";
 import { resolveMemberGrants } from "./communityTiers";
 import { settleCommunityCheckout, attachCommunityCheckoutToUser } from "./communityCheckoutBuyer";
 import { resolveCheckoutSessionFinalization } from "./communityCommerce";
@@ -191,6 +192,11 @@ describe("Free communities & free-member upgrades to paid plans + Analytics exte
     expect(landing.viewer).toMatchObject({ state: "member", has_paid_subscription: false });
     expect(landing.plans.some((p: any) => p.plan === "pro")).toBe(true);
 
+    const offers = await t.run(async ctx => publicAdmission(ctx, (await ctx.db.get(ids.communityId))!));
+    expect(offers).toMatchObject({ entry: "open", selling: true, plans: [{ key: "pro",
+      checkout_url: expect.stringContaining("/c/free-builders?plan=pro&period=monthly") }] });
+    expect(JSON.stringify(offers)).not.toContain("pod:");
+
     // 2. Inside the community: My Plan and locked Pod both allow upgrading directly!
     const myPlan = await asMember.query(api.communityPlanChange.getMyCommunityPlan, {
       authSubject: "member_free_1",
@@ -365,6 +371,8 @@ describe("Free communities & free-member upgrades to paid plans + Analytics exte
       authSubject: "stranger_1",
     })) as any;
     expect(strangerLanding.plans).toEqual([]);
+    expect(await t.run(async ctx => publicAdmission(ctx, (await ctx.db.get(ids.communityId))!)))
+      .toMatchObject({ entry: "approval", selling: false, plans: [] });
     await expect(
       asStranger.action(api.communityLanding.startCommunityLandingCheckout, {
         communitySlug: "approved-only",

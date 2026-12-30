@@ -1,7 +1,7 @@
 import type { MemberScope } from "./contracts.js";
 import type { MemberClient, PolynetApp } from "./client.js";
 import { PolynetError } from "./errors.js";
-import { createPkcePair, isMemberGrant, randomBase64Url } from "./oauth.js";
+import { createPkcePair, isMemberGrant, randomBase64Url, sanitizeReturnPath } from "./oauth.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -93,19 +93,7 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export function sanitizeReturnPath(raw: string | null | undefined, fallback = "/"): string {
-  const value = String(raw ?? "").trim();
-  if (!value || value.length > 512) return fallback;
-  if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return fallback;
-  if (/[\u0000-\u001f\u007f]/.test(value)) return fallback;
-  try {
-    const resolved = new URL(value, "https://return.invalid");
-    if (resolved.origin !== "https://return.invalid") return fallback;
-    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
-  } catch {
-    return fallback;
-  }
-}
+export { sanitizeReturnPath } from "./oauth.js";
 
 function parseCookies(headerValue: string | null): Map<string, string> {
   const map = new Map<string, string>();

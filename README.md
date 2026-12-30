@@ -2,41 +2,34 @@
 
 **Communities that think, remember and act.**
 
-Polynet is a managed backend for communities with a built-in AI agent. Founders
-run their community on Polynet (members, payments, posts, events, courses,
-memory and the community's agent) and give it a website that is entirely
-their own, built by their AI agent and served on `<community>.polynet.page`.
+Run your community on [PolyNet](https://www.polynet.ai) and build its landing
+page on your own domain. PolyNet manages sign-in, membership, payments,
+conversations, events, courses and the community agent. Your own coding agent
+can work with these through the [official MCP](https://www.polynet.ai/runtime/mcp).
 
-- **The community agent** knows the community, answers members, and keeps the
-  founder briefed.
-- **Community sites** are static sites on the Polynet SDK. A founder's AI agent
-  (Claude Code, Codex, Cursor) designs and builds one with `npx @polynet/cli`.
-- **Polynet Studio** is where founders run everything else: settings,
-  members, billing, messages and analytics.
-- **The Polynet MCP** lets builders work on their community from their own
-  agent.
+## Start with one prompt
 
-The easiest way to use Polynet is the hosted service at
-[polynet.ai](https://polynet.ai). Community sites and `@polynet/cli` are in
-preview: today they run against Polynet's staging environment.
+Open **Settings → Your app → Copy setup prompt** in your community. Paste
+it into your coding agent with your project open and add your goal.
 
-![A community's own site, designed and built by the founder's AI agent](docs/assets/readme/community-site.jpg)
+> Build a landing page on my domain for this community. Read the current
+> checkout settings through PolyNet MCP. Use the selected seller and show
+> only confirmed offers. Let existing members sign in. Return new members
+> here after payment and verified access. Test without real charges or live
+> membership changes.
+
+- **Just a link** — Use `checkout.join_url` or a native offer’s exact
+  `checkout_url` from `/communities/<slug>/builder/plans.json`. No SDK needed.
+- **Your own member experience** — Register the exact site origin, use the
+  [browser SDK and starter](packages/app-sdk/README.md) and keep your domain
+  and hosting. No secret or backend required.
+- **Your own checkout** — Keep one seller for new memberships.
+  [Connect an existing product, Stripe or Whop](docs/product/guides/connect-your-app.md).
+
+[Landing page guide](docs/product/guides/build-a-connected-member-app.md) ·
+[Connect MCP](docs/product/guides/connect-polynet-mcp.md)
 
 ![The founder's morning brief from the community agent, in Polynet Studio](docs/assets/readme/founder-brief.jpg)
-
-## Build your community's site in three steps
-
-1. Create a community at [polynet.ai](https://polynet.ai).
-2. Set up a site folder for your AI agent:
-
-   ```bash
-   npx @polynet/cli create my-site --community <your-community-slug>
-   ```
-
-3. Open `my-site` in Claude Code, Codex or Cursor and say *"Design our
-   community's site."* Your agent asks about your community, shows you three
-   directions live, and builds the one you pick at
-   `https://<your-community-slug>.polynet.page`.
 
 ## This repository
 
@@ -44,6 +37,7 @@ preview: today they run against Polynet's staging environment.
 |---|---|
 | `convex/`, `shared/` | The backend, on [Convex](https://convex.dev) |
 | `apps/web/` | Polynet Studio (React, Vite) |
+| `packages/app-sdk/` | Browser starter and typed browser and server clients |
 | `docs/` | Contracts and specs |
 | `scripts/` | Contract proofs and the release gate |
 
@@ -65,5 +59,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately:
 ## License
 
 Open source in two layers: **AGPL-3.0** for the platform and **MIT** for the
-CLI, SDK and builder tools. See [LICENSING.md](LICENSING.md). The Polynet name
+SDK and builder tools. See [LICENSING.md](LICENSING.md). The Polynet name
 and logo are covered by [TRADEMARK.md](TRADEMARK.md).

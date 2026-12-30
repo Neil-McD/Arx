@@ -28,8 +28,8 @@ const mocks = {
       if (!window.fixtureWatch) return acquire(params);
       return { client: { watchQuery: window.fixtureWatch }, close() {} };
     }`,
-  "shared/cloudCommunityLandingGateway.ts": gateway([
-    "fetchCommunityLanding", "joinCommunityFromLanding", "startCommunityLandingCheckout",
+  "shared/cloudCommunityLandingGateway.ts": 'export const startCommunityLandingCheckout = (session, input) => window.fixtureRequest("startCommunityLandingCheckout", input);\n' + gateway([
+    "fetchCommunityLanding", "joinCommunityFromLanding",
     "finishCommunityLandingCheckout", "recordCommunityLandingVisit", "cancelCommunityJoinRequestFromLanding",
   ]),
   "shared/cloudFounderBillingGateway.ts": `export const EMPTY_FOUNDER_BILLING_OVERVIEW = { communities: [] };\n${gateway(["loadCloudFounderBillingOverview", "startCloudFounderBillingPortal", "startCloudFounderSubscriptionCheckout", "switchCloudFounderSubscriptionTier"])}`,

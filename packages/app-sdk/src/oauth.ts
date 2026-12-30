@@ -1,6 +1,20 @@
 import type { IdentityGrant, MemberGrant, MemberScope } from "./contracts.js";
 import { parsePolynetError, PolynetError } from "./errors.js";
 
+export function sanitizeReturnPath(raw: string | null | undefined, fallback = "/"): string {
+  const value = String(raw ?? "").trim();
+  if (!value || value.length > 512) return fallback;
+  if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return fallback;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return fallback;
+  try {
+    const resolved = new URL(value, "https://return.invalid");
+    if (resolved.origin !== "https://return.invalid" || resolved.pathname.startsWith("//")) return fallback;
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 1) {

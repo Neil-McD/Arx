@@ -10,9 +10,10 @@
 - Start with `polynet_list` at `/`, and follow only the paths it returns.
 - Setup steps for each AI tool: https://www.polynet.ai/ai
 
-## Build a world or connect your app
+## Build a landing page or connect your app
 
-- **Build a browser world or custom frontend** (static site, Three.js, Vite, React, Next.js — zero backend secrets, OAuth PKCE, `@polynet/app-sdk/browser`): [https://www.polynet.ai/docs/guides/build-a-connected-member-app.md](https://www.polynet.ai/docs/guides/build-a-connected-member-app.md)
+- **Build a landing page on your domain, browser world or custom frontend** (static site, Three.js, Vite, React, Next.js — zero backend secrets, OAuth PKCE, `@polynet/app-sdk/browser`): [https://www.polynet.ai/docs/guides/build-a-connected-member-app.md](https://www.polynet.ai/docs/guides/build-a-connected-member-app.md)
+- Read `/communities/<slug>/builder/plans.json` with polynet_read. Use the selected checkout provider. Only checkout.plans lists public native offers. Use the exact checkout_url for a plain link or app.join for a signed-in return.
 - **Connect an existing SaaS or paid product** (One Door: keep your own sign-in & checkout, report sales with `POST /apps/v1/sales`, verify Polynet purchases with `GET /apps/v1/access?source=polynet`, receive Standard Webhooks): [https://www.polynet.ai/docs/guides/connect-your-app.md](https://www.polynet.ai/docs/guides/connect-your-app.md)
 - **Connect your coding agent via MCP**: [https://www.polynet.ai/docs/guides/connect-polynet-mcp.md](https://www.polynet.ai/docs/guides/connect-polynet-mcp.md)
 - **Full docs in one Markdown file**: [https://www.polynet.ai/llms-full.txt](https://www.polynet.ai/llms-full.txt)
@@ -44,7 +45,7 @@ Fetch any page directly as raw Markdown at `https://www.polynet.ai/docs/<slug>.m
 - [Manage Resources](https://www.polynet.ai/docs/guides/manage-resources.md) (Builder Guides): How builders should curate community knowledge without confusing it with private memory.
 - [Configure Community Agent](https://www.polynet.ai/docs/guides/configure-community-agent.md) (Builder Guides): How builders shape the community agent with instructions and resources.
 - [Connect Polynet MCP](https://www.polynet.ai/docs/guides/connect-polynet-mcp.md) (Builder Guides): How to connect your own AI harness to the official Polynet MCP.
-- [Build a World or Custom App on PolyNet](https://www.polynet.ai/docs/guides/build-a-connected-member-app.md) (Builder Guides): Build a custom browser app, 3D world, or static frontend on PolyNet using @polynet/app-sdk/browser with OAuth PKCE and zero backend secrets.
+- [Build a landing page or member app on your domain](https://www.polynet.ai/docs/guides/build-a-connected-member-app.md) (Builder Guides): Build a landing page on your own domain with live offers, checkout and verified sign-in using the HTML starter or @polynet/app-sdk/browser.
 - [Connect Your App](https://www.polynet.ai/docs/guides/connect-your-app.md) (Builder Guides): Connect your own product to your community: report your own sales (no fee), ask what someone has, and hear when it changes.
 - [Manage Access, Billing, And Roles](https://www.polynet.ai/docs/guides/manage-access-billing-and-roles.md) (Builder Guides): The builder mental model for entitlements, payments, and roles.
 - [Member Quickstart](https://www.polynet.ai/docs/guides/member-quickstart.md) (Member Guides): How members join, use communities, and talk with the community agent.
