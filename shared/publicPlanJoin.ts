@@ -58,9 +58,13 @@ export function isPlanJoin(hash: string) {
 export function canceledPlanReturn(path: string | null, appId: string | null, callbacks?: readonly string[]) {
   const prefix = "/oauth/authorize?";
   if (!path?.startsWith(prefix)) return null;
-  const query = path.slice(prefix.length);
-  if (!planAuthorizationPath(JOIN_PREFIX + query, appId, callbacks)) return null;
-  const params = new URLSearchParams(query);
+  const params = new URLSearchParams(path.slice(prefix.length));
+  // Sign-in first stores the whole authorize URL. Attribution belongs to
+  // PolyNet, never to the consent request or the cancellation callback.
+  for (const tag of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "de_aid", "de_cid"]) {
+    params.delete(tag);
+  }
+  if (!planAuthorizationPath(JOIN_PREFIX + params, appId, callbacks)) return null;
   const target = new URL(params.get("redirect_uri")!);
   target.searchParams.set("error", "access_denied");
   target.searchParams.set("state", params.get("state")!);

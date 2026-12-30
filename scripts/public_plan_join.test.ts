@@ -72,3 +72,15 @@ test("cancellation returns only state and refusal to an exact, still registered 
   expect(canceledPlanReturn(path + "&code=untrusted", app, [callback])).toBeNull();
   expect(canceledPlanReturn("/login", app, [callback])).toBeNull();
 });
+
+test("sign-in first can return after cancel even when the SDK forwarded a campaign", () => {
+  const path = "/oauth/authorize?" + new URLSearchParams({
+    ...fields, utm_source: "youtube", utm_medium: "social", utm_campaign: "launch", utm_content: "clip",
+    de_aid: crypto.randomUUID(), de_cid: crypto.randomUUID(),
+  });
+  expect(canceledPlanReturn(path, app, [callback])).toBe(callback + "?error=access_denied&state=" + fields.state);
+  expect(canceledPlanReturn(path, app, [])).toBeNull();
+  expect(canceledPlanReturn(path + "&state=second", app, [callback])).toBeNull();
+  expect(canceledPlanReturn(path + "&returnTo=/elsewhere", app, [callback])).toBeNull();
+  expect(planAuthorizationPath(hash({ utm_source: "youtube" }), app, [callback])).toBeNull();
+});

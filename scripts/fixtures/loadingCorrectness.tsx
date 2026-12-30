@@ -1,4 +1,5 @@
 import { connect } from "../../packages/app-sdk/src/browser";
+import { rememberAuthorization } from "../../shared/publicPlanJoin";
 import { OAUTH_JOIN_RETURN_STORAGE_KEY } from "../../shared/webAppRouteState";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -1924,7 +1925,7 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       }
     });
   }
-  for (const scenario of ["paid", "member", "canceled", "missing", "period", "callback", "closed"] as const) {
+  for (const scenario of ["paid", "member", "canceled", "campaign sign-in canceled", "missing", "period", "callback", "closed"] as const) {
     await test("founder site · " + scenario, async () => {
       const before = location.href;
       const site = "https://join.swim.example";
@@ -1934,7 +1935,7 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
         checkout_url: location.origin + "/c/swim?plan=studio&period=monthly" };
       const app = connect({
         community: "swim", apiOrigin: location.origin,
-        location: Object.assign(new URL(site + "/pricing"), { assign() {} }) as unknown as Location,
+        location: Object.assign(new URL(site + "/pricing?utm_source=youtube"), { assign() {} }) as unknown as Location,
         fetch: async () => Response.json({ client_id: appId, community: { slug: "swim", name: "Swim" },
           web_origin: location.origin, redirect_urls: [callback], scopes: ["member:read"],
           admission: { entry: "paid", selling: true, plans: [offer] } }),
@@ -1947,7 +1948,7 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
           ok: true, available: true, signed_in: member, gate: "checkout", events: [], guide: {},
           community: { name: "Swim", slug: "swim", member_count: 12, courses: [] },
           public_redirect_urls: [scenario === "callback" ? site + "/different" : callback],
-          return_app: { app_id: appId, url: site, name: "Swim Club" },
+          return_app: scenario === "campaign sign-in canceled" ? null : { app_id: appId, url: site, name: "Swim Club" },
           viewer: member ? { state: "member", has_paid_subscription: true } : null,
           paid_joins_closed: scenario === "closed",
           plans: scenario === "closed" ? [] : [
@@ -1960,6 +1961,17 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       const card = () => document.querySelector<HTMLElement>(".cl-card")!;
       const checkouts = () => pending.filter(p => p.kind === "startCommunityLandingCheckout");
       try {
+        if (scenario === "campaign sign-in canceled") {
+          const auth = await app.signIn();
+          assert(auth.searchParams.get("utm_source") === "youtube", "sign-in lost campaign");
+          assert(rememberAuthorization(appId, "swim", auth.pathname + auth.search), "sign-in was not saved");
+          await loadOffer(new URL("/c/swim?checkout=canceled&app=" + appId, location.origin));
+          const back = document.querySelector<HTMLAnchorElement>("#membership a[referrerpolicy=no-referrer]");
+          assert(back?.href === callback + "?error=access_denied&state=" + auth.searchParams.get("state"),
+            "campaign broke sign-in-first cancellation");
+          assert(!checkouts().length, "cancellation repeated checkout");
+          return;
+        }
         const link = await app.join({ plan: offer.key, returnTo: "/home", continuation: { draft: "Private" } });
         if (scenario === "missing") link.searchParams.set("plan", "retired");
         if (scenario === "period") link.searchParams.set("period", "annual");
