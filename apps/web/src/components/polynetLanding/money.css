@@ -1,0 +1,387 @@
+:where(.pn-landing) .money43 .cl-price { font-size: 26px; font-weight: 600; }
+:where(.pn-landing) .money43 .cl-price span { font-size: 13px; font-weight: 400; color: var(--cl-ink3); }
+:where(.pn-landing) .money43 .cl-card { padding: 22px; border-radius: 16px; background: var(--cl-card); border: 1px solid var(--cl-c23); display: flex; flex-direction: column; gap: 14px; }
+:where(.pn-landing) .money43 .cl-card-title { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; }
+:where(.pn-landing) .money43 .cl-card-note { margin: 0; font-size: 13px; color: var(--cl-c2); }
+:where(.pn-landing) .money43 .cl-page .cl-primary { height: 46px; border: 0; border-radius: 10px; background: var(--cl-accent); color: var(--cl-c8); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; display: grid; place-items: center; text-align: center; }
+:where(.pn-landing) .money43 .cl-page .cl-primary:hover:not(:disabled) { background: var(--cl-accent-hover); color: var(--cl-c8); }
+:where(.pn-landing) .money43 .cl-page .cl-primary:disabled { opacity: 0.7; cursor: default; }
+:where(.pn-landing) .money43 .cl-fine { margin: 0; font-size: 12px; color: var(--cl-c24); line-height: 1.5; }
+.pn-landing main section.money43 {
+  --ink: #1b1238;
+  --soft: #392e56;
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr minmax(276px, 0.97fr) 1.05fr;
+  grid-template-areas: 'words preview estimate';
+  align-items: center;
+  gap: clamp(28px, 3.3vw, 62px);
+  margin: 0 max(-52px, calc(50% - 50vw + 20px)) var(--stack);
+  padding: clamp(38px, 5vw, 66px) clamp(32px, 4.5vw, 60px);
+  border-radius: 32px;
+  color: var(--ink);
+  background:
+    radial-gradient(90% 120% at 12% 0, #fff1dc, transparent 60%),
+    linear-gradient(160deg, #ffdcbc, #f5bfc0 46%, #b9a5f0);
+  color-scheme: light;
+  font-variant-numeric: tabular-nums;
+}
+:where(.pn-landing) .money-copy {
+  grid-area: words;
+}
+.pn-landing .money43 h2 {
+  font-size: clamp(46px, 4.8vw, 64px);
+  letter-spacing: -0.055em;
+  line-height: 1.04;
+  font-weight: 500;
+}
+.pn-landing .money-copy p {
+  font-size: clamp(17px, 1.35vw, 19px);
+  color: var(--soft);
+  line-height: 1.5;
+  letter-spacing: -0.012em;
+  margin: 24px 0 0;
+  max-width: 580px;
+  text-wrap: pretty;
+}
+.pn-landing .money-copy p:last-child {
+  margin-top: 18px;
+  font-weight: 520;
+  font-size: 15px;
+  color: var(--ink);
+}
+:where(.pn-landing) .money43 .example {
+  grid-area: preview;
+  min-width: 0;
+}
+:where(.pn-landing) .money43 .cl-page {
+  --cl-ink3: #afb2bf;
+  --cl-c23: transparent;
+  --cl-c2: #d7d9e0;
+  --cl-c8: #fff;
+  --cl-c24: #b9bdc8;
+  --cl-accent: #5e65c6;
+  --cl-accent-hover: #5158b1;
+  --cl-card: #121417;
+  --cl-ink: #f6f7fc;
+  color-scheme: dark;
+  background: var(--cl-card);
+  color: var(--cl-ink);
+  border: 1px solid #ffffff29;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow:
+    0 24px 54px -8px #42237361,
+    0 2px 8px #2910561a;
+}
+:where(.pn-landing) .money43 .address {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: #c3c4d1;
+  padding: 13px 8px;
+  letter-spacing: 0.003em;
+}
+:where(.pn-landing) .money43 .club-banner {
+  position:relative; overflow:hidden;
+  height: 116px;
+  background-color: #0b0c12;
+  background-size: cover;
+  background-position: 72% 40%;
+}
+:where(.pn-landing) .money43 .join-state {
+  display: grid;
+  align-items: center;
+  min-height: 218px;
+}
+:where(.pn-landing) .money43 .cl-card {
+  padding: 22px;
+  gap: 14px;
+}
+:where(.pn-landing) .money43 .cl-card-title {
+  font-size: 18px;
+  letter-spacing: -0.022em;
+  font-weight: 520;
+}
+:where(.pn-landing) .money43 .cl-card-note {
+  font-size: 14px;
+}
+:where(.pn-landing) .money43 .cl-price {
+  font-size: 32px;
+  letter-spacing: -0.045em;
+  line-height: 1.1;
+}
+:where(.pn-landing) .money43 .cl-price span {
+  font-size: 15px;
+  letter-spacing: 0;
+  margin-left: 3px;
+}
+.pn-landing .money43 .cl-primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 550;
+}
+.pn-landing .money43 .cl-fine {
+  font-size: 13px;
+}
+.pn-landing .money43 .sample-label {
+  text-align: center;
+  font-weight: 450;
+  font-size: 13px;
+  margin-top: 16px;
+  color: var(--soft);
+}
+:where(.pn-landing) .money43 .estimate {
+  grid-area: estimate;
+  min-width: 0;
+  color: var(--soft);
+  font-size: 15px;
+}
+.pn-landing .estimate h3 {
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 560;
+  letter-spacing: -0.025em;
+  margin-bottom: 22px;
+}
+:where(.pn-landing) .money43 .estimate label,
+:where(.pn-landing) .money43 dl div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+:where(.pn-landing) .money43 .estimate output {
+  color: var(--ink);
+  font-weight: 580;
+}
+:where(.pn-landing) .money43 input[type='range'] {
+  --track: linear-gradient(90deg, #5b3fc9 var(--amount), #1b123833 var(--amount));
+  display: block;
+  width: 100%;
+  appearance: none;
+  cursor: pointer;
+  background: transparent;
+  height: 44px;
+  margin: 0 0 8px;
+}
+:where(.pn-landing) .money43 input::-webkit-slider-runnable-track {
+  background: var(--track);
+  height: 4px;
+  border-radius: 3px;
+}
+:where(.pn-landing) .money43 input::-moz-range-track {
+  background: var(--track);
+  height: 4px;
+  border-radius: 3px;
+}
+:where(.pn-landing) .money43 input::-webkit-slider-thumb {
+  appearance: none;
+  background: var(--ink);
+  border-radius: 50%;
+  border: 0;
+  height: 22px;
+  width: 22px;
+  margin-top: -9px;
+}
+:where(.pn-landing) .money43 input::-moz-range-thumb {
+  background: var(--ink);
+  border: 0;
+  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+}
+:where(.pn-landing) .money43 .prices {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pn-landing .money43 .prices button {
+  min-width: clamp(48px, 4vw, 60px);
+  min-height: 44px;
+  padding: 0 9px;
+  font-weight: 520;
+  color: var(--ink);
+  border: 1px solid #1b12384d;
+  border-radius: 10px;
+  background: none;
+}
+.pn-landing .money43 .prices button:hover {
+  border-color: var(--ink);
+}
+.pn-landing .money43 .prices button[aria-pressed='true'] {
+  color: white;
+  background: var(--ink);
+  border-color: var(--ink);
+}
+:where(.pn-landing) .money43 .prices span {
+  font-size: 14px;
+  margin-left: 4px;
+}
+.pn-landing .money43 .estimate :focus-visible {
+  outline-offset: 3px;
+  outline: 2px solid #5633a2;
+}
+.pn-landing .money43 .payout {
+  display: block;
+  margin: 24px 0 6px;
+  font-size: clamp(48px, 4.8vw, 66px);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.05em;
+}
+:where(.pn-landing) .money43 .split {
+  display: flex;
+  gap: 3px;
+  height: 8px;
+  margin-top: 16px;
+}
+:where(.pn-landing) .money43 .split i {
+  flex: 1 1 0;
+  min-width: 4px;
+  border-radius: 2px;
+  background: #5b3fc9;
+}
+:where(.pn-landing) .money43 .split i:nth-child(2) {
+  background: var(--ink);
+}
+:where(.pn-landing) .money43 .split i:nth-child(3) {
+  background: #d65d46;
+}
+:where(.pn-landing) .money43 dl {
+  display: grid;
+  gap: 7px;
+  margin: 16px 0 14px;
+}
+:where(.pn-landing) .money43 dd {
+  color: var(--ink);
+  margin: 0;
+}
+.pn-landing .money43 .rates {
+  font-size: 13px;
+  line-height: 1.45;
+}
+@media (max-width: 1110px) {
+  .pn-landing main section.money43 {
+    grid-template-areas: 'words words' 'preview estimate';
+    grid-template-columns: 1fr 1fr;
+    margin-inline: 0;
+    gap: 36px;
+  }
+  :where(.pn-landing) .money43 .money-copy {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 36px;
+    align-items: center;
+  }
+  :where(.pn-landing) .money43 h2 {
+    grid-row: 1/3;
+  }
+  .pn-landing .money-copy p,
+  .pn-landing .money-copy p:last-child {
+    margin: 0;
+  }
+  .pn-landing .money43 .prices {
+    gap: 6px;
+  }
+  :where(.pn-landing) .money43 .prices span {
+    font-size: 13px;
+    margin-left: 0;
+  }
+}
+@media (max-width: 800px) {
+  .pn-landing main section.money43 {
+    gap: 28px;
+    padding: 38px 24px;
+  }
+  :where(.pn-landing) .money43 .money-copy {
+    gap: 12px 28px;
+  }
+  .pn-landing .money-copy p {
+    font-size: 16px;
+  }
+  :where(.pn-landing) .money43 .estimate {
+    font-size: 14px;
+  }
+  .pn-landing .estimate h3 {
+    font-size: 18px;
+  }
+}
+@media (max-width: 679px) {
+  .pn-landing main section.money43 {
+    grid-template-areas: 'words' 'estimate' 'preview';
+    grid-template-columns: minmax(0, 1fr);
+    padding: 38px clamp(16px, 5.4vw, 32px) 26px;
+    border-radius: 24px;
+  }
+  :where(.pn-landing) .money43 .money-copy {
+    display: block;
+  }
+  .pn-landing .money43 h2 {
+    font-size: clamp(39px, 11vw, 58px);
+  }
+  .pn-landing .money-copy p {
+    margin-top: 16px;
+  }
+  .pn-landing .money-copy p:last-child {
+    margin-top: 12px;
+    font-size: 14px;
+  }
+  .pn-landing .money43 .estimate {
+    padding-top: 24px;
+    border-top: 1px solid #3829553b;
+  }
+  .pn-landing .estimate h3 {
+    margin-bottom: 16px;
+  }
+  :where(.pn-landing) .money43 .example {
+    width: min(100%, 390px);
+    justify-self: center;
+  }
+  :where(.pn-landing) .money43 .address {
+    font-size: 12px;
+  }
+  :where(.pn-landing) .money43 .cl-card {
+    padding: 18px;
+  }
+  :where(.pn-landing) .money43 .join-state {
+    min-height: 212px;
+  }
+}
+:where(.pn-landing) .money43 .payout small {
+  font-size: 0.56em;
+  letter-spacing: -0.04em;
+  vertical-align: top;
+  line-height: 1.26;
+  margin-left: 0.04em;
+}
+:where(.pn-landing) .money43 .cl-card-title:has(svg) {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+@media (max-width: 350px) {
+  .pn-landing .money43 .prices button {
+    min-width: 44px;
+    padding: 0 6px;
+  }
+  :where(.pn-landing) .money43 .prices span {
+    font-size: 12px;
+  }
+  .pn-landing .money43 .payout {
+    font-size: 42px;
+  }
+}
+.pn-landing .money43 .cl-card-note {
+  line-height: 1.44;
+  text-wrap: pretty;
+  color: #c2c5d0;
+}
+.pn-landing .money43 .join-state {
+  min-height: 266px;
+}

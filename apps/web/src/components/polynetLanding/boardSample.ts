@@ -10,7 +10,7 @@ export function sampleJourneyBoard(now: number): CloudMemberJourneyBoard {
     ["Kai Tanaka", "new", "on_track", 0, 1, { working_on: "A weekly writing club" }],
     ["Rosa Lind", "new", "stuck", 0, 3, { agent_outcome: "Guide drafted a newcomer welcome (waiting on Home)" }],
     ["Felix Braun", "new", "on_track", 0, 0, { working_on: "Launch a paid newsletter" }],
-    ["Dev Patel", "getting_started", "on_track", 2, 0, { activity_summary: "4 posts · 2 lessons", working_on: "First 10 paying members", latest_outcome: { text: "Set his price at $49", at: new Date(now - 2 * day).toISOString() } }],
+    ["Dev Patel", "getting_started", "on_track", 2, 0, { activity_summary: "4 posts · 2 lessons", working_on: "First 10 paying members", latest_outcome: { text: "Made his first $49 sale", at: new Date(now - 3600000).toISOString() } }],
     ["Priya Shah", "getting_started", "on_track", 1, 1, { activity_summary: "5+ posts · 1 lesson", working_on: "A founding-member offer" }],
     ["Josh Reed", "getting_started", "stuck", 1, 25, { activity_summary: "2 posts · 1 lesson", working_on: "Pricing his first course", founder_instruction: "He was keen on pricing. Point him at Friday's call.", agent_outcome: "Guide drafted a check-in (waiting on Home)" }],
     ["Hana Sato", "getting_started", "needs_you", 1, 2, { money_kind: "on_hold", activity_summary: "3 posts · 1 lesson", working_on: "A launch-week checklist" }],

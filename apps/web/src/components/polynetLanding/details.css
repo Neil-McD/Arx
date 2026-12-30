@@ -1,0 +1,180 @@
+.pn-landing .desktop figcaption a,
+.pn-landing .detail45 a {
+  color: #c9befb;
+}
+.pn-landing .desktop figcaption a:hover,
+:where(.pn-landing) .detail45 a:hover,
+:where(.pn-landing) .links45 a:hover {
+  text-decoration: underline;
+}
+.pn-landing .money43 .switch45 {
+  display: flex;
+  margin: 14px 0 20px;
+  padding: 3px;
+  background: #25143814;
+  border-radius: 10px;
+}
+.pn-landing .money43 .switch45 button {
+  border: 0;
+  background: transparent;
+  flex: 1;
+  padding: 9px 0;
+  color: #302049;
+  font-size: clamp(11px, 1vw, 14px);
+  font-weight: 550;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.pn-landing .money43 .switch45 button[aria-pressed="true"] {
+  background: #221739;
+  color: white;
+  box-shadow: 0 1px 4px #34175919;
+}
+.pn-landing .rates a {
+  text-decoration: underline;
+  color: inherit;
+}
+:where(.pn-landing) .brief45,
+:where(.pn-landing) .links45 {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1fr);
+  gap: var(--space);
+  align-items: center;
+}
+.pn-landing .brief45 .words {
+  display: block;
+  margin: 0;
+}
+:where(.pn-landing) .brief45 .words span,
+:where(.pn-landing) .detail45 header span {
+  font: 13px var(--font-mono);
+  color: #c6b5ff;
+}
+:where(.pn-landing) .brief45 h2 {
+  margin: 18px 0;
+}
+:where(.pn-landing) .brief45 .words p {
+  max-width: 410px;
+  margin-bottom: 20px;
+}
+.pn-landing .story43 .brief45 .gsc-back {
+  display: none;
+}
+.pn-landing .story43 .brief45 .csc,
+.pn-landing .story43 .brief45 .csc .gsc-front {
+  display: block;
+  transform: none;
+  overflow: visible;
+}
+.pn-landing .brief45 .csc-allowance {
+  color: #a5a6ad;
+}
+:where(.pn-landing) .links45 {
+  padding: 36px 0;
+  border-block: 1px solid var(--rule);
+}
+.pn-landing .links45 a {
+  font-size: 21px;
+  color: white;
+  letter-spacing: -0.03em;
+}
+:where(.pn-landing) .links45 small {
+  display: block;
+  font-size: 15px;
+  color: #afb2be;
+  margin-top: 6px;
+  letter-spacing: 0;
+}
+.pn-landing .plans-line-head {
+  display: grid;
+  grid-template-columns: 1fr auto;
+}
+:where(.pn-landing) .tier45 {
+  grid-column: 1;
+  max-width: 660px;
+  color: #b9bbc4;
+  line-height: 1.55;
+}
+:where(.pn-landing) .plans-line-head .more {
+  grid-column: 2;
+  grid-row: 1;
+}
+:where(.pn-landing) .detail45 {
+  max-width: 1030px;
+  margin: auto;
+  padding: clamp(58px, 8vw, 120px) 0;
+}
+:where(.pn-landing) .detail45 header {
+  padding-bottom: clamp(48px, 6vw, 96px);
+}
+.pn-landing .detail45 h1 {
+  font-size: clamp(36px, 6.1vw, 88px);
+  line-height: 1.05;
+  font-weight: 480;
+  letter-spacing: -0.055em;
+  margin: 22px 0 26px;
+  text-wrap: balance;
+}
+:where(.pn-landing) .detail45 em {
+  font:
+    italic 1.05em Instrument,
+    serif;
+  letter-spacing: -0.025em;
+  color: #c9bdff;
+}
+.pn-landing .detail45 p {
+  font-size: 17px;
+  line-height: 1.55;
+  color: #b9bac3;
+  text-wrap: pretty;
+}
+.pn-landing .detail45 header p {
+  max-width: 680px;
+  font-size: clamp(18px, 1.6vw, 22px);
+}
+.pn-landing main .detail45 section {
+  border-top: 1px solid #27282d;
+  padding: 40px 0;
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: 32px;
+}
+.pn-landing .detail45 h2 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  font-size: 24px;
+  align-self: start;
+}
+:where(.pn-landing) .detail45 svg {
+  color: #bdadff;
+  flex: none;
+}
+:where(.pn-landing) .detail45 a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 16px;
+  font-size: 15px;
+}
+@media (max-width: 800px) {
+  :where(.pn-landing) .brief45,
+  :where(.pn-landing) .links45,
+  .pn-landing main .detail45 section,
+  .pn-landing .plans-line-head {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  :where(.pn-landing) .plans-line-head .more {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .pn-landing .brief45 .csc-chat {
+    padding: 14px;
+  }
+  .pn-landing .brief45 .csc-allowance {
+    font-size: 11px;
+  }
+}

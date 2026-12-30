@@ -1,0 +1,253 @@
+.pn-landing main .story43 #agent {
+  padding-top: 0;
+  border-top: none;
+}
+.pn-landing main .personal {
+  display: grid;
+  grid-template-columns: minmax(0, 0.89fr) minmax(0, 1.11fr);
+  align-items: center;
+  gap: clamp(54px, 8vw, 128px);
+}
+.pn-landing main .story43 .personal .words {
+  display: block;
+  margin: 0;
+}
+.pn-landing main .story43 .personal h2 {
+  margin-bottom: 24px;
+}
+.pn-landing .prompt-example {
+  margin: 36px 0 16px;
+  padding-left: 20px;
+  border-left: 1px solid #e5987466;
+}
+.pn-landing .prompt-example span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 480;
+  color: #c8c5c4;
+}
+.pn-landing .prompt-example blockquote {
+  font-size: clamp(19px, 1.59vw, 24px);
+  line-height: 1.42;
+  color: #f6f2ee;
+  letter-spacing: -0.023em;
+  margin: 12px 0 0;
+  text-wrap: pretty;
+}
+.pn-landing .story43 .personal .words .prompt-result {
+  font-size: 16px;
+  color: #b3b4be;
+  margin: 24px 0 8px;
+}
+.pn-landing .personal .words .text-link {
+  font-size: 15px;
+}
+.pn-landing .approval {
+  container: product-surface / inline-size;
+}
+.pn-landing .story43 .approval .gsc-win,
+.pn-landing .story43 .approval .rpw-body,
+.pn-landing .story43 .approval .rpw-page {
+  display: block;
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+.pn-landing .story43 .approval .rpw-panel {
+  height: auto;
+  grid-template-rows: auto 1fr;
+}
+.pn-landing .story43 .approval .rpw-head {
+  min-height: 50px;
+  gap: 12px;
+}
+.pn-landing .story43 .approval .gsc-page {
+  padding: 26px 28px 24px;
+}
+.pn-landing .story43 .approval [class*="_lab_"] {
+  font-size: 13px;
+  color: #acaeb8;
+}
+.pn-landing .story43 .approval .course-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 5px 0 20px;
+}
+.pn-landing .story43 .approval .course-head span {
+  font-size: 12px;
+  font-weight: 500;
+  color: #c4c5cd;
+  background: #23242a;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+.pn-landing .story43 .approval .course-head .published {
+  color: #83e4aa;
+  background: #7aff9b14;
+}
+.pn-landing .story43 .approval .gsc-h {
+  font-size: 26px;
+  font-weight: 560;
+  letter-spacing: -0.04em;
+  margin: 0;
+}
+.pn-landing .story43 .approval [class*="_klrows_"] {
+  padding: 10px 0 16px;
+}
+.pn-landing .story43 .approval [class*="_kl_"] {
+  grid-template-columns: 20px minmax(0, 1fr) 16px;
+  min-height: 44px;
+  width: 100%;
+  padding: 8px 10px;
+  cursor: pointer;
+  font-size: 15px;
+}
+.pn-landing .story43 .approval [class*="_kl_"] svg {
+  color: #a2a4af;
+  transition: transform 0.22s;
+}
+.pn-landing .story43 .approval [class*="_kl_"][aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.pn-landing .story43 .approval [class*="_kl-t_"] {
+  white-space: normal;
+  line-height: 1.35;
+}
+.pn-landing .story43 .approval .draft-body {
+  font-size: 15px;
+  line-height: 1.5;
+  padding: 12px 24px 16px 40px;
+  color: #c1c2c9;
+}
+.pn-landing .story43 .approval [class*="_gask_"] {
+  margin-bottom: 0;
+}
+.pn-landing .story43 .approval [class*="_gbox_"] {
+  padding: 18px 20px;
+  border-radius: 12px;
+}
+.pn-landing .story43 .approval [class*="_gbox_"] h3 {
+  line-height: 1.45;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+  align-items: baseline;
+}
+.pn-landing .story43 .approval [class*="_gbox_"] h3 svg {
+  transform: translateY(2px);
+}
+.pn-landing .story43 .approval [class*="_gacts_"] button {
+  min-width: 68px;
+  min-height: 36px;
+  font-size: 14px;
+}
+.pn-landing .story43 .approval [class*="_gdid_"] {
+  min-height: 48px;
+  font-size: 14px;
+}
+.pn-landing .story43 .sample-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  color: #a4a6b1;
+  font-size: 13px;
+  gap: 8px;
+}
+.pn-landing .story43 .sample-foot .text-link {
+  font-size: 13px;
+  gap: 5px;
+  flex: none;
+}
+.pn-landing main .plans-line {
+  padding-block: clamp(64px, 6vw, 94px);
+}
+.pn-landing .plans-line .plans-line-head h2 {
+  font-size: clamp(36px, 3.75vw, 56px);
+  font-weight: 480;
+  letter-spacing: -0.046em;
+  line-height: 1.1;
+}
+.pn-landing .plans-line .plan {
+  padding: 26px;
+}
+.pn-landing .plans-line .plan li {
+  text-wrap: pretty;
+}
+.pn-landing .plans-line .plan ul {
+  margin-bottom: 24px;
+}
+@media (max-width: 970px) {
+  .pn-landing main .personal {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+  }
+  .pn-landing .story43 .personal .words .prompt-result,
+  .pn-landing .story43 .personal .words .text-link {
+    display: inline;
+  }
+  .pn-landing .story43 .personal .words .text-link {
+    margin-left: 6px;
+    display: inline-flex;
+    white-space: nowrap;
+  }
+  .pn-landing .story43 .personal .prompt-example {
+    margin: 24px 0 10px;
+  }
+  .pn-landing main .story43 .personal h2 {
+    margin-bottom: 18px;
+  }
+  .pn-landing main .story43 .personal h2 br {
+    display: none;
+  }
+  .pn-landing .personal h2::first-line {
+    line-height: 1.12;
+  }
+  .pn-landing .story43 .approval [class*="_gacts_"] button {
+    min-height: 42px;
+  }
+}
+@media (max-width: 600px) {
+  .pn-landing main .story43 .personal h2 br {
+    display: block;
+  }
+  .pn-landing .story43 .personal .words .text-link {
+    display: flex;
+    width: fit-content;
+    margin: 6px 0 0;
+  }
+  .pn-landing .story43 .approval .gsc-page {
+    padding: 16px 12px;
+  }
+  .pn-landing .story43 .approval .rpw-head {
+    min-height: 42px;
+    gap: 8px;
+  }
+  .pn-landing .story43 .approval [class*="_kl_"] {
+    font-size: 14px;
+    padding: 7px 3px;
+    gap: 6px;
+  }
+  .pn-landing .story43 .approval [class*="_gbox_"] {
+    padding: 14px 12px;
+  }
+  .pn-landing .story43 .approval [class*="_gbox_"] h3 {
+    font-size: 14px;
+  }
+  .pn-landing .story43 .approval .draft-body {
+    padding: 10px;
+    font-size: 14px;
+  }
+  .pn-landing .story43 .sample-foot,
+  .pn-landing .story43 .sample-foot .text-link {
+    font-size: 12px;
+  }
+  .pn-landing .plans-line .plans-line-head h2 {
+    font-size: clamp(28px, 8.1vw, 40px);
+  }
+}
+.pn-landing .story43 .approval [class*="_gacts_"] button {
+  justify-content: center;
+}

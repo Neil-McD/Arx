@@ -30,19 +30,17 @@ test("the landing page's prices are the ones checkout charges", () => {
 
 test("the page sells the product in plain words, with one door in", () => {
   const html = renderToStaticMarkup(React.createElement(ConversionLanding, { onJoin: () => undefined })).replace(/&#x27;/g, "'");
-  expect(html).toContain("A normal community forgets.");
-  expect(html).toContain("Yours will think.");
-  for (const heading of ["An answer for every<br/>member, at any hour.", "Every good answer,<br/>kept and found again.",
-    "Your best calls<br/>vanish when they end.", "Catch members<br/>before they drift away.",
-    "See who's getting<br/>real results.", "Free to build. Add an AI when you're ready.", "Compare plans"]) {
-    expect(html).toContain(heading);
+  const copy = html.replace(/<[^>]*>/g," ").replace(/\s+/g," ");
+  for (const heading of ["Own your community.", "Run it with your AI.", "Choose what your community remembers.",
+    "Share a link. Get paid.", "Who needs you this morning?", "Start free. Upgrade as you grow.", "Compare plans"]) {
+    expect(copy).toContain(heading);
   }
   expect(html).toContain("Recommended");
   // A founder can look around a real community before signing up.
   expect(html).toContain('href="/c/polynet"');
   expect(html).toContain("See it live");
   // The hero's second way in: set Polynet up from your own AI, with the AIs it works with under it.
-  expect(html).toContain("Copy setup prompt");
+  expect(html).toContain("Copy AI setup prompt");
   expect(html).toMatch(/aria-label="Works with Claude, ChatGPT, Codex, Cursor/);
   // Retired or untrue things never appear.
   expect(html.replace(/Polynet/g, "")).not.toMatch(/Coming soon|\bCLI\b|\bSDK\b|RSVP|\bMCP\b|zero-AI|trained on|Most popular|Get started/);
@@ -58,7 +56,7 @@ test("every link on the page goes somewhere that exists", () => {
   const html = renderToStaticMarkup(React.createElement(ConversionLanding, { onJoin: () => undefined }));
   const ids = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]));
   const hrefs = [...new Set([...html.matchAll(/ href="([^"]+)"/g)].map((match) => match[1]))];
-  const pages = new Set(["/", "/ai", "/discover", "/pricing", "/login", "/terms", "/privacy", "/c/polynet"]);
+  const pages = new Set(["/", "/ai", "/discover", "/pricing", "/login", "/terms", "/privacy", "/c/polynet", "/ownership", "/developers", "/lab", "https://github.com/Neil-McD/Arx"]);
   for (const href of hrefs) {
     if (href.startsWith("mailto:")) continue;
     if (href.startsWith("/#")) expect(ids.has(href.slice(2)), href).toBe(true);
@@ -67,11 +65,11 @@ test("every link on the page goes somewhere that exists", () => {
   }
   // The three things the AI does each have a place to land on.
   for (const id of ["guide", "brain", "chief-of-staff"]) expect(ids.has(id), id).toBe(true);
-  // The site's frame: Product and Resources menus, the statement with its figures, a full footer.
+  // The site's frame: Product menu and ownership link, the statement with its figures, a full footer.
   expect(html).toContain('aria-controls="product-menu"');
-  expect(html).toContain('aria-controls="resources-menu"');
+  expect(html).toContain('href="/ownership"');
   expect(html).toContain("Communities that think.");
-  for (const label of ["FIG 0.1", "FIG 0.2", "FIG 0.3", "It learns", "It acts", "You decide"]) expect(html).toContain(label);
+  for (const label of ["It learns", "It answers", "You decide"]) expect(html).toContain(label);
   expect(html).toContain("Operated by EXECUTIVEINTELLIGENCE LLC.");
 });
 
@@ -79,7 +77,7 @@ test("the pricing page has the plans, what every plan includes, a full compariso
   const html = pricingHtml();
   for (const label of ["Start free", "Start with Guide", "Start with Chief of Staff", "Recommended"]) expect(html).toContain(label);
   for (const id of ["pricing-title", "included", "compare", "questions"]) expect(pricingIds.has(id), id).toBe(true);
-  expect(html).toContain('<h1 id="pricing-title">Pricing</h1>');
+  expect(html).toContain('<h1 id="pricing-title">Start free. <em>Upgrade as you grow.</em></h1>');
   // Every row of the table has one cell per plan.
   for (const group of COMPARE) for (const row of group.rows) expect(row.cells, row.name).toHaveLength(LANDING_PLANS.length);
   const guide = POLYNET_FOUNDER_TIER_CATALOG.guide;
@@ -134,4 +132,12 @@ test("on a phone one Menu button holds every top-bar link", () => {
   const html = renderToStaticMarkup(React.createElement(ConversionLanding, { onJoin: () => undefined }));
   expect(html).toContain('aria-controls="phone-menu"');
   expect(html).toContain('aria-label="Open menu"');
+});
+
+test.each(["developers","ownership","lab"])("public information route /%s respects pending auth and payment callbacks", (page) => {
+  const pathname = "/"+page;
+  expect(resolvePublicEntryRoute({pathname})).toEqual({kind:"information",page});
+  expect(resolvePublicEntryRoute({pathname,hasRecentAuthFlowPending:true})).toBeNull();
+  expect(resolvePublicEntryRoute({pathname,search:"?checkout=ok"})).toBeNull();
+  expect(resolvePublicEntryRoute({pathname:pathname+"/other"})).toBeNull();
 });

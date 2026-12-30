@@ -76,7 +76,7 @@ export const COMPARE: Group[] = [
     rows: [
       { name: "Paid memberships", cells: ALL },
       { name: "Payouts to your own Stripe account", cells: ALL },
-      { name: "Polynet fee on member payments", hint: "Stripe's processing fee is separate.", cells: [FEE, FEE, FEE] },
+      { name: "Polynet checkout", hint: "Stripe's processing fee is separate.", cells: [FEE, FEE, FEE] }, { name: "Your own checkout", hint: "On reported subscriptions that include community access. Processing fees still apply.", cells: ["0%", "0%", "0%"] },
     ],
   },
   {
@@ -140,13 +140,13 @@ export function PricingPage(props: { onJoin: () => void }) {
     <PublicFrame onJoin={props.onJoin}>
       <div className="pricing-page">
         <section className="pricing-head" aria-labelledby="pricing-title">
-          <h1 id="pricing-title">Pricing</h1>
-          <p className="subhead">Free to build, with unlimited members. Add an AI to any community when you're ready.</p>
+          <span className="eyebrow46">Pricing</span><h1 id="pricing-title">Start free. <em>Upgrade as you grow.</em></h1>
+          <p className="subhead">Unlimited members and your own AI on Free. Upgrade for a private Guide for every member or a Chief of Staff for your team.</p>
         </section>
 
         <section className="pricing-plans" aria-label="Plans">
           <PlanCards onJoin={props.onJoin} placement="pricing_page" />
-          <p className="microcopy">Month to month, cancel anytime. Selling memberships carries a {FEE} fee plus Stripe's processing. No surprise AI bills.</p>
+          <p className="microcopy">Month to month, cancel anytime. Polynet checkout costs {FEE} plus Stripe processing. Pay 0% to Polynet on membership subscriptions reported from your own checkout.</p>
         </section>
 
         <section className="included" id="included" aria-labelledby="included-title">

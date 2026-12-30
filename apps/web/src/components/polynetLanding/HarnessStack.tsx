@@ -3,7 +3,7 @@
 // stacked, no labels). Marks from Simple Icons (Claude, OpenAI, Cursor) and
 // LobeHub icons (Antigravity, Grok); the brands' own trademarks. Screen
 // readers hear the full list.
-const MARKS: Array<{ id: string; name: string; d: string; color?: string; evenOdd?: boolean }> = [
+export const MARKS: Array<{ id: string; name: string; d: string; color?: string; evenOdd?: boolean }> = [
   {
     id: "claude",
     name: "Claude",

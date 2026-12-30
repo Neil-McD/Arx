@@ -5,4 +5,8 @@
   <url><loc>https://www.polynet.ai/ai</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://www.polynet.ai/privacy</loc><changefreq>monthly</changefreq><priority>0.3</priority></url>
   <url><loc>https://www.polynet.ai/terms</loc><changefreq>monthly</changefreq><priority>0.3</priority></url>
+  <url><loc>https://www.polynet.ai/pricing</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://www.polynet.ai/developers</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://www.polynet.ai/ownership</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://www.polynet.ai/lab</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
 </urlset>

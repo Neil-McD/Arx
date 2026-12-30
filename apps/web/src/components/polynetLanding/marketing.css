@@ -1,0 +1,18 @@
+@import "./frame.css";
+@import "./desktop.css";
+@import "./story.css";
+@import "./money.css";
+@import "./agent.css";
+@import "./details.css";
+@import "./navigation.css";
+@import "./polish.css";
+@font-face {
+  font-family: Instrument;
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./instrument-italic.ttf") format("truetype");
+}
+.pn-landing [id] {
+  scroll-margin-top: 24px;
+}

@@ -24,15 +24,16 @@ test("each question points to a different kind of place, and the chip names it e
   for (const item of asks) expect(item.label).toBe(item.target.name);
 });
 
-test("the scene draws the guide chat with its questions and box", () => {
+test("the guide starts with a sourced pricing answer and two related questions", () => {
   const html = renderToStaticMarkup(React.createElement(GuideScene));
-  expect(html).toContain("Ask your guide anything");
+  expect(html).toContain("Try $49 a month");
+  expect(html).toContain("entity-chip");
   for (const item of guideAsks(Date.now())) expect(html).toContain(item.question.replace("'", "&#x27;"));
 });
 
-test("the guide section leads with the pain, has no plan chip, and lists only what's true", () => {
+test("the guide section explains editing memory and keeps its claims accurate", () => {
   const html = renderToStaticMarkup(React.createElement(ConversionLanding));
-  expect(html).toContain("An answer for every<br/>member, at any hour.");
+  expect(html).toContain("Choose what your<br/>community remembers.");
   expect(html).not.toContain("plan-tag");
   expect(html).not.toMatch(/Answers with their source|Follow-ups in active threads|cites? (its|their) sources?/i);
 });
@@ -51,7 +52,7 @@ test("the brain graph: only the middle and each cluster are named, and each kind
   // The guide learns from posts; courses are where notes are filed.
   expect(html).not.toMatch(/learn(s|ed)? from (your )?courses/i);
   const page = renderToStaticMarkup(React.createElement(ConversionLanding)).replace(/&#x27;/g, "'");
-  expect(page).toContain("Every good answer,<br/>kept and found again.");
+  expect(page).toContain("Explore the map");
   expect(page).not.toMatch(/Learned from courses and posts|Memory for each member/);
 });
 
@@ -61,15 +62,15 @@ test("the Chief of Staff scene: the 8am brief and the unified Needs you deck, an
   const { ChiefScene, morningBrief } = await import("../apps/web/src/components/polynetLanding/ChiefScene");
   const html = renderToStaticMarkup(React.createElement(ChiefScene)).replace(/&#x27;/g, "'");
   expect(html).toContain("8:00 am");
-  expect(html).toContain("Two things need you.");
+  expect(html).toContain("One thing needs you.");
   expect(html).toContain("Needs you");
   expect(html).toContain("6,400 / 20,000");
-  // A reply is only drafted once a question has waited a day.
-  expect(html).toContain("no answer for 26 hours");
+  expect(html).toContain("Maya Chen");
+  expect(html).toContain("workshop recap");
   expect(morningBrief(1)).toContain("One thing needs you.");
   expect(morningBrief(0)).toContain("That's everything for today.");
   const page = renderToStaticMarkup(React.createElement(ConversionLanding)).replace(/&#x27;/g, "'");
-  expect(page).toContain("Catch members<br/>before they drift away.");
+  expect(page).toContain("Who needs you this morning?");
   // Nothing reaches people who already left; the buttons say Send, Edit, Skip.
   expect(page).not.toMatch(/Win-backs|Approve, edit or skip|Usage and limits/);
 });
@@ -79,10 +80,10 @@ test("the members board section is the app's own board, and only claims what the
   const { sampleJourneyBoard } = await import("../apps/web/src/components/polynetLanding/boardSample");
   const board = sampleJourneyBoard(Date.UTC(2026, 10, 25, 12));
   // Dev and Jon have every checkpoint done; Rosa, Josh, Amir are stuck and Hana's payment is on hold.
-  expect(boardPulse(board)).toBe("2 ready to move on · 4 need you · Jon: passed 100 members");
+  expect(boardPulse(board)).toBe("2 ready to move on · 4 need you · Dev: made his first $49 sale");
   const page = renderToStaticMarkup(React.createElement(ConversionLanding)).replace(/&#x27;/g, "'");
-  expect(page).toContain("See who's getting<br/>real results.");
-  expect(page).toContain("press it to move them on, or turn on Auto-move.");
+  expect(page).toContain("Dev made his first $49 sale.");
+  expect(page).toContain("Use the green arrow to move Dev to Active.");
   expect(page).not.toContain("on its own");
   // The AI suggests moves and follows up; it never moves anyone or judges progress by itself.
   expect(page).not.toMatch(/moves (members|them|people) (on )?(by itself|automatically|on its own)|judges? (their )?progress/i);

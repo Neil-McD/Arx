@@ -105,7 +105,7 @@ export function previewReducer(state: PreviewState, action: PreviewAction): Prev
 }
 
 export const PREVIEW_COMMUNITY = "The Build Club";
-const BANNER = "/design-lab/polynet-earth.webp";
+export const BANNER = "/design-lab/polynet-earth.webp";
 
 const JOIN_REQUESTS = [
   { id: "r1", userId: "x1", displayName: "Kai Tanaka", avatarUrl: null, message: "I sell templates for freelancers. Want to turn it into a course.", createdAtLabel: "2 hours ago" },
@@ -959,7 +959,7 @@ export function RealAppPreview() {
       // The map's wheel zoom would hold the page still; in the preview the wheel always scrolls.
       onWheelCapture={(event) => { if ((event.target as Element).closest?.("svg")) event.stopPropagation(); }}>
       <div className="rp-stage rpw" style={{ width: DESIGN_WIDTH, height: DESIGN_HEIGHT, zoom: scale }}>
-        <aside className="rpw-nav" aria-label="Community">
+        <nav className="rpw-nav" aria-label="Community">
           <div className="rpw-cover">
             <KitApp view="home" part="cover" banner={BANNER} bannerPosition="72% 38%"><Cover name={PREVIEW_COMMUNITY} onSwitch={() => go("home")} /></KitApp>
           </div>
@@ -989,12 +989,12 @@ export function RealAppPreview() {
             <NavRow icon={<UserPlus size={14} />} label="Invite people" />
             <div className="rpw-me"><span className="rpw-av">A</span><div><b>Alex Rivera</b><span>Host</span></div></div>
           </div>
-        </aside>
-        <main className={rail ? "rpw-panel has-rail" : "rpw-panel"}>
+        </nav>
+        <div className={rail ? "rpw-panel has-rail" : "rpw-panel"}>
           <header className="rpw-head">{title}</header>
           <div className="rpw-body">{main}</div>
           {rail ? <div className="rpw-rail">{rail}</div> : null}
-        </main>
+        </div>
       </div>
     </div>
   );

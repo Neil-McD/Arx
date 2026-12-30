@@ -29,7 +29,7 @@ const ALLOWED_RAW_IMG_FILES = new Set([
   "apps/web/src/components/lessonEditor/LessonEditorNodeViews.tsx",
   "apps/web/src/components/WebOnboardingPage.tsx",
   "apps/web/src/components/WebPlatformBridgePage.tsx",
-  "apps/web/src/v1/KitGuideAsks.tsx",
+  "apps/web/src/v1/GuideAskView.tsx",
 ]);
 
 function walkTsFiles(dir) {

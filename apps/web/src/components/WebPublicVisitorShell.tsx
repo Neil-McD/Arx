@@ -23,6 +23,10 @@ const WebLandingPage = lazy(() =>
 const PublicFindPage = lazy(() =>
   import("./polynetLanding/PublicFindPage").then((module) => ({ default: module.PublicFindPage })),
 );
+const InformationPage = lazy(() =>
+  import("./polynetLanding/pages").then((module) => ({ default: module.Detail })),
+);
+const isPublicInformation = (route: PublicEntryRoute) => route.kind === "pricing" || route.kind === "information";
 const PricingPage = lazy(() =>
   import("./polynetLanding/PricingPage").then((module) => ({ default: module.PricingPage })),
 );
@@ -52,7 +56,7 @@ export function WebPublicVisitorShell(props: { initialRoute: PublicEntryRoute })
       .then((result) => {
         if (cancelled) return;
         if (result.session) {
-          if (routeRef.current.kind === "pricing") {
+          if (isPublicInformation(routeRef.current)) {
             setSignedIn(true);
             setSessionCheckPending(false);
             return;
@@ -82,7 +86,7 @@ export function WebPublicVisitorShell(props: { initialRoute: PublicEntryRoute })
         search: window.location.search || "",
         hasRecentAuthFlowPending: hasRecentAuthFlowPending(),
       });
-      if (!next || (signedIn && next.kind !== "pricing")) {
+      if (!next || (signedIn && !isPublicInformation(next))) {
         setHandoffToStudioApp(true);
         return;
       }
@@ -109,7 +113,7 @@ export function WebPublicVisitorShell(props: { initialRoute: PublicEntryRoute })
       return;
     }
     // Pricing has no signed-in twin in the app, so sign-in returns home.
-    const returnTo = routeRef.current.kind === "pricing"
+    const returnTo = isPublicInformation(routeRef.current)
       ? "/"
       : `${window.location.pathname || "/"}${window.location.search || ""}`;
     void beginOAuthSignIn({ returnTo })
@@ -145,6 +149,8 @@ export function WebPublicVisitorShell(props: { initialRoute: PublicEntryRoute })
         />
       ) : route.kind === "discover" ? (
         <PublicFindPage onJoin={handleStartBuilderPurchase} />
+      ) : route.kind === "information" ? (
+        <InformationPage page={route.page} onJoin={handleStartBuilderPurchase} />
       ) : route.kind === "pricing" ? (
         <PricingPage onJoin={handleStartBuilderPurchase} />
       ) : (

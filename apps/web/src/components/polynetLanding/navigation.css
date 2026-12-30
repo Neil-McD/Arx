@@ -1,0 +1,265 @@
+@media (min-width: 901px) {
+  .pn-landing .topbar {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    gap: 8px;
+  }
+  .pn-landing .topbar > .brand {
+    justify-self: start;
+  }
+  .pn-landing .topbar nav[aria-label='Account'] {
+    justify-self: end;
+    white-space: nowrap;
+  }
+}
+.pn-landing .topbar .menu-button {
+  gap: 6px;
+  cursor: pointer;
+}
+:where(.pn-landing) .menu-button svg {
+  color: #b3aec8;
+  transition: transform 0.16s;
+}
+:where(.pn-landing) .menu-button[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.pn-landing .topbar a[aria-current],
+.pn-landing .topbar .menu-button[aria-expanded='true'] {
+  color: white;
+  background: #ffffff10;
+}
+.pn-landing .panel46 {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(100% - 14px);
+  width: min(628px, 95vw);
+  padding: 19px 10px 0;
+  border-radius: 17px;
+  background: #10111afc;
+  box-shadow:
+    0 20px 56px #01010c73,
+    0 1px 0 #ffffff09 inset;
+  border: 1px solid #ffffff20;
+  backdrop-filter: blur(22px);
+  text-align: left;
+}
+:where(.pn-landing) .nav-groups {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.pn-landing .nav-groups h3 {
+  font:
+    500 12px/1.4 'Geist Variable',
+    sans-serif;
+  letter-spacing: 0.01em;
+  color: #a49ebc;
+  margin: 0 12px 8px;
+}
+.pn-landing .topbar .nav-groups a {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: #fafaff;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.28;
+  letter-spacing: -0.012em;
+}
+:where(.pn-landing) .nav-groups a > svg {
+  color: #c8baff;
+  margin-top: 1px;
+}
+:where(.pn-landing) .nav-groups span svg {
+  margin-left: 6px;
+  color: #928ea4;
+}
+:where(.pn-landing) .nav-groups small {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 400;
+  color: #b2b2c3;
+  letter-spacing: 0;
+}
+:where(.pn-landing) .nav-tail,
+:where(.pn-landing) .nav-actions,
+:where(.pn-landing) .nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+:where(.pn-landing) .nav-tail {
+  border-top: 1px solid #ffffff17;
+  margin-top: 12px;
+  padding: 8px 0;
+}
+.pn-landing .topbar .nav-tail a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  color: #d2d0e4;
+  font-size: 13px;
+}
+.pn-landing .topbar :is(.nav-groups, .nav-tail, .nav-main) a:is(:hover, :focus-visible) {
+  background: #ada4ff1a;
+  color: white;
+}
+.pn-landing .topbar .phone-menu-panel {
+  display: none;
+  box-sizing: border-box;
+  gap: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  max-width: none;
+  overflow: hidden;
+  padding: 0 clamp(18px, 4vw, 36px);
+  border: 0;
+  color: #fff;
+  background: radial-gradient(120% 80% at 50% 0%, #16162e, #080914);
+  margin: 0;
+}
+.pn-landing .phone-menu-panel[open] {
+  display: flex;
+}
+.pn-landing .topbar .phone-menu-button {
+  width: 40px;
+  height: 40px;
+  justify-content: center;
+  padding: 0;
+}
+:where(.pn-landing) .nav-head {
+  min-height: 68px;
+  border-bottom: 1px solid #ffffff16;
+}
+:where(.pn-landing) .nav-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+  padding: 8px 4px;
+  margin: 0 -4px;
+}
+:where(.pn-landing) .nav-main {
+  display: flex;
+  gap: 6px;
+  padding: 6px 0 18px;
+}
+.pn-landing .topbar .nav-main a {
+  font-size: 16px;
+  font-weight: 500;
+  flex: 1;
+  text-align: center;
+  padding: 12px 0;
+  border-radius: 9px;
+}
+:where(.pn-landing) .nav-actions {
+  padding: 15px 2px max(20px, env(safe-area-inset-bottom));
+  border-top: 1px solid #ffffff19;
+}
+.pn-landing .nav-actions .cta {
+  border-radius: 32px;
+}
+.pn-landing .topbar .nav-actions a {
+  padding: 12px;
+  font-size: 16px;
+}
+@media (max-width: 600px) {
+  :where(.pn-landing) .phone-menu-panel .nav-groups {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .pn-landing .topbar .nav-groups a {
+    align-items: center;
+    min-height: 45px;
+    font-size: 17px;
+  }
+  :where(.pn-landing) .nav-groups small {
+    display: none;
+  }
+  .pn-landing .topbar .nav-tail a {
+    padding: 12px 4px;
+    font-size: clamp(12px, 3.55vw, 15px);
+    gap: 3px;
+  }
+  .pn-landing .topbar .nav-main a {
+    font-size: 15px;
+  }
+}
+@media (max-width: 365px) {
+  .pn-landing .topbar nav[aria-label='Account'] > a {
+    display: none;
+  }
+}
+@media (min-width: 901px) and (max-width: 1200px), (min-width: 901px) and (max-height: 850px) {
+  .pn-landing .panel46 {
+    padding-top: 14px;
+  }
+  .pn-landing .panel46 .nav-groups a {
+    padding-block: 6px;
+  }
+  :where(.pn-landing) .panel46 .nav-tail {
+    margin-top: 7px;
+    padding-block: 5px;
+  }
+  :where(.pn-landing) .panel46 .nav-groups small {
+    margin-top: 2px;
+  }
+}
+@media (min-width: 901px) and (max-height: 790px) {
+  .pn-landing .panel46 .nav-groups a {
+    padding-block: 9px;
+  }
+  :where(.pn-landing) .panel46 .nav-groups small {
+    display: none;
+  }
+}
+@media (min-width: 715px) and (max-width: 900px) {
+  .pn-landing .topbar {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    gap: 4px;
+  }
+  .pn-landing .topbar > .brand {
+    justify-self: start;
+  }
+  .pn-landing .topbar nav.topbar-links {
+    display: flex;
+    gap: 0;
+  }
+  .pn-landing .topbar .phone-menu {
+    display: none;
+  }
+  .pn-landing .topbar nav[aria-label='Account'] {
+    justify-self: end;
+    gap: 10px;
+    white-space: nowrap;
+  }
+  .pn-landing .topbar .cta-small .long {
+    display: none;
+  }
+  .pn-landing .topbar .cta-small .short {
+    display: inline;
+  }
+  .pn-landing .topbar .cta-small {
+    padding: 0 13px;
+    font-size: 13px;
+  }
+  .pn-landing .topbar nav[aria-label='Account'] a,
+  .pn-landing .topbar .menu-button,
+  .pn-landing .topbar .topbar-links > a {
+    font-size: 13px;
+  }
+  .pn-landing .topbar .topbar-links > a,
+  .pn-landing .topbar .menu-button {
+    padding: 0 8px;
+  }
+  .pn-landing .panel46 .nav-groups a {
+    padding-block: 7px;
+  }
+}

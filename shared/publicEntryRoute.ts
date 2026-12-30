@@ -4,6 +4,7 @@ export type PublicEntryRoute =
   | { kind: "landing" }
   | { kind: "discover" }
   | { kind: "pricing" }
+  | { kind: "information"; page: "ownership" | "developers" | "lab" }
   | { kind: "community_landing"; slug: string };
 
 const BYPASS_QUERY_KEYS = [
@@ -68,6 +69,10 @@ export function resolvePublicEntryRoute(params: {
   }
   if (segments.length === 1 && segments[0].toLowerCase() === "pricing") {
     return { kind: "pricing" };
+  }
+  if (segments.length === 1) {
+    const page = segments[0].toLowerCase();
+    if (page === "ownership" || page === "developers" || page === "lab") return { kind: "information", page };
   }
   if (segments.length === 2 && segments[0].toLowerCase() === "c") {
     let slug = "";

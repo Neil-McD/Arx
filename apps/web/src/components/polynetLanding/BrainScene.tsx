@@ -134,7 +134,7 @@ function onKey(go: () => void) {
 
 type Edit = { title: string; body: string };
 
-export function BrainScene(props: { start?: { picked?: string; kind?: Kind } } = {}) {
+export function BrainScene(props: {map?:boolean;onPricing?:(value:string|null)=>void; start?: { picked?: string; kind?: Kind } } = {}) {
   const [dots, setDots] = useState(DOTS);
   const [picked, setPicked] = useState<string | null>(props.start?.picked ?? null);
   const [kind, setKind] = useState<Kind | null>(props.start?.kind ?? null);
@@ -164,7 +164,7 @@ export function BrainScene(props: { start?: { picked?: string; kind?: Kind } } =
       return (
         <>
           {hub ? <button type="button" className="bsc-crumb-btn" onClick={() => pick(hub.id)}>← {hub.name}</button> : null}
-          <span className="sc-eyebrow">Note · {edit ? "corrected by you" : note.taught ? "written by you" : note.origin === "ask" ? "saved from a conversation with the guide" : note.origin === "tag" ? "saved from a conversation in a channel" : `written by the guide from ${note.sources.length} ${note.sources.length === 1 ? "post" : "posts"}`} · {when(note.days)}</span>
+          <span className="sc-eyebrow">Note · {edit ? "corrected by you" : note.taught ? "written by you" : note.origin === "ask" ? "saved from a conversation with the guide" : note.origin === "tag" ? "saved from a conversation in a channel" : `written by the guide from ${note.sources.length} ${note.sources.length === 1 ? "post" : "posts"}`} · {edit?"just now":when(note.days)}</span>
           <b className="bsc-title">{title}</b>
           <p className="bsc-text">{body}</p>
           <div className="bsc-facts">
@@ -182,10 +182,10 @@ export function BrainScene(props: { start?: { picked?: string; kind?: Kind } } =
             <div className="bsc-form">
               <input value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} aria-label="Title" maxLength={120} />
               <textarea value={draft.body} onChange={(event) => setDraft({ ...draft, body: event.target.value })} aria-label="What it says" rows={3} maxLength={600} />
-              <span className="bsc-hint">Once you correct it, it's yours: the guide won't change it again.</span>
+              <span className="bsc-hint">Your correction stays in place until you change it.</span>
               <div className="bsc-acts">
                 <button type="button" className="go" onClick={() => {
-                  track("correct_saved");
+                  track("correct_saved"); if(dot.id==="founding")props.onPricing?.(draft.body.trim() || body);
                   setEdits((last) => ({ ...last, [dot.id]: { title: draft.title.trim() || title, body: draft.body.trim() || body } }));
                   setMode(null); setSaid("Saved. The guide answers with your words from now on.");
                 }}>Save</button>
@@ -197,7 +197,7 @@ export function BrainScene(props: { start?: { picked?: string; kind?: Kind } } =
               <span className="bsc-hint">The guide stops answering from it{note.taught ? "" : ", and the same posts won't teach it again"}.</span>
               <div className="bsc-acts">
                 <button type="button" className="go" onClick={() => {
-                  track("removed");
+                  track("removed"); if(dot.id==="founding")props.onPricing?.(null);
                   setDots((last) => last.filter((entry) => entry.id !== dot.id));
                   setPicked(hub?.id ?? null); setMode(null); setSaid("Removed. The guide no longer answers from it.");
                 }}>Remove</button>
@@ -272,7 +272,7 @@ export function BrainScene(props: { start?: { picked?: string; kind?: Kind } } =
     <div className="bsc">
       {/* The network inside the app's own window, as on the brain page in
           Knowledge (Neil, Nov 26): the same graph, a little smaller. */}
-      <div className="bsc-win">
+      <div id="community-map" className="bsc-win" {...(props.map!==false?{}:{"aria-hidden":true,inert:true})}>
         <div className="rpw gsc-win">
           <div className="rpw-panel">
             <div className="rpw-head"><span className="rpw-ch"><Library size={15} aria-hidden="true" />Knowledge</span><span className="msc-mode">Brain</span></div>
@@ -304,7 +304,7 @@ export function BrainScene(props: { start?: { picked?: string; kind?: Kind } } =
           const r = entry.kind === "lesson" ? 4.2 : k === "fresh" ? 4.8 : 3.6;
           return (
             <g key={entry.id} className={["bsc-dot", lit(entry) ? "" : "dim", on ? "on" : ""].filter(Boolean).join(" ")} role="button" tabIndex={0}
-              aria-label={entry.note?.title ?? entry.title ?? "A dot"} onClick={() => pick(entry.id)} onKeyDown={onKey(() => pick(entry.id))}>
+              aria-label={edits[entry.id]?.title ?? entry.note?.title ?? entry.title ?? "A dot"} onClick={() => pick(entry.id)} onKeyDown={onKey(() => pick(entry.id))}>
               <circle className="bsc-hit" cx={entry.x} cy={entry.y} r={11} />
               <circle className={`bsc-leaf k-${k}`} cx={entry.x} cy={entry.y} r={r} />
               {on ? <circle className="bsc-ring" cx={entry.x} cy={entry.y} r={9} /> : null}
@@ -337,7 +337,7 @@ export function BrainScene(props: { start?: { picked?: string; kind?: Kind } } =
           </div>
         </div>
       </div>
-      <div className="sc-panel bsc-card" aria-live="polite">{card}</div>
+      <div className="sc-panel bsc-card" data-note={picked} data-mode={mode} aria-live="polite">{card}</div>
     </div>
   );
 }
