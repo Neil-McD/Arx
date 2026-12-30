@@ -28,11 +28,14 @@ const member = { id: membership.member_id, account_id: account.id, user: { id: m
 const list = (...data: unknown[]) => ({ object: "list", has_more: false, data });
 const memberships = (...data: unknown[]) => ({ page_info: { has_next_page: false }, data });
 const remote = vi.fn();
+const staging = "https://quick-porcupine-949.convex.cloud";
+const production = "https://wry-hawk-715.convex.cloud";
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(now);
   vi.stubEnv("ARX_DB_KEY", "fixture-only");
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_fixture");
+  vi.stubEnv("CONVEX_CLOUD_URL", staging);
   vi.stubGlobal("fetch", remote);
 });
 afterEach(() => {
@@ -69,7 +72,8 @@ async function setup(verified = true) {
   };
   remote.mockImplementation(async (raw: string, init: RequestInit) => {
     const url = new URL(raw);
-    if (init.method !== "GET" || init.redirect !== "error" || !["api.stripe.com", "api.whop.com"].includes(url.host)) throw new Error();
+    if (init.method !== "GET" || init.redirect !== "error" ||
+      !["api.stripe.com", "api.whop.com", "sandbox-api.whop.com"].includes(url.host)) throw new Error();
     const body = response[url.pathname];
     return body ? Response.json(body) : new Response(null, { status: 503 });
   });
@@ -181,6 +185,67 @@ test("a failed last page, stale response and rotated key preserve access until d
   expect(await access()).toMatchObject({ allowed: false });
 });
 
+test.each([
+  [staging, "sandbox", "https://sandbox-api.whop.com"],
+  [production, "live", "https://api.whop.com"],
+] as const)("Whop on %s keeps setup, refresh, pagination and retries on one origin", async (host, mode, origin) => {
+  vi.stubEnv("CONVEX_CLOUD_URL", host);
+  const { connect, owner, communityId, response, source, sync, access, t, options } = await setup();
+  await connect(whop);
+  expect(await owner.query(api.communityTiers.listCommunityTiers, { communityId }))
+    .toMatchObject({ whop_environment: mode, sync_provider: "whop" });
+  response["/api/v1/memberships"] = { data: [membership], page_info: { has_next_page: true, end_cursor: "next" } };
+  await sync("whop");
+  expect((await source("whop")).cursor).toBe("next");
+  delete response["/api/v1/memberships"];
+  await sync("whop");
+  expect((await source("whop")).lastErrorAt).toBe(now);
+  expect(await access()).toMatchObject({ allowed: true });
+  response["/api/v1/memberships"] = memberships(membership);
+  vi.setSystemTime(now + 6 * 60_000);
+  await t.mutation(internal.externalBilling.due, {});
+  await sync("whop");
+  expect((await source("whop")).lastErrorAt).toBeUndefined();
+  const replace = (await source("whop"))._id;
+  await owner.action(api.externalBilling.connect, { ...options(whop), replace, key: "fixture_whop_rotated" });
+  await sync("whop");
+  expect((await source("whop")).lastErrorAt).toBeUndefined();
+  expect(await access()).toMatchObject({ allowed: true });
+  const urls = remote.mock.calls.map(([raw]) => new URL(raw));
+  expect(new Set(urls.map(u => u.origin))).toEqual(new Set([origin]));
+  expect(new Set(urls.map(u => u.pathname))).toEqual(new Set([
+    "/api/v1/variants/plan_Class", "/api/v1/permissions", "/api/v1/memberships", "/api/v1/members/mber_One",
+  ]));
+  expect(urls.some(u => u.searchParams.get("after") === "next")).toBe(true);
+});
+
+test("unrecognized deployments cannot request or save Whop access", async () => {
+  const { connect, owner, communityId, source } = await setup();
+  for (const host of ["", "https://preview.convex.cloud"]) {
+    vi.stubEnv("CONVEX_CLOUD_URL", host);
+    await expect(connect(whop)).rejects.toThrow("external_offer_unverified");
+    expect((await owner.query(api.communityTiers.listCommunityTiers, { communityId })).whop_environment).toBeNull();
+    expect(await source("whop")).toBeUndefined();
+  }
+  expect(remote).not.toHaveBeenCalled();
+});
+
+test.each([false, true])("a copied Whop connection preserves access and stops reads (sweeping %s)", async sweeping => {
+  const { connect, sync, access, source, t } = await setup();
+  await connect(whop);
+  await sync("whop");
+  if (sweeping) {
+    const row = await source("whop");
+    await t.run(ctx => ctx.db.patch(row._id, { sweeping: true, scanRevision: row.revision }));
+  }
+  vi.stubEnv("CONVEX_CLOUD_URL", production);
+  remote.mockClear();
+  await sync("whop");
+  expect(remote).not.toHaveBeenCalled();
+  expect((await source("whop")).lastErrorAt).toBe(now);
+  expect(await access()).toMatchObject({ allowed: true });
+});
+
 test("Whop documented raw-secret signature verifies with the published timestamp", () => {
   // https://docs.whop.com/developer/guides/webhooks
   const id = "msg_bQPHmO2eBnHYtWWuxAN9K3Xd";
@@ -216,12 +281,18 @@ test("signed hooks wake a read, never trust the payload, and reject cross-accoun
   expect(await hook("stripe", { livemode: true })).toBe(400);
   expect(await hook("whop", { ...event, account_id: "biz_Two" })).toBe(400);
   expect(await hook("stripe", { livemode: false, type: "invoice.paid" })).toBe(204);
+  vi.stubEnv("CONVEX_CLOUD_URL", production);
+  expect(await hook("whop", event)).toBe(400);
+  vi.stubEnv("CONVEX_CLOUD_URL", staging);
   expect(await hook("whop", event)).toBe(204);
   expect(await hook("whop", event)).toBe(204);
   expect(await s.grants()).toEqual([]);
   expect(await w.grants()).toEqual([]);
   w.response["/api/v1/memberships"] = memberships();
+  remote.mockClear();
   await w.sync("whop");
+  expect(remote).toHaveBeenCalled();
+  expect(remote.mock.calls.every(([raw]) => new URL(raw).origin === "https://sandbox-api.whop.com")).toBe(true);
   expect(await w.grants()).toEqual([]);
   expect((await w.source("whop")).lastHookAt).toBe(now);
 });

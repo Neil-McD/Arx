@@ -28,6 +28,7 @@ export type CommunityPlanSettings = {
   external_apps?: { id: string; name: string }[];
   paid_joins_closed?: boolean;
   sync_provider?: "stripe" | "whop";
+  whop_environment?: "sandbox" | "live" | null;
   checkout_app_id?: string;
   can_sync?: boolean;
   can_manage_sources?: boolean;

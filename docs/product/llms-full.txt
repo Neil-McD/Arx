@@ -1660,6 +1660,14 @@ memberships. You can have several plans with the same provider.
 - **Whop** imports a `plan_…` variant. Create an account API key with only
   `plan:basic:read`, `member:basic:read` and `member:email:read`.
 
+Check the Whop label before entering a key or updating a connection.
+**Whop sandbox** on staging accepts test variants and keys from
+[sandbox.whop.com](https://sandbox.whop.com/dashboard/developer).
+**Whop live** on production imports real memberships from
+[whop.com](https://whop.com/dashboard/developer). Use the same environment
+for the variant, key and optional webhook. The keys look alike. If the
+environment is unavailable, leave the connection unchanged.
+
 Choosing an external provider closes new Polynet paid joins and plan
 switches for the entire community. Existing subscribers keep their billing
 and access. Resolve any pending payments before switching. Follow-up plans

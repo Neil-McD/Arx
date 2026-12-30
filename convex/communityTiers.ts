@@ -22,6 +22,7 @@ import { internalQuery, mutation, query } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { activeAttachedAppGrants, communityMembershipRowIsActive, requireCommunityManager, resolveCommunityEntryPolicy } from "./communityCore";
 import { BASE_TIER_KEY } from "./communityHeldTiers";
+import { whopEnvironment } from "./externalOffers";
 
 export { BASE_TIER_KEY };
 const TIERS_MAX = 10;
@@ -189,7 +190,7 @@ export const listCommunityTiers = query({
       ...await readCommunityTiers(ctx, args.communityId, community.ownerId === userId),
       ...(community.ownerId === userId && !community.exclusiveCheckout && !binding.appId &&
         community.pendingLaunchMonthlyCents == null && resolveCommunityEntryPolicy(community) !== "approval" && { can_sync: true }),
-      ...(community.ownerId === userId && { can_manage_sources: true }),
+      ...(community.ownerId === userId && { can_manage_sources: true, whop_environment: whopEnvironment() }),
       ...(binding.provider && { sync_provider: binding.provider }),
       ...(binding.appId && { checkout_app_id: binding.appId }),
       ...(servers.length > 0 && { external_apps: servers.map(a => ({ id: a.appId, name: a.name })) }),

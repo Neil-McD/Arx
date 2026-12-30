@@ -11,9 +11,25 @@ function requireEvidence(ok: unknown): asserts ok {
   if (!ok) throw new Error("external_offer_unverified");
 }
 
+// Whop sandbox and live credentials look identical. Convex supplies the
+// deployment URL. Never infer a destination from a key or a browser setting.
+export function whopEnvironment(): "sandbox" | "live" | null {
+  switch (process.env.CONVEX_CLOUD_URL) {
+    case "https://quick-porcupine-949.convex.cloud": return "sandbox";
+    case "https://wry-hawk-715.convex.cloud": return "live";
+    default: return null;
+  }
+}
+
+function whopApi() {
+  const environment = whopEnvironment();
+  requireEvidence(environment);
+  return environment === "sandbox" ? "https://sandbox-api.whop.com/api/v1" : "https://api.whop.com/api/v1";
+}
+
 async function get(provider: Provider, key: string, path: string) {
   const stripe = provider === "stripe";
-  const url = (stripe ? "https://api.stripe.com/v1" : "https://api.whop.com/api/v1") + path;
+  const url = (stripe ? "https://api.stripe.com/v1" : whopApi()) + path;
   const response = await fetch(url, {
     method: "GET", redirect: "error",
     headers: {

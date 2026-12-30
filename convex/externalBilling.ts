@@ -11,7 +11,7 @@ import { applyAppGrants } from "./communityAppSales";
 import { verifiedUserIdForEmail } from "./communityCheckoutBuyer";
 import { resolveCommunityEntryPolicy } from "./communityCore";
 import { saveTier } from "./communityTiers";
-import { readOfferPage, verifyOffer, type Page, type Offer } from "./externalOffers";
+import { readOfferPage, verifyOffer, whopEnvironment, type Page, type Offer } from "./externalOffers";
 import { decryptStoredSecret, encryptSecret } from "./secretCrypto";
 import { getStripeClient, readStripeExpectsLiveMode } from "./stripeCore";
 
@@ -22,6 +22,16 @@ const planArgs = { name: v.string(), grants: v.array(v.string()), podChannelIds:
 const sourceArgs = { id: v.id("communityBillingSources"), revision: v.number() };
 const unavailable = "external_source_unavailable";
 const minute = 60_000;
+
+// Keep the deployment binding with the encrypted key, including on rotation.
+// Restoring a database in another environment must not send its credentials.
+async function credentials(source: Source) {
+  const saved = JSON.parse(await decryptStoredSecret(source));
+  if (source.provider === "whop" && (!saved.whopEnvironment || saved.whopEnvironment !== whopEnvironment())) {
+    throw new Error(unavailable);
+  }
+  return saved;
+}
 
 async function owner(ctx: QueryCtx, args: { communityId: Id<"communities">; authSubject?: string }) {
   const user = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
@@ -57,7 +67,9 @@ export const connect = action({
       offer = await verifyOffer(args.provider, args.offer.trim(), key);
       await readOfferPage(offer, key);
     } catch { throw new Error("external_offer_unverified"); }
-    const encrypted = await encryptSecret(JSON.stringify({ key, webhook }));
+    const encrypted = await encryptSecret(JSON.stringify({
+      key, webhook, ...(offer.provider === "whop" && { whopEnvironment: whopEnvironment() }),
+    }));
     await ctx.runMutation(internal.externalBilling.install, {
       ...offer, ...encrypted, hasWebhook: Boolean(webhook), replace, communityId, authSubject, name, grants, podChannelIds,
     });
@@ -166,8 +178,11 @@ export const sync = internalAction({
     if (!source || source.revision !== args.revision) return;
     try {
       let page: Page | undefined;
+      // A continued sweep can revoke access without fetching another page.
+      // An explicit disconnect erases its key and still needs to finish cleanup.
+      if (source.sweeping && !source.disconnectedAt && source.provider === "whop") await credentials(source);
       if (!source.sweeping) {
-        const { key } = JSON.parse(await decryptStoredSecret(source));
+        const { key } = await credentials(source);
         const offer = await verifyOffer(source.provider, source.offer, key);
         if (offer.seller !== source.seller) throw new Error(unavailable);
         page = await readOfferPage(offer, key, source.cursor);
@@ -256,7 +271,7 @@ export const externalWebhook = httpAction(async (ctx, request) => {
   try {
     const raw = await request.text();
     if (raw.length > 1_000_000) throw new Error();
-    const { webhook } = JSON.parse(await decryptStoredSecret(source));
+    const { webhook } = await credentials(source);
     const header = (key: string) => request.headers.get(key) ?? "";
     if (source.provider === "stripe") {
       const event = await getStripeClient().webhooks.constructEventAsync(raw, header("stripe-signature"), webhook);

@@ -27,6 +27,12 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
   const app = settings?.private_checkout_app;
   const [draft, setDraft] = useState<Draft | null>(null);
   const fixedProvider = settings?.sync_provider;
+  const whopMode = settings?.whop_environment === "sandbox" || settings?.whop_environment === "live"
+    ? settings.whop_environment : null;
+  const whopLabel = whopMode === "sandbox" ? "Whop sandbox" : whopMode === "live" ? "Whop live" : "Whop unavailable";
+  const whopStatus = whopMode === "sandbox" ? "Whop imports test memberships only."
+    : whopMode === "live" ? "Whop handles new purchases." : "Whop sync is unavailable.";
+  const whopUnavailable = draft?.provider === "whop" && !whopMode;
   const fixedApp = settings?.checkout_app_id;
   const closed = Boolean(settings?.paid_joins_closed);
   const external = Boolean(draft?.provider || draft?.externalApp);
@@ -67,7 +73,7 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
   };
 
   const save = async () => {
-    if (!draft || busy || (closureRequired && !draft.closePaidJoins)) return;
+    if (!draft || busy || whopUnavailable || (closureRequired && !draft.closePaidJoins)) return;
     setBusy(true);
     setError(null);
     try {
@@ -140,14 +146,14 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
     <>
       <SettingsGroup label="Plans">
         {notice && <SettingsNote>{notice} <SettingsButton variant="quiet" onClick={() => void load()}>Check status</SettingsButton></SettingsNote>}
-        {settings?.paid_joins_closed ? <SettingsNote>{fixedProvider === "whop" ? "Whop handles new purchases." : fixedProvider === "stripe" ? "External Stripe handles new purchases." : fixedApp ? "Your connected app handles new purchases." : "Outside checkout is paused."} Polynet paid joins and switches are closed. Existing subscriptions continue.</SettingsNote> : null}
+        {settings?.paid_joins_closed ? <SettingsNote>{fixedProvider === "whop" ? whopStatus : fixedProvider === "stripe" ? "External Stripe handles new purchases." : fixedApp ? "Your connected app handles new purchases." : "Outside checkout is paused."} Polynet paid joins and switches are closed. Existing subscriptions continue.</SettingsNote> : null}
         {settings?.private_plan ? <SettingsNote>New purchases require app approval. Existing members keep their plans. Stopping sales keeps other checkout links closed.</SettingsNote> : null}
         {live.map((tier) => {
           const includes = podNames(tier.pod_channel_ids);
           return (
             <SettingsRow key={tier.key} label={tier.name} stacked={Boolean(tier.sync)}
               help={<>
-                {tier.sync ? <>{tier.sync.provider === "stripe" ? "External Stripe" : "Whop"} · {tier.sync.offer}
+                {tier.sync ? <>{tier.sync.provider === "stripe" ? "External Stripe" : whopLabel} · {tier.sync.offer}
                   <br />{tier.sync.failed ? "Sync failed. Check permissions and retry." : tier.sync.last_success ? "Last synced " + new Date(tier.sync.last_success).toLocaleString() : "Importing buyers"}
                   {" · "}{tier.sync.webhook ? "Webhook configured" : "Periodic sync"}</> : tier.external_app_id
                   ? `External checkout · ${settings?.external_apps?.find(a => a.id === tier.external_app_id)?.name ?? "App unavailable"} · ${tier.key}`
@@ -192,7 +198,7 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
                 }}>
                 {!closed && <option value="">Stripe Connect · Sell through Polynet</option>}
                 <option value="stripe">External Stripe</option>
-                <option value="whop">Whop</option>
+                <option value="whop" disabled={!whopMode}>{whopLabel}</option>
               </SettingsSelect>
             </SettingsRow>
           )}
@@ -208,7 +214,11 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
               </SettingsSelect>
             </SettingsRow>
           )}
-          {draft.provider && <>
+          {whopUnavailable && <SettingsNote tone="error">Whop is unavailable on this deployment. No credentials can be entered.</SettingsNote>}
+          {draft.provider && !whopUnavailable && <>
+            {draft.provider === "whop" && <SettingsNote>{whopMode === "sandbox"
+              ? "Whop sandbox. Use a test variant and key from sandbox.whop.com. Only test memberships will be imported."
+              : "Whop live. Use a live variant and key from whop.com. Matching buyers will receive real access."}</SettingsNote>}
             <SettingsRow label={draft.provider === "stripe" ? "Recurring price ID" : "Whop variant ID"} htmlFor="plan-offer">
               <input id="plan-offer" className="settings-v1-input" disabled={!!draft.replace} value={draft.offer ?? ""}
                 placeholder={draft.provider === "stripe" ? "price_…" : "plan_…"}
@@ -275,7 +285,7 @@ export function CommunityPlansSection(props: { communityId: string; session: unk
           </>}
           <SettingsRow label="" help={error ? <span className="settings-v1-error" role="alert">{error}</span> : undefined}>
             <SettingsButton variant="quiet" onClick={() => { setDraft(null); setError(null); }}>Cancel</SettingsButton>
-            <SettingsButton variant="primary" disabled={busy || !draft.name.trim() || (closureRequired && !draft.closePaidJoins) ||
+            <SettingsButton variant="primary" disabled={busy || whopUnavailable || !draft.name.trim() || (closureRequired && !draft.closePaidJoins) ||
               Boolean(draft.provider && (!draft.credential?.trim() || !draft.offer?.trim())) ||
               Boolean(draft.externalApp && (!draft.grants.trim() || !draft.pods.length))} onClick={() => void save()}>
               {busy ? "Saving…" : draft.replace ? "Update connection" : draft.provider ? "Connect and import" :

@@ -63,6 +63,10 @@ const mocks = {
     "uploadCloudCommunityResourceSourceFile",
   ]),
   "shared/cloudCommunityPlanChangeGateway.ts": gateway(["openCloudMemberBilling", "changeCloudMyCommunityPlan", "stopCloudRefundedRenewal"]),
+  "shared/cloudCommunityTiersGateway.ts": `export * from "./cloudCommunityTiersGateway.ts?real";
+    ${gateway(["fetchCloudCommunityPlanSettings", "connectBillingSource"])}`,
+  "shared/cloudCommunityPodsGateway.ts": `export * from "./cloudCommunityPodsGateway.ts?real";
+    ${gateway(["fetchCloudCommunityPods"])}`,
   "shared/cloudCommunityEventsGateway.ts": gateway([
     "listCloudCommunityEvents",
     "saveCloudCommunityEvent",

@@ -68,7 +68,10 @@ const profile = {
 };
 let pending: Array<ReturnType<typeof deferred> & { kind: string; args: any }> =
   [];
+let fixturePlanSettings: { can_sync: boolean; tiers: never[]; whop_environment: string | null } | null = null;
 (window as any).fixtureRequest = (kind: string, args: any) => {
+  if (kind === "fetchCloudCommunityPlanSettings") return Promise.resolve(fixturePlanSettings);
+  if (kind === "fetchCloudCommunityPods") return Promise.resolve({ pods: [] });
   if (kind === "prepareCloudCommunityBrandingField") return Promise.resolve({ url: null, storageId: null });
   const request = { ...deferred(), kind, args };
   pending.push(request);
@@ -305,6 +308,7 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
   const results: Array<{ name: string; error?: string }> = [];
   async function test(name: string, run: () => Promise<void>) {
     pending = [];
+    fixturePlanSettings = null;
     try {
       await run();
       results.push({ name });
@@ -475,6 +479,38 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       await tick();
     };
     const writes = () => pending.filter(item => item.kind === "saveCloudCommunitySettings");
+    for (const mode of ["sandbox", "live", null]) {
+      await test("founder · Whop credentials · " + (mode ?? "unavailable"), async () => {
+        fixturePlanSettings = { can_sync: true, tiers: [], whop_environment: mode };
+        flushSync(() => root.render(<FounderSettingsFixture pane="plans" />));
+        await tick();
+        await click("Add plan");
+        const select = document.getElementById("plan-checkout") as HTMLSelectElement;
+        const option = select.querySelector<HTMLOptionElement>('option[value="whop"]')!;
+        assert(option.textContent === "Whop " + (mode ?? "unavailable"), "wrong environment in provider picker");
+        assert(option.disabled === !mode, "wrong Whop availability");
+        if (!mode) {
+          assert(!document.getElementById("plan-key"), "credential field shown without an environment");
+          return;
+        }
+        const choose = async (provider: string) => {
+          select.value = provider;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+          await tick();
+        };
+        await choose("whop");
+        assert(document.body.innerText.includes(mode === "sandbox" ? "Only test memberships" : "real access"),
+          "missing import scope before key entry");
+        assert((document.getElementById("plan-key") as HTMLInputElement).type === "password", "unmasked key");
+        await setInput("plan-key", "fixture-only");
+        await setInput("plan-offer", "plan_Example");
+        await choose("stripe");
+        for (const id of ["plan-key", "plan-offer"]) {
+          assert(!(document.getElementById(id) as HTMLInputElement).value, "provider switch carried " + id);
+        }
+        assert(!pending.some(item => item.kind === "connectBillingSource"), "switching providers submitted the draft");
+      });
+    }
     await test("founder · changing address requires a click and other autosaves retain the current address", async () => {
       flushSync(() => root.render(<FounderSettingsFixture pane="community" />));
       await tick();
