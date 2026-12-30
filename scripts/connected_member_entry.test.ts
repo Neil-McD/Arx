@@ -22,6 +22,16 @@ test("only the current community's connected app and live membership can open th
   }
 });
 
+test("only a server-confirmed returning buyer gets a voluntary rejoin action", () => {
+  const viewer = { ...member.viewer, state: "visitor" as const, can_rejoin_on_app: true };
+  expect(memberDestination({ ...member, viewer }, app)).toBe("rejoin");
+  expect(memberDestination({ ...member, viewer, return_app: null }, app)).toBe("missing");
+  expect(memberDestination({ ...member, viewer: { ...viewer, setup_required: true } }, app)).toBe("setup");
+  for (const state of ["pending", "denied", "blocked"] as const) {
+    expect(memberDestination({ ...member, viewer: { ...viewer, state } }, app)).not.toBe("rejoin");
+  }
+});
+
 test("member-only survives profile setup without replaying a join, checkout, or external return URL", () => {
   const url = buildOnboardingUrlForCommunityReturn({ community, app, memberOnly: true });
   const target = readSetupReturnTargetFromSearch(new URL(url, "https://example.org").search + "&plan=paid&period=annual&next=//other.example");

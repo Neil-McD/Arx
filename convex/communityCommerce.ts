@@ -1,6 +1,7 @@
 import { communityAtAddress } from "./communityAddresses";
 import { approvedCheckout, inspectCheckout } from "./communityCheckoutApproval";
 import { hasActiveAppGrant } from "./communityCore";
+import { rejoinsOnAppPurchase } from "./communityPublic";
 import { memberAccessChanged } from "./communityPlanPods";
 import { BASE_TIER_KEY } from "./communityHeldTiers";
 import { notifyConnectedAppsMemberOutcome } from "./connectedAppNotify";
@@ -1007,6 +1008,12 @@ export const createPendingPublicCommunityCheckoutSessionInternal = internalMutat
         userId: args.ownerUserId,
       });
       const isActiveMember = Boolean(existingMembership && communityMembershipRowIsActive(existingMembership));
+      // A sale can arrive while Stripe customer and price setup is in flight.
+      // Recheck inside the write transaction before opening a payment session.
+      if ((isActiveMember && existingMembership?.accessSource === "app_grant") ||
+          rejoinsOnAppPurchase(existingMembership, await hasActiveAppGrant(ctx, args.communityId, args.ownerUserId))) {
+        throw new Error("already_member");
+      }
       if (entryPolicy === "approval" && !isActiveMember) {
         throw new Error("approval_required");
       }
@@ -1720,6 +1727,11 @@ export const getMemberCheckoutUpgradeEligibilityInternal = internalQuery({
       communityId: args.communityId,
       userId: args.userId,
     });
+    // Leaving the community does not cancel an outside purchase. A saved
+    // plan link must not create a second checkout while they can rejoin.
+    if (rejoinsOnAppPurchase(membership, await hasActiveAppGrant(ctx, args.communityId, args.userId))) {
+      throw new Error("already_member");
+    }
     const hasCommunityAccess = await requireCommunityChatAccess({
       ctx,
       communityId: args.communityId,

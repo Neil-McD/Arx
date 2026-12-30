@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchCommunityLanding, type CommunityLandingPage } from "../../../../shared/cloudCommunityLandingGateway";
+import { fetchCommunityLanding, joinCommunityFromLanding, type CommunityLandingPage } from "../../../../shared/cloudCommunityLandingGateway";
 import { buildCommunityTabPath, buildOnboardingUrlForCommunityReturn, buildSettingsPath, buildSetupReturnUrl } from "../../../../shared/webAppRouteState";
 
 type Props = {
@@ -18,6 +18,7 @@ export function memberDestination(page: Viewer | null, app: string) {
   if (page.viewer?.state === "blocked") return "blocked";
   if (page.viewer?.setup_required) return "setup";
   if (page.is_owner || page.viewer?.state === "member") return "enter";
+  if (page.viewer?.state === "visitor" && page.viewer.can_rejoin_on_app) return "rejoin";
   return "unmatched";
 }
 
@@ -42,6 +43,22 @@ export function ConnectedMemberEntry({ communitySlug, search, session, sessionCh
   const returned = search.has("resume") || search.has("error");
   const [state, setState] = useState<"loading" | "offline" | ReturnType<typeof memberDestination>>("loading");
   const [name, setName] = useState("");
+  const [joining, setJoining] = useState(false);
+  async function rejoin() {
+    if (!session || joining) return;
+    setJoining(true);
+    try {
+      const result = await joinCommunityFromLanding(session, community);
+      // Stay on the member-only route. A purchase may have ended since the
+      // last read, so never follow a paid-plan result into checkout.
+      if (result.outcome === "joined") window.location.reload();
+      else setState("unmatched");
+    } catch {
+      setState("offline");
+    } finally {
+      setJoining(false);
+    }
+  }
 
   useEffect(() => {
     if (!path) { setState("missing"); return; }
@@ -66,7 +83,13 @@ export function ConnectedMemberEntry({ communitySlug, search, session, sessionCh
       <div className="cl-empty">
         {state === "missing" ? <h1>This member link is unavailable</h1>
           : state === "blocked" ? <h1>Community access is unavailable</h1>
-          : state === "offline" ? <>
+          : state === "rejoin" ? <>
+            <h1>Welcome back</h1>
+            <p>Your purchase still gives you access. You can return without paying again.</p>
+            <button type="button" className="cl-primary" disabled={joining} onClick={() => void rejoin()}>
+              {joining ? "Returning…" : "Return to community"}
+            </button>
+          </> : state === "offline" ? <>
             <h1>Couldn’t check access</h1>
             <button className="cl-secondary" onClick={() => window.location.reload()}>Try again</button>
           </> : state === "login" ? <>

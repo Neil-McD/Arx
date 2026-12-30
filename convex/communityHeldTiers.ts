@@ -11,6 +11,16 @@ export const BASE_TIER_KEY = "member";
 
 export type HeldTier = { key: string; name: string; rank: number; grants: string[]; podChannelIds: any[] };
 
+// Only seats backed solely by a plan depend on its live pod list. Older
+// seats without recorded reasons, host seats and pod purchases stand alone.
+export function planOnlySeat(seat: { reasons?: string[] }): boolean {
+  return Array.isArray(seat.reasons) && seat.reasons.length > 0 && seat.reasons.every(reason => reason === "plan");
+}
+
+export function tiersIncludePod(tiers: HeldTier[], channelId: string): boolean {
+  return tiers.some(tier => tier.podChannelIds.includes(channelId));
+}
+
 type PaidSubscription = {
   periodEnd: number; cancelAtPeriodEnd: boolean; accessUntil: number;
   // Internal only. The confidential app gets an app-scoped reference, never provider identifiers.

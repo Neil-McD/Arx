@@ -1,6 +1,6 @@
 import { communityIsActive } from "../shared/communityLifecycle";
 import { isPlanOrPodPrice } from "../shared/communityPricing";
-import { heldTiers } from "./communityHeldTiers";
+import { heldTiers, planOnlySeat, tiersIncludePod } from "./communityHeldTiers";
 import { publicAdmission } from "./communityOffers";
 import { externalPlanTerms, externalPod, hasUnresolvedJoins, isServerApp, serverApp, setupApp } from "./communityCheckoutApproval";
 import { tierHoldersChanged } from "./communityPlanPods";
@@ -446,6 +446,7 @@ export async function resolveMemberGrants(ctx: any, communityId: any, userId: an
     .withIndex("by_community_principal_status", (q: any) => q.eq("communityId", communityId).eq("principalKey", `user:${userId}`).eq("status", "active")).take(100);
   for (const grant of rooms) {
     if (String(grant.membershipId) !== String(membership._id) || Number(grant.membershipActivationSequence ?? 0) !== sequence) continue;
+    if (planOnlySeat(grant) && !tiersIncludePod(held, grant.channelId)) continue;
     const room = await ctx.db.get(grant.channelId) as any;
     if (room?.accessMode === "restricted" && room.status === "active" && room.slug) grants.push(`pod:${room.slug}`);
   }

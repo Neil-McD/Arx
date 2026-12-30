@@ -1199,6 +1199,109 @@ test("verified signup claims a pending Builder sale once and a recycled address 
   expect((await read(email)).grants).toContain("pod:builder-workshop");
 });
 
+async function workshopOffer() {
+  const f = await externalOffer(false);
+  const { owner, communityId, workshop } = f;
+  await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, key: "member", name: "Connect", grants: ["de:connect"] });
+  await owner.mutation(api.communityTiers.saveCommunityTier, {
+    communityId, name: "CRIS", monthlyAmountBaseUnits: 29700, grants: ["de:cris"], podChannelIds: [workshop],
+  });
+  return f;
+}
+
+test.each(["member", "cris"])("a returning %s app buyer can rejoin without opening a second checkout", async tier => {
+  const { t, member, buyer, communityId, communitySlug, post, app, read, external } = await workshopOffer();
+  await t.run(async ctx => {
+    await ctx.db.insert("userProfileDetails", { userId: buyer, displayName: "Member", avatarUrl: "https://example.com/m.png", createdAt: start, updatedAt: start });
+    for (const doc of PLATFORM_LEGAL_DOCUMENTS) {
+      await ctx.db.insert("legalAcceptances", { userId: buyer, documentKey: doc.key, documentVersion: doc.version, acceptedAt: start, source: "test", createdAt: start });
+    }
+  });
+  const landing = (appId?: string) => member.query(api.communityLanding.getCommunityLandingPage, { communitySlug, authSubject: "member", appId });
+  const checkout = (plan?: string) => member.action(api.communityLanding.startCommunityLandingCheckout, {
+    communitySlug, billingPeriod: "monthly", plan, authSubject: "member",
+  });
+  const report = async (active: boolean, occurred_at_ms: number) => (await post("sales", {
+    active, occurred_at_ms, ...(active && tier === "cris" ? { tier } : {}),
+  })).json();
+  // Simulate a checkout that passed its eligibility query before the app sale.
+  const price = await t.run(ctx => ctx.db.query("communityPricePoints").first());
+  const insertPending = () => t.mutation(internal.communityCommerce.createPendingPublicCommunityCheckoutSessionInternal, {
+    communityId, communityLifecycleGeneration: 0, sessionId: "raced", ownerUserId: buyer,
+    billingPeriod: "monthly", pricePointId: price!._id, amountBaseUnits: 4700, currency: "usd",
+    currencyDecimals: 2, providerAccountId: account, providerPriceId: "price_previous", expiresAt: start + day,
+  });
+  expect(await report(true, 1)).toMatchObject({ outcome: "in" });
+  await expect(insertPending()).rejects.toThrow("already_member");
+  await member.mutation(api.communityAdmin.leaveCommunity, { communityId, expectedBilling: null });
+  await expect(insertPending()).rejects.toThrow("already_member");
+  expect(await report(true, 2)).toMatchObject({ outcome: "kept_out" });
+  for (const appId of [undefined, app.app_id]) {
+    expect(await landing(appId)).toMatchObject({
+      gate: "join", plans: [], viewer: { state: "visitor", can_rejoin_on_app: true },
+    });
+  }
+  for (const plan of ["cris", undefined]) await expect(checkout(plan)).rejects.toThrow("already_member");
+  expect(stripe.customers.create).not.toHaveBeenCalled();
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toEqual([]);
+  expect(await member.mutation(api.communityLanding.joinCommunityFromLanding, { communitySlug, authSubject: "member" }))
+    .toMatchObject({ outcome: "joined" });
+  expect(await read()).toMatchObject({ allowed: true, tier: { key: tier } });
+  expect(await member.query(api.communityPods.getPodPage, { communityId, podSlug: external.pod }))
+    .toMatchObject({ kind: tier === "cris" ? "inside" : "not_found" });
+  expect((await read(memberEmail, "&source=polynet")).allowed).toBe(false);
+
+  await member.mutation(api.communityAdmin.leaveCommunity, { communityId, expectedBilling: null });
+  await report(false, 3);
+  expect(await landing()).toMatchObject({ gate: "checkout", viewer: { state: "visitor" } });
+  stripe.customers.create.mockResolvedValue({ id: customer });
+  await checkout("cris");
+  expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
+});
+
+test("late renewal notice: the access API and workshop agree when only independent Connect remains", async () => {
+  const { t, member, communityId, communitySlug, post, read, event, initialSession, external, workshop, buyer } = await workshopOffer();
+  const checkout = await t.fetch("/runtime/landing/guest-checkout", {
+    method: "POST", headers: { "x-arx-auth-bridge-secret": "fixture", "content-type": "application/json" },
+    body: JSON.stringify({ communitySlug, billingPeriod: "monthly", visitorHash: "a".repeat(64), plan: "cris" }),
+  });
+  expect(checkout.status).toBe(200);
+  const started = await checkout.json();
+  const paid = { ...initialSession, client_reference_id: started.session_id, metadata: stripe.checkout.sessions.create.mock.calls[0][0].metadata,
+    payment_status: "paid", subscription, customer, customer_details: { email: memberEmail } };
+  stripe.checkout.sessions.retrieve.mockResolvedValue(paid);
+  const record = providerRecord(0, true);
+  record.latest_invoice.amount_paid = 29700;
+  stripe.subscriptions.retrieve.mockResolvedValue(record);
+  vi.setSystemTime(start + 10_000);
+  await event("checkout.session.completed", paid);
+  await event("checkout.session.completed", paid);
+  expect(await member.action(api.communityLanding.finishCommunityLandingCheckout, {
+    communitySlug, sessionId: started.session_id, buyerSecret: started.buyer_secret, authSubject: "member",
+  })).toMatchObject({ status: "joined" });
+  expect((await post("sales", { active: true, occurred_at_ms: start + 12_000 })).ok).toBe(true);
+  const room = () => member.query(api.communityPods.getPodPage, { communityId, podSlug: external.pod });
+  expect((await room()).kind).toBe("inside");
+  expect((await read()).grants).toContain("pod:builder-workshop");
+  expect((await read(memberEmail, "&source=polynet")).allowed).toBe(true);
+  vi.setSystemTime(start + 32 * day + 1);
+  expect((await room()).kind).toBe("not_found");
+  expect((await read(memberEmail, "&source=polynet")).allowed).toBe(false);
+  expect(await read()).toMatchObject({ allowed: true, grants: ["community", "de:connect"] });
+
+  for (const reasons of [["host", "plan"], ["paid", "plan"], undefined] as const) {
+    await t.run(async ctx => {
+      const seat = await ctx.db.query("communityChannelParticipants").withIndex("by_channel_principal",
+        q => q.eq("channelId", workshop).eq("principalKey", "user:" + buyer)).unique();
+      await ctx.db.patch(seat!._id, { reasons: reasons && [...reasons] });
+    });
+    expect((await room()).kind).toBe("inside");
+    expect((await read()).grants).toContain("pod:builder-workshop");
+  }
+  expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
+});
+
 test("CRIS can include the hidden Builder workshop before Builder opens, with one app state and no extra funding", async () => {
   const { t, owner, member, communityId, communitySlug, workshop, external, app, post, check, read, bind, sale } = await externalOffer(false);
   const save = (args: { key?: string; podChannelIds?: typeof workshop[] }) =>

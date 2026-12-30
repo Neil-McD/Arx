@@ -4,7 +4,7 @@ import {
   normalizeIdValue,
   requireCommunityChatAccess,
 } from "./communityCore";
-import { heldTiers } from "./communityHeldTiers";
+import { heldTiers, planOnlySeat, tiersIncludePod } from "./communityHeldTiers";
 
 export type ChannelActorKind = "human" | "community_agent_for_member" | "external_mcp" | "community_agent" | "community_app";
 export type ChannelCapabilities = { canRead: boolean; canPost: boolean; canReply: boolean; canManage: boolean };
@@ -113,9 +113,7 @@ export async function getCommunityChannelCapabilities(args: {
       if (
         hasGrant &&
         args.actor.kind !== "community_agent" &&
-        Array.isArray(grant?.reasons) &&
-        grant.reasons.length > 0 &&
-        grant.reasons.every((reason: string) => reason === "plan")
+        planOnlySeat(grant)
       ) {
         const actorUserId =
           args.actor.userId ??
@@ -125,13 +123,7 @@ export async function getCommunityChannelCapabilities(args: {
         const held = actorUserId
           ? await heldTiers(args.ctx, args.channel.communityId, actorUserId)
           : null;
-        hasGrant = Boolean(
-          held?.tiers.some((tier) =>
-            tier.podChannelIds.some(
-              (channelId: any) => normalizeIdValue(channelId) === normalizeIdValue(args.channel._id),
-            ),
-          ),
-        );
+        hasGrant = Boolean(held && tiersIncludePod(held.tiers, args.channel._id));
       }
     }
   }

@@ -458,7 +458,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
     const clean = new URL(window.location.href);
     clean.searchParams.delete("intent");
     window.history.replaceState(window.history.state, "", clean);
-    if (data.viewer.state !== "visitor" || data.viewer.has_paid_subscription || !data.available) return;
+    if (data.viewer.state !== "visitor" || data.viewer.can_rejoin_on_app || data.viewer.has_paid_subscription || !data.available) return;
     if (data.gate !== "join" && data.gate !== "request_access") return;
     void join();
   }, [incomingHash, initialCheckoutParam, intent, data, props.session, props.sessionCheckPending, join]);
@@ -693,6 +693,17 @@ function CommunityOffer(props: Props & { subject: string | null }) {
       return <Card title="Not this time" note={until ? `The host declined your request. You can ask again on ${until}.` : "The host declined your request."} />;
     }
 
+    if (viewer?.state === "visitor" && viewer.can_rejoin_on_app) {
+      return (
+        <Card title="Welcome back" note="Your purchase still gives you access. You can return without paying again.">
+          <button type="button" className="cl-primary" disabled={phase.kind === "busy" || props.sessionCheckPending} onClick={() => void join()}>
+            {phase.kind === "busy" ? "Returning…" : "Return to community"}
+          </button>
+          {errorLine}
+          {footer}
+        </Card>
+      );
+    }
     // A saved landing link must never silently select a different price.
     if ((requestedPlan !== null || requestedPeriod !== null) && !requestedOffer &&
         !d.app_checkout && !d.paid_joins_closed && (d.gate === "checkout" || d.gate === "join")) {

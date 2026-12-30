@@ -166,7 +166,7 @@ export function useCommunitySettingsGovernanceController<SessionT extends Sessio
     const communityId = current.activeCommunityId;
     if (!session || !communityId) return;
 
-    const confirmed = await current.confirmAction("Leave this community? You will lose access immediately.", "Leave");
+    const confirmed = await current.confirmAction("Leave this community? Access ends immediately. If you pay through another service, cancel there separately.", "Leave");
     if (!confirmed) return;
     current.setCommunityMemberSettingsError(null);
     current.setIsLeavingCommunity(true);

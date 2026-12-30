@@ -25,6 +25,7 @@ export type CommunityLandingViewer = {
   setup_required: boolean;
   has_paid_subscription?: boolean;
   can_upgrade_direct?: boolean;
+  can_rejoin_on_app?: boolean;
 };
 
 export type PublicCourse = {

@@ -7,7 +7,6 @@ import { communitySubscriptionBlocksCheckout } from "./communitySubscriptionLife
 import {
   deriveCommunityFunnelAction,
   derivePublicCommunityAdmissionProjection,
-  type CommunityFunnelAction,
 } from "../shared/communityJoinPolicy";
 import { buildCommunityFunnelPrimaryActionView, deriveCommunityFunnelUiMode, type CommunityCheckoutResult } from "../shared/communityFunnelUi";
 import {
@@ -98,16 +97,8 @@ async function doorstepHost(ctx: any, ownerId: any): Promise<{ name: string } | 
 export type CommunityAppJoinViewerState = "member" | "pending" | "denied" | "blocked" | "visitor";
 
 export async function communityAppJoinProjection(ctx: any, community: CommunityLike, userId: any | null) {
-  const policyGate: CommunityFunnelAction = deriveCommunityFunnelAction({ entry_policy: resolveCommunityEntryPolicy(community) });
-  // One door: someone who left while the community's app still reports their
-  // purchase is offered Join, not a second payment (joinPublicCommunityInternal).
-  const rejoinOnApp = userId && policyGate !== "join"
-    ? rejoinsOnAppPurchase(
-      pickMostRelevantCommunityMembership((await ctx.db.query("communityMemberships")
-        .withIndex("by_community_user", (q: any) => q.eq("communityId", community._id).eq("userId", userId)).collect()) as CommunityMembershipLike[]),
-      await hasActiveAppGrant(ctx, community._id, userId))
-    : false;
-  const gate: CommunityFunnelAction = rejoinOnApp ? "join" : policyGate;
+  let gate = deriveCommunityFunnelAction({ entry_policy: resolveCommunityEntryPolicy(community) });
+  let rejoinOnApp = false;
   let viewer: null | {
     state: CommunityAppJoinViewerState;
     can_request_again: boolean;
@@ -115,6 +106,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
     setup_required: boolean;
     has_paid_subscription?: boolean;
     can_upgrade_direct?: boolean;
+    can_rejoin_on_app?: boolean;
   } = null;
   let admission = derivePublicCommunityAdmissionProjection({ access: null });
   if (userId) {
@@ -123,6 +115,10 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
       .withIndex("by_community_user", (q: any) => q.eq("communityId", community._id).eq("userId", userId))
       .collect()) as CommunityMembershipLike[];
     const relevantMembership = pickMostRelevantCommunityMembership(memberships);
+    // An active outside purchase can restore a voluntary departure. A plain
+    // open community also has a join gate, so never infer this from the gate.
+    rejoinOnApp = rejoinsOnAppPurchase(relevantMembership, await hasActiveAppGrant(ctx, community._id, userId));
+    if (rejoinOnApp) gate = "join";
     const access = await mapCommunityAccessRow({ ctx, community, membership: relevantMembership, userId });
     admission = derivePublicCommunityAdmissionProjection({ access });
     const setup = await loadAccountSetupStatusForUserId(ctx, userId);
@@ -160,9 +156,12 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
       setup_required: accountSetupBlocksJoining(setup),
       has_paid_subscription: hasPaidSubscription,
       can_upgrade_direct: canUpgradeDirect,
+      ...(rejoinOnApp && state === "visitor" && { can_rejoin_on_app: true }),
     };
   }
-  const offers = await communityOffers(ctx, community, gate, { viewer, userId });
+  const offers = rejoinOnApp
+    ? { primary: null, resume: false, plans: [] }
+    : await communityOffers(ctx, community, gate, { viewer, userId });
   const privateDoor = community.exclusiveCheckout;
   const held = privateDoor && userId && viewer?.state === "member" && viewer.has_paid_subscription
     ? await heldTiers(ctx, community._id, userId, "polynet") : null;
@@ -217,7 +216,7 @@ export async function communityAppJoinProjection(ctx: any, community: CommunityL
     ...(purchased && { member_start: { plan: purchased.name, pod_slug: podSlug } }),
     ...(offers.resume && { resume_checkout: true }),
     available: communityIsActive(community) && community.pendingLaunchMonthlyCents == null,
-    action_label: action.label,
+    action_label: viewer?.can_rejoin_on_app ? "Return to community" : action.label,
     plans: offers.plans,
     viewer,
     // Join's click accepts these (acceptCommunityJoin records it); the page links them.

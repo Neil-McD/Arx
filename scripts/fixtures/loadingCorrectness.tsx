@@ -1925,6 +1925,40 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       }
     });
   }
+  for (const intent of ["member", "join", "saved-plan"]) {
+    await test("outside buyer returns · " + intent, async () => {
+      const before = location.href;
+      const app = "app_" + "9".repeat(20);
+      const writes = () => pending.filter(p => ["joinCommunityFromLanding", "startCommunityLandingCheckout"].includes(p.kind));
+      try {
+        const params = new URLSearchParams({ app, plan: "cris", period: "monthly" });
+        if (intent !== "saved-plan") params.set("intent", intent);
+        history.replaceState(null, "", "/c/swim?" + params);
+        flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={session("buyer")} />));
+        await tick();
+        pending.find(p => p.kind === "fetchCommunityLanding")!.resolve({
+          ok: true, available: true, signed_in: true, gate: "join", events: [], plans: [],
+          community: { name: "Swim", slug: "swim", member_count: 1, courses: [] },
+          viewer: { state: "visitor", can_rejoin_on_app: true },
+          return_app: { app_id: app, name: "Swim Club", url: "https://join.swim.example" },
+        });
+        await tick();
+        const button = Array.from(document.querySelectorAll<HTMLButtonElement>(".cl-page button"))
+          .find(b => b.textContent === "Return to community");
+        assert(button && !writes().length, "return must be offered and voluntary");
+        button!.click();
+        await tick();
+        assert(writes().length === 1 && writes()[0].kind === "joinCommunityFromLanding", "return started checkout or repeated");
+        if (intent === "member") {
+          writes()[0].resolve({ outcome: "paid_plan_required" });
+          await tick();
+          assert(document.body.innerText.includes("Check access again") && writes().length === 1, "stale grant must not start a purchase");
+        }
+      } finally {
+        history.replaceState(null, "", before);
+      }
+    });
+  }
   for (const scenario of ["paid", "member", "canceled", "campaign sign-in canceled", "missing", "period", "callback", "closed"] as const) {
     await test("founder site · " + scenario, async () => {
       const before = location.href;

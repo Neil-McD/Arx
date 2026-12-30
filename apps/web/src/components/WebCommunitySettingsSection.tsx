@@ -706,7 +706,7 @@ function CommunityMemberSettingsSection({
       <CommunityMyPlanSection communityId={activeCommunity.id} session={session} ensureSession={ensureSession} />
       <MemberBillingSettings session={session} ensureSession={ensureSession} communityId={activeCommunity.id} freeLeave={
         <SettingsGroup label="Leave community" tone="danger">
-          <SettingsRow label={activeCommunity.name} help="Leaving ends your access immediately.">
+          <SettingsRow label={activeCommunity.name} help="Leaving ends access immediately. Subscriptions bought elsewhere keep renewing until you cancel with the seller.">
             <SettingsButton variant="danger" disabled={state.isLeavingCommunity} onClick={() => void actions.handleLeaveCommunity()}>
               {state.isLeavingCommunity ? "Leaving…" : "Leave"}
             </SettingsButton>

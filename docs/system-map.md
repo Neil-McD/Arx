@@ -517,7 +517,14 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `WebCommunityLandingPage` routes this intent to `ConnectedMemberEntry` before any
   checkout code runs. The public app ID identifies a registered return app. Only
   the current Polynet session and native community access decision can open chat.
-  Sign-in and account setup preserve the member-only intent.
+  Sign-in and account setup preserve the member-only intent. A signed-in
+  buyer who can rejoin on a current app purchase sees Return to community
+  on both member and saved plan links. Joining requires an explicit click.
+  The checkout service independently refuses a second purchase for that
+  buyer. Leaving PolyNet does not cancel an outside subscription.
+  Connected-app pod grants and the room itself recheck plan-only seats
+  against current tiers even before a delayed payment notice or seat sync.
+  Independent host and paid seats survive loss of the plan.
 - **Sign in with Polynet** uses PKCE at `/oauth/authorize` and
   `POST /apps/v1/oauth/token`. Confidential apps can omit scope for identity-only sign-in.
   Delegation requires `member:read`. Both optional grants, `member:write` and
