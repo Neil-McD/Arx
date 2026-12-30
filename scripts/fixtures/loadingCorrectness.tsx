@@ -1763,7 +1763,7 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
     assert(document.body.innerText.includes("Copy setup prompt"), "optional setup unreachable");
     assert(!pending.some(p => p.kind === "recordCommunityLandingVisit"), "founder verification counted as a visitor");
   });
-  for (const outcome of ["sign-in", "approval", "withdrawal", "manual", "race", "declined", "switch", "paid"] as const) {
+  for (const outcome of ["sign-in", "approval", "withdrawal", "manual", "race", "declined", "switch", "paid", "external"] as const) {
     await test(`community request · ${outcome} while waiting on an invite`, async () => {
       const before = location.href;
       const globals = window as any;
@@ -1786,6 +1786,35 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
         return { localQueryResult: () => result, onUpdate: (fn: () => void) => { emit = fn; return () => {}; } };
       };
       try {
+        if (outcome === "external") {
+          history.replaceState(null, "", "/c/swim");
+          const external = (state: string) => ({ ...offer(state), gate: "checkout", paid_joins_closed: true });
+          flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={member} />));
+          await tick();
+          reads()[0].resolve(external("visitor"));
+          await tick();
+          assert(emit && button("Check access again") && document.querySelector('.cl-card a[href="/settings/account"]'),
+            "a signed-in buyer waiting on the seller had no recovery path");
+          button("Check access again")!.click();
+          await tick();
+          reads().at(-1)!.reject(new Error("offline"));
+          await tick();
+          assert(document.querySelector(".cl-card [role=alert]") && button("Check access again"), "missing retry");
+          button("Check access again")!.click();
+          await tick();
+          reads().at(-1)!.resolve(external("visitor"));
+          await tick();
+          assert(document.querySelector(".cl-card [role=status]")?.textContent?.includes("Still waiting"), "silent recheck");
+          result = { can_enter_community: true };
+          emit!();
+          await tick();
+          assert(reads().length === 4 && !button("Open community"), "live signal bypassed the membership read");
+          reads().at(-1)!.resolve(external("member"));
+          await tick();
+          assert(button("Open community") && !button("Check access again"), "access failed to refresh");
+          assert(!pending.some(p => ["joinCommunityFromLanding", "startCommunityLandingCheckout"].includes(p.kind)), "payment repeated");
+          return;
+        }
         if (outcome === "sign-in") {
           history.replaceState(null, "", "/c/swim?ref=invite");
           flushSync(() => root.render(<WebCommunityLandingPage communitySlug="swim" session={null} />));
@@ -1952,7 +1981,15 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
           await loadOffer(back, scenario === "member");
           assert(!checkouts().length, "return opened another checkout");
         }
+        if (scenario === "canceled") {
+          const back = document.querySelector<HTMLAnchorElement>("#membership a[referrerpolicy=no-referrer]");
+          const returnUrl = new URL(back!.href);
+          assert(returnUrl.origin + returnUrl.pathname === callback && returnUrl.searchParams.get("error") === "access_denied" &&
+            returnUrl.searchParams.get("state") === new URLSearchParams(link.hash.split("?")[1]).get("state") &&
+            !returnUrl.searchParams.has("code"), "cancel lost the original website");
+        }
         if (scenario === "member") {
+          assert(card().querySelector('a[href="/c/swim/settings"]'), "existing payer has no plan management path");
           const next = card().querySelector<HTMLAnchorElement>("a.cl-primary");
           assert(next?.pathname === "/oauth/authorize" && next.textContent?.includes("Continue sign-in") &&
             new URLSearchParams(next.search).get("redirect_uri") === callback &&

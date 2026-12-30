@@ -1,5 +1,5 @@
 // The same hosted release for Studio prompts and the MCP registration result.
-export const APP_SDK_INSTALL = "npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz";
+export const APP_SDK_INSTALL = "npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.1.tgz";
 
 export const BROWSER_APP_SETUP = 'Install with ' + APP_SDK_INSTALL + '. For an empty project, copy index.html, landing.js, landing.css and dist/ from the installed package to the site root, set YOUR-SLUG in landing.js and register /. Use @polynet/app-sdk/browser and app.ready() on the exact registered callback. Keep the site on its own host and HTTPS domain. Use app.signIn() for returning members, free joins or requests. Build paid buttons only from state.config.admission.plans. Show each title, price and period. Ask only for member:read on a basic landing page. On a deliberate click use app.join({ plan: offer.key, billingPeriod: offer.billing_period }) in the same tab. Handle canceled, closed and unavailable offers. Show member features only on state.status === "member" with live state.me.access.grants. Never put a server key in the browser.';
 

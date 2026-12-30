@@ -14,6 +14,8 @@ test("the first prompt can be copied before registration without member, plan or
   const prompt = buildAppInstallPrompt({ requestId, community: "studio-club", webOrigin: "https://polynet.ai" });
   expect(prompt).toContain("https://www.polynet.ai/runtime/mcp");
   expect(prompt).toContain("checkout.plans");
+  expect(prompt.indexOf("No app or SDK")).toBeLessThan(prompt.indexOf("polynet_connect_app"));
+  expect(prompt).toContain("Never spend this setup on localhost");
   expect(prompt).toContain("checkout.checkExternal");
   expect(prompt).toContain("occurred_at_ms");
   expect(prompt).toContain("app.join({ plan: offer.key");

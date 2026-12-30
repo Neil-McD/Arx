@@ -147,7 +147,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
     const open = editing?.appId === app.app_id && editing.field === field;
     return (
       <SettingsRow label={isApp ? "App address" : "Webhook"}
-        help={open ? undefined : value ?? (isApp ? "Not set: no link in your community yet." : "Not set.")}
+        help={open ? undefined : value ?? (isApp ? "Optional. Add an address to show this app in member navigation." : "Not set.")}
         stacked={open}>
         {open ? (
           <span className="settings-v1-inline-edit">
@@ -368,7 +368,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
               onChange={(event) => setAdding({ ...adding, name: event.target.value })} />
           </SettingsRow>
           {adding.mode === "public" ? (
-            <SettingsRow label="Website URL" htmlFor="app-origin" help="Your site's exact address (e.g. https://eoncity.io). No secrets or backend required.">
+            <SettingsRow label="Website URL" htmlFor="app-origin" help="Use the final website address after redirects. Add a member link later under Manage → App address.">
               <input id="app-origin" className="settings-v1-input" value={adding.originUrl} placeholder="https://your-world.com" inputMode="url"
                 onChange={(event) => setAdding({ ...adding, originUrl: event.target.value })} />
             </SettingsRow>

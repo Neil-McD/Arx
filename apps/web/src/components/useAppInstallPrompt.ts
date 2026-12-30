@@ -31,6 +31,6 @@ export function useAppInstallPrompt(communityId: string, community: string | und
     label: state === "copying" ? "Preparing…" : state === "ready" ? "Copy again" : "Copy setup prompt",
     help: state === "error" ? "The prompt isn’t ready. Check your sign-in and copy it again."
       : state === "ready" ? "Copied. Paste it into your coding agent in the app’s project. This prompt is valid for one hour."
-      : "Paste into your coding agent to connect your website or app. For one hour it can register one app, including a server that manages paid access. Keys stay on your server.",
+      : "Paste into your coding agent. A landing page can use a simple link. If needed, this prompt can connect one app for an hour, including a server that manages paid access.",
   };
 }

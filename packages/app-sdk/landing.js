@@ -38,7 +38,12 @@ async function start() {
   const app = connect({ community, scopes: ["member:read"] });
   const state = await app.ready();
   if (state.status === "unconfigured") return unavailable("This site isn’t connected to PolyNet yet.");
-  if (state.status === "error") return unavailable("Couldn’t verify your membership. If you paid, sign in with your purchase email.");
+  if (state.status === "error") {
+    if (!state.config) return unavailable("Couldn’t connect. Check the site address and network, then try again.");
+    message.textContent = "We couldn’t verify your membership. If you paid, sign in again with the same email. Don’t pay again.";
+    actions.append(action("Sign in again", () => app.signIn()));
+    return;
+  }
   title.textContent = document.title = state.config.community.name;
   const { admission } = state.config;
   if (state.status === "member") {
@@ -47,13 +52,22 @@ async function start() {
     const link = document.createElement("a");
     link.textContent = "Open community";
     link.href = admission.join_url + "/home";
-    actions.append(link, action("Sign out", async () => { await app.signOut(); location.reload(); }, true));
+    actions.append(link);
+    if (admission.selling) {
+      const settings = document.createElement("a");
+      settings.className = "secondary";
+      settings.textContent = "Manage plan";
+      settings.href = admission.join_url + "/settings";
+      actions.append(settings);
+    }
+    actions.append(action("Sign out", async () => { await app.signOut(); location.reload(); }, true));
     return;
   }
   const signIn = () => app.signIn();
   if (state.status === "denied") {
-    message.textContent = "Sign-in was canceled. If you already paid, sign in again to continue.";
+    message.textContent = "You canceled. If you already paid, sign in to continue.";
     actions.append(action("Sign in", signIn));
+    if (admission.selling) actions.append(action("View plans", () => location.reload(), true));
     return;
   }
   if (admission.selling) {

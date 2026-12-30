@@ -751,6 +751,29 @@ describe("founder-hosted offers", () => {
     });
   });
 
+  test("only campaign parameters and DE UUIDs cross to PolyNet, outside the consent fragment", async () => {
+    const { app, browser } = setup();
+    const cid = "123e4567-e89b-42d3-a456-426614174000";
+    const tags = { utm_source: "youtube", utm_medium: "video", utm_campaign: "My launch", utm_content: "clip-1",
+      de_aid: cid, de_cid: cid };
+    browser.setUrl(origin + "/start?" + new URLSearchParams({ ...tags, ref: "private", email: "person@example.org",
+      checkout: "canceled", app: "other", plan: "pro", period: "annual", state: "site", redirect_uri: "https://other.example" }));
+    const url = await app.join({ plan: "member" });
+    expect(Object.fromEntries(url.searchParams)).toEqual({ ...tags, plan: "member", period: "monthly", app: "app_" + "a".repeat(20) });
+    expect(url.hash).not.toMatch(/youtube|utm_|de_cid/);
+    expect((await app.signIn()).searchParams.get("de_cid")).toBe(cid);
+  });
+
+  test("malformed, duplicate, overlong or disabled campaign data stays private", async () => {
+    const { app, browser, storage, fetch } = setup();
+    browser.setUrl(origin + "/?de_aid=invalid&de_cid=x&utm_source=a&utm_source=b&utm_medium=me%40test.org&utm_content=%0Aone%0Atwo&utm_campaign=" + "a".repeat(81));
+    const expected = ["plan", "period", "app"];
+    expect([...(await app.join({ plan: "member" })).searchParams.keys()]).toEqual(expected);
+    browser.setUrl(origin + "/?utm_source=youtube");
+    const disabled = connect({ community: "studio", ...browser, storage, fetch, forwardCampaign: false });
+    expect([...(await disabled.join({ plan: "member" })).searchParams.keys()]).toEqual(expected);
+  });
+
   test.each(["closed", "delisted", "external", "bad link", "wrong period"])("refresh before navigation catches %s", async (change) => {
     const { app, config, browser, storage, fetch } = setup();
     expect((await app.ready()).status).toBe("guest");

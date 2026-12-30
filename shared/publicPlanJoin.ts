@@ -52,3 +52,17 @@ export function rememberAuthorization(appId: string, slug: string, path: string,
 export function isPlanJoin(hash: string) {
   return hash.startsWith(JOIN_PREFIX);
 }
+
+// Cancel is a voluntary return, never an authorization. Revalidate even a
+// stored sign-in-first request against this public app's current callbacks.
+export function canceledPlanReturn(path: string | null, appId: string | null, callbacks?: readonly string[]) {
+  const prefix = "/oauth/authorize?";
+  if (!path?.startsWith(prefix)) return null;
+  const query = path.slice(prefix.length);
+  if (!planAuthorizationPath(JOIN_PREFIX + query, appId, callbacks)) return null;
+  const params = new URLSearchParams(query);
+  const target = new URL(params.get("redirect_uri")!);
+  target.searchParams.set("error", "access_denied");
+  target.searchParams.set("state", params.get("state")!);
+  return target.href;
+}

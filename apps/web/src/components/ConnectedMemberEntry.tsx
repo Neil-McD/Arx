@@ -21,6 +21,19 @@ export function memberDestination(page: Viewer | null, app: string) {
   return "unmatched";
 }
 
+// The buyer can arrive before the seller's verified event. Neither the
+// account switch nor the retry may start a second checkout.
+export function PurchaseRecovery({ checking, retry }: { checking?: boolean; retry: () => void }) {
+  return (
+    <>
+      <button type="button" className="cl-secondary" disabled={checking} onClick={retry}>
+        {checking ? "Checking…" : "Check access again"}
+      </button>
+      <a className="cl-link" href={buildSettingsPath("account")}>Check email or sign out</a>
+    </>
+  );
+}
+
 export function ConnectedMemberEntry({ communitySlug, search, session, sessionCheckPending }: Props) {
   const community = communitySlug.toLowerCase();
   const app = search.getAll("app").length === 1 ? search.get("app") ?? "" : "";
@@ -63,8 +76,7 @@ export function ConnectedMemberEntry({ communitySlug, search, session, sessionCh
           </> : <>
             <h1>Check your account</h1>
             <p>This Polynet account doesn’t have access. Use the email you verified with {name}. If you already paid, you don’t need to buy again.</p>
-            <a className="cl-secondary" href={buildSettingsPath("account")}>Check email or sign out</a>
-            <button className="cl-link" onClick={() => window.location.reload()}>Check access again</button>
+            <PurchaseRecovery retry={() => window.location.reload()} />
           </>}
       </div>
     </main>

@@ -2,7 +2,7 @@ import { buildCommunityTabPath } from "../../../../shared/webAppRouteState";
 import { communityCheckoutReturnId } from "../../../../shared/publicEntryRoute";
 import { visitorJoinLabel } from "../../../../shared/communityFunnelUi";
 import { isValidCommunitySlug } from "../../../../shared/communitySlug";
-import { isPlanJoin, pendingAuthorization, planAuthorizationPath, rememberAuthorization } from "../../../../shared/publicPlanJoin";
+import { canceledPlanReturn, isPlanJoin, pendingAuthorization, planAuthorizationPath, rememberAuthorization } from "../../../../shared/publicPlanJoin";
 import { MEMBER_BILLING_PATH } from "../../../../shared/memberBilling";
 // A community's landing page, /c/<slug> (Neil, Nov 13; mock: "Community
 // landing page"). It replaces sending visitors to the community's site: the
@@ -15,7 +15,7 @@ import { APP_ADMISSION_TIMEOUT_MS, withAsyncDeadline } from "../../../../shared/
 import { resolveAuthSubject, type AuthSessionLike } from "../../../../shared/authSession";
 import type { CommunityAccess } from "../../../../shared/communityTypes";
 import { useLiveQuery } from "../../../../shared/liveQuery";
-import { ConnectedMemberEntry } from "./ConnectedMemberEntry";
+import { ConnectedMemberEntry, PurchaseRecovery } from "./ConnectedMemberEntry";
 import { CommunityAvatar } from "../../../../shared/CommunityAvatar";
 import { OfferGallery, offerSlides } from "./CommunityOfferMedia";
 import { CommunityOfferMap } from "./CommunityOfferMap";
@@ -268,12 +268,13 @@ function CommunityOffer(props: Props & { subject: string | null }) {
         return null;
       }
       setPage(next ?? "missing");
-      setRequestCheck(reason === "request" && next?.viewer?.state === "pending" ? "pending" : "idle");
+      const stillWaiting = next?.viewer?.state === "pending" || (next?.paid_joins_closed && next.viewer?.state === "visitor");
+      setRequestCheck(reason === "request" && stillWaiting ? "pending" : "idle");
       return next;
     } catch {
       if (read !== latestRead.current) return null;
       setRequestCheck("idle");
-      if (reason === "request") setError("Couldn’t check your request. Try again.");
+      if (reason === "request") setError("Couldn’t check access. Try again.");
       setPage((current) => (current && typeof current === "object" ? current : "unreachable"));
       return null;
     }
@@ -290,17 +291,21 @@ function CommunityOffer(props: Props & { subject: string | null }) {
 
   const data = page && typeof page === "object" ? page : null;
 
-  // Watch only while an applicant is waiting. A change (including the first
-  // live answer) prompts a fresh offer read. A cached signal never grants entry.
-  const waiting = data?.viewer?.state === "pending" && data.signed_in && !props.sessionCheckPending && !returnSessionId;
+  // A payment report may arrive after sign-in. A live signal only triggers
+  // a fresh offer read, never admission or a purchase.
+  const waitingForSeller = Boolean(data?.paid_joins_closed && data.gate === "checkout" &&
+    data.viewer?.state === "visitor" && !data.viewer.setup_required && !data.viewer.has_paid_subscription);
+  const waiting = (data?.viewer?.state === "pending" || waitingForSeller) && data?.signed_in &&
+    !props.sessionCheckPending && !returnSessionId;
   const access = useLiveQuery<CommunityAccess | null>(props.session, "communityAccessQueries:getMyCommunityAccessBySlug",
     waiting && props.subject ? { authSubject: props.subject, communitySlug: slug } : null);
   useEffect(() => {
     if (!waiting || phase.kind !== "idle" || access.data === undefined) return;
-    if (access.data?.join_request_status !== "pending" || access.data.entry_policy === "paid_subscription") {
+    if (waitingForSeller ? access.data?.can_enter_community :
+        access.data?.join_request_status !== "pending" || access.data.entry_policy === "paid_subscription") {
       void load("request");
     }
-  }, [waiting, access.data, phase.kind, load]);
+  }, [waiting, waitingForSeller, access.data, phase.kind, load]);
 
   useEffect(() => {
     if (data) document.title = `${data.community.name} · Polynet`;
@@ -475,6 +480,10 @@ function CommunityOffer(props: Props & { subject: string | null }) {
   const viewer = data!.viewer;
   const hereNow = `/c/${slug}${window.location.search}`;
   const joinReturn = joinReturnPath(slug);
+  const canceledReturn = initialCheckoutParam === "canceled" && !storageFailed
+    ? canceledPlanReturn(oauthReturnPath, requestedAppId, callbacks) ??
+      (returnApp?.app_id === requestedAppId ? returnApp.url : null)
+    : null;
   const joinCard = renderJoinCard();
   const showOwnerNote = data!.is_owner && (!c.about || !c.banner_url || !c.one_liner);
 
@@ -635,6 +644,9 @@ function CommunityOffer(props: Props & { subject: string | null }) {
               <a className="cl-primary" href={oauthReturnPath} onClick={clearStoredOAuthReturn}>
                 Continue sign-in{returnApp ? ` to ${returnApp.name}` : ""}
               </a>
+              {viewer.has_paid_subscription && requestedOffer && !d.paid_joins_closed && !d.app_checkout && !d.is_owner && (
+                <a className="cl-secondary" href={`/c/${encodeURIComponent(slug)}/settings`}>Manage plan in Settings</a>
+              )}
               <button type="button" className="cl-secondary" onClick={openCommunity}>Open community</button>
             </>
           ) : returnApp ? (
@@ -693,6 +705,17 @@ function CommunityOffer(props: Props & { subject: string | null }) {
       </Card>;
     }
     if (d.gate === "checkout") {
+      if (d.paid_joins_closed && d.signed_in) return (
+        <Card
+          title={requestCheck === "checking" ? "Checking membership…" : requestCheck === "pending" ? "Still waiting for access" : "Check your membership"}
+          note={requestCheck === "pending"
+            ? "If your access doesn’t arrive, contact the seller with your receipt. Don’t pay again."
+            : "We haven’t found access for this account yet. If you just paid, give the seller time to confirm it. Use the email you paid with. Don’t pay again."}
+        >
+          <PurchaseRecovery checking={requestCheck === "checking" || props.sessionCheckPending} retry={() => void load("request")} />
+          {errorLine}
+        </Card>
+      );
       if (d.paid_joins_closed) return (
         <Card title="Already purchased?" note="Sign in with the email you used to pay. The host handles purchases and billing outside Polynet.">
           {signInLine}
@@ -841,6 +864,11 @@ function CommunityOffer(props: Props & { subject: string | null }) {
           </div>
           <aside className="offer-membership" aria-label="Membership" id="membership">
             <CommunityOfferMap key={slug} page={data!} />
+            {canceledReturn && (
+              <a className="cl-secondary" href={canceledReturn} referrerPolicy="no-referrer" onClick={clearStoredOAuthReturn}>
+                Back to {new URL(canceledReturn).host}
+              </a>
+            )}
             {joinCard}
           </aside>
           <div className="offer-about">

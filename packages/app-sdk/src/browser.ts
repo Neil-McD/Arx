@@ -130,6 +130,8 @@ export type BrowserConnectConfig = {
    * `localStorage`). Defaults to `true`. Set `false` for memory-only sessions.
    */
   persistSession?: boolean;
+  /** Send only supported campaign tags and DE tracking UUIDs on explicit navigation. */
+  forwardCampaign?: boolean;
   fetch?: typeof fetch;
   storage?: Storage;
   location?: Location;
@@ -359,6 +361,22 @@ function timingSafeEqual(a: string, b: string): boolean {
   let diff = 0;
   for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+// Keep the query boundary narrow. In particular, never forward a site's
+// arbitrary ref, return URL, checkout selection, sign-in code or draft data.
+function forwardCampaign(search: string, destination: URL) {
+  const params = new URLSearchParams(search);
+  for (const key of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "de_aid", "de_cid"]) {
+    const values = params.getAll(key);
+    if (values.length !== 1) continue;
+    const value = values[0].trim();
+    if (key.startsWith("de_")) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) continue;
+    } else if (!value || value.length > (key === "utm_source" || key === "utm_medium" ? 64 : 80) ||
+               /[\u0000-\u001f\u007f@]|:\/\/|(?:psk_|pmem_|whsec_)/i.test(value)) continue;
+    destination.searchParams.set(key, value);
+  }
 }
 
 function cleanReturnToFromLocation(loc: Location): string {
@@ -1119,6 +1137,7 @@ export function connect(config: BrowserConnectConfig): PolynetBrowserClient {
     // founder's origin. The fragment contains only public OAuth parameters.
     if (checkout) checkout.hash = "polynet-join?" + authorize.searchParams.toString();
     const url = checkout ?? authorize;
+    if (config.forwardCampaign !== false && loc?.search) forwardCampaign(loc.search, url);
     if (loc && typeof loc.assign === "function") loc.assign(url.toString());
     return url;
   }

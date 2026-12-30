@@ -536,6 +536,10 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   The browser SDK’s `app.join` uses `shared/publicPlanJoin.ts` on the hosted
   confirmation page to continue to existing OAuth consent after verified
   access. The founder keeps hosting, domain, verifier and private drafts.
+  The SDK forwards only supported campaign fields. Canceled checkouts can
+  return to the registered site without a code. Seller confirmation triggers
+  a fresh access read. A website registration alone creates no sidebar link.
+  An explicit app address publishes a member destination.
   [Browser starter and guide](product/guides/build-a-connected-member-app.md)
 - **Public browser apps** use `GET /apps/v1/public/config?community=<slug>`
   from a registered origin. Discovery varies by origin and caches for 60 seconds.

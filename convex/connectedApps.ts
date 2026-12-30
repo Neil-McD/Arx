@@ -277,24 +277,22 @@ async function upsertPublicApp(ctx: MutationCtx, userId: Id<"users">, communityI
   if (!appName) throw new Error("connected_app_name_required");
   const redirectUrls = normalizeRedirectUrls([...(existing?.redirectUrls ?? []), ...redirects])!;
   const appId = existing?.appId ?? `app_${randomToken(10)}`;
-  const defaultAppUrl = webhookUrlIsAllowed(origin) ? origin : undefined;
+  // A sign-in origin may be a sales page. Only a manager setting the
+  // member-facing app address should place it in community navigation.
   const now = Date.now();
   if (!existing) {
     await ctx.db.insert("connectedApps", {
       appId, communityId, name: appName, clientKind: "public", allowedOrigins: [origin], redirectUrls,
       memberCursorKey: crypto.randomUUID(),
-      ...(defaultAppUrl ? { appUrl: defaultAppUrl } : {}),
       secretHint: "", createdByUserId: userId, createdAt: now, updatedAt: now,
     });
   } else if (
     existing.name !== appName ||
-    existing.redirectUrls?.length !== redirectUrls.length ||
-    (!existing.appUrl && defaultAppUrl)
+    existing.redirectUrls?.length !== redirectUrls.length
   ) {
     await ctx.db.patch(existing._id, {
       name: appName,
       redirectUrls,
-      ...(!existing.appUrl && defaultAppUrl ? { appUrl: defaultAppUrl } : {}),
       updatedAt: now,
     });
   }
@@ -458,7 +456,7 @@ export const connectPublicAppInternal = internalMutation({
       const app = await upsertPublicApp(ctx, user._id, community._id, args.origin, redirects, args.name);
       const webOrigin = publicAppOrigin();
       const apiOrigin = webOrigin;
-      const options = { community: slug, apiOrigin, redirectUri: redirects[0] };
+      const options = { community: slug, apiOrigin, redirectUri: redirects[0], scopes: ["member:read"] };
       return {
         community: { slug, name: community.name, created: !existing }, app,
         api_origin: apiOrigin, web_origin: webOrigin,

@@ -21,7 +21,7 @@ p { margin: 1.6rem 0 .9rem }
 button, a { font: inherit; font-weight: 600; cursor: pointer; text-align: center; border: 0; border-radius: .55rem; color: #fff; background: #175a4c; text-decoration: none; min-height: 46px; padding: .7rem 1.3rem }
 button:hover, a:hover { background: #0d3f35 }
 button:disabled { opacity: .6; cursor: wait }
-button.secondary { color: #175a4c; background: transparent; text-decoration: underline; text-underline-offset: .28em; padding-inline: .15rem }
+button.secondary, a.secondary { color: #175a4c; background: transparent; text-decoration: underline; text-underline-offset: .28em; padding-inline: .15rem }
 button:focus-visible, a:focus-visible { outline: 3px solid #cc680d; outline-offset: 4px }
 .offer button { flex: none }
 @media (max-width: 340px) {

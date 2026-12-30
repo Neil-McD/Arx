@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { DESKTOP_CALLBACK } from "../shared/connectedAppMemberScopes";
-import { pendingAuthorization, planAuthorizationPath, rememberAuthorization } from "../shared/publicPlanJoin";
+import { canceledPlanReturn, pendingAuthorization, planAuthorizationPath, rememberAuthorization } from "../shared/publicPlanJoin";
 import { OAUTH_JOIN_RETURN_STORAGE_KEY } from "../shared/webAppRouteState";
 
 const app = "app_" + "e".repeat(20);
@@ -60,4 +60,15 @@ test("unavailable tab storage cannot silently start a paid return", () => {
   vi.stubGlobal("window", { get sessionStorage() { throw new Error("blocked"); } });
   expect(rememberAuthorization(app, "club", path, true)).toBe(false);
   expect(pendingAuthorization(app, "club", [callback])).toBeNull();
+});
+
+
+test("cancellation returns only state and refusal to an exact, still registered callback", () => {
+  const path = planAuthorizationPath(hash(), app, [callback])!;
+  expect(canceledPlanReturn(path, app, [callback])).toBe(callback + "?error=access_denied&state=" + fields.state);
+  expect(canceledPlanReturn(path, app, [])).toBeNull();
+  expect(canceledPlanReturn(path, app, [callback + "/changed"])).toBeNull();
+  expect(canceledPlanReturn(path, "another", [callback])).toBeNull();
+  expect(canceledPlanReturn(path + "&code=untrusted", app, [callback])).toBeNull();
+  expect(canceledPlanReturn("/login", app, [callback])).toBeNull();
 });

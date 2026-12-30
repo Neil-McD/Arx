@@ -5,7 +5,7 @@ description: Build a landing page on the founder’s domain, browser world, fron
 
 # Build with PolyNet
 
-Start with the founder’s desired outcome. For a link into PolyNet, read the builder’s `plans.json` and use `checkout.join_url` or a returned native `checkout_url`. Skip registration and the SDK if the buyer stays on PolyNet.
+Start with the founder’s desired outcome. For a link into PolyNet, read the builder’s `plans.json` and use `checkout.join_url` or a returned native `checkout_url`. Default to this path when the buyer stays on PolyNet. Skip the SDK and registration. Keep only supported UTM and DE tracking parameters on the link. Use the one-time setup on the final domain only. Preview locally with mock data.
 
 For a signed-in return use a public app on the founder’s own domain. Verify the exact origin after redirects, HTTPS and callback on the founder’s host. Ask before changing DNS or billing. For server-side app sales use an authorized confidential app.
 
@@ -44,7 +44,7 @@ With the official PolyNet MCP (`https://www.polynet.ai/runtime/mcp`):
 ## 4. Non-negotiable invariants
 
 ### For Browser Worlds (`client_kind: "public"`)
-- Install with `npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz`. For an empty project copy `index.html`, `landing.js`, `landing.css` and `dist/` from the package into the site root, replace `YOUR-SLUG` in `landing.js` and serve the callback at `/`.
+- Install with `npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.1.tgz`. For an empty project copy `index.html`, `landing.js`, `landing.css` and `dist/` from the package into the site root, replace `YOUR-SLUG` in `landing.js` and serve the callback at `/`.
 - Use `@polynet/app-sdk/browser` and call `await app.ready()` on the page and callback. Ask for the fewest scopes needed. For free joins, approval and returning members use `app.signIn()`. Render the current offer’s title, price and period. On click use `app.join({ plan: offer.key, billingPeriod: offer.billing_period })` in the same tab. Verify `state.status === "member"` and `state.me.access.grants` before showing member features. Keep drafts private.
 - Always send `credentials: "omit"`; store 4-hour `pmem_` tokens in tab-scoped `sessionStorage` or memory only (never `localStorage` or cookies).
 - Include `https://www.polynet.ai` in your site's CSP `connect-src` header if a CSP is set.

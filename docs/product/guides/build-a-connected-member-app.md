@@ -32,7 +32,9 @@ Its `checkout` describes new joins.
 
 - **Just a link into PolyNet** — use `checkout.join_url` for the membership
   page or a specific `checkout.plans[].checkout_url` for a native offer.
-  A normal link needs no app, key, JavaScript or return callback.
+  Default to this for a marketing page. A normal link needs no app, key,
+  JavaScript or return callback. To preserve campaign attribution, include
+  only supported campaign tags in that link. Never copy the whole query string.
 - **Return to your own site signed in** — use a public browser app below.
 - **External Stripe or Whop** — link only to the seller’s verified checkout.
   No native offer appears for a plan billed elsewhere. Let returning buyers
@@ -66,26 +68,29 @@ copied setup prompt. Use `create_if_missing: false` for an existing community.
 The response includes the registered client, callbacks, `install`, `snippet`
 and current `admission`. Reuse the existing registration for this exact
 origin. A public client has one origin and up to five exact callback paths.
-For development, a separate `http://localhost:5173` origin needs a separate
-registration. Each community can connect up to three apps. Never register
-a wildcard, temporary preview or unrelated site.
+Reserve a copied setup for the final origin. Use `createMockBrowserClient()`
+for local development. A real loopback callback needs its own registration
+and a fresh setup. Each community can connect up to three apps. Never
+register a wildcard, temporary preview or unrelated site. Registration alone
+doesn’t add a website to member navigation. To add a member destination,
+use **Settings → Your app → Manage → App address**.
 
 ## 3. Start with plain HTML or use your own app
 
-**Empty project** — Download the [SDK and starter](https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz).
+**Empty project** — Download the [SDK and starter](https://www.polynet.ai/sdk/polynet-app-sdk-0.3.1.tgz).
 In an empty folder extract the browser files. Set `YOUR-SLUG` in `landing.js`
 and serve that folder at your registered origin. The starter uses `/` as its
 callback and needs no build step.
 
 ```sh
-curl -fsSLo polynet.tgz https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz
+curl -fsSLo polynet.tgz https://www.polynet.ai/sdk/polynet-app-sdk-0.3.1.tgz
 tar -xzf polynet.tgz --strip-components=1 package/index.html package/landing.js package/landing.css package/dist
 ```
 
 **Existing project** — Install the browser SDK.
 
 ```sh
-npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz
+npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.1.tgz
 ```
 
 Add `<div id="membership"></div>` and run the following module on both your
@@ -126,6 +131,17 @@ if (state.status === "member") {
   panel.textContent = "Couldn’t check membership. Please try again.";
 }
 ```
+
+On sign-in or checkout the SDK forwards `utm_source`, `utm_medium`,
+`utm_campaign`, `utm_content` and valid `de_cid` and `de_aid` UUIDs on the
+current page. Keep campaign values public and concise. Set `forwardCampaign:
+false` in `connect` to opt out. Keep all unrelated parameters private.
+
+If a buyer cancels at Stripe, they can retry or go back to the registered
+site. Handle `denied` without assuming a payment succeeded or failed.
+If a seller’s payment is still syncing, offer sign-in with the purchase
+email and a way to recheck access. Never charge again to restore access.
+Send members to their community settings for native plan changes.
 
 `app.join({ plan })` refreshes the offer, then opens the selected plan for
 confirmation in this tab. Supply `billingPeriod` when one key has monthly

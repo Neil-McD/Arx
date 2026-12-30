@@ -4,7 +4,7 @@ Zero-dependency TypeScript clients for a founder’s own website or app.
 PolyNet manages sign-in, membership and live access checks.
 
 ```sh
-npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz
+npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.1.tgz
 ```
 
 ## Put a page on your own domain
@@ -15,7 +15,9 @@ from `/communities/<slug>/builder/plans.json` in PolyNet MCP. No registration ne
 For a signed-in return, use `polynet_connect_app` with your existing community,
 `client_kind: "public"`, exact HTTPS origin and `redirect_paths: ["/"]`.
 Your site handles hosting and HTTPS. Serve the callback directly on the same
-origin. Use a separate client for a local development port.
+origin. Preview locally with `createMockBrowserClient()`. Keep a copied
+one-time setup for the final domain. Registration alone does not add the
+website to member navigation. Add an app address in Settings if needed.
 
 **Plain HTML** — Copy `index.html`, `landing.css`, `landing.js` and `dist/`
 from this package into an empty site folder. Replace `YOUR-SLUG` in
@@ -49,6 +51,12 @@ if (state.status === "member") {
 before sign-in. The base key is `member`. Select a period when a key has
 two prices. On `plan_unavailable` reload the options. Never substitute a
 different plan. Outside Stripe and Whop purchases stay with the merchant.
+
+On a deliberate join or sign-in the SDK forwards only `utm_source`,
+`utm_medium`, `utm_campaign`, `utm_content` and valid `de_aid` / `de_cid`
+UUIDs from the current page. Use `forwardCampaign: false` to disable this.
+Keep personal data out of campaign tags. A canceled checkout can return
+to the registered callback as `denied`, without a code or new membership.
 
 The buyer pays, signs in and consents to your site. A local `returnTo` and
 optional `continuation` (JSON up to 32 KiB) stay in this tab. A payment

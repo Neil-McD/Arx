@@ -385,6 +385,20 @@ test("copy once, connect through the agent, retry with no second app, and verify
   expect((await rpc(ownerId, connect)).structuredContent.code).toBe("connected_app_fingerprint_unavailable");
 });
 
+test("registering or reconnecting a website never publishes a sidebar link without an app address", async () => {
+  const { owner, member, communityId, clientId, registerSite } = await setup();
+  const links = async () => (await member.query(api.connectedApps.listCommunityAppLinks, { communityId })).apps;
+  const webLinks = async () => (await links()).filter(app => app.url.startsWith(origin));
+  expect(await webLinks()).toEqual([]);
+  const setAddress = (appUrl: string) => owner.mutation(api.connectedApps.updateConnectedApp, { communityId, appId: clientId, appUrl });
+  await setAddress(origin + "/members");
+  await registerSite(origin);
+  expect(await webLinks()).toEqual([{ name: "Browser", url: origin + "/members" }]);
+  await setAddress("");
+  await registerSite(origin);
+  expect(await webLinks()).toEqual([]);
+});
+
 test("the copied reference alone cannot connect an app, widen a callback, or create another community", async () => {
   const { begin, inspect, connect, t, member, communityId, ownerId, userId, first, rpc } = await serverSetupFixture();
   await expect(member.mutation(api.connectedApps.beginAppSetup, { communityId, requestId: inspect.setup_id })).rejects.toThrow();
@@ -425,6 +439,8 @@ test("a newer copy replaces the previous setup and a browser install consumes it
   expect(result.isError).toBe(false);
   expect((await rpc(ownerId, browser)).structuredContent.app).toEqual(result.structuredContent.app);
   expect((await rpc(ownerId, { ...browser, redirect_paths: ["/unexpected"] })).isError).toBe(true);
+  expect((await rpc(ownerId, { ...browser, origin: local })).structuredContent.code).toBe("connected_app_setup_required");
+  expect(result.structuredContent.snippet).toContain('"scopes":["member:read"]');
   expect((await rpc(ownerId, { ...connect, setup_id })).structuredContent.code).toBe("connected_app_setup_required");
   expect(await t.run(ctx => ctx.db.query("connectedAppSetups").collect())).toHaveLength(0);
 });
@@ -451,7 +467,7 @@ test("MCP lists connect for a first-time account and atomically creates one cano
     app: { name: input.name, client_id: expect.stringMatching(/^app_/), client_kind: "public",
       allowed_origins: [origin], redirect_urls: [origin + "/"] },
     api_origin: expect.stringMatching(/^https:\/\//), web_origin: expect.stringMatching(/^https:\/\//),
-    install: "npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.0.tgz",
+    install: "npm install https://www.polynet.ai/sdk/polynet-app-sdk-0.3.1.tgz",
     snippet: expect.stringContaining("@polynet/app-sdk/browser"),
   });
   const again = await rpc(first._id, { ...input, redirect_paths: ["/", "/world", "/world"] });
@@ -583,7 +599,7 @@ test("remembered consent never widens scopes and resets on generation bump or us
   // Explicit user_revoked or app generation bump resets remembered consent.
   await t.run(async ctx => {
     const appRow = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", clientId)).unique();
-    expect(appRow?.appUrl).toBe(origin);
+    expect(appRow?.appUrl).toBeUndefined();
     await ctx.db.patch(appRow!._id, { memberSessionGeneration: (appRow!.memberSessionGeneration ?? 0) + 1 });
   });
   expect(await member.query(context, { ...authSite, scope: read })).toMatchObject({ ok: true, already_approved: false });

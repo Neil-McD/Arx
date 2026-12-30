@@ -94,6 +94,13 @@ try {
   assert.equal(await page.getByRole("button").count(), 1);
   assert(await button("Sign in").isVisible());
   await load("paid");
+  await button("View Studio, $32 per month").click();
+  await page.waitForURL(join_url + "?plan=member&period=monthly&app=" + client_id + "#**");
+  const canceled = new URLSearchParams(new URL(page.url()).hash.split("?")[1]);
+  await page.goto(site + "/?error=access_denied&state=" + canceled.get("state"));
+  await button("View plans").click();
+  await button("View Studio, $32 per month").waitFor();
+  assert.equal(grants, 0);
   assert(await button("View Studio, $32 per month").isVisible());
   assert(await button("View Studio, $320 per year").isVisible());
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -117,7 +124,8 @@ try {
   await page.getByRole("link", { name: "Open community" }).waitFor();
   assert.equal(page.url(), site + "/");
   assert.equal(grants, 1);
-  assert.equal(await page.getByRole("link").getAttribute("href"), join_url + "/home");
+  assert.equal(await page.getByRole("link", { name: "Open community" }).getAttribute("href"), join_url + "/home");
+  assert.equal(await page.getByRole("link", { name: "Manage plan" }).getAttribute("href"), join_url + "/settings");
   assert.equal(await page.getByText("View plan").count(), 0);
   await page.reload();
   await button("Sign out").click();
