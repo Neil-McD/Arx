@@ -17,7 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-web-cloudflare-${{ inputs.environment }}
+  # Serialize manual production releases with deploy-production.yml.
+  group: deploy-${{ inputs.environment }}
   cancel-in-progress: false
 
 jobs:
@@ -101,7 +102,7 @@ jobs:
           fi
           npx --yes wrangler@4 deploy "${agent_args[@]}"
 
-          args=(--env "${{ inputs.environment }}" --keep-vars)
+          args=()
           if [ -n "${VITE_CONVEX_URL}" ]; then
             args+=(--var "VITE_CONVEX_URL:${VITE_CONVEX_URL}")
           fi
@@ -111,4 +112,4 @@ jobs:
           if [ -n "${VITE_CONVEX_PUBLIC_KEY}" ]; then
             args+=(--var "VITE_CONVEX_PUBLIC_KEY:${VITE_CONVEX_PUBLIC_KEY}")
           fi
-          npx --yes wrangler@4 deploy "${args[@]}"
+          node scripts/deploy_web_assets.mjs "${{ inputs.environment }}" "" "${args[@]}"

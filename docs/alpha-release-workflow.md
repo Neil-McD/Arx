@@ -24,8 +24,33 @@ Pushing directly to `main` automatically deploys production through
 | Preflight | Required Cloudflare production secrets exist on `polynet-web` and `polynet-agent`; no forbidden staging-only Convex env (`POLYNET_ALLOW_SEED`); edge/agent workers typecheck and web bundle passes budget. |
 | Convex | `npx convex deploy --yes --typecheck enable` to `prod:wry-hawk-715` via `CONVEX_DEPLOY_KEY`. |
 | Agent Worker | `wrangler deploy --config workers/polynet-agent/wrangler.jsonc --env production` deploys `CommunityAgentDO` before `polynet-web`. |
-| Web Worker | `wrangler deploy --env production` deploys `polynet-web` (`apps/web/dist` + `workers/polynet-edge/src/index.ts`) with exact commit SHA build identity. |
+| Web Worker | `scripts/deploy_web_assets.mjs` publishes overlapping asset sets, then switches the entry page and build ID. |
 | Live check | Three consecutive samples ten seconds apart must agree. The version response and entry script must identify the deployed commit. The bundle must use `wry-hawk-715.convex.cloud`. |
+
+### Keeping open tabs working
+
+Cloudflare can [serve related requests from different versions](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/).
+The automatic and manual workflows share a production lock. Both workflows use
+the same release helper. Staging uses its own origin and lock.
+
+1. Read the active index and version and follow hashed asset references on
+   that environment's origin. Check the new graph against the files Vite
+   emitted. Stop for missing files or different bytes at one immutable URL.
+2. Publish the current index and version with both sets of hashed files.
+   The updated edge code is active in this phase. Keep it compatible with the
+   previous page. Allow at least 90 seconds for propagation and require three
+   consecutive ten-second samples of both entry scripts and community chunks.
+   Compare every retained and new file byte for byte before switching.
+3. Publish the new index and version with that same combined file set. The
+   next release retains only its immediate predecessor. Older tabs still
+   depend on client recovery. Identical reruns avoid dropping retained files.
+
+If preparation stalls, the prior page stays selected. Investigate the logged
+URL and rerun the workflow on current main. For a web-only rollback after the
+switch, the preparation version has the previous page and both sets of files.
+It still runs the new edge code. A Worker rollback does not revert Convex.
+
+### Live verification
 
 The release check compares the homepage with direct and campaign-tagged
 `/c/polynet` links. They must serve the same script and preload list. Each

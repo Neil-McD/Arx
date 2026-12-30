@@ -202,7 +202,7 @@ describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () =>
   it("runs preflight + build, deploys Convex first, polynet-agent second, polynet-web third, and verifies live", async () => {
     const order: string[] = [];
     let cfDeployed = false;
-    let wranglerDeployArgs: string[] = [];
+    let webArgs: string[] = [];
 
     const result = await runCloudProductionDeploy({
       env: validEnv({
@@ -237,13 +237,14 @@ describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () =>
           order.push("run:convex deploy");
           return;
         }
-        if (cmd === "npx" && args.includes("wrangler@4") && args.includes("deploy")) {
-          if (args.includes("workers/polynet-agent/wrangler.jsonc")) {
-            order.push("run:cloudflare-agent-deploy");
-            return;
-          }
+        if (cmd === "npx" && args.includes("wrangler@4") && args.includes("deploy") &&
+          args.includes("workers/polynet-agent/wrangler.jsonc")) {
+          order.push("run:cloudflare-agent-deploy");
+          return;
+        }
+        if (cmd === "node" && args[0] === "scripts/deploy_web_assets.mjs") {
           cfDeployed = true;
-          wranglerDeployArgs = args;
+          webArgs = args;
           order.push("run:cloudflare-deploy");
           return;
         }
@@ -264,11 +265,9 @@ describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () =>
       cloudflareWorker: "polynet-web",
       cloudflareAgentWorker: "polynet-agent",
     });
-    expect(wranglerDeployArgs).toContain("--env");
-    expect(wranglerDeployArgs).toContain("production");
-    expect(wranglerDeployArgs).toContain("--keep-vars");
-    expect(wranglerDeployArgs).toContain(`VITE_CONVEX_URL:${PRODUCTION_AUTHORITY.convexUrl}`);
-    expect(wranglerDeployArgs).toContain(`VITE_CONVEX_SITE_URL:${PRODUCTION_AUTHORITY.convexSiteUrl}`);
+    expect(webArgs.slice(1, 3)).toEqual(["production", PREV_SHA]);
+    expect(webArgs).toContain(`VITE_CONVEX_URL:${PRODUCTION_AUTHORITY.convexUrl}`);
+    expect(webArgs).toContain(`VITE_CONVEX_SITE_URL:${PRODUCTION_AUTHORITY.convexSiteUrl}`);
     expect(order).toEqual([
       "run:worker-typecheck",
       "run:agent-worker-typecheck",
@@ -296,7 +295,7 @@ describe("cloud production deploy pipeline (Convex + Cloudflare Workers)", () =>
       git: () => SHA,
       gitOk: () => true,
       run: (_cmd: string, args: string[]) => {
-        if (args.includes("wrangler@4") && args.includes("deploy") && !args.includes("workers/polynet-agent/wrangler.jsonc")) {
+        if (args[0] === "scripts/deploy_web_assets.mjs") {
           deployed = true;
         }
       },

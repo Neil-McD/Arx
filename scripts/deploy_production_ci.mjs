@@ -342,12 +342,11 @@ export async function runCloudProductionDeploy(deps) {
     headSha,
   });
 
-  // 4. Deploy Cloudflare Web Worker (production) with pinned Convex URLs + preserved runtime vars.
-  const wranglerDeployArgs = [
-    "deploy",
-    "--env",
+  // 4. Prepare both asset sets before publishing the new web entry.
+  const webArgs = [
+    "scripts/deploy_web_assets.mjs",
     "production",
-    "--keep-vars",
+    liveSha,
     "--var",
     `VITE_CONVEX_URL:${PRODUCTION_AUTHORITY.convexUrl}`,
     "--var",
@@ -355,9 +354,9 @@ export async function runCloudProductionDeploy(deps) {
   ];
   const convexPublicKey = String(deps.env.VITE_CONVEX_PUBLIC_KEY ?? "").trim();
   if (convexPublicKey) {
-    wranglerDeployArgs.push("--var", `VITE_CONVEX_PUBLIC_KEY:${convexPublicKey}`);
+    webArgs.push("--var", `VITE_CONVEX_PUBLIC_KEY:${convexPublicKey}`);
   }
-  deps.run("npx", wranglerArgs(...wranglerDeployArgs), cloudflareBuildEnv);
+  deps.run("node", webArgs, cloudflareBuildEnv);
   deps.log({
     stage: "cloudflare_deployed",
     worker: PRODUCTION_AUTHORITY.cloudflareWorkerName,
