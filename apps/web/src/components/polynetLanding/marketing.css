@@ -6,6 +6,8 @@
 @import "./details.css";
 @import "./navigation.css";
 @import "./polish.css";
+@import "./new.css";
+@import "./v48.css";
 @font-face {
   font-family: Instrument;
   font-style: italic;

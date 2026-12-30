@@ -1,4 +1,5 @@
 import { useRef, useLayoutEffect } from "react";
+import { ArrowRight } from "lucide-react";
 import { Desktop } from "./desktop";
 import { startHorizon } from "./horizon";
 
@@ -51,6 +52,12 @@ export function Hero({
             </a>
           </span>
         </div>
+        <a className="program48" href="/developers">
+          <span className="by48">
+            <em>Programmable</em> by design
+          </span>
+          <ArrowRight size={15} />
+        </a>
       </div>
       <div className="mark-hero" ref={mark} />
       <Desktop>{children}</Desktop>

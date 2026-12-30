@@ -56,7 +56,7 @@ test("every link on the page goes somewhere that exists", () => {
   const html = renderToStaticMarkup(React.createElement(ConversionLanding, { onJoin: () => undefined }));
   const ids = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]));
   const hrefs = [...new Set([...html.matchAll(/ href="([^"]+)"/g)].map((match) => match[1]))];
-  const pages = new Set(["/", "/ai", "/discover", "/pricing", "/login", "/terms", "/privacy", "/c/polynet", "/ownership", "/developers", "/lab", "https://github.com/Neil-McD/Arx"]);
+  const pages = new Set(["/", "/ai", "/discover", "/pricing", "/login", "/terms", "/privacy", "/c/polynet", "/ownership", "/developers", "/developers#access", "/docs", "/lab", "https://github.com/Neil-McD/Arx"]);
   for (const href of hrefs) {
     if (href.startsWith("mailto:")) continue;
     if (href.startsWith("/#")) expect(ids.has(href.slice(2)), href).toBe(true);
@@ -77,7 +77,7 @@ test("the pricing page has the plans, what every plan includes, a full compariso
   const html = pricingHtml();
   for (const label of ["Start free", "Start with Guide", "Start with Chief of Staff", "Recommended"]) expect(html).toContain(label);
   for (const id of ["pricing-title", "included", "compare", "questions"]) expect(pricingIds.has(id), id).toBe(true);
-  expect(html).toContain('<h1 id="pricing-title">Start free. <em>Upgrade as you grow.</em></h1>');
+  expect(html).toContain('<h1 id="pricing-title">Unlimited members. <em>From $0.</em></h1>');
   // Every row of the table has one cell per plan.
   for (const group of COMPARE) for (const row of group.rows) expect(row.cells, row.name).toHaveLength(LANDING_PLANS.length);
   const guide = POLYNET_FOUNDER_TIER_CATALOG.guide;

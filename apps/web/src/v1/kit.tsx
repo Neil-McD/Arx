@@ -4,6 +4,7 @@
 // (scripts/design/build_v1_kit_css.py), so nothing in the app's older CSS can
 // reach these elements and nothing here can leak out.
 import { forwardRef, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { POLYNET_MARK_COMPACT_PATH } from "../brand/polynetMark";
 import k from "./kit.module.css";
 
 export function cx(...names: Array<string | false | null | undefined>): string {
@@ -68,18 +69,8 @@ export function Icon(props: { name: IconName; extra?: string }) {
 
 export function PolynetMark() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-      <g stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
-        <path d="M12 11.5 7 6.5M12 11.5 17.5 6M12 11.5 5 16M12 11.5 19.5 14.5M12 11.5 13.5 19.5M17.5 6 19.5 14.5 13.5 19.5M7 6.5 5 16" />
-      </g>
-      <g fill="currentColor">
-        <circle cx="12" cy="11.5" r="2.7" />
-        <circle cx="7" cy="6.5" r="2" />
-        <circle cx="17.5" cy="6" r="2" />
-        <circle cx="5" cy="16" r="2" />
-        <circle cx="19.5" cy="14.5" r="2" />
-        <circle cx="13.5" cy="19.5" r="2" />
-      </g>
+    <svg width="18" height="18" viewBox="0 0 512 512" aria-hidden="true">
+      <path fill="currentColor" fillRule="evenodd" d={POLYNET_MARK_COMPACT_PATH} />
     </svg>
   );
 }

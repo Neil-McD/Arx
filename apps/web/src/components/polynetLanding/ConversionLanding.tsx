@@ -22,6 +22,7 @@ import { captureProductAnalyticsEvent } from "../../posthogAnalytics";
 import { buildPolynetMcpSetupForOrigin } from "../../../../../shared/polynetMcpSetup";
 import { Copy } from "lucide-react";
 import { HarnessStack } from "./HarnessStack";
+import { POLYNET_BRAND_PURPLE, POLYNET_MARK_PATH } from "../../brand/polynetMark";
 
 type JoinProps = { onJoin: () => void };
 
@@ -158,46 +159,10 @@ const SUPPORT_EMAIL = "support@polynet.ai";
 // "See it live": Polynet's own community, open to look around before signing up.
 const LIVE_COMMUNITY_PATH = "/c/polynet";
 
-// The Polynet mark on its graphite tile, as the tab icon draws it. Same
-// geometry as scripts/generate_brand_icons.mjs.
-const MARK_NODES: Record<string, [number, number, number]> = {
-  a: [133, 148, 34],
-  hub: [258, 205, 62],
-  c: [382, 98, 34],
-  d: [440, 268, 40],
-  e: [304, 378, 34],
-  f: [72, 295, 34],
-};
-const MARK_LINKS: Array<[string, string]> = [
-  ["a", "hub"],
-  ["a", "f"],
-  ["f", "hub"],
-  ["hub", "c"],
-  ["c", "d"],
-  ["hub", "d"],
-  ["hub", "e"],
-  ["e", "d"],
-];
 function Mark(props: { size: number }) {
   return (
-    <svg className="mark" viewBox="12 -2 488 488" width={props.size} height={props.size} aria-hidden="true">
-      <rect x="12" y="-2" width="488" height="488" rx="107" fill="#15161A" />
-      <g transform="translate(256 242) scale(1.0157) translate(-259 -238)" fill="#B9A2FF" stroke="#B9A2FF">
-        {MARK_LINKS.map(([from, to]) => (
-          <line
-            key={`${from}-${to}`}
-            x1={MARK_NODES[from][0]}
-            y1={MARK_NODES[from][1]}
-            x2={MARK_NODES[to][0]}
-            y2={MARK_NODES[to][1]}
-            strokeWidth="26"
-            strokeLinecap="round"
-          />
-        ))}
-        {Object.entries(MARK_NODES).map(([id, [cx, cy, r]]) => (
-          <circle key={id} cx={cx} cy={cy} r={r} stroke="none" />
-        ))}
-      </g>
+    <svg className="mark" viewBox="0 0 512 512" width={props.size} height={props.size} aria-hidden="true">
+      <path fill={POLYNET_BRAND_PURPLE} fillRule="evenodd" d={POLYNET_MARK_PATH} />
     </svg>
   );
 }
@@ -261,6 +226,7 @@ export function PublicFrame(props: { onJoin: () => void; children: ReactNode }) 
             </nav>
             <nav aria-label="Resources">
               <b>Resources</b>
+              <a href="/docs">Documentation</a>
               <a href="/ownership">Ownership &amp; security</a>
               <a href="/developers">Developers</a>
               <a href="/lab">Polynet Lab</a>

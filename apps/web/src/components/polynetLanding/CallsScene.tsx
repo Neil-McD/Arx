@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { captureProductAnalyticsEvent } from "../../posthogAnalytics";
+import { POLYNET_BRAND_PURPLE, POLYNET_MARK_PATH } from "../../brand/polynetMark";
 import { PREVIEW_COMMUNITY, colour, initials } from "./RealAppPreview";
 
 // The calls section's scene (Neil, Dec 2: mocked on the design canvas, page
@@ -45,30 +46,11 @@ function track(action: string) {
   captureProductAnalyticsEvent("calls_scene_used", { action });
 }
 
-// The Polynet mark, its exact geometry, lit violet.
+// The Polynet mark, canonical W2 Precision geometry, lit violet.
 function Mark(props: { size: number }) {
   return (
-    <svg width={props.size} height={props.size} viewBox="12 -2 488 488" aria-hidden="true">
-      <g transform="translate(256 242) scale(1.0157) translate(-259 -238)">
-        <g fill="none" stroke="#B9A2FF" strokeWidth="26" strokeLinecap="round">
-          <line x1="133" y1="148" x2="258" y2="205" />
-          <line x1="133" y1="148" x2="72" y2="295" />
-          <line x1="72" y1="295" x2="258" y2="205" />
-          <line x1="258" y1="205" x2="382" y2="98" />
-          <line x1="382" y1="98" x2="440" y2="268" />
-          <line x1="258" y1="205" x2="440" y2="268" />
-          <line x1="258" y1="205" x2="304" y2="378" />
-          <line x1="304" y1="378" x2="440" y2="268" />
-        </g>
-        <g fill="#B9A2FF">
-          <circle cx="133" cy="148" r="34" />
-          <circle cx="258" cy="205" r="62" />
-          <circle cx="382" cy="98" r="34" />
-          <circle cx="440" cy="268" r="40" />
-          <circle cx="304" cy="378" r="34" />
-          <circle cx="72" cy="295" r="34" />
-        </g>
-      </g>
+    <svg width={props.size} height={props.size} viewBox="0 0 512 512" aria-hidden="true">
+      <path fill={POLYNET_BRAND_PURPLE} fillRule="evenodd" d={POLYNET_MARK_PATH} />
     </svg>
   );
 }

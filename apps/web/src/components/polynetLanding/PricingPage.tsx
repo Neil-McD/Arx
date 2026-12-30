@@ -11,6 +11,7 @@ import {
 import "./ConversionLanding.css";
 import { captureProductAnalyticsEvent } from "../../posthogAnalytics";
 import { FEE, INCLUDED, LANDING_PLANS, PlanCards, PublicFrame, QUESTIONS, trackStart } from "./ConversionLanding";
+import { Fees } from "./bridge";
 
 const GUIDE = POLYNET_FOUNDER_TIER_CATALOG.guide;
 const CHIEF = POLYNET_FOUNDER_TIER_CATALOG.chief_of_staff;
@@ -140,13 +141,15 @@ export function PricingPage(props: { onJoin: () => void }) {
     <PublicFrame onJoin={props.onJoin}>
       <div className="pricing-page">
         <section className="pricing-head" aria-labelledby="pricing-title">
-          <span className="eyebrow46">Pricing</span><h1 id="pricing-title">Start free. <em>Upgrade as you grow.</em></h1>
-          <p className="subhead">Unlimited members and your own AI on Free. Upgrade for a private Guide for every member or a Chief of Staff for your team.</p>
+          <span className="eyebrow46">Pricing</span><h1 id="pricing-title">Unlimited members. <em>From $0.</em></h1>
+          <p className="subhead">Choose a plan per community. Sell memberships and bring your own AI on Free. Upgrade for a private Guide or daily follow-ups.</p>
         </section>
+
+        <Fees />
 
         <section className="pricing-plans" aria-label="Plans">
           <PlanCards onJoin={props.onJoin} placement="pricing_page" />
-          <p className="microcopy">Month to month, cancel anytime. Polynet checkout costs {FEE} plus Stripe processing. Pay 0% to Polynet on membership subscriptions reported from your own checkout.</p>
+          <p className="microcopy">Monthly plans. Cancel anytime.</p>
         </section>
 
         <section className="included" id="included" aria-labelledby="included-title">

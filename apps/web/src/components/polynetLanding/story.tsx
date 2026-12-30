@@ -189,6 +189,17 @@ export function Story({ feeBps }: { feeBps: number }) {
       <Shift />
       <Memory />
       <Memberships feeBps={feeBps} />
+      <div className="tease47">
+        <h2>
+          Make your community part of <em>your product.</em>
+        </h2>
+        <div>
+          <p>Give customers community access, give members product access, or sell both together.</p>
+          <a href="/developers#access">
+            Explore shared access <ArrowRight size={16} />
+          </a>
+        </div>
+      </div>
       <YourAI />
       <Brief />
       <div className="links45" id="build">
@@ -198,7 +209,7 @@ export function Story({ feeBps }: { feeBps: number }) {
         </a>
         <a href="/developers">
           Developers <ArrowRight size={17} />
-          <small>Connect your checkout or build your own member app.</small>
+          <small>Build a programmable community with your checkout, API and AI.</small>
         </a>
       </div>
     </div>
