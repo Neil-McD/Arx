@@ -12,13 +12,16 @@ import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 // A named plan's key, as checkout and plan change accept it.
 export const PLAN_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
-// The names of the live pods a plan includes, at most four. Pass maxNameLength
+// Only listed pods belong in join and plan-change previews, at most four. Pass maxNameLength
 // to cut each name; leave it out to keep names whole.
 export async function planPodNames(ctx: QueryCtx, communityId: Id<"communities">, channelIds: Id<"communityChannels">[] | undefined, maxNameLength?: number): Promise<string[]> {
   const names: string[] = [];
   for (const channelId of channelIds ?? []) {
     const room = await ctx.db.get(channelId);
     if (room && room.communityId === communityId && room.status === "active" && room.accessMode === "restricted") {
+      const pod = await ctx.db.query("communityPods")
+        .withIndex("by_community_channel", q => q.eq("communityId", communityId).eq("channelId", channelId)).first();
+      if (!pod || pod.visibility === "hidden") continue;
       const name = String(room.name ?? "");
       if (name) names.push(name.slice(0, maxNameLength));
       if (names.length === 4) break;

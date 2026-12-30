@@ -1199,7 +1199,77 @@ test("verified signup claims a pending Builder sale once and a recycled address 
   expect((await read(email)).grants).toContain("pod:builder-workshop");
 });
 
-test("legacy app members keep their plan and only Builder includes the private weekly workshop", async () => {
+test("CRIS can include the hidden Builder workshop before Builder opens, with one app state and no extra funding", async () => {
+  const { t, owner, member, communityId, communitySlug, workshop, external, app, post, check, read, bind, sale } = await externalOffer(false);
+  const save = (args: { key?: string; podChannelIds?: typeof workshop[] }) =>
+    owner.mutation(api.communityTiers.saveCommunityTier, {
+      communityId, name: "CRIS", grants: ["de:cris"], monthlyAmountBaseUnits: 29700, ...args,
+    });
+  await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, key: "member", name: "Connect", grants: ["de:connect"] });
+  expect(await save({})).toEqual({ key: "cris" });
+  const report = async (occurred_at_ms: number, tier?: string) => {
+    const res = await post("sales", { active: true, occurred_at_ms, tier });
+    expect(res.status).toBe(200);
+    return (await res.json()).outcome;
+  };
+  const pod = () => member.query(api.communityPods.getPodPage, { communityId, podSlug: external.pod });
+  const inventory = () => t.run(async ctx => ({
+    prices: await ctx.db.query("communityPricePoints").collect(),
+    apps: (await ctx.db.query("connectedApps").collect()).map(a => a.appId),
+  }));
+  const offers = async () => {
+    const page = await t.query(api.communityLanding.getCommunityLandingPage, { communitySlug });
+    if (!page.ok) throw new Error("missing community");
+    return page.plans;
+  };
+  const before = await inventory();
+  const native = await offers();
+  expect(await report(10, "cris")).toBe("in");
+  expect((await pod()).kind).toBe("not_found");
+  // Apply the pod to the existing tier. A current CRIS holder needs no new sale.
+  await save({ key: "cris", podChannelIds: [workshop] });
+  expect(native.map(plan => plan.title)).toEqual(["Connect", "CRIS"]);
+  expect(await offers()).toEqual(native);
+  const preview = await member.query(api.communityPlanChange.getMyCommunityPlan, { communityId });
+  expect(preview.plans.find(p => p.key === "cris")).toMatchObject({ includes: [] });
+  expect(await check()).toMatchObject({ status: "unavailable" });
+  expect((await post("sales", { active: true, tier: "builder", occurred_at_ms: 11 })).status).toBe(400);
+  const expectWorkshop = async (key: string, grants: string[]) => {
+    expect((await pod()).kind).toBe("inside");
+    expect(await read()).toMatchObject({ allowed: true, tier: { key }, grants: ["community", ...grants, "pod:builder-workshop"] });
+    const funded = await read(memberEmail, "&source=polynet");
+    expect(funded.allowed).toBe(false);
+    expect(funded.monthly_funding).toBeUndefined();
+    const rows = await t.run(ctx => ctx.db.query("communityAppGrants").withIndex("by_app_email",
+      q => q.eq("appId", app.app_id).eq("email", memberEmail)).collect());
+    expect(rows).toMatchObject([{ active: true, tierKey: key }]);
+  };
+  await expectWorkshop("cris", ["de:cris"]);
+  expect(await report(10, "cris")).toBe("in"); // Legacy ties are processed in arrival order.
+  expect(await report(9)).toBe("ignored_stale");
+  await expectWorkshop("cris", ["de:cris"]);
+  expect(await report(12)).toBe("in");
+  expect((await pod()).kind).toBe("not_found");
+  expect((await read()).grants).toEqual(["community", "de:connect"]);
+  expect(await report(13, "cris")).toBe("in");
+  await expectWorkshop("cris", ["de:cris"]);
+
+  // Future opt-in, in the fixture only. Whichever agreement remains owns the same seat.
+  await bind();
+  expect(await sale(true, 14)).toBe("in");
+  await expectWorkshop("builder", external.grants);
+  expect(await report(15, "cris")).toBe("in");
+  expect(await sale(false, 14)).toBe("ignored_stale");
+  await expectWorkshop("cris", ["de:cris"]);
+  expect(await sale(false, 16)).toBe("ended");
+  expect((await read()).allowed).toBe(false);
+  expect(await inventory()).toEqual(before);
+  expect(await t.run(ctx => ctx.db.query("communitySubscriptions").collect())).toEqual([]);
+  expect(await t.run(ctx => ctx.db.query("checkoutSessions").collect())).toEqual([]);
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+});
+
+test("legacy app members keep their plan when only Builder is configured to include the private workshop", async () => {
   const { owner, member, communityId, workshop, external, bind, post, sale, read, check, access } = await externalOffer(false);
   await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, key: "member", name: "Connect", grants: ["de:connect"] });
   for (const [name, price] of [["Setter", 19700], ["CRIS", 29700]] as const) {
@@ -1253,8 +1323,11 @@ test("legacy app members keep their plan and only Builder includes the private w
   expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
 });
 
-test("existing Connect billing stays independent and retains only its own grants after a Builder refund", async () => {
-  const { t, buyer, communityId, member, owner, check, sale, read, bind, external } = await externalOffer(false);
+test.each(["builder", "cris"])("independent Connect billing retains only its own grants after a %s refund", async tier => {
+  const { t, buyer, communityId, member, owner, check, post, sale, read, bind, external, workshop: channel } = await externalOffer(false);
+  if (tier === "cris") await owner.mutation(api.communityTiers.saveCommunityTier, {
+    communityId, name: "CRIS", monthlyAmountBaseUnits: 29700, grants: ["de:cris"], podChannelIds: [channel],
+  });
   await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, key: "member", name: "Connect", grants: ["de:connect"] });
   const id = await t.run(async ctx => {
     const price = (await ctx.db.query("communityPricePoints").first())!;
@@ -1284,7 +1357,8 @@ test("existing Connect billing stays independent and retains only its own grants
   expect(await workshop()).toMatchObject({ kind: "not_found" });
   // A report is authoritative about an outside purchase already made, even
   // when the preflight would have held a new sale.
-  expect(await sale(true, 100)).toBe("in");
+  const reported = await post("sales", { active: true, tier, occurred_at_ms: 100 });
+  expect(await reported.json()).toMatchObject({ outcome: "in" });
   expect(await workshop()).toMatchObject({ kind: "inside" });
   expect(await native()).toEqual(proof);
   expect(await sale(false, 101)).toBe("kept_by_other_access");

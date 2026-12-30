@@ -57,6 +57,11 @@ not in are never listed in the left column.
   name, what you get, hosts, price, seats left, and "Join" or "Ask to join".
   Never who is inside, what is said, or its knowledge.
 - **Hidden**: only its members, its hosts and the builder know it exists.
+  Join and plan-change previews omit hidden pod names. Multiple plans can
+  include the same pod. Each plan keeps its own grants. A connected app
+  reports one current qualifying tier per verified email, even when plans
+  share a pod. A plan change retains the seat while any held plan includes
+  it. Independent host and paid seats keep their own access rules.
 
 ### A pod's own page
 
