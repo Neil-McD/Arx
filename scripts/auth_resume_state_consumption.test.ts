@@ -2,6 +2,7 @@ import { normalizeCreateCommunityIntentDraft } from "../shared/createCommunityIn
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
+  claimCommunityCreation,
   consumeAuthResumeStateIfCurrent,
   readAuthResumeState,
   storeAuthResumeState,
@@ -32,6 +33,17 @@ afterEach(() => {
 });
 
 describe("auth resume state consumption", () => {
+  test("only the founder who began setup can resume the same draft after a reload", () => {
+    storeAuthResumeState({ intent: { reason: "create_community", payload: { draft: null } } });
+    const original = readAuthResumeState()!;
+    const claimed = claimCommunityCreation(original, "founder");
+    expect(claimed?.subject).toBe("founder");
+    expect(consumeAuthResumeStateIfCurrent(original)).toBe(false);
+    expect(claimCommunityCreation(readAuthResumeState()!, "someone-else")).toBeNull();
+    expect(claimCommunityCreation(readAuthResumeState()!, "founder")).toEqual(claimed);
+    expect(consumeAuthResumeStateIfCurrent(claimed!)).toBe(true);
+  });
+
   test("consumes the same intent only after its continuation succeeds", () => {
     storeAuthResumeState(
       { intent: { reason: "try_polynet_free", payload: {} } },

@@ -13,7 +13,14 @@ export type MemberSubscription = {
   periodEnd: number | null;
   // A payment hold exposes only the stop control. It grants no access.
   status: "active" | "past_due" | "cancel_at_period_end" | "payment_hold";
+  fullRefundAt?: number;
   cancellation: "pending" | "confirmed" | "failed" | null;
+};
+
+export type MembershipRefund = Pick<MemberSubscription, "id" | "communityId" | "updatedAt" | "cancellation"> & {
+  status: "payment_hold";
+  handle: string;
+  fullRefundAt: number;
 };
 
 export const MEMBER_BILLING_PATH = "/settings/billing";

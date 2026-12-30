@@ -418,6 +418,13 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     const sameSubscription = Boolean(current?.providerSubscriptionId)
       && (!incomingId || incomingId === String(current?.providerSubscriptionId).trim());
 
+    // A checkout may have replaced the payment between the webhook lookup
+    // and this mutation. A notice about the old subscription cannot take it back.
+    if (source === "stripe" && args.providerEventCreatedAt != null && incomingId &&
+      current?.providerSubscriptionId && !sameSubscription) {
+      return { ok: true, ignored: true, reason: "community_subscription_replaced" };
+    }
+
     if (args.expectedSnapshot) {
       if (!incomingId || !sameSubscription || current?._id !== args.expectedSnapshot.id
         || current?.updatedAt !== args.expectedSnapshot.updatedAt || current?.providerCanceled
@@ -546,8 +553,10 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       String(args.providerCustomerId ?? "").trim() ||
       String(current?.providerCustomerId ?? "").trim() ||
       undefined;
+    // Refunds and disputes have their own clock (riskStateChangedAt). A
+    // refund arriving first must not swallow an earlier subscription stop.
     const nextLastProviderEventCreatedAt =
-      providerEventCreatedAt !== null
+      providerEventCreatedAt !== null && !isRiskRevocation
         ? Math.max(
           providerEventCreatedAt,
           sameSubscription && typeof current?.lastProviderEventCreatedAt === "number"
@@ -584,6 +593,18 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
     const previousCancelAtPeriodEnd = Boolean(
       current?.cancelAtPeriodEnd || previousStatus === "cancel_at_period_end",
     );
+    const held = sameSubscription && nextRiskAccessState === "revoked" && source === "stripe";
+    const fullRefundAt = held
+      ? current?.fullRefundAt ?? (isRiskRevocation && revokedReasonNormalized === "subscription_refunded" && incomingId
+        ? providerEventCreatedAt ?? undefined : undefined)
+      : undefined;
+    // An ended entitlement clears cancelAtPeriodEnd. Retain Stripe's own
+    // scheduled stop independently, even when it came from the dashboard.
+    // A later explicit resumption can undo a provider-only stop. A member's
+    // or seller's explicit Polynet stop still follows the normal retry path.
+    const dashboardStop = held && cancelRequestedAt === null && (providerStopping ||
+      (!(providerRenewing && args.cancelAtPeriodEnd === false) &&
+        (previousCancelAtPeriodEnd || current?.cancelRequestState === "confirmed")));
     const patch = {
       source: currentSource === "stripe" || currentSource === "external_sync" ? current?.source : source,
       pricePointId,
@@ -597,11 +618,14 @@ export const syncCommunitySubscriptionLifecycleInternal = internalMutation({
       cancelRequestedAt: sameSubscription ? current?.cancelRequestedAt : undefined,
       cancelRequestState: sameSubscription && cancelRequestedAt !== null
         ? providerStopping ? "confirmed" as const : reCancel ? "pending" as const : current?.cancelRequestState
-        : undefined,
+        : dashboardStop ? "confirmed" as const : undefined,
       riskAccessState: nextRiskAccessState,
       riskStateChangedAt: nextRiskStateChangedAt,
+      fullRefundAt,
       ...statusFields,
-      updatedAt: nowMs,
+      // Stripe timestamps have second precision and notices may be replayed.
+      // A stale Billing selection must not match a newly changed payment.
+      updatedAt: Math.max(nowMs, (current?.updatedAt ?? 0) + 1),
     };
     const periodEndChanged = patch.currentPeriodEndAt !== previousPeriodEndAt;
     const cancelAtPeriodEndChanged =

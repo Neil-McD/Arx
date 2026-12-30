@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { isValidCommunitySlug } from "./communitySlug";
 import {
   MOBILE_SHELL_PATH_PREFIX,
   buildAppRoutePath,
@@ -35,6 +36,16 @@ function split(path: string): Split {
 function join(parts: { prefix: string; pathname: string; search: string; hash: string }): string {
   const pathname = parts.prefix ? (parts.pathname === "/" ? parts.prefix : `${parts.prefix}${parts.pathname}`) : parts.pathname;
   return `${pathname}${parts.search}${parts.hash}`;
+}
+
+// Only replace the address segment. In particular, keep a lesson, a thread,
+// the phone prefix and any query parameters on the original history entry.
+export function withCommunityAddress(path: string, previous: string, current: string): string {
+  if (!previous || previous === current || !isValidCommunitySlug(current)) return path;
+  const parts = split(path);
+  const route = parseAppRouteFromPathname(parts.pathname);
+  if (route?.page !== "community" || route.communitySlug !== previous) return path;
+  return join({ ...parts, pathname: parts.pathname.replace(/^\/c\/[^/]+/, "/c/" + current) });
 }
 
 function withoutLegacyTags(search: string): string {

@@ -10,6 +10,13 @@ import { WebOnboardingPage } from "../../apps/web/src/components/WebOnboardingPa
 import { WebPlatformBridgePage } from "../../apps/web/src/components/WebPlatformBridgePage";
 import { useWebAccountSetupSurfaceController } from "../../apps/web/src/controllers/useWebAccountSetupSurfaceController";
 import { useWebOnboardingProfileController } from "../../apps/web/src/controllers/useWebOnboardingProfileController";
+import { useWebPendingAuthIntentController } from "../../apps/web/src/controllers/useWebPendingAuthIntentController";
+import { useWebCommunityUiController } from "../../apps/web/src/controllers/useWebCommunityUiController";
+import { useWebBuilderPurchaseFlowController } from "../../apps/web/src/controllers/useWebBuilderSetupFlowController";
+import { useWebRouteAccessBoundaryController } from "../../apps/web/src/controllers/useWebRouteAccessBoundaryController";
+import { useWebShellNavigationController } from "../../apps/web/src/controllers/useWebShellNavigationController";
+import { useWebCommunityAccessController } from "../../shared/useWebCommunityAccessController";
+import { consumeAuthResumeStateIfCurrent, readAuthResumeState, storeAuthResumeState } from "../../shared/authResumeState";
 import { buildAccountSetupStatus } from "../../shared/accountSetup";
 import { KitStartCommunity } from "../../apps/web/src/v1/KitStartCommunity";
 import type { CommunityLaunchOffer } from "../../shared/createCommunityIntent";
@@ -281,7 +288,7 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
   } as any);
   const props = {
     activeCommunity: { id: "pilot", slug: "night-swim", name: "Night Swim" }, activePane: pane,
-    hasSession: true, session: owner, ensureSession: async () => null, onSelectPane: () => {},
+    hasSession: true, session: owner, ensureSession: async () => owner, onSelectPane: () => {},
     communitySettingsLayer: "owner", canManageCommunitySettings: true, canManageMembersActiveCommunity: true,
     canViewActiveCommunitySettings: true, isResolvingCommunityAccess: false,
     accountCommerceStatus: { platform_fee_bps: 290, stripe_connect: {
@@ -309,6 +316,138 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
     }
   }
   if (!baseline) {
+    const founderDraft = {
+      name: "Porch Notes", slug: "porch-notes", slug_edited: true, visibility: "unlisted" as const,
+      one_liner: "Grow together", launch: { about: "Herbs", listed: false, monthlyCents: null, instantJoin: true },
+    };
+    const start = () => storeAuthResumeState({ intent: { reason: "create_community", payload: { draft: founderDraft } } });
+    for (const scenario of ["profile", "existing", "switch", "superseded"]) {
+      await test("founder sign-in · " + scenario, async () => {
+        start();
+        let opens = 0;
+        const warnings: string[] = [];
+        const initial = { user: session("founder"), ready: false, complete: false, page: "landing" };
+        const hook = await mountHook(({ user, ready, complete, page }) => {
+          const setup = { session: user, isAccountSetupResolved: ready, isAccountSetupComplete: complete };
+          const ui = useWebCommunityUiController({
+            ...setup, onAccountSetupUnavailable: () => warnings.push("early"), onAccountSetupRequired: () => warnings.push("incomplete"),
+          } as any);
+          const modal = ui.modalHostProps.createModal;
+          const { openCommunityPurchaseFlow } = useWebBuilderPurchaseFlowController({
+            ...setup, sessionUserId: user.user.id, isAuthBootstrapComplete: true, pendingSubscriptionId: null,
+            requiredSubscriptionId: ui.requiredFounderSubscriptionId, isCreateModalOpen: modal.isOpen,
+            openCreateCommunityModal: ui.openCreateCommunityModal, openRequiredCreateCommunityModal: ui.openRequiredCreateCommunityModal,
+            closeRequiredCreateCommunityModal: ui.closeRequiredCreateCommunityModal,
+          });
+          const pendingIntent = useWebPendingAuthIntentController({
+            session: user, isCreateModalOpen: modal.isOpen, canOpenCreateCommunity: ready && complete && page === "discover",
+            openCreateCommunity: draft => { opens++; openCommunityPurchaseFlow(draft); },
+            routeTryPolynetFree: async () => "entered",
+          });
+          return { modal, ...pendingIntent };
+        }, initial);
+        try {
+          await hook.value.resumePendingAuthIntent();
+          await tick();
+          assert(!!readAuthResumeState() && !opens && !warnings.length, "consumed before profile hydration");
+          if (scenario === "profile") {
+            await hook.update({ ...initial, page: "onboarding", ready: true });
+            assert(!opens && readAuthResumeState()?.subject === "founder", "lost the draft during setup");
+            await hook.value.resumePendingAuthIntent();
+          }
+          if (scenario === "superseded") storeAuthResumeState({ intent: { reason: "try_polynet_free", payload: {} } });
+          const next = { user: scenario === "switch" ? session("second") : initial.user, ready: true, complete: true, page: "discover" };
+          await hook.update(next);
+          if (scenario === "switch" || scenario === "superseded") {
+            assert(!opens && !hook.value.modal.isOpen, "stale draft opened");
+            if (scenario === "superseded") assert(readAuthResumeState()?.intent.reason === "try_polynet_free", "erased new intent");
+            else assert(!readAuthResumeState(), "draft retained across account switch");
+            return;
+          }
+          const modal = hook.value.modal;
+          assert(modal.isOpen && opens === 1 && !warnings.length && !readAuthResumeState(), "create did not open exactly once");
+          assert(modal.createCommunityName === founderDraft.name && modal.createCommunitySlug === founderDraft.slug &&
+            modal.createCommunityOneLiner === founderDraft.one_liner && modal.initialLaunch.instantJoin, "founder draft was lost");
+          modal.onClose();
+          await hook.update(next);
+          assert(!hook.value.modal.isOpen && opens === 1, "closed dialog reopened");
+        } finally {
+          const left = readAuthResumeState();
+          if (left) consumeAuthResumeStateIfCurrent(left);
+        }
+      });
+    }
+    await test("Settings Back uses the renamed community ID and keeps the open lesson", async () => {
+      const before = location.href;
+      const noop = () => {};
+      const selections: any[] = [];
+      try {
+        history.replaceState(null, "", "/c/porch-notes/knowledge/herbs/basil");
+        const props = {
+          session: session("host"), publicRoute: { kind: "app" }, activePage: "community", shellVariant: "standard",
+          selectedActiveCommunityId: "notes-id", selectedActiveCommunitySlug: "porch-notes", communityTab: "resources",
+          communityResourceModuleId: "herbs", resolveKnownCommunitySlugById: () => "porch-notes",
+          setActivePage: noop, setActiveView: noop, setSettingsPage: noop, setMobileSettingsView: noop, setShellVariant: noop,
+          setPublicRoute: noop, setCommunityResourceModuleId: noop, setCommunityPodSlug: noop, setCommunitySettingsPane: noop,
+          applyCommunityShellState: (value: any) => selections.push(value),
+        };
+        const hook = await mountHook(useWebShellNavigationController, props);
+        hook.value.pushNavSnapshot();
+        await hook.update({ ...props, communityTab: "settings", selectedActiveCommunitySlug: "herb-notes",
+          resolveKnownCommunitySlugById: (id: string) => id === "notes-id" ? "herb-notes" : null });
+        assert(hook.value.goBack({ skipSettings: true }), "no return address");
+        await tick();
+        assert(location.pathname === "/c/herb-notes/knowledge/herbs/basil" && selections.at(-1)?.communitySlug === "herb-notes",
+          "Back lost the lesson or reopened the old group: " + location.pathname);
+      } finally { history.replaceState(null, "", before); }
+    });
+    for (const scenario of ["alias", "denied", "missing", "switched"]) {
+      await test("community reload · " + scenario, async () => {
+        const before = location.href;
+        const noop = () => {};
+        const visits: string[] = [];
+        const ensureSession = async (s: any) => s;
+        const user = session("host");
+        const path = "/m/c/porch-notes/chat/general/t1?ref=porch-notes#message";
+        try {
+          history.replaceState(null, "", path);
+          const hook = await mountHook(({ slug }) => {
+            const [communities, setCommunities] = useState<any[]>([]);
+            const { loadCommunities } = useWebCommunityAccessController({
+              activeCommunitySlug: slug, preserveRequestedCommunity: true, setCommunities, toCanonicalCommunityVisibility: () => "unlisted",
+              setIsLoadingCommunities: noop, setHasResolvedCommunities: noop, setProfilesByUserId: noop,
+              applyCommunityShellState: state => visits.push("fallback:" + state.communitySlug),
+            });
+            return useWebRouteAccessBoundaryController({
+              publicRoute: { kind: "app" }, activePage: "community", activeCommunitySlug: slug, pathname: location.pathname,
+              authState: "signed_in", session: user, isAuthBootstrapComplete: true, communities, accountSetupAccessState: "allowed",
+              ensureSession, loadCommunities, resolveAndEnterMemberDestination: async () => false,
+              navigateTo: (target, opts) => visits.push(opts?.replace ? target : "push:" + target),
+            });
+          }, { slug: "porch-notes" });
+          const access = pending.shift()!;
+          assert(access?.kind === "fetchCloudMyCommunityAccessBySlug" && access.args.communitySlug === "porch-notes", "wrong access request");
+          if (scenario === "switched") await hook.update({ slug: "elsewhere" });
+          access.resolve({ community_id: "notes-id", can_enter_community: scenario !== "denied", is_owner: false });
+          await tick();
+          if (scenario === "switched") {
+            assert(!visits.length && pending[0]?.args.communitySlug === "elsewhere", "old lookup redirected new page");
+            return;
+          }
+          if (scenario === "denied") {
+            assert(visits.join() === "/c/porch-notes" && !pending.length, "bypassed join gate");
+            return;
+          }
+          const list = pending.shift()!;
+          assert(list?.kind === "listCloudCommunityMembershipRows", "missing membership refresh");
+          list.resolve([{ communities: { id: "other", slug: "unrelated" } },
+            ...(scenario === "missing" ? [] : [{ communities: { id: "notes-id", slug: "herb-notes" } }])]);
+          await tick();
+          if (scenario === "missing") assert(!visits.length && hook.value.communityResolutionError, "no recovery when membership was missing");
+          else assert(visits.join() === path.replace("/c/porch-notes/", "/c/herb-notes/"), "wrong alias destination " + visits.join());
+        } finally { history.replaceState(null, "", before); }
+      });
+    }
     const bill: MemberSubscription = {
       id: "b1", updatedAt: 7, communityId: "c1", channelId: null, title: "Book club",
       amount: 4800, decimals: 2, currency: "usd", period: "annual", periodEnd: new Date(2031, 6, 17, 12).getTime(),
@@ -463,6 +602,75 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       await page.update({ ...hold, updatedAt: 10, cancellation: "confirmed" });
       limited();
       assert(!button("Stop renewing") && document.body.textContent?.includes("Renewal stopped"), "missing confirmation");
+    });
+    await test("member billing · refund, access and renewal are independent through confirmation", async () => {
+      const refund = { ...bill, status: "payment_hold", fullRefundAt: new Date(2026, 11, 29, 12).getTime() };
+      const page = await mountHook(props => props, refund, render);
+      const text = () => document.body.innerText;
+      assert(text().includes("full refund") && text().includes("access from this payment ended") &&
+        text().includes("may charge again") && !text().includes("2031"), "refund implied cancellation or promised a term");
+      await click("Stop renewing");
+      assert(text().includes("won’t issue another refund"), "stop could be mistaken for another refund");
+      await click("Keep renewal");
+      assert(!pending.length && text().includes("may charge again"), "keeping renewal changed billing");
+      await click("Stop renewing");
+      await click("Confirm cancellation");
+      assert(pending.length === 1 && pending[0].kind === "leaveCloudCommunity", "a member used a seller operation");
+      pending[0].resolve({ ok: true, access_until: null });
+      await tick();
+      assert(!button("Stop renewing") && text().includes("Waiting for Stripe") && !text().includes("Renewal stopped"), "false stop confirmation");
+      await page.update({ ...refund, updatedAt: 8, cancellation: "confirmed" });
+      assert(text().includes("Renewal stopped") && !text().includes("Waiting") && !document.querySelector("button"), "receipt was actionable");
+    });
+    await test("seller Settings · refund only or an explicitly confirmed stop of one verified renewal", async () => {
+      const globals = window as any;
+      const runtime = globals.__ARX_RUNTIME__;
+      const html = document.documentElement;
+      const layout = html.getAttribute("data-layout");
+      html.setAttribute("data-layout", "phone");
+      const receipt = { id: "sale", communityId: "pilot", handle: "jules", updatedAt: 30, fullRefundAt: Date.now(),
+        status: "payment_hold", cancellation: null };
+      let records: any[] = [receipt];
+      let emit: (() => void) | undefined;
+      globals.__ARX_RUNTIME__ = { VITE_CONVEX_URL: "https://fixture.invalid" };
+      globals.fixtureWatch = (name: string, args: any) => {
+        assert(name === "communityMemberBilling:listMembershipRefunds" && args.authSubject === "owner" &&
+          args.communityId === "pilot", "refunds were not scoped to this seller");
+        return { localQueryResult: () => records, onUpdate: (fn: () => void) => { emit = fn; return () => {}; } };
+      };
+      try {
+        flushSync(() => root.render(<FounderSettingsFixture pane="plans" />));
+        await tick();
+        await click("Review refunds");
+        assert(document.body.innerText.includes("@jules") && document.body.innerText.includes("may charge again"), "missing refund risk");
+        await click("Stop renewing");
+        await click("Keep renewal");
+        assert(!pending.length, "reviewing or keeping renewal sent a write");
+        await click("Stop renewing");
+        const control = button("Confirm cancellation")!.closest(".settings-v1-row-control")!;
+        assert(control.scrollWidth <= control.clientWidth + 1, "refund buttons overflow phone width");
+        await click("Confirm cancellation");
+        const selection = pending[0];
+        assert(pending.length === 1 && selection.kind === "stopCloudRefundedRenewal" &&
+          selection.args.communityId === "pilot" && selection.args.id === receipt.id &&
+          selection.args.updatedAt === receipt.updatedAt && selection.args.fullRefundAt === receipt.fullRefundAt,
+        "stop omitted the reviewed payment or targeted the payer flow");
+        selection.resolve({ ok: true });
+        await tick();
+        assert(document.body.innerText.includes("Waiting for Stripe") && !button("Stop renewing"), "submission repeated or confirmed too early");
+        records = [{ ...receipt, cancellation: "failed", updatedAt: 31 }];
+        emit!();
+        await tick();
+        assert(button("Retry cancellation") && document.body.innerText.includes("Another charge is possible"), "provider failure left no recovery");
+        records = [{ ...receipt, cancellation: "confirmed", updatedAt: 32 }];
+        emit!();
+        await tick();
+        assert(document.body.innerText.includes("Renewal stopped") && !button("Retry cancellation") && !button("Stop renewing"), "stop never confirmed");
+      } finally {
+        delete globals.fixtureWatch;
+        globals.__ARX_RUNTIME__ = runtime;
+        if (layout) html.setAttribute("data-layout", layout); else html.removeAttribute("data-layout");
+      }
     });
     await test("member billing · leaving the account discards a late Stripe handoff", async () => {
       const page = await mountHook(props => props, { signedIn: true }, props => props.signedIn ? render(bill) : null);
@@ -1337,18 +1545,33 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
       "StrictMode left a stale in-flight lock",
     );
   });
-  for (const bridge of [false, true]) {
-    await test(`account setup · ${bridge ? "bridge" : "onboarding"} retries without a photo and continues once`, async () => {
+  for (const journey of ["onboarding", "bridge", "founder"]) {
+    const bridge = journey === "bridge";
+    const founder = journey === "founder";
+    await test(`account setup · ${journey} retries without a photo and continues once`, async () => {
       const user = { ...session(bridge ? "bridge-member" : "new-member"), access_token: "fixture", expires_at: 4102444800 };
       const getSession = () => user;
       let entries = 0;
+      let opened = 0;
+      if (founder) storeAuthResumeState({ intent: { reason: "create_community", payload: { draft: null } } });
       const hook = await mountHook(() => {
+        const [page, setPage] = useState<"onboarding" | "discover">("onboarding");
+        const [creating, setCreating] = useState(false);
         const controller = useWebOnboardingProfileController({
           session: user, getSession, ensureSession: async () => user, requireSignIn: () => {},
-          profileStorageUserId: user.user.id, activePage: "onboarding", publicRouteKind: "app",
+          profileStorageUserId: user.user.id, activePage: page, publicRouteKind: "app",
           shouldHydrateAccountSetup: false, isAuthBootstrapComplete: false, resumeEpoch: 0,
         });
-        controller.actionsRef.current.enterDefaultDestination = async () => { entries++; return true; };
+        const { resumePendingAuthIntent } = useWebPendingAuthIntentController({
+          session: user, canOpenCreateCommunity: page === "discover" && controller.isAccountSetupCompleteForBuilderActions,
+          isCreateModalOpen: creating, openCreateCommunity: () => { opened++; setCreating(true); },
+          routeTryPolynetFree: controller.routeTryPolynetFree,
+        });
+        controller.actionsRef.current = {
+          resumePendingAuthIntent,
+          navigateTo: (path, opts) => { if (path === "/discover" && opts?.replace) setPage("discover"); },
+          enterDefaultDestination: async () => { entries++; return true; },
+        };
         const { model } = useWebAccountSetupSurfaceController({
           session: user, getSession, profile: controller.profile, isSaving: controller.isSavingOnboarding,
           error: controller.onboardingError, onAvatarUpload: () => {},
@@ -1362,6 +1585,11 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
               paidReceiptLabel: null, enterLabel: "Enter Polynet", onEnter: submit }} />
           : <WebOnboardingPage {...props} onCompleteAccountSetup={submit} />;
       });
+      if (founder) {
+        await hook.value.controller.actionsRef.current.resumePendingAuthIntent();
+        await tick();
+        assert(!opened && readAuthResumeState()?.subject === user.user.id, "start consumed before profile");
+      }
       flushSync(() => {
         hook.value.controller.profile.applyLoadedProfileToLocal(profile);
         hook.value.controller.setAccountSetupStatus(buildAccountSetupStatus({ hasAcceptedPlatformLegal: bridge }));
@@ -1399,7 +1627,8 @@ function FounderSettingsFixture({ pane, connected = true }: { pane: "community" 
         else save.resolve({ ...profile, user_id: user.user.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           account_setup: buildAccountSetupStatus({ displayName: "Ada", handle: "ada", hasAcceptedPlatformLegal: true }) });
         await tick();
-        assert(!pending.length && entries === Number(retry), "duplicate save or wrong continuation");
+        assert(!pending.length && entries === Number(retry && !founder) && opened === Number(retry && founder), "duplicate save or wrong continuation");
+        if (founder) assert(!!readAuthResumeState() === !retry, "lost intent on failed save or failed to consume on open");
         if (!retry) assert(!submit.disabled && hook.value.controller.onboardingError, "no recovery after failed save");
       }
     });

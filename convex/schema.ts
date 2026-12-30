@@ -2022,7 +2022,7 @@ export default defineSchema({
     cancelRequestedAt: v.optional(v.number()),
     // Distinguish a local request from a provider-confirmed stop.
     cancelRequestState: v.optional(v.union(v.literal("pending"), v.literal("confirmed"), v.literal("failed"))),
-    // Latest Stripe event timestamp applied to this subscription so older
+    // Latest Stripe subscription timestamp (risk events have their own clock) so older
     // out-of-order webhooks cannot overwrite newer states or reopen ended rows.
     lastProviderEventCreatedAt: v.optional(v.number()),
     // True only when Stripe terminally canceled/deleted the subscription (as
@@ -2032,6 +2032,8 @@ export default defineSchema({
     // events from the refunded charge cannot lift the hold.
     riskAccessState: v.optional(v.union(v.literal("clear"), v.literal("revoked"))),
     riskStateChangedAt: v.optional(v.number()),
+    // A settled full refund on this subscription. A dispute alone is not a refund.
+    fullRefundAt: v.optional(v.number()),
     endedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -2042,6 +2044,7 @@ export default defineSchema({
     .index("by_community_user", ["communityId", "userId"])
     .index("by_providerSubscriptionId", ["providerSubscriptionId"])
     .index("by_providerAccount_subscription", ["providerAccountId", "providerSubscriptionId"])
+    .index("by_community_fullRefundAt", ["communityId", "fullRefundAt"])
     .index("by_status", ["status"])
     .index("by_community_status", ["communityId", "status"]),
 

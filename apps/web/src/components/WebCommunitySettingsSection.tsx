@@ -2,7 +2,7 @@ import { isValidCommunitySlug } from "../../../../shared/communitySlug";
 import { CommunityMyPlanSection } from "./CommunityMyPlanSection";
 import { CommunityConnectedAppsSection } from "./CommunityConnectedAppsSection";
 import { CommunityPlansSection } from "./CommunityPlansSection";
-import { MemberBillingSettings } from "./MemberBillingSettings";
+import { MemberBillingSettings, MembershipRefundSettings } from "./MemberBillingSettings";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { SettingsButton, SettingsGroup, SettingsNote, SettingsPageHead, SettingsRow, SettingsSaveStatus, SettingsSegmented, SettingsSelect, SettingsSwitch } from "./SettingsRows";
 import { STRIPE_CONNECT_COUNTRIES, formatStripeConnectCountry } from "../../../../shared/stripeConnectCountries";
@@ -473,6 +473,8 @@ function useAutosave(enabled: boolean, rootRef: { current: HTMLElement | null },
 
 function CommunityMonetizationConfigSection({
   activeCommunity,
+  session,
+  ensureSession,
   accountCommerceStatus,
   communityPlatformFeeBps,
   accountCommerceError,
@@ -483,6 +485,8 @@ function CommunityMonetizationConfigSection({
   actions,
 }: SharedSettingsProps & {
   activeCommunity: ActiveCommunity;
+  session: unknown;
+  ensureSession: (session: any) => Promise<any | null>;
   accountCommerceStatus: AccountCommerceStatus | null;
   communityPlatformFeeBps: number | null;
   accountCommerceError: string | null;
@@ -654,6 +658,9 @@ function CommunityMonetizationConfigSection({
             </SettingsRow>
           </>
         )}
+        {canManagePayoutAccount && connect?.account_id ? (
+          <MembershipRefundSettings key={activeCommunity.id} communityId={activeCommunity.id} session={session} ensureSession={ensureSession} />
+        ) : null}
       </SettingsGroup>
       {accountCommerceError ? <SettingsNote tone="error">{accountCommerceError}</SettingsNote> : null}
     </>
@@ -899,6 +906,8 @@ export function WebCommunitySettingsSection(props: WebCommunitySettingsSectionPr
                     {selectedSettingsPane === "plans" ? (
                       <CommunityMonetizationConfigSection
                         activeCommunity={resolvedActiveCommunity}
+                        session={props.session}
+                        ensureSession={props.ensureSession}
                         accountCommerceStatus={accountCommerceStatus}
                         communityPlatformFeeBps={communityPlatformFeeBps}
                         accountCommerceError={accountCommerceError}

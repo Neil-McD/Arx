@@ -1,9 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { buildAppRoutePath, eventAddressKey, eventIdFromAddressKey, parseAppRouteFromPathname } from "../shared/webAppRouteState";
-import { carryRouteDetails, pathWithRouteDetail, readRouteDetailAt, writeRouteDetail } from "../shared/routeDetails";
+import { carryRouteDetails, pathWithRouteDetail, readRouteDetailAt, withCommunityAddress, writeRouteDetail } from "../shared/routeDetails";
 import { isSettingsNavSnapshot, popDistinctNavSnapshot } from "../shared/navSnapshot";
 
 const roundTrip = (path: string) => buildAppRoutePath(parseAppRouteFromPathname(path)!);
+
+describe("community address changes", () => {
+  it.each(["/c/porch/home", "/m/c/porch/chat/general/t1?ref=porch#spot", "/c/porch/knowledge/porch/lesson2"])(
+    "only replaces the community segment of %s, including successive renames", path => {
+      const renamed = withCommunityAddress(path, "porch", "herb-notes");
+      expect(renamed).toBe(path.replace("/c/porch/", "/c/herb-notes/"));
+      expect(withCommunityAddress(renamed, "herb-notes", "garden")).toBe(path.replace("/c/porch/", "/c/garden/"));
+    },
+  );
+  it("leaves other groups, non-community routes and invalid replacements alone", () => {
+    for (const path of ["/settings/profile", "/c/porch-two/home", "/discover?q=porch"]) {
+      expect(withCommunityAddress(path, "porch", "garden")).toBe(path);
+    }
+    for (const next of ["porch", "", "invalid/path", "-garden"]) {
+      expect(withCommunityAddress("/c/porch/home", "porch", next)).toBe("/c/porch/home");
+    }
+  });
+});
 
 describe("every community address survives a refresh", () => {
   const addresses = [

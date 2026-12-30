@@ -125,7 +125,7 @@ export const bootstrapActor = mutation({
         avatarUrl: seededProfile.avatarUrl,
         nowMs,
       });
-      await ensureStarterProfile(ctx, actor.dbUserId, nowMs);
+      await ensureStarterProfile(ctx, actor.dbUserId, nowMs, identity.displayName);
       if (seededProfile.emailVerified && seededProfile.email) {
         // Paid for a community before signing in, with this email: it's theirs now.
         await attachPaidCheckoutsForVerifiedEmail(ctx, actor.dbUserId, seededProfile.email, nowMs);

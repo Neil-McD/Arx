@@ -24,6 +24,7 @@ type UseWebCommunityAccessControllerArgs<SessionT, CommunityRecordT, UserProfile
   ) => "published" | "unlisted";
 
   activeCommunitySlug: string | null;
+  preserveRequestedCommunity: boolean;
   loadingResetKey?: string | null;
   setIsLoadingCommunities: Dispatch<SetStateAction<boolean>>;
   setHasResolvedCommunities: Dispatch<SetStateAction<boolean>>;
@@ -105,7 +106,9 @@ export function useWebCommunityAccessController<
         if (nextCommunitySlug) latest.applyCommunityShellState({ communitySlug: nextCommunitySlug });
         return;
       }
-      if (!list.some((item) => String(item.slug ?? "").trim() === latest.activeCommunitySlug) && list.length > 0) {
+      // An incoming /c/… address may be an alias. Only the access lookup
+      // knows its destination. Never silently open the first unrelated group.
+      if (!latest.preserveRequestedCommunity && !list.some((item) => String(item.slug ?? "").trim() === latest.activeCommunitySlug) && list.length > 0) {
         const nextCommunitySlug = String(list[0]?.slug ?? "").trim() || null;
         if (nextCommunitySlug) latest.applyCommunityShellState({ communitySlug: nextCommunitySlug });
       }

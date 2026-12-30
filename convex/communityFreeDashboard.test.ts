@@ -207,6 +207,25 @@ test("a paid launch cannot also request instant free access", async () => {
   expect(await t.run(ctx => ctx.db.query("communities").collect())).toHaveLength(0);
 });
 
+test("web bootstrap uses the verified profile name and never publishes an email or a client hint", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  const t = convexTest(schema, modules);
+  const email = "private.member+summer@example.com";
+  for (const [subject, name] of [["email-only", email], ["with-name", "Jules Rivera"]]) {
+    const actor = t.withIdentity({ subject, name, email: subject === "email-only" ? email : "secondary@example.com", emailVerified: true });
+    await actor.mutation(api.auth.bootstrapActor, { authState: "authenticated", authSubject: subject, displayName: "Client Hint" });
+    const result = await t.run(async ctx => {
+      const user = (await ctx.db.query("users").collect()).find(row => row.authSubject === subject)!;
+      const profile = await ctx.db.query("userProfileDetails").withIndex("by_user", q => q.eq("userId", user._id)).unique();
+      return { name: profile?.displayName, handle: user.handle };
+    });
+    expect(result).toEqual(subject === "email-only"
+      ? { name: expect.stringMatching(/^Member \d{6}$/), handle: expect.stringMatching(/^member-\d{6}$/) }
+      : { name: "Jules Rivera", handle: "jules-rivera" });
+  }
+});
+
 test("a new member can ask to join a free launch, get approved and return to the founder's reply", async ({ onTestFinished }) => {
   vi.useFakeTimers();
   vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");

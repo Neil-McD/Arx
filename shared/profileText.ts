@@ -20,6 +20,13 @@ export function validateProfileDisplayName(value: unknown): ProfileTextValidatio
   return validateProfileText(value, PROFILE_DISPLAY_NAME_MAX_CHARS);
 }
 
+// A provider can supply the email address as its name claim. Never use
+// that as an automatic public name, even briefly while profiles load.
+export function signInDisplayName(value: unknown): string | null {
+  const result = validateProfileDisplayName(value);
+  return result.ok && result.value && !result.value.includes("@") ? result.value : null;
+}
+
 export function validateProfileBio(value: unknown): ProfileTextValidationResult {
   return validateProfileText(value, PROFILE_BIO_MAX_CHARS);
 }

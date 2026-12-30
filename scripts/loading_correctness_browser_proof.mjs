@@ -34,6 +34,7 @@ const mocks = {
   ]),
   "shared/cloudFounderBillingGateway.ts": `export const EMPTY_FOUNDER_BILLING_OVERVIEW = { communities: [] };\n${gateway(["loadCloudFounderBillingOverview", "startCloudFounderBillingPortal", "startCloudFounderSubscriptionCheckout", "switchCloudFounderSubscriptionTier"])}`,
   "shared/cloudCommunityAdminGateway.ts": gateway([
+    "createCloudCommunity",
     "leaveCloudCommunity",
     "fetchCloudCommunitySettings",
     "fetchCloudCommunityMemberSettingsRow",
@@ -59,17 +60,21 @@ const mocks = {
     "saveCloudCommunityResourceModule",
     "uploadCloudCommunityResourceSourceFile",
   ]),
-  "shared/cloudCommunityPlanChangeGateway.ts": gateway(["openCloudMemberBilling", "changeCloudMyCommunityPlan"]),
+  "shared/cloudCommunityPlanChangeGateway.ts": gateway(["openCloudMemberBilling", "changeCloudMyCommunityPlan", "stopCloudRefundedRenewal"]),
   "shared/cloudCommunityEventsGateway.ts": gateway([
     "listCloudCommunityEvents",
     "saveCloudCommunityEvent",
     "cancelCloudCommunityEvent",
     "restoreCloudCommunityEvent",
   ]),
+  "shared/cloudCommunityAccessGateway.ts": `export * from "./cloudCommunityAccessGateway.ts?real";
+    ${gateway(["fetchCloudMyCommunityAccessBySlug"])}`,
   "shared/cloudCommunityMembershipGateway.ts": gateway([
+    "listCloudCommunityMembershipRows",
     "countCloudCommunityMembershipRows",
   ]),
   "shared/cloudProfilesGateway.ts": gateway([
+    "listCloudProfileRowsByUserIds",
     "checkCloudProfileHandleAvailability",
     "loadCloudAccountSetupStatus",
     "resolveCloudOnboardingProfileDetail",

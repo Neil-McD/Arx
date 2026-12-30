@@ -7,6 +7,7 @@ import {
   withAsyncDeadline,
 } from "../../../../shared/asyncDeadline";
 import { fetchCloudMyCommunityAccessBySlug } from "../../../../shared/cloudCommunityAccessGateway";
+import { withCommunityAddress } from "../../../../shared/routeDetails";
 import type { PublicRoute } from "../../../../shared/webAppRouteState";
 import {
   resolveWebRouteAccessProjection,
@@ -33,6 +34,7 @@ type CommunityAccessLike = {
 type CommunityResolution = {
   slug: string | null;
   state: WebRouteScopedAccessState;
+  verified?: { id: string; subject: string };
 };
 
 export function useWebRouteAccessBoundaryController<
@@ -51,11 +53,6 @@ export function useWebRouteAccessBoundaryController<
   accountSetupAccessState: WebRouteScopedAccessState;
   ensureSession: (session?: SessionT | null) => Promise<SessionT | null>;
   loadCommunities: (session: SessionT) => Promise<void>;
-  syncCommunitySelection: (options: {
-    communityId?: string | null;
-    communitySlug?: string | null;
-    preserveChannel?: boolean;
-  }) => void;
   resolveAndEnterMemberDestination: (options?: {
     session?: SessionT | null;
     replace?: boolean;
@@ -140,12 +137,9 @@ export function useWebRouteAccessBoundaryController<
             code: "community_list_hydration_timeout",
           });
           if (cancelled) return;
-          params.syncCommunitySelection({
-            communityId: access.community_id,
-            communitySlug: slug,
-            preserveChannel: true,
-          });
-          setCommunityResolution({ slug, state: "allowed" });
+          // The server resolved a possibly historical address to an ID.
+          // Wait for the matching membership before entering the current URL.
+          setCommunityResolution({ slug, state: "resolving", verified: { id: access.community_id, subject: sessionIdentity } });
           return;
         }
         setCommunityResolution({ slug, state: "denied" });
@@ -171,10 +165,26 @@ export function useWebRouteAccessBoundaryController<
     params.loadCommunities,
     params.publicRoute.kind,
     sessionIdentity,
-    params.syncCommunitySelection,
     communityResolutionAttempt,
     slug,
   ]);
+
+  useEffect(() => {
+    const { verified } = communityResolution;
+    if (!verified || verified.subject !== sessionIdentity || communityResolution.slug !== slug ||
+      matchedCommunity || params.activePage !== "community" || params.publicRoute.kind !== "app" ||
+      params.authState !== "signed_in") return;
+    const current = params.communities.find(row => row.id === verified.id);
+    const path = window.location.pathname + window.location.search + window.location.hash;
+    const target = current && withCommunityAddress(path, slug, current.slug);
+    if (target && target !== path) {
+      params.navigateTo(target, { replace: true, state: window.history.state });
+      return;
+    }
+    setCommunityResolution({ slug, state: "failed" });
+    setCommunityResolutionError("We couldn't open this community. Try again.");
+  }, [communityResolution, matchedCommunity, params.activePage, params.authState, params.communities,
+    params.navigateTo, params.publicRoute.kind, sessionIdentity, slug]);
 
   const communityAccessState = useMemo<WebRouteScopedAccessState>(() => {
     if (

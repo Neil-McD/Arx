@@ -354,6 +354,7 @@ export default function App() {
   >({
     toCanonicalCommunityVisibility,
     activeCommunitySlug: selectedActiveCommunitySlug,
+    preserveRequestedCommunity: activePage === "community",
     loadingResetKey: canonicalSessionUserId,
     ensureSession: ensureUsableAuthSession,
     setIsLoadingCommunities,
@@ -381,6 +382,8 @@ export default function App() {
     selectedProductDocSlug,
     setSelectedProductDocSlug,
     selectedActiveCommunitySlug,
+    selectedActiveCommunityId,
+    resolveKnownCommunitySlugById,
     communityTab,
     communityChannelSlug,
     setCommunityChannelSlug,
@@ -945,6 +948,10 @@ export default function App() {
   const { resumePendingAuthIntent } =
     useWebPendingAuthIntentController({
       session,
+      canOpenCreateCommunity: isAuthBootstrapComplete && isAccountSetupResolved &&
+        isAccountSetupCompleteForBuilderActions && shellPublicRoute.kind === "app" &&
+        activePage !== "landing" && activePage !== "onboarding",
+      isCreateModalOpen: communityUi.modalHostProps.createModal.isOpen,
       openCreateCommunity: openNewCommunityPurchaseFlow,
       routeTryPolynetFree,
     });
@@ -1005,7 +1012,6 @@ export default function App() {
       accountSetupAccessState: accountSetupRouteAccessState,
       ensureSession: ensureUsableAuthSession,
       loadCommunities,
-      syncCommunitySelection,
       resolveAndEnterMemberDestination,
       navigateTo,
     });

@@ -407,14 +407,8 @@ export function useWebOnboardingProfileController(params: {
       }
       setOnboardingError(null);
       try {
-        if (readAuthResumeState()) {
-          const resumed = await actionsRef.current.resumePendingAuthIntent();
-          if (resumed) return true;
-          setOnboardingError("We could not continue where you left off. Try again.");
-          return false;
-        }
-        // Came from a community's landing page or Sign in with Polynet: return
-        // straight back (preserving selected plan, period, and app).
+        // A specific invite or app sign-in takes priority over an unrelated
+        // request left in browser storage by an earlier sign-in.
         const returnTarget = readStoredSetupReturnTarget();
         if (returnTarget) {
           clearStoredSetupReturnTarget();
@@ -423,6 +417,18 @@ export function useWebOnboardingProfileController(params: {
             window.location.assign(returnUrl);
             return true;
           }
+        }
+        const pending = readAuthResumeState();
+        if (pending && (!pending.subject || pending.subject === resolveAuthSubject(activeSession))) {
+          const resumed = await actionsRef.current.resumePendingAuthIntent();
+          if (resumed) {
+            if (pending.intent.reason === "create_community") {
+              actionsRef.current.navigateTo("/discover", { replace: true });
+            }
+            return true;
+          }
+          setOnboardingError("We could not continue where you left off. Try again.");
+          return false;
         }
         const entered = await actionsRef.current.enterDefaultDestination({
           session: activeSession,
@@ -480,6 +486,14 @@ export function useWebOnboardingProfileController(params: {
         if (!setup) return "unavailable";
         if (setup.completed) {
           setIsOnboardingModalOpen(false);
+          // Reloading after the profile write can skip the submit callback.
+          // Recover only this person's previously claimed creation request.
+          const pending = readAuthResumeState();
+          if (pending?.subject === startedUserId && pending.intent.reason === "create_community" &&
+            !readStoredSetupReturnTarget() && await actionsRef.current.resumePendingAuthIntent()) {
+            actionsRef.current.navigateTo("/discover", { replace: true });
+            return "entered";
+          }
           const latestSession = getSessionRef.current() ?? sessionRef.current ?? nextSession;
           const entered =
             await actionsRef.current.enterDefaultDestination({

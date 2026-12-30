@@ -6,6 +6,7 @@ import type {
 } from "../../../../shared/communityTypes";
 import { mergeUserProfileEntry } from "../../../../shared/userProfileMerge";
 import { shortId } from "../../../../shared/chatUi";
+import { signInDisplayName } from "../../../../shared/profileText";
 import { useResumeEpochEffect } from "../../../../shared/useResumeEpochEffect";
 import type { AuthSession } from "../auth";
 
@@ -186,21 +187,14 @@ export function useWebCommunityProfileHydrationController(
         params.canonicalSessionUserId &&
         userId === params.canonicalSessionUserId
       ) {
-        const sessionDisplayName = String(
-          params.session?.user?.displayName ?? "",
-        ).trim();
+        const sessionDisplayName = signInDisplayName(params.session?.user?.displayName);
         if (sessionDisplayName) return sessionDisplayName;
       }
-      return shortId(
-        userId,
-        params.canonicalSessionUserId ?? undefined,
-        params.session?.user?.email ?? undefined,
-      );
+      return shortId(userId, params.canonicalSessionUserId ?? undefined);
     },
     [
       params.canonicalSessionUserId,
       params.session?.user?.displayName,
-      params.session?.user?.email,
       profilesByUserId,
     ],
   );

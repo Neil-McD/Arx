@@ -297,6 +297,7 @@ export async function createCommunitySubscriptionForMembership(args: {
           providerCanceled: undefined,
           riskAccessState: "clear" as const,
           riskStateChangedAt: undefined,
+          fullRefundAt: undefined,
         }
         : {}),
       providerCustomerId:

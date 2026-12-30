@@ -4,7 +4,7 @@ import type Stripe from "stripe";
 import { api } from "../../convex/_generated/api";
 import { getStripeClient } from "../../convex/stripeCore";
 import { setup, type Fixture } from "./fixture";
-import { refundRun } from "./refunds";
+import { refundRun, sellerRefundRun } from "./refunds";
 import { checkStagingReceipts, openSandbox, listen, until, type Sandbox } from "./provider";
 
 async function clockRun(env: Sandbox, listener: Awaited<ReturnType<typeof listen>>, fixture: Fixture) {
@@ -120,13 +120,14 @@ test("Polynet Connect sandbox preflight", async () => {
   console.info("Test platform, seller, destinations and CLI ready. No payment created.");
 });
 
-test.each(["renewal", "guest-refund", "member-refund"])("Polynet Connect sandbox %s", async (journey) => {
+test.each(["renewal", "guest-refund", "member-refund", "seller-stop"])("Polynet Connect sandbox %s", async (journey) => {
   const env = await openSandbox();
   const listener = await listen(env);
   try {
     const fixture = await setup(env, listener);
     console.info("Polynet sandbox ready · " + fixture.run);
     if (journey === "renewal") await clockRun(env, listener, fixture);
+    else if (journey === "seller-stop") await sellerRefundRun(env, fixture);
     else await refundRun(env, listener, fixture, journey === "guest-refund");
     console.info("Verified Stripe CLI deliveries", fixture.handled);
     await checkStagingReceipts([...fixture.eventIds]);

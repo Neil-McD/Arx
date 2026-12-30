@@ -3,12 +3,13 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalQuery, query, type QueryCtx } from "./_generated/server";
+import { action, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { normalizeStripeCommunitySubscriptionStatus, readStripeSubscriptionCycle } from "./billingCore";
-import { communityMembershipRowIsActive, getUniqueCommunityMembershipByPair, resolveCommunityLens } from "./communityCore";
+import { communityMembershipRowIsActive, getUniqueCommunityMembershipByPair, requireCommunityOwner, resolveCommunityLens } from "./communityCore";
+import { communitySubscriptionStatusFields } from "./communitySubscriptionLifecycle";
 import { podPaymentReachable, syncPodPaymentFromStripeSubscription } from "./communityPodPayments";
-import { MEMBER_BILLING_PATH, type MemberSubscription } from "../shared/memberBilling";
+import { MEMBER_BILLING_PATH, type MemberSubscription, type MembershipRefund } from "../shared/memberBilling";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 import { getStripeClient } from "./stripeCore";
 
@@ -34,7 +35,7 @@ export async function describeMemberSubscription(ctx: QueryCtx, payment: Payment
   // A refund or dispute can end paid access while Stripe still renews the
   // membership. Let this payer stop renewal without opening a payment portal.
   const held = !("channelId" in payment) && payment.status === "ended"
-    && payment.riskAccessState === "revoked" && !payment.providerCanceled;
+    && payment.riskAccessState === "revoked" && (!payment.providerCanceled || !!payment.fullRefundAt);
   const status = held ? "payment_hold" : payment.status;
   if (status !== "active" && status !== "past_due" && status !== "cancel_at_period_end" && status !== "payment_hold") return null;
   // An expired payment must still be recoverable from personal Billing.
@@ -59,7 +60,7 @@ export async function describeMemberSubscription(ctx: QueryCtx, payment: Payment
       cancellation: status === "cancel_at_period_end" || payment.cancelAtPeriodEnd ? "confirmed" : null,
     };
   }
-  if (payment.source !== "stripe" || (!held && payment.riskAccessState === "revoked") || payment.providerCanceled) return null;
+  if (payment.source !== "stripe" || (!held && (payment.riskAccessState === "revoked" || payment.providerCanceled))) return null;
   if (membership._id !== payment.membershipId) return null;
   const price = await ctx.db.get(payment.pricePointId);
   if (!price || price.communityId !== communityId || (price.billingPeriod !== "monthly" && price.billingPeriod !== "annual")) return null;
@@ -69,11 +70,84 @@ export async function describeMemberSubscription(ctx: QueryCtx, payment: Payment
   }
   return {
     ...common, title: community.name, channelId: null,
+    ...(held && payment.fullRefundAt ? { fullRefundAt: payment.fullRefundAt } : {}),
     amount: price.amountBaseUnits, currency: price.currency, decimals: price.currencyDecimals, period: price.billingPeriod,
-    cancellation: payment.cancelRequestState ?? (payment.cancelRequestedAt ? "pending"
+    cancellation: payment.providerCanceled ? "confirmed" : payment.cancelRequestState ?? (payment.cancelRequestedAt ? "pending"
       : payment.cancelAtPeriodEnd || status === "cancel_at_period_end" ? "confirmed" : null),
   };
 }
+
+// Both parties use the same provider request and retry path. A payment
+// already on hold stays ended throughout the operation.
+export async function requestCommunityRenewalStop(ctx: MutationCtx, rows: Doc<"communitySubscriptions">[], nowMs: number) {
+  const targets = [];
+  for (const row of rows) {
+    if (!row.providerSubscriptionId || row.providerCanceled || row.cancelRequestState === "pending" ||
+      row.cancelRequestState === "confirmed" || (row.status === "cancel_at_period_end" && !row.cancelRequestedAt)) continue;
+    await ctx.db.patch(row._id, {
+      ...(row.status === "ended" ? {} : communitySubscriptionStatusFields({
+        status: row.status === "past_due" ? "past_due" : "cancel_at_period_end",
+        cancelAtPeriodEnd: true, current: row, nowMs,
+      })),
+      cancelRequestedAt: row.cancelRequestedAt ?? nowMs,
+      cancelRequestState: "pending",
+      updatedAt: Math.max(nowMs, row.updatedAt + 1),
+    });
+    targets.push({ providerSubscriptionId: row.providerSubscriptionId, providerAccountId: row.providerAccountId ?? null });
+  }
+  if (!targets.length) return false;
+  await ctx.scheduler.runAfter(0, internal.communityAdmin.cancelCommunitySubscriptionsAtPeriodEndInternal, { targets });
+  return true;
+}
+
+const sellerSelection = { authSubject: v.optional(v.string()), communityId: v.id("communities") };
+
+async function refundSeller(ctx: QueryCtx, args: { authSubject?: string; communityId: Id<"communities"> }) {
+  const userId = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject });
+  await requireCommunityOwner({ ctx, userId, communityId: args.communityId });
+  const account = await ctx.db.query("userStripeConnectAccounts").withIndex("by_user", q => q.eq("userId", userId)).unique();
+  if (!account || account.deauthorizedAt || !account.stripeAccountId) throw new Error("refund_seller_unavailable");
+  return account.stripeAccountId;
+}
+
+// The owner sees only the public handle, refund date and renewal decision.
+// Never include customer IDs, email, another seller's receipts or disputes.
+async function describeRefund(ctx: QueryCtx, payment: Doc<"communitySubscriptions">, account: string): Promise<MembershipRefund | null> {
+  if (!payment.fullRefundAt || payment.providerAccountId !== account || payment.status !== "ended") return null;
+  const bill = await describeMemberSubscription(ctx, payment, payment.userId);
+  if (bill?.status !== "payment_hold") return null;
+  const handle = (await ctx.db.get(payment.userId))?.handle;
+  if (!handle) return null;
+  return {
+    id: payment._id, communityId: payment.communityId, handle, status: "payment_hold",
+    fullRefundAt: payment.fullRefundAt, updatedAt: bill.updatedAt, cancellation: bill.cancellation,
+  };
+}
+
+export const listMembershipRefunds = query({
+  args: sellerSelection,
+  handler: async (ctx, args): Promise<MembershipRefund[]> => {
+    const account = await refundSeller(ctx, args);
+    const rows = await ctx.db.query("communitySubscriptions").withIndex("by_community_fullRefundAt", q =>
+      q.eq("communityId", args.communityId).gt("fullRefundAt", 0)).order("desc").take(25);
+    const refunds = await Promise.all(rows.map(row => describeRefund(ctx, row, account)));
+    return refunds.filter((row): row is MembershipRefund => row !== null);
+  },
+});
+
+export const stopRefundedRenewal = mutation({
+  args: { ...sellerSelection, id: v.id("communitySubscriptions"), updatedAt: v.number(), fullRefundAt: v.number() },
+  handler: async (ctx, args) => {
+    const account = await refundSeller(ctx, args);
+    const row = await ctx.db.get(args.id);
+    if (!row || row.communityId !== args.communityId || row.updatedAt !== args.updatedAt ||
+      row.fullRefundAt !== args.fullRefundAt || row.providerCanceled || !(await describeRefund(ctx, row, account))) {
+      throw new Error("member_billing_changed");
+    }
+    await requestCommunityRenewalStop(ctx, [row], Date.now());
+    return { ok: true };
+  },
+});
 
 export const listMySubscriptions = query({
   args: { authSubject: v.optional(v.string()), communityId: v.optional(v.id("communities")) },

@@ -1,3 +1,5 @@
+import { signInDisplayName } from "../shared/profileText";
+
 function normalizeSubject(raw: unknown): string {
   return String(raw ?? "").trim();
 }
@@ -106,7 +108,7 @@ export function identityProfileFromClaims(raw: unknown): AuthenticatedIdentityPr
   );
   const givenName = readIdentityString(record, "given_name", "givenName", "first_name", "firstName");
   const familyName = readIdentityString(record, "family_name", "familyName", "last_name", "lastName");
-  const displayName = directDisplayName || [givenName, familyName].filter(Boolean).join(" ").trim() || null;
+  const displayName = signInDisplayName(directDisplayName) ?? signInDisplayName([givenName, familyName].filter(Boolean).join(" "));
   const avatarUrl =
     readIdentityString(
       record,

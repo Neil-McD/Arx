@@ -13,8 +13,8 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { describeMemberSubscription } from "./communityMemberBilling";
-import { communitySubscriptionStatusFields, endCommunitySubscription } from "./communitySubscriptionLifecycle";
+import { describeMemberSubscription, requestCommunityRenewalStop } from "./communityMemberBilling";
+import { endCommunitySubscription } from "./communitySubscriptionLifecycle";
 import {
   type CommunityBlockLike,
   type CommunityLike,
@@ -1485,7 +1485,7 @@ export const recordLeaveCancellationInternal = internalMutation({
       q.eq("providerAccountId", target.providerAccountId!).eq("providerSubscriptionId", target.providerSubscriptionId)).unique();
     if (!row || !row.cancelRequestedAt || row.providerCanceled || row.cancelRequestState === "confirmed"
       || (row.status === "ended" && row.riskAccessState !== "revoked")) return;
-    await ctx.db.patch(row._id, { cancelRequestState: confirmed ? "confirmed" : "failed", updatedAt: Date.now() });
+    await ctx.db.patch(row._id, { cancelRequestState: confirmed ? "confirmed" : "failed", updatedAt: Math.max(Date.now(), row.updatedAt + 1) });
   },
 });
 export const cancelCommunitySubscriptionsAtPeriodEndInternal = internalAction({
@@ -1709,7 +1709,7 @@ async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId:
       // Only the explicit, current billing selection can stop a held payment.
       // A free Leave or a generic leave request cannot select it.
       const held = expected && subscriptions.find(row => row._id === expected.id && row.status === "ended");
-      if (held && (await describeMemberSubscription(ctx, held, args.userId))?.status === "payment_hold") {
+      if (held && !held.providerCanceled && (await describeMemberSubscription(ctx, held, args.userId))?.status === "payment_hold") {
         paidRows.push(held);
       }
       // A stale free Leave must never cancel a new purchase, or vice versa.
@@ -1720,25 +1720,8 @@ async function leaveCommunityForUser(ctx: any, args: { communityId: any; userId:
         throw new Error("member_billing_changed");
       }
       if (membership && paidRows.length > 0) {
-        const targets: Array<{ providerSubscriptionId: string; providerAccountId: string | null }> = [];
-        for (const row of paidRows) {
-          if (row.cancelRequestState === "pending" || row.cancelRequestState === "confirmed"
-            || (row.status === "cancel_at_period_end" && !row.cancelRequestedAt)) continue;
-          await ctx.db.patch(row._id, {
-            ...(row.status === "ended" ? {} : communitySubscriptionStatusFields({
-              status: row.status === "past_due" ? "past_due" : "cancel_at_period_end",
-              cancelAtPeriodEnd: true, current: row, nowMs,
-            })),
-            cancelRequestedAt: row.cancelRequestedAt ?? nowMs,
-            cancelRequestState: "pending",
-            updatedAt: nowMs,
-          });
-          targets.push({ providerSubscriptionId: String(row.providerSubscriptionId), providerAccountId: row.providerAccountId ?? null });
-        }
-        if (targets.length) {
-          await ctx.scheduler.runAfter(0, internal.communityAdmin.cancelCommunitySubscriptionsAtPeriodEndInternal, { targets });
-          if (!held) await memberAccessChanged(ctx, args.communityId, membership.userId);
-        }
+        const requested = await requestCommunityRenewalStop(ctx, paidRows, nowMs);
+        if (requested && !held) await memberAccessChanged(ctx, args.communityId, membership.userId);
         const accessUntil = held ? 0 : Math.max(0, ...paidRows.map(row => Number(row.currentPeriodEndAt) || 0));
         return { ok: true, access_until: accessUntil > 0 ? new Date(accessUntil).toISOString() : null };
       }

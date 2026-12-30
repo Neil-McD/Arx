@@ -22,13 +22,14 @@ npm run check:stripe-sandbox -- -t preflight
 npm run check:stripe-sandbox
 ```
 
-The first command checks access, both event destinations and the listener without creating payments. The second includes that check and all three purchases. For one case, use the same filter with `renewal`, `guest-refund` or `member-refund`. The ordinary test suite only runs offline tests. Keep the operator terminal private.
+The first command checks access, both event destinations and the listener without creating payments. The second includes that check and four purchase scenarios. For one case, use the same filter with `renewal`, `guest-refund`, `member-refund` or `seller-stop`. The ordinary test suite only runs offline tests. Keep the operator terminal private.
 
 1. Open each fresh loopback link in the same machine's browser. Use a private browser window without a wallet. Confirm **Sandbox**, **Polynet sandbox proof** and **USD 29.50 monthly** at Checkout. Confirm **Sandbox**, the matching test email and **USD 29.50** on the invoice. Stop on any mismatch.
 2. Use only the printed synthetic email if asked. Select Card, Stripe's [test Visa](https://docs.stripe.com/testing#cards) ending in 4242, a future expiry, test CVC, US ZIP and the name Polynet Sandbox. Turn off saving details. Complete within six minutes of each prompt. Never use Link, a saved card or a real payment method.
 3. For renewal, pay once at Checkout. Wait for the test clock to simulate a decline. Open the new invoice link from personal Billing and pay the original invoice once. The test checks the same seller, customer, invoice and subscription. It advances the test clock for the scheduled cancellation. The access checks sample local time around the 48-hour grace boundary.
-4. For each refund, complete Checkout once and let the program issue the refunds. One buyer has no grant. The other claims the membership and then requests a stop through personal Billing. No manual refund is needed.
-5. Verify all four checks pass. Keep only the totals and redacted results. The program expires open sessions, deletes its test clock and cancels any remaining subscription tied to its own refund checkout. Stripe retains its test transaction history. If the process was killed, check the exact run email and checkout in Stripe test mode, confirm that no renewal remains and remove only that run's clock. Never delete other sandbox records.
+4. For `guest-refund` and `member-refund`, complete Checkout once per case and let the program issue the refunds. One buyer has no grant. The other claims the membership and then requests a stop through personal Billing.
+5. The `seller-stop` case runs automatically with Stripe's test payment method. It starts with an existing in-memory membership backed by a new USD 29.50 test subscription. It verifies a full refund and fee reversal, loss of chat and app access, and a separate stop requested by the connected seller. Both billing views must show Stripe confirmation. The program closes its subscription, archives the test product and removes the temporary customer.
+6. Verify all five checks pass. Keep only the totals and redacted results. The program expires open sessions, deletes its test clock and cancels any remaining subscription tied to its own refund checkout. Stripe retains its test transaction history. If the process was killed, use the exact run email or `polynet_sandbox_run` identifier in Stripe test mode, confirm that no renewal remains and remove only that run's clock. Never delete other sandbox records.
 
 ## Launch decision
 

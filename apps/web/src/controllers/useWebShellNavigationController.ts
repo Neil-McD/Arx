@@ -24,6 +24,7 @@ import {
   pushUniqueNavSnapshot,
 } from "../../../../shared/navSnapshot";
 import { resolveAuthSubject } from "../../../../shared/authSession";
+import { carryRouteDetails, withCommunityAddress } from "../../../../shared/routeDetails";
 import { isPhoneViewport, isStandaloneWebApp } from "../../../../shared/browserRuntimeMode";
 import { hasOAuthCallbackParamsInLocation } from "../../../../shared/cloudPkce";
 import {
@@ -72,6 +73,8 @@ export function useWebShellNavigationController(params: {
   selectedProductDocSlug: string | null;
   setSelectedProductDocSlug: Dispatch<SetStateAction<string | null>>;
   selectedActiveCommunitySlug: string | null;
+  selectedActiveCommunityId: string | null;
+  resolveKnownCommunitySlugById: (id: string) => string | null;
   communityTab: CommunityTab;
   communityChannelSlug: string | null;
   setCommunityChannelSlug: Dispatch<SetStateAction<string | null>>;
@@ -236,13 +239,15 @@ export function useWebShellNavigationController(params: {
   }, []);
   const pushNavSnapshot = useCallback(() => {
     const current = paramsRef.current;
+    const path = readCurrentRoutePath();
     const snapshot: WebNavSnapshot = {
       page: current.activePage,
       view: current.activeView,
       settingsPage: current.settingsPage,
+      communityId: current.selectedActiveCommunityId,
       communitySlug: current.selectedActiveCommunitySlug,
       communityTab: current.communityTab,
-      routePath: buildCurrentAppRoutePath() ?? readCurrentRoutePath(),
+      routePath: carryRouteDetails(buildCurrentAppRoutePath() ?? path, path),
     };
     pushUniqueNavSnapshot(navStackRef.current, snapshot);
   }, [buildCurrentAppRoutePath, readCurrentRoutePath]);
@@ -274,7 +279,11 @@ export function useWebShellNavigationController(params: {
         options?.skipSettings ? { skip: isSettingsNavSnapshot } : undefined,
       );
       if (!snapshot) return false;
-      navigateTo(snapshot.routePath?.trim() || "/", { replace: true });
+      const current = snapshot.communityId && paramsRef.current.resolveKnownCommunitySlugById(snapshot.communityId);
+      const target = current && snapshot.communitySlug
+        ? withCommunityAddress(snapshot.routePath, snapshot.communitySlug, current)
+        : snapshot.routePath;
+      navigateTo(target || "/", { replace: true });
       return true;
     },
     [navigateTo, readCurrentRoutePath],

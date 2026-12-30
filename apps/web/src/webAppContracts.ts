@@ -41,5 +41,6 @@ export type WebCommunityVoiceTranscriptTarget = {
 export type WebCommunityVoiceButtonOwner = "main" | "drawer";
 
 export type WebNavSnapshot = NavSnapshotBase & {
+  communityId?: string | null;
   routePath: string;
 };

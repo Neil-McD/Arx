@@ -103,11 +103,11 @@ export function WebPublicVisitorShell(props: { initialRoute: PublicEntryRoute })
     }
     // Already signed in (on Pricing): the app picks the saved intent up and
     // opens its create flow.
+    markAuthFlowPending();
     if (signedIn) {
       window.location.assign("/");
       return;
     }
-    markAuthFlowPending();
     // Pricing has no signed-in twin in the app, so sign-in returns home.
     const returnTo = routeRef.current.kind === "pricing"
       ? "/"

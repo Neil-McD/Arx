@@ -114,6 +114,6 @@ export async function setup(sandbox: Sandbox, listener: Awaited<ReturnType<typeo
     });
     return { session, finish };
   };
-  return { t, member, founder, communityId, email, run, bill, access, deliver, handled, eventIds, start };
+  return { t, member, memberId, founder, communityId, email, run, bill, access, deliver, handled, eventIds, start };
 }
 export type Fixture = Awaited<ReturnType<typeof setup>>;

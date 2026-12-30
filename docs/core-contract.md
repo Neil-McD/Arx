@@ -54,7 +54,12 @@ on this boundary and never move it.
    must match the charge to its subscription on the charging account.
    Only settled refunds count toward a fee reversal or loss of paid access.
    A payment hold can block paid access while a subscription still renews.
-   The payer can stop that renewal without regaining access.
+   The payer can stop that renewal without regaining access. For a confirmed
+   full refund of a granted membership, the current owner on the original
+   connected account can also request a stop for that exact subscription.
+   Only Stripe confirms the stop. A refund alone leaves renewal unchanged
+   for a granted community membership. A full refund before a guest claims
+   the purchase automatically stops that ungranted subscription.
 6. **Archive wins** over payment, role and membership. Restore is
    generation-fenced.
 7. **Private stays private.** DMs, a member's private conversation with the

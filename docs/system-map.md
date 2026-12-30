@@ -42,6 +42,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `account`, `accountSetupCore`, `starterProfile` (a new account's name, photo and handle; Join's terms acceptance), `secretCrypto` (encryption for stored secrets), `legalAcceptances`; Cloudflare edge `workers/polynet-edge/src/authRoutes.ts` & `cookies.ts`
   (stateless AES-256-GCM sealed HttpOnly cookies, return-path checks). Legacy `authSessions` / `httpAuthBridge` code and Vercel `api/auth/*` were deleted after rollout.
 - **Reached by:** Studio sign-in (WorkOS AuthKit, Google), `/runtime/auth_*`, `/user_management/`.
+- **New profiles.** Use a valid sign-in name or a neutral editable name such as
+  `Member 123456`. Derive the unique handle from that public name. An email
+  address is never a starter name or handle. Existing profile choices stay intact.
 - **Tables:** `users`, `userProfileDetails`, `legalAcceptances` (`authSessions` retired with zero writers; kept for one release before drop).
 - **Contracts:** [auth-runtime-setup-workos-authkit.md](auth-runtime-setup-workos-authkit.md),
   [auth-session-target-architecture-v1.md](auth-session-target-architecture-v1.md),
@@ -55,6 +58,9 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 ### 2. Communities, membership and joining — Keep
 
 - **Founder launch** uses `KitStartCommunity` and `communityLifecycle.createCommunity`.
+  A signed-out start keeps the draft through sign-in and profile setup. The
+  signed-in founder claims the request. Only opening the creation dialog
+  consumes it. A specific invitation or app return takes priority at setup.
   Free launches require approval unless the founder explicitly selects instant join.
   Discover listing is independent. Pending paid launches stay unlisted with joining paused.
   `WebCommunityLaunchStep` shows the invite only after saved settings match the signed-out
@@ -67,7 +73,11 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `workers/polynet-edge/src/communityPage.ts`); roles; blocks; Discover.
 - **Invitations.** An owner confirms an address change in General. The save
   reserves the previous address for the same community ID. `communityAddresses`
-  resolves current and historical links in one hop. The edge redirects old
+  resolves current and historical links in one hop. Settings Back looks up
+  the current address by community ID. Signed-in deep links at an old address
+  wait for the matching authorized membership and retain the thread or lesson.
+  A missing match offers retry instead of opening an unrelated community.
+  The edge redirects old
   public links while preserving the query. The landing document uses
   `no-store` to avoid caching an entry file across releases. If that file
   fails before the app starts, the invitation retries once with the full URL
@@ -788,10 +798,17 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   keep their original amounts when two refunds share a timestamp. A replay
   of an older refund cannot undo a strictly newer verified restoration.
 - An ended membership payment with a refund or dispute hold can still renew
-  at Stripe. Personal Billing shows the verified payer a cancellation-only
-  row until Stripe ends the subscription. The existing leave path requires
-  that exact selection and keeps paid access off. A hold alone never
-  confirms cancellation. While the held payment can still renew, the
+  at Stripe. A settled full refund on a granted Stripe membership records
+  `fullRefundAt` for that subscription. Personal Billing keeps a receipt with
+  the refund, paid access and renewal outcomes, including a confirmed stop.
+  A dispute or a legacy hold without a receipt gets generic hold guidance.
+  The current community owner with the matching connected seller account can
+  review recent full refunds under Plans → Payments. The payer and that seller
+  can explicitly stop renewal through the same retry path. The selection is
+  checked again on submission. The seller cannot initiate a refund here.
+  A Stripe dashboard stop survives a refund in either delivery order.
+  Subscription and risk events have separate timestamps. A new purchase or
+  verified restoration clears the old receipt. While the held payment can still renew, the
   invite, plan picker, checkout and guest settlement all prevent a second
   subscription via `communitySubscriptionBlocksCheckout`. Guest settlement
   records a duplicate hold in the same transaction that queues the refund.

@@ -26,6 +26,7 @@ const LINGER_MS = 30_000;
 export type LiveQueryName =
   | "communityAccessQueries:getMyCommunityAccessBySlug"
   | "communityMemberBilling:listMySubscriptions"
+  | "communityMemberBilling:listMembershipRefunds"
   | "communityPlanChange:getMyCommunityPlan"
   | "communityBriefs:getPlaceBrief"
   | "communityBrain:getBrainMap"

@@ -1,12 +1,99 @@
 import assert from "node:assert/strict";
 import type Stripe from "stripe";
 import { api } from "../../convex/_generated/api";
+import { createCommunitySubscriptionForMembership, ensureCommunityMembership } from "../../convex/billingCore";
 import type { Fixture } from "./fixture";
 import { until, type Sandbox, type listen } from "./provider";
 
 type Listener = Awaited<ReturnType<typeof listen>>;
 
-async function ledger({ stripe, opts, seller }: Sandbox, sub: Stripe.Subscription) {
+// The hosted exercises cover checkout. Start this one at an existing grant
+// in an in-memory community, backed by a new, test-only Stripe subscription.
+export async function sellerRefundRun({ stripe, seller, opts }: Sandbox, fixture: Fixture) {
+  const { t, communityId, memberId, founder, run, deliver, access, bill } = fixture;
+  const metadata = { polynet_sandbox_run: run };
+  const review = () => founder.query(api.communityMemberBilling.listMembershipRefunds, { communityId });
+  assert.deepEqual(await review(), []);
+  const price = await t.run(ctx => ctx.db.query("communityPricePoints").unique());
+  assert(price && price.communityId === communityId && price.amountBaseUnits === 2950 && price.billingPeriod === "monthly");
+  const customer = await stripe.customers.create({ metadata }, opts);
+  assert(!customer.livemode && customer.metadata.polynet_sandbox_run === run);
+  let product: Stripe.Product | undefined;
+  const refundCharge = (id: string) => stripe.refunds.create({ charge: id }, {
+    ...opts, idempotencyKey: "polynet-seller-refund-" + run,
+  });
+  try {
+    product = await stripe.products.create({
+      name: "Polynet sandbox membership " + run, metadata,
+      default_price_data: { currency: "usd", unit_amount: price.amountBaseUnits, recurring: { interval: "month" } },
+    }, opts);
+    assert(!product.livemode && typeof product.default_price === "string");
+    const method = await stripe.paymentMethods.attach("pm_card_visa", { customer: customer.id }, opts);
+    assert(!method.livemode && method.customer === customer.id);
+    const subscription = await stripe.subscriptions.create({
+      customer: customer.id, default_payment_method: method.id, items: [{ price: product.default_price }],
+      application_fee_percent: 2.9, metadata, payment_behavior: "error_if_incomplete", expand: ["latest_invoice"],
+    }, { ...opts, idempotencyKey: "polynet-seller-stop-" + run });
+    assert(!subscription.livemode && subscription.status === "active" && subscription.customer === customer.id);
+    const item = subscription.items.data[0];
+    await t.run(async ctx => {
+      const community = (await ctx.db.get(communityId))!;
+      const nowMs = Date.now();
+      await ctx.db.patch(price._id, { providerPriceId: item.price.id, providerAccountId: seller.id });
+      const base = { ctx, communityId, userId: memberId, pricePointId: price._id, nowMs };
+      const { membership } = await ensureCommunityMembership({ ...base, community });
+      await createCommunitySubscriptionForMembership({
+        ...base, membershipId: membership._id, providerAccountId: seller.id, providerSubscriptionId: subscription.id,
+        providerCustomerId: customer.id, currentPeriodStartAt: item.current_period_start * 1000,
+        currentPeriodEndAt: item.current_period_end * 1000,
+      });
+    });
+    await access(true);
+    const { charge, readFee } = await ledger({ stripe, seller, opts }, subscription);
+    const refund = await refundCharge(charge.id);
+    await until("settled refund", async () => (await stripe.refunds.retrieve(refund.id, {}, opts)).status === "succeeded" || null);
+    await deliver("charge.refunded", event => event.id === charge.id, true);
+    await deliver("refund.created", event => event.id === refund.id, true);
+    await access(false);
+    assert.equal((await readFee()).amount_refunded, 86);
+    const [receipt] = await review();
+    assert(receipt && receipt.handle === "member" && !receipt.cancellation && receipt.fullRefundAt === (await bill()).fullRefundAt);
+    const read = () => stripe.subscriptions.retrieve(subscription.id, {}, opts);
+    assert.equal((await read()).cancel_at_period_end, false);
+    console.info("Full refund and fee reversal verified. Paid access ended. Renewal remained unchanged.");
+    const row = await t.run(ctx => ctx.db.query("communitySubscriptions").unique());
+    assert(row && row._id === receipt.id);
+    await founder.mutation(api.communityMemberBilling.stopRefundedRenewal, {
+      communityId, id: row._id, updatedAt: receipt.updatedAt, fullRefundAt: receipt.fullRefundAt,
+    });
+    await until("seller stop at Stripe", async () => (await read()).cancel_at_period_end || null);
+    await deliver("customer.subscription.updated", event => event.id === subscription.id && event.cancel_at_period_end);
+    assert.equal((await bill()).cancellation, "confirmed");
+    assert.equal((await review())[0].cancellation, "confirmed");
+    await access(false);
+    console.info("Stripe confirmed the seller's explicit stop. Owner and payer agree, chat and app access remain closed.");
+  } finally {
+    // Only this run's newly created sandbox customer and product.
+    const subscriptions = await stripe.subscriptions.list({ customer: customer.id, status: "all" }, opts);
+    for (const sub of subscriptions.data) {
+      assert(!sub.livemode && sub.metadata.polynet_sandbox_run === run);
+      if (sub.status !== "canceled") {
+        const stop = await stripe.subscriptions.cancel(sub.id, { prorate: false, invoice_now: false }, opts);
+        assert.equal(stop.status, "canceled");
+      }
+    }
+    const charges = await stripe.charges.list({ customer: customer.id }, opts);
+    for (const charge of charges.data) {
+      assert(!charge.livemode && charge.customer === customer.id);
+      if (charge.paid && !charge.refunded) await refundCharge(charge.id);
+    }
+    if (product) await stripe.products.update(product.id, { active: false }, opts);
+    assert((await stripe.customers.del(customer.id, {}, opts)).deleted);
+    console.info("Sandbox subscription closed and temporary customer removed.");
+  }
+}
+
+async function ledger({ stripe, opts, seller }: Omit<Sandbox, "key">, sub: Stripe.Subscription) {
   const invoice = sub.latest_invoice;
   assert(invoice && typeof invoice !== "string" && !invoice.livemode && invoice.customer === sub.customer);
   assert(invoice.status === "paid" && invoice.amount_paid === 2950 && invoice.currency === "usd");

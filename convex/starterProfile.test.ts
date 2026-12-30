@@ -35,8 +35,32 @@ test("a new account gets its sign-in's name and photo and a handle from the name
   expect(rows.map((row) => [row.handle, row.detail?.displayName, row.detail?.avatarUrl ?? null])).toEqual([
     ["neil-mcdevitt", "Neil McDevitt", "https://lh3.googleusercontent.com/a"],
     ["neil-mcdevitt-2", "Neil McDevitt", null],
-    ["jo-ann-lee", "Jo Ann Lee", null],
+    [expect.stringMatching(/^member-\d{6}$/), expect.stringMatching(/^Member \d{6}$/), null],
   ]);
+});
+
+test("a provider email in the name field never seeds a public name or handle, even after a later sign-in", async () => {
+  const t = convexTest(schema, modules);
+  const email = "personal.alias+private@example.com";
+  const id = await t.run(ctx => ctx.db.insert("users", user({ email })));
+  const read = () => t.run(async ctx => ({
+    handle: (await ctx.db.get(id))?.handle,
+    name: (await ctx.db.query("userProfileDetails").unique())?.displayName,
+  }));
+  await t.run(ctx => ensureStarterProfile(ctx, id, nowMs, email));
+  const initial = await read();
+  expect(initial.name).toMatch(/^Member \d{6}$/);
+  expect(initial.handle).toBe(initial.name?.toLowerCase().replace(" ", "-"));
+  await t.run(ctx => ensureStarterProfile(ctx, id, nowMs + 1, "Another Name"));
+  expect(await read()).toEqual(initial);
+});
+
+test("a real sign-in name takes precedence over the neutral fallback", async () => {
+  const t = convexTest(schema, modules);
+  const id = await t.run(ctx => ctx.db.insert("users", user({ email: "private@example.com" })));
+  await t.run(ctx => ensureStarterProfile(ctx, id, nowMs, "  Jules Rivera  "));
+  expect(await t.run(ctx => ctx.db.get(id))).toMatchObject({ handle: "jules-rivera" });
+  expect(await t.run(ctx => ctx.db.query("userProfileDetails").unique())).toMatchObject({ displayName: "Jules Rivera" });
 });
 
 test("a starter profile never overwrites what someone chose", async () => {

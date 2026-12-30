@@ -21,6 +21,9 @@ export type PendingAuthIntentInput = PendingAuthIntent;
 export type AuthResumeState = {
   v: 1;
   created_at_ms: number;
+  // Bound at the sign-in handoff so a reload during setup can't hand a
+  // founder's draft to the next person signing in on this browser.
+  subject?: string;
   intent: PendingAuthIntent;
 };
 
@@ -69,6 +72,7 @@ function normalizeAuthResumeState(value: unknown, nowMs = Date.now()): AuthResum
   return {
     v: 1,
     created_at_ms: createdAtMs,
+    ...(typeof record.subject === "string" && record.subject ? { subject: record.subject } : {}),
     intent,
   };
 }
@@ -117,14 +121,33 @@ export function storeAuthResumeState(
   }
 }
 
-export function consumeAuthResumeStateIfCurrent(
+export function isCurrentAuthResumeState(
   expected: AuthResumeState,
   nowMs = Date.now(),
 ): boolean {
   const current = readAuthResumeState(nowMs);
-  if (!current) return false;
-  if (current.created_at_ms !== expected.created_at_ms) return false;
-  if (JSON.stringify(current.intent) !== JSON.stringify(expected.intent)) return false;
+  return current?.created_at_ms === expected.created_at_ms &&
+    current.subject === expected.subject &&
+    JSON.stringify(current.intent) === JSON.stringify(expected.intent);
+}
+
+export function claimCommunityCreation(expected: AuthResumeState, subject: string): AuthResumeState | null {
+  if (!subject || expected.intent.reason !== "create_community" || !isCurrentAuthResumeState(expected)) return null;
+  if (expected.subject) return expected.subject === subject ? expected : null;
+  const claimed = { ...expected, subject };
+  try {
+    localStorage.setItem(AUTH_RESUME_STATE_STORAGE_KEY, JSON.stringify(claimed));
+    return claimed;
+  } catch {
+    return null;
+  }
+}
+
+export function consumeAuthResumeStateIfCurrent(
+  expected: AuthResumeState,
+  nowMs = Date.now(),
+): boolean {
+  if (!isCurrentAuthResumeState(expected, nowMs)) return false;
   try {
     localStorage.removeItem(AUTH_RESUME_STATE_STORAGE_KEY);
     return true;

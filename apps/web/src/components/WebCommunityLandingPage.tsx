@@ -654,7 +654,7 @@ function CommunityOffer(props: Props & { subject: string | null }) {
     if (viewer?.state === "blocked") return <Card title={`You can't join ${name}`} note={null} />;
     if (viewer?.has_paid_subscription) {
       return (
-        <Card title="Check your membership" note="You already have a subscription here. Check your payment before trying to join again.">
+        <Card title="Check your membership" note="You already have a subscription here. It may still renew even if paid access ended. Review it in Billing before paying again.">
           <a className="cl-primary" href={MEMBER_BILLING_PATH}>Open Billing</a>
         </Card>
       );

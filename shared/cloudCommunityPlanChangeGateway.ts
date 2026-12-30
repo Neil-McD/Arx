@@ -22,6 +22,14 @@ export async function openCloudMemberBilling(params: { session: unknown; id: str
   });
 }
 
+export async function stopCloudRefundedRenewal(params: {
+  session: unknown; communityId: string; id: string; updatedAt: number; fullRefundAt: number;
+}): Promise<void> {
+  const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session as any);
+  const { communityId, id, updatedAt, fullRefundAt } = params;
+  await client.mutation("communityMemberBilling:stopRefundedRenewal" as any, { authSubject, communityId, id, updatedAt, fullRefundAt });
+}
+
 export async function changeCloudMyCommunityPlan(params: { session: unknown; communityId: string; plan: string | null }): Promise<{ status: "changing" | "payment_problem" }> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session as any);
   return await client.action("communityPlanChange:changeMyCommunityPlan" as any, { authSubject, communityId: params.communityId, plan: params.plan });

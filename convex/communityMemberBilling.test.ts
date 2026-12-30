@@ -1,6 +1,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import { createCommunitySubscriptionForMembership } from "./billingCore";
 import { requireCommunityChatAccess } from "./communityCore";
 import schema from "./schema";
 
@@ -491,7 +492,7 @@ test("a refunded membership can stop its own Stripe renewal without access, a pa
   refunds[0].amount = charge.amount;
   await notify("charge.refunded", charge);
   const bills = await list();
-  expect(bills).toMatchObject([{ id, status: "payment_hold", cancellation: null }]);
+  expect(bills).toMatchObject([{ id, status: "payment_hold", fullRefundAt: expect.any(Number), cancellation: null }]);
   const expectedBilling = { id, updatedAt: bills[0].updatedAt };
   const stop = () => member.mutation(api.communityAdmin.leaveCommunity, { communityId, expectedBilling });
   const checkout = () => t.query(internal.communityCommerce.getMemberCheckoutUpgradeEligibilityInternal, { communityId, userId });
@@ -525,9 +526,142 @@ test("a refunded membership can stop its own Stripe renewal without access, a pa
   expect(await t.run(ctx => ctx.db.get(id))).toMatchObject({ status: "ended", riskAccessState: "revoked", cancelAtPeriodEnd: false });
   expect(await chat()).toBe(false);
   await notify("customer.subscription.deleted", providerSubscription("sub_main", "canceled"));
-  expect(await list()).toEqual([]);
+  const receipt = (await list())[0];
+  expect(receipt).toMatchObject({ id, status: "payment_hold", fullRefundAt: bills[0].fullRefundAt, cancellation: "confirmed" });
+  const selection = { id, updatedAt: receipt.updatedAt };
+  await expect(member.mutation(api.communityAdmin.leaveCommunity, { communityId, expectedBilling: selection })).rejects.toThrow("member_billing_changed");
+  for (const mode of ["payment", "refresh"] as const) {
+    await expect(member.action(api.communityMemberBilling.openMyBilling, { ...selection, mode })).rejects.toThrow("member_billing_changed");
+  }
+  expect(await chat()).toBe(false);
   expect((await checkout()).hasActiveStripeSubscription).toBe(false);
   expect(await invite()).toMatchObject({ viewer: { has_paid_subscription: false } });
+});
+
+async function sellerRefundFixture() {
+  const state = await refundFixture();
+  const { t, communityId, owner, userId } = state;
+  const sellerId = await t.run(async ctx => {
+    const community = (await ctx.db.get(communityId))!;
+    await ctx.db.patch(userId, { handle: "jules", normalizedHandle: "jules" });
+    return ctx.db.insert("userStripeConnectAccounts", {
+      userId: community.ownerId, stripeAccountId: account, accountType: "standard", status: "ready",
+      detailsSubmitted: true, chargesEnabled: true, payoutsEnabled: true, requirementsCurrentlyDue: [],
+      requirementsEventuallyDue: [], createdAt: now, updatedAt: now,
+    });
+  });
+  const review = () => owner.query(api.communityMemberBilling.listMembershipRefunds, { communityId });
+  return { ...state, review, sellerId };
+}
+
+test("a full refund leaves renewal unchanged until the connected owner confirms a stop for that exact receipt", async () => {
+  const { t, owner, member, notify, charge, refunds, communityId, id, membershipId, list, review, sellerId } = await sellerRefundFixture();
+  await notify("charge.refunded", charge);
+  expect(await review()).toEqual([]);
+  refunds[0].amount = charge.amount;
+  await notify("refund.updated", refunds[0]);
+  const [receipt] = await review();
+  expect(receipt).toEqual({
+    id, communityId, handle: "jules", updatedAt: expect.any(Number), fullRefundAt: Math.floor(now / 1000) * 1000,
+    cancellation: null, status: "payment_hold",
+  });
+  const selected = { id, communityId, updatedAt: receipt.updatedAt, fullRefundAt: receipt.fullRefundAt };
+  const stop = () => owner.mutation(api.communityMemberBilling.stopRefundedRenewal, selected);
+  const scheduledStops = () => t.run(async ctx => (await ctx.db.system.query("_scheduled_functions").collect())
+    .filter(row => row.name.includes("cancelCommunitySubscriptionsAtPeriodEndInternal")));
+  await expect(member.query(api.communityMemberBilling.listMembershipRefunds, { communityId })).rejects.toThrow();
+  await expect(member.mutation(api.communityMemberBilling.stopRefundedRenewal, selected)).rejects.toThrow();
+  await expect(owner.mutation(api.communityMemberBilling.stopRefundedRenewal, { ...selected, updatedAt: receipt.updatedAt - 1 })).rejects.toThrow();
+  await expect(owner.mutation(api.communityMemberBilling.stopRefundedRenewal, { ...selected, fullRefundAt: 0 })).rejects.toThrow();
+  await t.run(ctx => ctx.db.patch(sellerId, { stripeAccountId: "acct_other" }));
+  expect(await review()).toEqual([]);
+  await expect(stop()).rejects.toThrow();
+  await t.run(ctx => ctx.db.patch(sellerId, { stripeAccountId: account, deauthorizedAt: now }));
+  await expect(stop()).rejects.toThrow();
+  await t.run(ctx => ctx.db.patch(sellerId, { deauthorizedAt: undefined }));
+  expect(await scheduledStops()).toEqual([]);
+  expect(stripe.cancel).not.toHaveBeenCalled();
+  expect(stripe.stop).not.toHaveBeenCalled();
+  await stop();
+  await expect(stop()).rejects.toThrow("member_billing_changed");
+  const targets = [{ providerSubscriptionId: "sub_main", providerAccountId: account }];
+  expect(await scheduledStops()).toMatchObject([{ args: [{ targets }] }]);
+  for (const read of [list, review]) expect(await read()).toMatchObject([{ id, cancellation: "pending" }]);
+  await t.action(internal.communityAdmin.cancelCommunitySubscriptionsAtPeriodEndInternal, { targets });
+  expect(stripe.cancel).toHaveBeenCalledTimes(1);
+  for (const read of [list, review]) expect(await read()).toMatchObject([{ id, cancellation: "confirmed" }]);
+  expect(await t.run(ctx => ctx.db.get(membershipId))).toMatchObject({ state: "payment_hold" });
+  expect(stripe.portal).not.toHaveBeenCalled();
+});
+
+test.each(["before", "after", "delivered late"])("Stripe dashboard stop %s a full refund keeps the same renewal result", async order => {
+  const { t, review, list, id, userId, communityId, charge, refunds, notify } = await sellerRefundFixture();
+  const sync = (stop: boolean, offset: number) => t.mutation(internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal, {
+    communityId, userId, source: "stripe", providerAccountId: account, providerSubscriptionId: "sub_main",
+    status: stop ? "cancel_at_period_end" : "active", cancelAtPeriodEnd: stop,
+    providerEventCreatedAt: now + offset, nowMs: now + offset,
+  });
+  if (order === "before") await sync(true, -2000);
+  refunds[0].amount = charge.amount;
+  await notify("charge.refunded", charge);
+  if (order !== "before") await sync(true, order === "delivered late" ? -2000 : 2000);
+  await notify("charge.refunded", charge);
+  for (const read of [list, review]) expect(await read()).toMatchObject([{ id, status: "payment_hold", cancellation: "confirmed" }]);
+  expect(await t.run(ctx => ctx.db.get(id))).toMatchObject({ status: "ended", cancelAtPeriodEnd: false });
+  expect((await sync(false, -3000)).ignored).toBe(true);
+  expect(await list()).toMatchObject([{ cancellation: "confirmed" }]);
+  await sync(false, 3000);
+  expect(await list()).toMatchObject([{ cancellation: null, status: "payment_hold" }]);
+  await t.mutation(internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal, {
+    communityId, userId, source: "stripe", providerAccountId: account, providerSubscriptionId: "sub_main",
+    status: "active", allowRiskRestoration: true, providerEventCreatedAt: now + 4000,
+  });
+  expect(await review()).toEqual([]);
+  expect((await list())[0].fullRefundAt).toBeUndefined();
+});
+
+test("a replacement purchase retires the old refund selection and ignores an in-flight old refund notice", async () => {
+  const { t, owner, userId, communityId, membershipId, id, charge, refunds, review, notify } = await sellerRefundFixture();
+  refunds[0].amount = charge.amount;
+  await notify("charge.refunded", charge);
+  await notify("customer.subscription.deleted", providerSubscription("sub_main", "canceled"));
+  const [prior] = await review();
+  expect(prior.cancellation).toBe("confirmed");
+  await t.run(async ctx => {
+    const previous = (await ctx.db.get(id))!;
+    await ctx.db.patch(membershipId, { state: "active", revokedAt: undefined, revokedReason: undefined });
+    await createCommunitySubscriptionForMembership({
+      ctx, communityId, membershipId, userId, providerAccountId: account, providerSubscriptionId: "sub_new",
+      providerCustomerId: "cus_member", pricePointId: previous.pricePointId, currentPeriodEndAt: end, nowMs: now + 3000,
+    });
+  });
+  expect(await review()).toEqual([]);
+  await expect(owner.mutation(api.communityMemberBilling.stopRefundedRenewal, {
+    communityId, id, updatedAt: prior.updatedAt, fullRefundAt: prior.fullRefundAt,
+  })).rejects.toThrow("member_billing_changed");
+  const late = await t.mutation(internal.communityCommerce.syncCommunitySubscriptionLifecycleInternal, {
+    communityId, userId, source: "stripe", providerAccountId: account, providerSubscriptionId: "sub_main",
+    status: "ended", revokedReason: "subscription_refunded", providerEventCreatedAt: now + 4000,
+  });
+  expect(late).toMatchObject({ ignored: true, reason: "community_subscription_replaced" });
+  const replacement = await t.run(ctx => ctx.db.get(id));
+  expect(replacement).toMatchObject({ status: "active", providerSubscriptionId: "sub_new", riskAccessState: "clear" });
+  expect(replacement?.fullRefundAt).toBeUndefined();
+  expect(replacement?.cancelRequestedAt).toBeUndefined();
+  expect(stripe.cancel).not.toHaveBeenCalled();
+});
+
+test("disputes alone never offer the seller a refund decision", async () => {
+  const { t, id, owner, list, review, communityId, notify, charge } = await sellerRefundFixture();
+  await notify("charge.dispute.created", { id: "dp_member", charge: charge.id });
+  const [held] = await list();
+  expect(held.status).toBe("payment_hold");
+  expect(held.fullRefundAt).toBeUndefined();
+  expect(await review()).toEqual([]);
+  await expect(owner.mutation(api.communityMemberBilling.stopRefundedRenewal, {
+    id, communityId, updatedAt: held.updatedAt, fullRefundAt: now,
+  })).rejects.toThrow("member_billing_changed");
+  expect(await t.run(ctx => ctx.db.get(id))).toMatchObject({ riskAccessState: "revoked" });
 });
 
 test("a held payment only permits a stop for the current payer of an available community", async () => {

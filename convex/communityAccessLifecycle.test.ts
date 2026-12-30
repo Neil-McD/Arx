@@ -617,6 +617,30 @@ test("archived communities are frozen across ordinary access and public projecti
   ).rejects.toThrow("community_archived");
 });
 
+test("an email-only applicant gets a stable public identity before review without another form", async () => {
+  vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");
+  const t = convexTest(schema, modules);
+  const { approvalCommunityId, openCommunityId } = await createFixture(t);
+  const authSubject = "new-applicant";
+  const userId = await t.run(ctx => ctx.db.insert("users", {
+    authSubject, email: "private.alias+test@example.com", createdAt: Date.now(), updatedAt: Date.now(),
+  }));
+  const profile = () => t.run(async ctx => ({
+    handle: (await ctx.db.get(userId))?.handle,
+    name: (await ctx.db.query("userProfileDetails").collect()).find(row => row.userId === userId)?.displayName,
+  }));
+  expect(await siteJoin(t, authSubject, { communityId: approvalCommunityId })).toMatchObject({ outcome: "approval_pending" });
+  const applicant = await profile();
+  expect(applicant).toEqual({ handle: expect.stringMatching(/^member-\d{6}$/), name: expect.stringMatching(/^Member \d{6}$/) });
+  const queue = await t.withIdentity({ subject: OWNER_SUBJECT }).query(api.communityAdmin.listCommunityJoinRequests, {
+    communityId: approvalCommunityId,
+  });
+  expect(queue).toHaveLength(1);
+  expect(JSON.stringify(queue)).not.toContain("private.alias");
+  expect(await siteJoin(t, authSubject, { communityId: openCommunityId })).toMatchObject({ outcome: "joined" });
+  expect(await profile()).toEqual(applicant);
+});
+
 test("approval join fails closed until manager approval and closes again after revocation", async () => {
   vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");
   const t = convexTest(schema, modules);

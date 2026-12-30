@@ -1,8 +1,5 @@
-export function shortId(id: string, currentUserId?: string, currentUserEmail?: string): string {
-  if (currentUserId && id === currentUserId && currentUserEmail) {
-    const prefix = currentUserEmail.split("@")[0];
-    return prefix.length > 12 ? prefix.slice(0, 12) + "…" : prefix;
-  }
+export function shortId(id: string, currentUserId?: string): string {
+  if (currentUserId && id === currentUserId) return "You";
   if (id.length > 8) return `Member #${id.slice(-4).toUpperCase()}`;
   return id;
 }

@@ -2,7 +2,7 @@ import { v } from "convex/values";
 
 import { PRIVACY_AI_DATA_POLICY_DOCUMENT, TERMS_OF_SERVICE_DOCUMENT } from "../shared/legalDocuments";
 import { validateProfileHandle } from "../shared/profileHandle";
-import { validateProfileDisplayName } from "../shared/profileText";
+import { signInDisplayName } from "../shared/profileText";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
 import { recordCurrentPlatformLegalAcceptance } from "./legalAcceptances";
@@ -13,9 +13,8 @@ import { getUniqueUserByNormalizedHandle, getUniqueUserProfileDetailByUserId } f
 // the name. Everything here only fills what's missing; people change any of it
 // later in their profile.
 
-function handleBase(name: string, email: string): string {
-  const source = name || email.split("@")[0] || "";
-  const base = source
+function handleBase(name: string): string {
+  const base = name
     .normalize("NFKD")
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase()
@@ -26,8 +25,8 @@ function handleBase(name: string, email: string): string {
   return base.length >= 3 ? base : `member${base ? `-${base}` : ""}`;
 }
 
-export async function generateUniqueHandle(ctx: any, name: string, email: string, userId: any): Promise<string> {
-  const base = handleBase(name, email);
+async function generateUniqueHandle(ctx: any, name: string, userId: any): Promise<string> {
+  const base = handleBase(name);
   const candidates = [base, ...Array.from({ length: 30 }, (_, index) => `${base}-${index + 2}`)];
   for (const candidate of candidates) {
     const valid = validateProfileHandle(candidate);
@@ -42,21 +41,16 @@ export async function generateUniqueHandle(ctx: any, name: string, email: string
   }
 }
 
-function starterName(user: any): string {
-  const fromSignIn = validateProfileDisplayName(user?.displayName);
-  if (fromSignIn.ok && fromSignIn.value) return fromSignIn.value;
-  const local = String(user?.email ?? "").split("@")[0].replace(/[._-]+/g, " ").trim();
-  const fromEmail = validateProfileDisplayName(local.replace(/\b\w/g, (letter) => letter.toUpperCase()));
-  return fromEmail.ok && fromEmail.value ? fromEmail.value : "Member";
-}
-
-export async function ensureStarterProfile(ctx: any, userId: any, nowMs: number): Promise<void> {
+export async function ensureStarterProfile(ctx: any, userId: any, nowMs: number, providerName?: string | null): Promise<void> {
   const user = await ctx.db.get(userId);
   if (!user) return;
   const detail = (await getUniqueUserProfileDetailByUserId<any>(ctx, userId)) as any;
-  const name = String(detail?.displayName ?? "").trim() || starterName(user);
+  // Fill missing fields once. The neutral label is independent of email and
+  // internal IDs, so it can appear in requests, chat and the member list.
+  const name = String(detail?.displayName ?? "").trim() || signInDisplayName(user.displayName)
+    || signInDisplayName(providerName) || `Member ${100000 + Math.floor(Math.random() * 900000)}`;
   if (!validateProfileHandle(user.handle).ok) {
-    const handle = await generateUniqueHandle(ctx, name, String(user.email ?? ""), userId);
+    const handle = await generateUniqueHandle(ctx, name, userId);
     await ctx.db.patch(userId, { handle, normalizedHandle: handle, updatedAt: nowMs });
   }
   const photo = String(user.avatarUrl ?? "").trim() || undefined;
