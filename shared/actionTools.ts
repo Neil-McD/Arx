@@ -120,13 +120,15 @@ const EVENT_FIELDS: Record<string, PlatformOperationJsonSchema> = {
   location_label: { type: ["string", "null"], maxLength: 500, description: "The place, in words." },
   url: { type: ["string", "null"], maxLength: 2_000, description: "A link to join or read more (https)." },
   call_room_provider: { type: "string", enum: ["external", "polynet"], description: "Use \"polynet\" for a built-in Polynet Room (Guide or Chief of Staff plan), or \"external\" for an external meeting URL." },
-  call_recording_enabled: { type: "boolean", description: "For Polynet Rooms: true (default) records the call and saves its replay into Knowledge; false disables recording." },
-  call_visibility: { type: "string", enum: ["members", "hosts_only"], description: "For recorded Polynet Rooms: \"members\" (default) shares the replay in Knowledge; \"hosts_only\" keeps it for owners/admins." },
+  call_recording_enabled: { type: "boolean", description: "Record a Polynet Room. Defaults on for community events and off for pod calls created here. An unrecorded pod call also skips transcription." },
+  call_visibility: { type: "string", enum: ["members", "hosts_only"], description: "Who can see the replay and recap. Defaults to members for community events and hosts_only for pod calls created here." },
   description_md: { type: ["string", "null"], maxLength: 10_000, description: "What to expect, in markdown." },
   recurrence_frequency: { type: "string", enum: ["none", "daily", "weekly", "monthly"], description: "How it repeats." },
   recurrence_interval: { type: "integer", minimum: 1, maximum: 52, description: "Every how many (1 by default)." },
   recurrence_until: { type: ["string", "null"], maxLength: 40, description: "The last day it repeats (ISO), or null." },
 };
+
+export const EVENT_FIELD_NAMES = Object.keys(EVENT_FIELDS);
 
 // ---- translation helpers
 
@@ -426,13 +428,15 @@ export const ACTION_TOOLS: ActionTool[] = [
     ["community", "pod", "seated"],
     (a) => call("community.pod.set_guide_seat", a, { pod: a.pod, seated: a.seated })),
   tool("polynet_create_event", "community.event.create", "Make an event",
-    "Make an event members see. Every member (for a pod's call, everyone in the pod) is emailed a reminder a day before it starts, and before each time a repeating event happens, unless they turned reminders off. Its times are in the community's time zone unless the person says otherwise.",
-    { community: COMMUNITY, ...EVENT_FIELDS }, ["community", "title", "starts_at", "timezone"],
-    (a) => call("community.event.create", a, only(a, Object.keys(EVENT_FIELDS)))),
+    "Schedule for the whole community or one pod. Confirm who can attend and the recording choice. The selected members are emailed a reminder a day before each occurrence unless they opted out. Use the community's time zone unless the person says otherwise.",
+    { community: COMMUNITY, pod: TEXT("For a private call, use the exact pod slug from builder/pods.json. Omit only for the whole community.", 64), ...EVENT_FIELDS },
+    ["community", "title", "starts_at", "timezone"],
+    // Preserve unknown fields for rejection, including a misspelled audience from the guide.
+    ({ community, ...fields }) => call("community.event.create", { community }, fields)),
   tool("polynet_update_event", "community.event.update", "Change an event",
     "Change an event members see. Only the fields you give are changed. Reminder emails follow the new time and title. Times are in the community's time zone unless the person says otherwise.",
     { community: COMMUNITY, event: EVENT, ...EVENT_FIELDS }, ["community", "event"],
-    (a) => call("community.event.update", a, { event: a.event, ...only(a, Object.keys(EVENT_FIELDS)) })),
+    ({ community, ...fields }) => call("community.event.update", { community }, fields)),
   tool("polynet_cancel_event", "community.event.cancel", "Cancel an event",
     "Cancel an upcoming community event, or just one date of a repeating event (pass scope \"occurrence\" and occurrence_starts_at from starts_at or next_starts_at). Members receive a cancellation email automatically, with your optional note. If you also post an announcement about it, set send_email to false on polynet_announce so members are not emailed twice. The person is asked first, every time.",
     { community: COMMUNITY, event: EVENT,

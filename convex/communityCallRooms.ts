@@ -327,7 +327,8 @@ async function computeRoomStatusForViewer(params: {
       can_join_now: joinBlockedReason === null,
       join_blocked_reason: joinBlockedReason,
       is_host: isHost,
-      auto_transcribe: Boolean(limits.autoTranscribe && agentOn),
+      // A private call with recording switched off must not send the conversation for transcription.
+      auto_transcribe: Boolean(limits.autoTranscribe && agentOn && !(isPodEvent(event) && event.callRecordingEnabled === false)),
       auto_record: Boolean(limits.autoRecord && event.callRecordingEnabled !== false),
       realtimekit_configured: configured,
     },

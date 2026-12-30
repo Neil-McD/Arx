@@ -1,8 +1,8 @@
 /// <reference types="vite/client" />
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { convexTest } from "convex-test";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import { executePolynetCanonicalTool } from "./polynetCanonicalExecutor";
 import { actionTool, translateActionTool } from "../shared/actionTools";
@@ -669,6 +669,119 @@ describe("Slice 3: Community Notes editing, Pods parity, Channel Pinning, and Da
     expect(worldbuilders).toMatchObject({ name: "Worldbuilders", visibility: "listed", seats: 25 });
     expect(council).toMatchObject({ name: "Core Council", visibility: "hidden" });
     expect(council.members.some((m: any) => m.handle === "ada")).toBe(true);
+  });
+
+  test("one private workshop series stays in the selected pod for all four dates, retries and reminders", async () => {
+    const t = convexTest(schema, modules);
+    const w = await seedWorld(t);
+    const owner = makeDoor(t, w, "owner", "external_mcp");
+    const seat = await owner("polynet_add_pod_members", { pod: "secret-pod", members: ["sam"] });
+    expect(seat.ok, JSON.stringify(seat)).toBe(true);
+    const workshop = {
+      pod: "secret-pod", title: "Offer workshop", timezone: "America/New_York",
+      starts_at: "2027-01-06T12:00:00-05:00", ends_at: "2027-01-06T12:45:00-05:00",
+      recurrence_frequency: "weekly", recurrence_interval: 1, recurrence_until: "2027-01-27T12:45:00-05:00",
+      call_room_provider: "polynet",
+    };
+    const key = { idempotencyKey: "private-workshop" };
+    const first: any = await owner("polynet_create_event", workshop, key);
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    const event = first.value.result.event;
+    expect(event).toMatchObject({
+      pod_slug: "secret-pod", pod_name: "Secret Pod", pod_channel_id: String(w.hiddenPodChannelId),
+      visibility: "members", call_room_provider: "polynet", call_recording_enabled: false, call_visibility: "hosts_only",
+    });
+    expect((await owner("polynet_create_event", workshop, key)).ok).toBe(true);
+    expect((await owner("polynet_create_event", { ...workshop, pod: "founders-pod" }, key)).ok).toBe(false);
+    expect((await owner("polynet_update_event", { event: event.parent_event_id, title: "Changed" })).ok).toBe(false);
+    const read = (subject: string) => t.withIdentity({ subject }).query(api.communityEvents.listCommunityEvents, {
+      communityId: w.communityId, startIso: "2027-01-01T00:00:00Z", endIso: "2027-03-01T00:00:00Z", limit: 12,
+    });
+    const dates = await read("sub_sam");
+    expect(dates.map((row: any) => [row.starts_at, row.ends_at])).toEqual(["06", "13", "20", "27"].map((day) =>
+      [`2027-01-${day}T17:00:00.000Z`, `2027-01-${day}T17:45:00.000Z`]));
+    expect(await read("sub_mod")).toEqual([]);
+    for (const row of dates) {
+      const batches = await t.query(internal.eventReminders.buildEventReminderBatchesInternal, {
+        nowMs: Date.parse(row.starts_at!) - DAY_MS - 60_000, lookaheadMs: 120_000,
+      });
+      expect(batches.map((batch: any) => batch.recipientUserIds)).toEqual([[w.samId]]);
+    }
+  });
+
+  test.each(["revoked", "plan lost", "cancelled", "muted", "retry", "title changed"] as const)(
+    "pod reminders recheck the source between claim and dispatch (%s)", async (change) => {
+      vi.stubEnv("ARX_PUBLIC_APP_URL", "https://example.org");
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      const t = convexTest(schema, modules);
+      const w = await seedWorld(t);
+      const now = Date.now();
+      const owner = makeDoor(t, w, "owner", "external_mcp");
+      await t.run(ctx => ctx.db.patch(w.samId, { email: "sam@example.org", emailVerifiedAt: now }));
+      expect((await owner("polynet_add_pod_members", { pod: "secret-pod", members: ["sam"] })).ok).toBe(true);
+      const start = now + DAY_MS + 60_000;
+      const created = await owner("polynet_create_event", {
+        title: "Private work", starts_at: new Date(start).toISOString(), timezone: "UTC", pod: "secret-pod",
+      });
+      expect(created.ok).toBe(true);
+      const enqueue = () => t.action(internal.eventReminders.enqueueEventReminderEmailsInternal, { nowMs: now });
+      expect(await enqueue()).toMatchObject({ enqueued: 1, recipients: 1 });
+      expect(await enqueue()).toMatchObject({ deduped: 1 });
+      const stored = () => t.run(ctx => ctx.db.query("emailOutbox").unique());
+      expect(JSON.stringify(await stored())).not.toContain("Private work");
+      const [job] = await t.mutation(internal.email.claimDueEmailOutboxBatchInternal, { nowMs: now });
+      expect(job).toMatchObject({ recipientEmail: "sam@example.org", payload: { eventTitle: "Private work" } });
+      const prepare = () => t.mutation(internal.email.prepareMentionEmailDispatchInternal,
+        { outboxId: job!._id, attemptCount: job!.attemptCount });
+      if (change === "retry" || change === "title changed") {
+        const first = await prepare();
+        expect(first?.payload).toMatchObject({ eventTitle: "Private work" });
+        expect(JSON.stringify(await stored())).not.toContain("Private work");
+        if (change === "retry") {
+          expect(await prepare()).toEqual(first);
+          return;
+        }
+      }
+      await t.run(async ctx => {
+        if (change === "muted") {
+          await ctx.db.insert("communityMemberSettings", { communityId: w.communityId, userId: w.samId,
+            muted: true, createdAt: now, updatedAt: now });
+        } else if (change === "cancelled" || change === "title changed") {
+          const event = await ctx.db.query("communityEvents").unique();
+          await ctx.db.patch(event!._id, change === "cancelled" ? { status: "cancelled" } : { title: "Other" });
+        } else {
+          const seat = await ctx.db.query("communityChannelParticipants").withIndex("by_channel_principal", q =>
+            q.eq("channelId", w.hiddenPodChannelId).eq("principalKey", `user:${w.samId}`)).unique();
+          await ctx.db.patch(seat!._id, change === "revoked" ? { status: "revoked" } : { reasons: ["plan"] });
+        }
+      });
+      expect(await prepare()).toBeNull();
+      expect(await stored()).toMatchObject({ status: "suppressed", payload: {} });
+      if (change !== "title changed") expect(await enqueue()).toMatchObject({ recipients: 0 });
+    },
+  );
+
+  test("a mistaken or unauthorized pod never falls back to a community event", async () => {
+    const t = convexTest(schema, modules);
+    const w = await seedWorld(t);
+    const date = { title: "Private", starts_at: "2027-01-06T17:00:00Z", timezone: "UTC" };
+    await t.run(async (ctx) => {
+      await ctx.db.patch(w.hiddenPodChannelId, { status: "archived" });
+      const pod = await ctx.db.query("communityPods").withIndex("by_community_channel", q =>
+        q.eq("communityId", w.communityId).eq("channelId", w.listedPodChannelId)).unique();
+      await ctx.db.delete(pod!._id);
+    });
+    for (const door of ["external_mcp", "community_agent_for_member"] as const) {
+      const owner = makeDoor(t, w, "owner", door);
+      for (const target of [{ pod: null }, { pod: "" }, { pod: " " }, { pod: "missing" }, { pod: "general" },
+        { pod: "secret-pod" }, { pod: "founders-pod" }, { pod_slug: "vip-pod" }, { pod_channel_id: w.paidPodChannelId }]) {
+        const result = await owner("polynet_create_event", { ...date, ...target });
+        expect(result.ok, JSON.stringify({ target, result })).toBe(false);
+      }
+      const member = makeDoor(t, w, "sam", door);
+      expect((await member("polynet_create_event", { ...date, pod: "vip-pod" })).ok).toBe(false);
+    }
+    expect(await t.run(ctx => ctx.db.query("communityEvents").collect())).toEqual([]);
   });
 
   test("polynet_create_event & polynet_update_event support Polynet Call Rooms on paid plans and fail closed on Free", async () => {

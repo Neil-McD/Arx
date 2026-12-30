@@ -609,7 +609,7 @@ test("historical platform joins require their original platform price, member an
   expect(await status()).toBe("expired");
 });
 
-async function privateOffer() {
+async function privateOffer(visibility: "listed" | "hidden" = "listed") {
   const fixture = await setup(true);
   const { t, owner, member, communityId, communitySlug, app } = fixture;
   const grants = ["de:connect", "de:builder-v1"];
@@ -619,7 +619,8 @@ async function privateOffer() {
       communityId, slug: "workshop", name: "Weekly workshop", accessMode: "restricted", postingPolicy: "members",
       status: "active", position: 3, createdByUserId: ownerId, createdAt: start, updatedAt: start,
     });
-    await ctx.db.insert("communityPods", { communityId, channelId, purpose: "Review offers", visibility: "listed", seats: 10,
+    await ctx.db.insert("communityPods", { communityId, channelId, purpose: "Review offers", visibility,
+      ...(visibility === "listed" ? { seats: 10 } : {}),
       createdAt: start, updatedAt: start });
     return channelId;
   });
@@ -720,9 +721,9 @@ test("a disputed private sale holds the workshop and software together, and a re
   expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(1);
 });
 
-test("exclusive checkout binds the verified member and price once, with one payment and private workshop", async () => {
+test.each(["listed", "hidden"] as const)("exclusive checkout binds one payment and private workshop (%s)", async (visibility) => {
   const { t, owner, member, communityId, communitySlug, app, event, initialSession, bill,
-    grants, savedPlan, workshop, plan, approve, check, landing, startCheckout } = await privateOffer();
+    grants, savedPlan, workshop, plan, approve, check, landing, startCheckout } = await privateOffer(visibility);
   expect(await landing()).toMatchObject({ app_checkout: true, plans: [] });
   expect(await check()).toBe("clear");
   expect(await check({ ...approve, amount: 4700 })).toBe("unavailable");
@@ -837,12 +838,24 @@ test("exclusive checkout binds the verified member and price once, with one paym
   const callStart = start + 60_000;
   const scheduled = await owner.mutation(api.communityEvents.saveCommunityEvent, {
     eventId: null, payload: { community_id: String(communityId), pod_channel_id: String(workshop),
-      title: "Builder workshop", starts_at: new Date(callStart).toISOString(), ends_at: new Date(callStart + 3600_000).toISOString(),
-      timezone: "UTC", location_type: "online", call_room_provider: "polynet" },
+      title: "Builder workshop", starts_at: new Date(callStart).toISOString(), ends_at: new Date(callStart + 45 * 60_000).toISOString(),
+      timezone: "UTC", location_type: "online", call_room_provider: "polynet", call_recording_enabled: false,
+      call_visibility: "hosts_only", recurrence_frequency: "weekly", recurrence_until: new Date(callStart + 21 * day).toISOString() },
   });
   const call = { communityId, eventId: scheduled.parent_event_id, occurrenceStartsAt: callStart };
   await expect(legacy.query(api.communityCallRooms.getEventCallRoomStatus, call)).rejects.toThrow("community_event_not_found");
-  expect((await member.query(api.communityCallRooms.getEventCallRoomStatus, call)).can_join_now).toBe(true);
+  expect(await member.query(api.communityCallRooms.getEventCallRoomStatus, call))
+    .toMatchObject({ can_join_now: true, auto_record: false, auto_transcribe: false });
+  const reminderTime = callStart + 6 * day - 60_000;
+  vi.setSystemTime(reminderTime);
+  const reminders = await t.action(internal.eventReminders.enqueueEventReminderEmailsInternal, { nowMs: reminderTime });
+  expect(reminders).toMatchObject({ enqueued: 1, recipients: 1 });
+  const due = await t.mutation(internal.email.claimDueEmailOutboxBatchInternal, { nowMs: reminderTime });
+  const privateCalls = due.filter(job => job.templateKey === "event_reminder");
+  expect(privateCalls.map(job => job.recipientEmail)).toEqual([memberEmail]);
+  expect(await t.mutation(internal.email.prepareMentionEmailDispatchInternal, {
+    outboxId: privateCalls[0]!._id, attemptCount: privateCalls[0]!.attemptCount,
+  })).toMatchObject({ recipientEmail: memberEmail, payload: { eventTitle: "Builder workshop" } });
   expect(await check()).toBe("held");
   expect(await check(approve)).toBe("held");
   await expect(owner.mutation(api.communityTiers.saveCommunityTier, { ...savedPlan, key: plan, grants: [] }))

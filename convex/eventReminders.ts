@@ -12,6 +12,7 @@ import {
 import { listActiveCommunityRecipientUserIds } from "./communityRecipientCore";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 import { logStructuredError } from "./errorLogging";
+import { communityIsActive, communityLifecycleGenerationMatches } from "../shared/communityLifecycle";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_LOOKAHEAD_MS = 20 * 60 * 1000;
@@ -20,9 +21,11 @@ const DEFAULT_EVENT_SCAN_LIMIT = 2000;
 // Every member is reminded: recipients go out in batches of this many.
 const RECIPIENTS_PER_BATCH = 500;
 const ENQUEUE_CHUNK_SIZE = 100;
+export const POD_REMINDER_KIND = "pod_event_reminder_24h";
 
 type EventReminderBatch = {
   communityId: string;
+  privateCall?: { podChannelId: string; generation: number };
   communityName: string;
   communitySlug: string;
   eventId: string;
@@ -30,11 +33,11 @@ type EventReminderBatch = {
   eventTimezone: string;
   occurrenceStartsAt: number;
   recipientUserIds: any[];
-  // This occurrence's page on the community's own site, where it has one.
 };
 
 type CommunityRow = {
   _id: any;
+  lifecycleGeneration?: number;
   ownerId: any;
   slug: string;
   name: string;
@@ -119,6 +122,41 @@ function formatEventStartLabel(startsAt: number, timezone: string): string {
   }
 }
 
+function reminderPayload(batch: Pick<EventReminderBatch, "communityName" | "communitySlug" | "eventTitle" | "eventTimezone" | "occurrenceStartsAt">) {
+  return {
+    communityName: batch.communityName,
+    eventTitle: batch.eventTitle,
+    title: `${batch.eventTitle} is tomorrow`,
+    subtitle: batch.communityName,
+    intro: `Starts ${formatEventStartLabel(batch.occurrenceStartsAt, batch.eventTimezone)}.`,
+    actionUrl: buildEventsActionUrl(batch.communitySlug),
+    footerNote: "You can change event reminder emails from account settings.",
+  };
+}
+
+// Private reminders store only their source. Resolve the date, room and
+// current seat again on each claim and immediately before provider delivery.
+export async function resolvePodReminder(ctx: any, row: any, nowMs: number) {
+  const { eventId, occurrenceStartsAt, podChannelId } = row.payload ?? {};
+  if (!row.communityId || !row.recipientUserId || row.communityLifecycleGeneration === undefined ||
+      !podChannelId || !Number.isSafeInteger(occurrenceStartsAt) ||
+      occurrenceStartsAt <= nowMs || typeof eventId !== "string") return null;
+  const id = ctx.db.normalizeId("communityEvents", eventId);
+  const event = id && await ctx.db.get(id);
+  if (!event || event.communityId !== row.communityId || event.podChannelId !== podChannelId ||
+      !getEventOccurrenceStartsInWindow(event, occurrenceStartsAt, occurrenceStartsAt).includes(occurrenceStartsAt)) return null;
+  const community = await ctx.db.get(row.communityId);
+  if (!community || !communityIsActive(community) || !communityLifecycleGenerationMatches(community, row.communityLifecycleGeneration)) return null;
+  const settings = await ctx.db.query("communityMemberSettings").withIndex("by_community_user", (q: any) =>
+    q.eq("communityId", row.communityId).eq("userId", row.recipientUserId)).unique();
+  if (settings?.muted || settings?.mutedUntil > nowMs ||
+      !(await podEventRecipientIds(ctx, event, row.recipientUserId)).has(row.recipientUserId)) return null;
+  return reminderPayload({
+    communityName: community.name, communitySlug: community.slug,
+    eventTitle: event.title, eventTimezone: event.timezone, occurrenceStartsAt,
+  });
+}
+
 export const buildEventReminderBatchesInternal = internalQuery({
   args: {
     nowMs: v.optional(v.number()),
@@ -190,6 +228,9 @@ export const buildEventReminderBatchesInternal = internalQuery({
       for (const occurrenceStartsAt of occurrenceStarts) for (let first = 0; first < eligibleRecipientUserIds.length; first += RECIPIENTS_PER_BATCH) {
         batches.push({
           communityId: String(community._id),
+          ...(event.podChannelId ? { privateCall: {
+            podChannelId: String(event.podChannelId), generation: community.lifecycleGeneration ?? 0,
+          } } : {}),
           communityName: String(community.name ?? communitySlug).trim() || "your community",
           communitySlug,
           eventId: String(event._id),
@@ -228,23 +269,19 @@ export const enqueueEventReminderEmailsInternal = internalAction({
     let deduped = 0;
     let suppressed = 0;
     for (const batch of batches) {
-      const startLabel = formatEventStartLabel(batch.occurrenceStartsAt, batch.eventTimezone);
-      const payload = {
-        communityName: batch.communityName,
-        eventTitle: batch.eventTitle,
-        title: `${batch.eventTitle} is tomorrow`,
-        subtitle: batch.communityName,
-        intro: `Starts ${startLabel}.`,
-        actionUrl: buildEventsActionUrl(batch.communitySlug),
-        footerNote: "You can change event reminder emails from account settings.",
-      };
+      const payload = batch.privateCall ? {
+        eventId: batch.eventId, occurrenceStartsAt: batch.occurrenceStartsAt, podChannelId: batch.privateCall.podChannelId,
+      } : reminderPayload(batch);
       for (let start = 0; start < batch.recipientUserIds.length; start += ENQUEUE_CHUNK_SIZE) {
         const chunk = batch.recipientUserIds.slice(start, start + ENQUEUE_CHUNK_SIZE);
         const batchResult = (await ctx.runMutation(
           (internal as any).email.enqueueEmailJobsBatchInternal,
           {
             jobs: chunk.map((userId) => ({
-              kind: "event_reminder_24h",
+              ...(batch.privateCall ? {
+                kind: POD_REMINDER_KIND, communityId: batch.communityId,
+                communityLifecycleGeneration: batch.privateCall.generation,
+              } : { kind: "event_reminder_24h" }),
               recipientUserId: userId,
               templateKey: "event_reminder",
               payload,

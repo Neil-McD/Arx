@@ -72,18 +72,29 @@ export async function requirePodEventManager(ctx: any, communityId: any, channel
 // A grant counts only while it is bound to the member's current membership
 // (someone who left and rejoined isn't back in the pod until re-added), the
 // same check the room's own access makes.
-export async function podEventRecipientIds(ctx: any, row: any): Promise<Set<string>> {
+export async function podEventRecipientIds(ctx: any, row: any, forUserId?: string): Promise<Set<string>> {
   const channel = await openPodRoom(ctx, row.communityId, row.podChannelId);
   if (!channel) return new Set();
-  const grants = await ctx.db.query("communityChannelParticipants")
-    .withIndex("by_channel_status", (q: any) => q.eq("channelId", row.podChannelId).eq("status", "active")).take(505);
+  const query = ctx.db.query("communityChannelParticipants");
+  const grants = forUserId
+    ? await query.withIndex("by_channel_principal", (q: any) =>
+      q.eq("channelId", row.podChannelId).eq("principalKey", `user:${forUserId}`)).take(2)
+    : await query.withIndex("by_channel_status", (q: any) =>
+      q.eq("channelId", row.podChannelId).eq("status", "active")).take(505);
+  if (forUserId && grants.length !== 1) return new Set();
   const recipients = new Set<string>();
   for (const grant of grants) {
-    if (grant.status !== "active" || !String(grant.principalKey).startsWith("user:") || !grant.membershipId) continue;
+    if (grant.communityId !== row.communityId || grant.status !== "active" || !String(grant.principalKey).startsWith("user:") || !grant.membershipId) continue;
     const membership = await ctx.db.get(grant.membershipId) as any;
-    if (!membership || !communityMembershipRowIsActive(membership)) continue;
+    if (!membership || membership.communityId !== row.communityId || !communityMembershipRowIsActive(membership)) continue;
     if (Number(grant.membershipActivationSequence ?? 0) !== Math.max(0, Math.floor(Number(membership.activationSequence ?? 0)))) continue;
     if (`user:${membership.userId}` !== String(grant.principalKey)) continue;
+    // A plan-only seat can outlive the tier change during reconciliation.
+    // Recheck every recipient again at delivery, including invitation seats.
+    if (forUserId || (grant.reasons?.length && grant.reasons.every((reason: string) => reason === "plan"))) {
+      const visible = eventViewer(ctx, row.communityId, membership.userId);
+      if (!await visible(row).catch(() => false)) continue;
+    }
     recipients.add(String(membership.userId));
   }
   return recipients;

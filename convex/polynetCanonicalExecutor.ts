@@ -54,7 +54,7 @@ import { PRODUCT_DOCS_CATALOG } from "../shared/productDocsCatalog.generated.ts"
 import { COMMUNITY_SOUL_PATH, PERSONAL_SOUL_OPERATION, PERSONAL_SOUL_PATH } from "../shared/agentSoul.ts";
 import { lensCalls, lensReads, resolveLens, type Lens, type LensView } from "../shared/lens.ts";
 import { askAt, guideAskFor, handedBackToPerson, operationFor } from "../shared/operationCatalog.ts";
-import { ACTION_TOOLS } from "../shared/actionTools.ts";
+import { ACTION_TOOLS, EVENT_FIELD_NAMES as EVENT_FIELDS } from "../shared/actionTools.ts";
 import { aiEventList } from "../shared/aiEventList.ts";
 import { GUIDE_SKILLS, GUIDE_SKILLS_DIRECTORY_PATH, guideSkillAt, guideSkillPath } from "../shared/guideSkills.ts";
 import {
@@ -172,10 +172,8 @@ const EVENT_UPDATE_OPERATION = "community.event.update";
 const EVENT_CANCEL_OPERATION = "community.event.cancel";
 const EVENT_OPERATIONS = [EVENT_CREATE_OPERATION, EVENT_UPDATE_OPERATION, EVENT_CANCEL_OPERATION];
 const ANNOUNCEMENT_POST_OPERATION = "community.announcement.post";
-// An event made through an AI is for members; making one public is the app's.
-const EVENT_FIELDS = ["title", "description_md", "starts_at", "ends_at", "timezone", "location_type", "location_label", "url",
-  "call_room_provider", "call_recording_enabled", "call_visibility",
-  "recurrence_frequency", "recurrence_interval", "recurrence_until"];
+// The audience is set once. Only the app can make an event public.
+const EVENT_CREATE_FIELDS = [...EVENT_FIELDS, "pod"];
 // Courses members see: published or unpublished, and deleted, on the person's yes.
 const COURSE_PUBLISH_OPERATION = "community.course.publish";
 const COURSE_DELETE_OPERATION = "community.course.delete";
@@ -1084,18 +1082,19 @@ function capabilityDocument(args: {
       forbidden_effects: ["platform_rules", "agent_permissions"] }
     : args.operation === EVENT_CREATE_OPERATION || args.operation === EVENT_UPDATE_OPERATION ? {
       required: args.operation === EVENT_CREATE_OPERATION ? ["title", "starts_at", "timezone"] : ["event"],
-      optional: args.operation === EVENT_CREATE_OPERATION ? EVENT_FIELDS.filter(key => !["title", "starts_at", "timezone"].includes(key)) : EVENT_FIELDS,
+      optional: args.operation === EVENT_CREATE_OPERATION ? EVENT_CREATE_FIELDS.filter(key => !["title", "starts_at", "timezone"].includes(key)) : EVENT_FIELDS,
+      ...(args.operation === EVENT_CREATE_OPERATION ? { pod: "Exact pod slug from builder/pods.json. Omit only for all community members. Reminders go to the selected audience." } : {}),
       ...(args.operation === EVENT_UPDATE_OPERATION ? { event: "parent_event_id from the events listing; only the fields you give are changed" } : {}),
       title: "what the event is called", starts_at: "when it starts, as an ISO time with its offset (2026-11-21T07:00:00-05:00)",
       ends_at: "when it ends (ISO), or null", timezone: "an IANA zone, such as America/New_York: the zone members read the time in",
       location_type: "online, physical or tbd", location_label: "the place, in words", url: "a link to join or read more (https)",
       call_room_provider: "polynet (built-in Polynet Room on Guide/Chief of Staff plans) or external",
-      call_recording_enabled: "true (default) records the Polynet Room into Knowledge; false disables recording",
-      call_visibility: "members (default, saves replay to Knowledge for members) or hosts_only (owners/admins only)",
+      call_recording_enabled: "Record the Polynet Room. Defaults on for community events and off for pod calls created here. An unrecorded pod call also skips transcription.",
+      call_visibility: "members (community default) or hosts_only (pod default)",
       description_md: "what to expect, in markdown",
       recurrence_frequency: "none, daily, weekly or monthly", recurrence_interval: "every how many (1 by default)", recurrence_until: "the last day it repeats (ISO), or null",
-      result: "result: { event }, as the events listing shows it", effects: [args.operation === EVENT_CREATE_OPERATION ? "create_event_members_see" : "change_event"],
-      forbidden_effects: ["pod_calls", "public_events", "notify_members"] }
+      result: "result: { event }, as the events listing shows it", effects: [args.operation === EVENT_CREATE_OPERATION ? "create_event_for_community_or_pod" : "change_event", "remind_attendees_by_email"],
+      forbidden_effects: ["public_events", "change_audience", ...(args.operation === EVENT_UPDATE_OPERATION ? ["pod_calls"] : [])] }
     : args.operation === EVENT_CANCEL_OPERATION ? {
       required: ["event"], optional: ["scope", "occurrence_starts_at", "note"],
       event: "parent_event_id from the events listing",
@@ -4280,7 +4279,8 @@ async function executeCommunityOperation(args: {
         (!("visibility" in rawInput) || rawInput.visibility === "published" || rawInput.visibility === "unlisted")
     : operation === JOIN_MODE_OPERATION ? only(["mode"]) && (rawInput.mode === "open" || rawInput.mode === "approval")
     : operation === AGENT_INSTRUCTIONS_OPERATION ? only(["text"]) && text("text", 40_000)
-    : operation === EVENT_CREATE_OPERATION ? only(EVENT_FIELDS) && text("title", 200) && String(rawInput.title).trim().length > 0 &&
+    : operation === EVENT_CREATE_OPERATION ? only(EVENT_CREATE_FIELDS) && text("title", 200) && String(rawInput.title).trim().length > 0 &&
+      (!("pod" in rawInput) || (text("pod", 64) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(String(rawInput.pod)))) &&
       text("starts_at", 40) && text("timezone", 64) &&
       (!("call_room_provider" in rawInput) || rawInput.call_room_provider === "external" || rawInput.call_room_provider === "polynet") &&
       (!("call_recording_enabled" in rawInput) || typeof rawInput.call_recording_enabled === "boolean") &&
@@ -4374,7 +4374,7 @@ async function executeCommunityOperation(args: {
       ? "Give expected_revision and at least one of name, slug, one_liner, about or visibility (published or unlisted)."
       : operation === JOIN_MODE_OPERATION ? "mode is open or approval."
       : operation === AGENT_INSTRUCTIONS_OPERATION ? "Give text (up to 12,000 characters)."
-      : operation === EVENT_CREATE_OPERATION ? "Give title, starts_at (an ISO time) and timezone (an IANA zone), and only the fields the capability lists."
+      : operation === EVENT_CREATE_OPERATION ? "Give title, starts_at and timezone. For a private call, copy the exact pod slug from builder/pods.json."
       : operation === EVENT_UPDATE_OPERATION ? "Give event (its parent_event_id) and at least one field to change."
       : operation === EVENT_CANCEL_OPERATION ? "Give event (its parent_event_id), and optional scope (\"occurrence\" or \"series\"), occurrence_starts_at (required for \"occurrence\"), and note (up to 500 characters)."
       : operation === ANNOUNCEMENT_POST_OPERATION ? "Give channel (a shared channel slug), text (up to 8,000 characters), and optional send_email (true or false)."

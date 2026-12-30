@@ -15,6 +15,7 @@ import { isEventCancellationStillActive } from "./communityEvents";
 import { buildCommunityTabPath } from "../shared/webAppRouteState";
 import { readCanonicalPublicAppOrigin } from "./publicAppUrl";
 import { resolveMentionEmailDelivery } from "./communityMentionEmailDelivery";
+import { POD_REMINDER_KIND, resolvePodReminder } from "./eventReminders";
 
 const EMAIL_TEMPLATE_VALIDATOR = v.union(
   ...EMAIL_TEMPLATE_KEYS.map((value) => v.literal(value)),
@@ -384,7 +385,7 @@ export async function enqueueSingleEmailJob(
     recipientUserId: recipientUserId ?? undefined,
     recipientEmail,
     templateKey,
-    payload: needsFreshDelivery(templateKey) ? {} : args.payload ?? {},
+    payload: queuedPayload(args),
     dedupeKey: dedupeKey ?? undefined,
     provider: "resend",
     status,
@@ -398,8 +399,22 @@ export async function enqueueSingleEmailJob(
   return { ok: true, deduped: false, outboxId, status, ...(suppressionReason ? { reason: suppressionReason } : {}) };
 }
 
-function needsFreshDelivery(templateKey: string) {
-  return templateKey === "mention_notification" || templateKey === "community_join_request";
+type JobSource = { templateKey: string; kind: string };
+
+function isPodReminder(job: JobSource) {
+  return job.templateKey === "event_reminder" && job.kind === POD_REMINDER_KIND;
+}
+
+function needsFreshDelivery(job: JobSource) {
+  return job.templateKey === "mention_notification" || job.templateKey === "community_join_request" || isPodReminder(job);
+}
+
+function queuedPayload(job: JobSource & { payload: unknown }) {
+  if (isPodReminder(job)) {
+    const { eventId, occurrenceStartsAt, podChannelId } = asRecord(job.payload);
+    return { eventId, occurrenceStartsAt, podChannelId };
+  }
+  return needsFreshDelivery(job) ? {} : job.payload ?? {};
 }
 
 async function pendingJoinAlert(ctx: any, row: any) {
@@ -421,14 +436,19 @@ async function pendingJoinAlert(ctx: any, row: any) {
 }
 
 async function prepareNotificationJob(ctx: any, row: any, nowMs: number, sealContent = false) {
-  const payload = row.templateKey === "community_join_request"
-    ? await pendingJoinAlert(ctx, row)
-    : await resolveMentionEmailDelivery({ ctx, ...row });
+  const privateCall = isPodReminder(row);
+  const payload = privateCall
+    ? await resolvePodReminder(ctx, row, nowMs)
+    : row.templateKey === "community_join_request"
+      ? await pendingJoinAlert(ctx, row)
+      : await resolveMentionEmailDelivery({ ctx, ...row });
   const preferences = row.recipientUserId ? await getEmailPreferencesByUserId(ctx, row.recipientUserId) : null;
   const email = row.recipientUserId ? await getUserEmailDeliveryState(ctx, row.recipientUserId) : null;
   if (!payload || !preferences || !preferenceAllowsTemplate(preferences, row.templateKey) || !email?.verifiedEmail || email.verifiedEmail !== row.recipientEmail) {
     await ctx.db.patch(row._id, {
-      status: "suppressed", payload: {}, failureReason: row.templateKey === "community_join_request" ? "join_request_or_owner_unavailable" : "mention_source_or_recipient_unavailable", updatedAt: nowMs,
+      status: "suppressed", payload: {}, updatedAt: nowMs,
+      failureReason: privateCall ? "pod_call_or_recipient_unavailable"
+        : row.templateKey === "community_join_request" ? "join_request_or_owner_unavailable" : "mention_source_or_recipient_unavailable",
     });
     return null;
   }
@@ -438,10 +458,13 @@ async function prepareNotificationJob(ctx: any, row: any, nowMs: number, sealCon
   const contentHash = Array.from(new Uint8Array(digest)).map(byte => byte.toString(16).padStart(2, "0")).join("");
   const previousHash = readString(asRecord(row.payload).mentionContentHash);
   if (previousHash && previousHash !== contentHash) {
-    await ctx.db.patch(row._id, { status: "suppressed", payload: {}, failureReason: "mention_content_changed", updatedAt: nowMs });
+    await ctx.db.patch(row._id, { status: "suppressed", payload: {},
+      failureReason: privateCall ? "pod_reminder_changed" : "mention_content_changed", updatedAt: nowMs });
     return null;
   }
-  if (sealContent && !previousHash) await ctx.db.patch(row._id, { payload: { mentionContentHash: contentHash } });
+  if (sealContent && !previousHash) await ctx.db.patch(row._id, {
+    payload: { ...(privateCall ? row.payload : {}), mentionContentHash: contentHash },
+  });
   return payload;
 }
 
@@ -492,7 +515,7 @@ export const claimDueEmailOutboxBatchInternal = internalMutation({
     const claimedRows = [];
     for (const row of rows) {
       if (claimedRows.length >= limit) break;
-      if (needsFreshDelivery(row.templateKey)) {
+      if (needsFreshDelivery(row)) {
         const payload = await prepareNotificationJob(ctx, row, nowMs);
         if (!payload) continue;
         // Only the claimed response contains the freshly authorized preview.
@@ -594,7 +617,7 @@ export const prepareMentionEmailDispatchInternal = internalMutation({
   args: { outboxId: v.id("emailOutbox"), attemptCount: v.number() },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.outboxId);
-    if (!row || !needsFreshDelivery(row.templateKey) || row.status !== "sending" || row.attemptCount !== args.attemptCount) return null;
+    if (!row || !needsFreshDelivery(row) || row.status !== "sending" || row.attemptCount !== args.attemptCount) return null;
     const payload = await prepareNotificationJob(ctx, row, Date.now(), true);
     return payload ? { recipientEmail: row.recipientEmail, payload } : null;
   },
@@ -697,6 +720,7 @@ export const processPendingEmailOutboxInternal = internalAction({
       nowMs,
     })) as Array<{
       _id: any;
+      kind: string;
       recipientEmail: string;
       templateKey: EmailTemplateKey;
       payload: unknown;
@@ -714,7 +738,7 @@ export const processPendingEmailOutboxInternal = internalAction({
           try {
             let recipientEmail = job.recipientEmail;
             let payload = job.payload;
-            if (needsFreshDelivery(job.templateKey)) {
+            if (needsFreshDelivery(job)) {
               const prepared = await ctx.runMutation((internal as any).email.prepareMentionEmailDispatchInternal, {
                 outboxId: job._id,
                 attemptCount: job.attemptCount,

@@ -2,6 +2,8 @@ import { internal } from "./_generated/api";
 import { recordCommunityChange } from "./communityChanges";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { eventViewer, requirePodEventManager, visibleEvents } from "./communityEventAudience";
+import { resolveAuthorizedCommunityChannel } from "./communityChannelCore";
+import { resolveCommunityChannelActor } from "./communityChannelAccess";
 import { readCallRecapForOccurrence } from "./communityCallMemory";
 import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
 import {
@@ -1048,14 +1050,38 @@ export const describeEventCancellationTargetInternal = internalQuery({
 });
 
 // Events through an AI acting for a builder (their own AI, or the guide in
-// their private talk): make one, change one, cancel one. The same rules as
-// the app's form. A pod's call is changed in its pod, not here.
+// their private talk). A pod can be chosen only at creation. Changing
+// or cancelling its call still happens inside the pod.
 export const applyEventOperationForTrustedUserInternal = internalMutation({
   args: { userId: v.id("users"), communityId: v.id("communities"), operation: v.string(), input: v.any() },
   handler: async (ctx, args) => {
     await requireCommunityManager({ ctx, communityId: args.communityId, userId: args.userId });
     const input = (args.input ?? {}) as Record<string, unknown>;
     const fields = Object.fromEntries(EVENT_OPERATION_FIELDS.filter((key) => key in input).map((key) => [key, input[key]]));
+    if ("pod" in input) {
+      if (args.operation !== "community.event.create" || typeof input.pod !== "string" || !input.pod.trim()) {
+        throw new Error("community_pod_not_found");
+      }
+      // Never treat an unresolved audience as a community-wide event.
+      const actor = await resolveCommunityChannelActor({ ctx, communityId: args.communityId, userId: args.userId });
+      const room = await resolveAuthorizedCommunityChannel({
+        ctx, communityId: args.communityId, channelSlug: input.pod, actor, capability: "canManage",
+      }).catch(() => null);
+      if (!room || room.slug !== input.pod || room.accessMode !== "restricted" || room.status !== "active") {
+        throw new Error("community_pod_not_found");
+      }
+      const pod = await ctx.db.query("communityPods").withIndex("by_community_channel", (q) =>
+        q.eq("communityId", args.communityId).eq("channelId", room._id)).unique();
+      if (!pod) throw new Error("community_pod_not_found");
+      const event = await saveCommunityEventCore(ctx, args.userId, {
+        payload: {
+          ...fields, community_id: args.communityId, pod_channel_id: room._id,
+          call_recording_enabled: fields.call_recording_enabled === true,
+          call_visibility: fields.call_visibility === "members" ? "members" : "hosts_only",
+        },
+      });
+      return { event: { ...event, pod_slug: room.slug, pod_name: room.name } };
+    }
     if (args.operation === "community.event.create") {
       return { event: await saveCommunityEventCore(ctx, args.userId, { payload: { ...fields, community_id: args.communityId } }) };
     }

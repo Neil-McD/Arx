@@ -129,7 +129,7 @@ export const CALL_OPERATIONS = {
   "community.pod.decide_request": entry("builder", "write", "builder_change"),
   "community.pod.set_guide_seat": entry("builder", "broadcast", "builder_change", { ask: "every_time" }),
   // Who runs the community.
-  // Events members see (not a pod's calls: those are changed in the pod).
+  // Creation can target one pod. Changes to its calls stay in the pod.
   // Cancelling emails members automatically, so it waits for the person's yes.
   "community.event.create": entry("builder", "write", "builder_change"),
   "community.event.update": entry("builder", "write", "builder_change"),

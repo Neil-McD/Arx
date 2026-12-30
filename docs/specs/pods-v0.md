@@ -271,8 +271,18 @@ membership); one branch in the Stripe notice handler routes anything carrying
    only people who can enter the pod see it, in every reader (Events, Home,
    the guide and MCP, reminders; never the handbook, the founder's brief or
    anything public). Hosts schedule and cancel their pod's calls from its
-   right column; the outside page shows the rhythm only, never the link. The
-   call is a link the host pastes. Original scope:
+   right column. The outside page shows the rhythm only, never the link.
+   Owners and admins can also schedule a private call with the exact pod slug
+   from `builder/pods.json` in `polynet_create_event`. An unknown or inactive
+   pod stops the request. Omitting the pod creates a community event.
+   The audience stays fixed. Edit or cancel pod calls in the pod.
+   Pod rooms created through the tool default to recording off and host-only
+   access to saved material. Turning recording off for a pod also disables
+   automatic voice transcription. Room text chat can still be saved.
+   Private reminder jobs keep a reference to the occurrence. Each claim
+   and delivery rechecks the current seat, membership, plan, preferences
+   and live date before revealing any call details.
+   Original scope:
    **Pod knowledge and pod calls.**
    3b slice 1 (built): pod notes in the pod's right column. The pod reads,
    its hosts and the builders write, and a builder can publish a note to the

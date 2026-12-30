@@ -242,6 +242,19 @@ describe("a named tool is the call the executor already runs", () => {
     expect((run("polynet_ban_members", { community: "run-club", members: ["priya-shah"] }).input as any).input).toEqual({ members: ["priya-shah"] });
   });
 
+  it("only creation accepts a pod, and a mistaken audience cannot disappear in translation", () => {
+    const event = { community: "run-club", title: "Coaching", starts_at: "2027-01-06T17:00:00Z", timezone: "UTC" };
+    const schema = actionToolDefinition(actionTool("polynet_create_event")!).inputSchema;
+    expect(toolArgumentProblems(schema, { ...event, pod: "coaching" })).toEqual([]);
+    expect(toolArgumentProblems(schema, { ...event, pod_slug: "coaching" })).not.toEqual([]);
+    expect(toolArgumentProblems(schema, { ...event, pod: null })).not.toEqual([]);
+    expect(run("polynet_create_event", { ...event, pod: "coaching", call_recording_enabled: false }).input)
+      .toMatchObject({ input: { pod: "coaching", call_recording_enabled: false } });
+    expect(run("polynet_create_event", { ...event, pod_slug: "coaching" }).input).toMatchObject({ input: { pod_slug: "coaching" } });
+    const edit = actionToolDefinition(actionTool("polynet_update_event")!).inputSchema;
+    expect(toolArgumentProblems(edit, { ...event, event: "e1", pod: "coaching" })).not.toEqual([]);
+  });
+
   it("actions are written out, with their defaults", () => {
     expect(run("polynet_react", { community: "run-club", post: "interaction:root:a1", emoji: "👍" })).toMatchObject({ toolName: "polynet_call",
       input: { operation: "community.interaction.react", version: 1, target: "/communities/run-club/capabilities/community.interaction.react.json",

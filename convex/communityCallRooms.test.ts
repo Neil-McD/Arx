@@ -604,6 +604,14 @@ describe("convex/communityCallRooms", () => {
       occurrenceStartsAt: CALL_START,
     });
     expect(podMemberStatus.can_join_now).toBe(true);
+    expect(podMemberStatus.auto_transcribe).toBe(true);
+    await asOwner.mutation(api.communityEvents.saveCommunityEvent, {
+      eventId: podEvent.parent_event_id, payload: { call_recording_enabled: false },
+    });
+    const unrecorded = await asMember.query(api.communityCallRooms.getEventCallRoomStatus, {
+      communityId: ids.communityId, eventId: podEvent.parent_event_id, occurrenceStartsAt: CALL_START,
+    });
+    expect(unrecorded).toMatchObject({ can_join_now: true, auto_record: false, auto_transcribe: false });
   });
 
   test("ingests RealtimeKit transcript webhook into Call Memory, logs cost, and enforces hosts_only privacy wall", async () => {
