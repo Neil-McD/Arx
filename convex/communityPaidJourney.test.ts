@@ -1052,6 +1052,60 @@ test("verified signup claims a pending Builder sale once and a recycled address 
   expect((await read(email)).grants).toContain("pod:builder-workshop");
 });
 
+test("legacy app members keep their plan and only Builder includes the private weekly workshop", async () => {
+  const { owner, member, communityId, workshop, external, bind, post, sale, read, check, access } = await externalOffer(false);
+  await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, key: "member", name: "Connect", grants: ["de:connect"] });
+  for (const [name, price] of [["Setter", 19700], ["CRIS", 29700]] as const) {
+    await owner.mutation(api.communityTiers.saveCommunityTier, {
+      communityId, name, monthlyAmountBaseUnits: price, grants: ["de:" + name.toLowerCase()],
+    });
+  }
+  const report = async (occurred_at_ms: number, tier?: string) => {
+    const response = await post("sales", { active: true, occurred_at_ms, tier });
+    expect(response.status).toBe(200);
+    return (await response.json()).outcome;
+  };
+  // This membership predates the external checkout and its required timestamp.
+  expect((await post("sales", { active: true })).status).toBe(200);
+  expect(await bind()).toEqual({ key: "builder" });
+  expect(await check()).toMatchObject({ status: "held" });
+  expect((await post("sales", { active: true })).status).toBe(400);
+  expect((await post("sales", { active: false })).status).toBe(400);
+
+  const date = (days: number) => new Date(start + days * day).toISOString();
+  await owner.mutation(api.communityEvents.saveCommunityEvent, { eventId: null, payload: {
+    community_id: String(communityId), pod_channel_id: String(workshop), title: "Workshop",
+    starts_at: date(1), timezone: "UTC", location_type: "online", recurrence_frequency: "weekly",
+  } });
+  const expectPlan = async (key: string, grants: string[]) => {
+    await access(true);
+    expect(await read()).toMatchObject({ tier: { key }, grants: ["community", ...grants] });
+    expect(await read(memberEmail, "&source=polynet")).toMatchObject({ allowed: false });
+    const pod = await member.query(api.communityPods.getPodPage, { communityId, podSlug: external.pod });
+    expect(pod.kind).toBe(key === "builder" ? "inside" : "not_found");
+    const events = await member.query(api.communityEvents.listCommunityEvents, { communityId, startIso: date(0), endIso: date(14) });
+    expect(events.map(event => event.title)).toEqual(key === "builder" ? ["Workshop", "Workshop"] : []);
+  };
+  await expectPlan("member", ["de:connect"]);
+  expect(await report(10)).toBe("in");
+  expect(await report(10)).toBe("ignored_stale");
+  await expectPlan("member", ["de:connect"]);
+
+  // The app reports an existing agreement change, never a second checkout.
+  expect(await sale(true, 12)).toBe("in");
+  expect(await report(11)).toBe("ignored_stale");
+  await expectPlan("builder", [...external.grants, "pod:builder-workshop"]);
+  // Builder ended, but a qualifying legacy agreement still exists.
+  expect(await report(13)).toBe("in");
+  expect(await sale(true, 12)).toBe("ignored_stale");
+  await expectPlan("member", ["de:connect"]);
+  for (const [timestamp, key] of [[14, "setter"], [15, "cris"]] as const) {
+    expect(await report(timestamp, key)).toBe("in");
+    await expectPlan(key, ["de:" + key]);
+  }
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+});
+
 test("existing Connect billing stays independent and retains only its own grants after a Builder refund", async () => {
   const { t, buyer, communityId, member, owner, check, sale, read, bind, external } = await externalOffer(false);
   await owner.mutation(api.communityTiers.saveCommunityTier, { communityId, key: "member", name: "Connect", grants: ["de:connect"] });

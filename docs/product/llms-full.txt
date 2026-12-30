@@ -1734,10 +1734,17 @@ Polynet price, checkout session, application fee or subscription is created.
 
 ## 1. Report Your Own Sales
 
-Whenever a subscription in your billing system is created, renewed, changes plan,
-or ends, tell Polynet the person's **current** state. Send the whole state every
-time. Include the original event time on each report and retry so delayed
-events cannot undo a newer purchase or cancellation.
+Report only subscriptions that include community access. Skip unrelated
+products entirely, including their renewals and cancellations. An active
+report without a tier grants base membership. An inactive report ends
+the access your app reported for that email, even with a different
+`external_ref`.
+
+When a qualifying subscription starts, renews, changes plan or ends, send
+the person's **current** access across all qualifying subscriptions. If a
+workshop plan ends and a legacy base membership remains, send `active: true`
+without a tier. Include the original event time on each report and retry
+so delayed events cannot undo a newer purchase or cancellation.
 
 ```http
 POST {POLYNET_API_ORIGIN}/apps/v1/sales

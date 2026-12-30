@@ -81,6 +81,8 @@ async function seedReadyConnect(ctx: any, userId: any, stripeAccountId: string) 
 
 describe("Free communities & free-member upgrades to paid plans + Analytics external app MRR", () => {
   beforeEach(() => {
+    // Grant checks read the clock. Keep it inside the fixture billing period.
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
     vi.stubEnv("STRIPE_SECRET_KEY", "sk_live_test_placeholder_key");
     vi.stubEnv("STRIPE_CONNECT_WEBHOOK_SECRET", "whsec_connect_test");
     vi.stubEnv("PUBLIC_APP_URL", "https://www.polynet.ai");
@@ -98,6 +100,7 @@ describe("Free communities & free-member upgrades to paid plans + Analytics exte
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
   });
 
