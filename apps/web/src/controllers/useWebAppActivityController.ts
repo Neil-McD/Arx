@@ -10,9 +10,10 @@ function readIsWebAppActive(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
 }
 
-export function useWebAppActivityController(): { resumeEpoch: number } {
+export function useWebAppActivityController(): { resumeEpoch: number; foregroundEpoch: number } {
   const activityRef = useRef(createWebAppActivityState(readIsWebAppActive()));
   const [resumeEpoch, setResumeEpoch] = useState(0);
+  const [foregroundEpoch, setForegroundEpoch] = useState(0);
 
   useEffect(() => {
     const syncActivity = (forceResume = false) => {
@@ -32,7 +33,15 @@ export function useWebAppActivityController(): { resumeEpoch: number } {
     };
     const handleFocus = () => syncActivity();
     const handleBlur = () => syncActivity();
-    const handleVisibilityChange = () => syncActivity();
+    // A real return to the foreground can be shorter than the refresh
+    // cooldown. A reconnect or a focus change alone is never a new visit.
+    let wasHidden = document.visibilityState === "hidden";
+    const handleVisibilityChange = () => {
+      const hidden = document.visibilityState === "hidden";
+      if (wasHidden && !hidden) setForegroundEpoch(epoch => epoch + 1);
+      wasHidden = hidden;
+      syncActivity();
+    };
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) syncActivity(true);
     };
@@ -52,5 +61,5 @@ export function useWebAppActivityController(): { resumeEpoch: number } {
     };
   }, []);
 
-  return { resumeEpoch };
+  return { resumeEpoch, foregroundEpoch };
 }

@@ -1185,6 +1185,13 @@ export default defineSchema({
     activationSequence: v.optional(v.number()),
     connectedAppGeneration: v.optional(v.number()),
     activatedAt: v.optional(v.number()),
+    // Starts on first admission. Absent on pre-instrumentation memberships.
+    // A welcome or an idle presence lease never creates a visit.
+    webVisits: v.optional(v.object({
+      firstAt: v.optional(v.number()),
+      day7At: v.optional(v.number()),
+      week4At: v.optional(v.number()),
+    })),
     // History only: when and why a membership last ended. Never decides access.
     revokedAt: v.optional(v.number()),
     revokedReason: v.optional(v.string()),

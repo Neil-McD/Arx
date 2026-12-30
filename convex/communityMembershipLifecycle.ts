@@ -134,6 +134,7 @@ export async function activateCommunityMembershipCore(args: {
       state: "active",
       activationSequence,
       activatedAt: args.nowMs,
+      webVisits: {},
       createdAt: args.nowMs,
       updatedAt: args.nowMs,
     });

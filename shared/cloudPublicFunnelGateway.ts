@@ -33,12 +33,14 @@ export async function resolveCloudPublicFunnel<SessionT, TPublicCommunity, TPubl
 export async function refreshCloudCommunityPresence<SessionT, TSummary = unknown>(
   params: CloudPublicFunnelAuthParams<SessionT> & {
     communityId: string;
+    webVisit?: boolean;
   },
 ): Promise<TSummary | null> {
   const { client, authSubject } = await bootstrapConvexAuthenticatedClient(params.session);
   await client.mutation("communityPublic:heartbeatCommunityPresence" as any, {
     authSubject,
     communityId: params.communityId,
+    ...(params.webVisit ? { webVisit: true } : {}),
   });
   const payload = await client.query("communityPublic:getCommunityPresenceSummary" as any, {
     authSubject,

@@ -916,8 +916,21 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `communityRetentionAnalytics` (bounded manager-only membership, activation
   and LTV analytics and owner/admin Official Polynet MCP `builder/attribution.json`.
   Source and milestone retention fields keep their existing wire names and
-  measure current active membership, including day-zero joins. They do not
-  measure day-seven or week-four visits. Saved MRR requires Stripe renewals),
+  measure current active membership, including day-zero joins. Saved MRR
+  requires Stripe renewals),
+  `communityMemberReturns` (web Analytics only, under the same owner/admin
+  authorization. Each row covers at most the latest 200 non-owner first
+  admissions whose window ended in the selected range, with truncation shown.
+  Day 7 spans [7, 8) elapsed days and Week 4 spans [21, 28). Departures remain
+  in the denominator and rejoining keeps the original clock. New memberships
+  start with an empty `webVisits` field. The signed-in community heartbeat
+  records up to three server timestamps for a foreground entry and the first
+  return in each window after an earlier visit. Passive renewals, previews
+  and sign-in alone do not qualify. Pre-existing memberships lack this field
+  and are excluded from visit rates. Participation independently uses all
+  eligible members and counts a retained lesson completion or a live human
+  community/public post or reply without the via-AI marker. The report returns
+  aggregate counts and rates only. An empty denominator gives a null rate),
   `platformDiagnostics`, `businessAnalytics*`, `distributionAttribution*` (per-community
   Distribution Engineer workspace connections encrypted at rest in Settings → Your app,
   community-scoped join/approval/checkout/OAuth acquisition attribution stamping across

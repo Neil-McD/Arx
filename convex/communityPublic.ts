@@ -39,6 +39,7 @@ import {
 } from "./platformHomeCommunity";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import { activateCommunityMembershipCore } from "./communityMembershipLifecycle";
+import { nextWebVisit } from "./communityMemberReturns";
 import {
   COMMUNITY_PRESENCE_HEARTBEAT_COALESCE_WINDOW_MS,
   listCommunityOnlineMembers,
@@ -138,6 +139,7 @@ export const heartbeatCommunityPresence = mutation({
     userId: v.optional(v.id("users")),
     authSubject: v.optional(v.string()),
     communityId: v.id("communities"),
+    webVisit: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await resolveUserIdForAuthenticatedRequest({
@@ -145,11 +147,15 @@ export const heartbeatCommunityPresence = mutation({
       userId: args.userId,
       authSubject: args.authSubject ?? null,
     });
-    await requireCommunityChatAccess({
+    const { community, membership } = await requireCommunityChatAccess({
       ctx,
       communityId: args.communityId,
       userId,
     });
+    if (args.webVisit && membership && membership.state === "active" && community.ownerId !== userId) {
+      const webVisits = nextWebVisit(membership.createdAt, membership.webVisits, Date.now());
+      if (webVisits) await ctx.db.patch(membership._id, { webVisits });
+    }
     const lease = await renewCommunityPresenceLease({
       ctx,
       communityId: args.communityId,

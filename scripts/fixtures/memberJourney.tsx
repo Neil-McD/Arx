@@ -9,8 +9,13 @@ import { CommunityMembersPagePanel } from "../../apps/web/src/components/Channel
 import { CommunityChannelSessionContext } from "../../apps/web/src/components/CommunityChannelSessionContext";
 import { buildWebCommunityAgentHomeProps } from "../../apps/web/src/controllers/buildWebCommunityAgentHomeProps";
 import { useWebActiveCommunityShellController } from "../../apps/web/src/controllers/useWebActiveCommunityShellController";
+import { useWebAppActivityController } from "../../apps/web/src/controllers/useWebAppActivityController";
 import { KitClassroom } from "../../apps/web/src/v1/KitClassroom";
 import { KitAnalyticsPage } from "../../apps/web/src/v1/KitAnalyticsPage";
+import { readMemberPreviewCommunityId, writeMemberPreview } from "../../shared/communityMemberPreview";
+import { COMMUNITY_PRESENCE_HEARTBEAT_INTERVAL_MS } from "../../shared/communityPresenceContract";
+import { useCommunityAdminController } from "../../shared/useCommunityAdminController";
+import { useCommunityAdminAnalyticsLifecycle } from "../../shared/useCommunityAdminAnalyticsLifecycle";
 
 type Proof = {
   root: Root;
@@ -156,7 +161,87 @@ export async function proveMemberJourney({ root, test, tick, assert, mountHook }
           row.textContent.includes("0% activated") && !row.textContent.includes("retained"), "ambiguous source status");
         assert(row.scrollWidth <= row.clientWidth + 1 && row.getBoundingClientRect().right <= innerWidth + 1, "source row overflow");
       });
+      await test("member returns · " + (phone ? "phone" : "desktop") + " · distinguish pending, missing, measured and unavailable", async () => {
+        const html = document.documentElement;
+        const layout = html.dataset.layout, theme = html.dataset.theme;
+        const empty = { eligible: 0, tracked: 0, returned: 0, participated: 0, visit_rate: null, participation_rate: null };
+        const legacy = { ...empty, eligible: 96, participated: 1, participation_rate: 1 / 96 };
+        const measured = { eligible: 200, tracked: 25, returned: 0, visit_rate: 0, participated: 10, participation_rate: 0.05, is_capped: true };
+        const show = async (returns: unknown) => {
+          const state = {
+            communityAnalyticsRange: "all", communityAnalyticsSeries: { members: [], revenue: [], visits: [] },
+            communityAnalyticsSummary: { total_members: 201, plans: [{ key: "free", name: "Free", members: 201 }], retention: returns && {
+              sampled_members: 200, milestone_lift: [], saved_revenue: { show: false },
+              activation: { cohort_members: 0, activation_rate: null, median_ttfv_days: null }, by_source: [], returns,
+            } },
+          };
+          flushSync(() => root.render(<div style={{ padding: 16, maxWidth: 820 }}>
+            <KitAnalyticsPage state={state as any} actions={{} as any} />
+          </div>));
+          await tick();
+          return document.querySelector<HTMLElement>(".analytics-v1-returns");
+        };
+        try {
+          html.dataset.layout = phone ? "phone" : "desktop";
+          html.dataset.theme = phone ? "light" : "dark";
+          const pending = await show({ day7: empty, week4: empty });
+          assert(pending?.innerText.includes("eight days") && !pending.querySelector("table"), "immature cohort reported a rate");
+          const old = await show({ day7: legacy, week4: empty });
+          assert(old?.innerText.includes("Not tracked") && old.innerText.includes("1 of 96") &&
+            old.innerText.includes("No completed windows") && !old.innerText.includes("0%"), "missing visits reported as zero");
+          const data = await show({ day7: measured, week4: { ...legacy, tracked: 4, returned: 1, visit_rate: 0.25 } });
+          const cells = [...data!.querySelectorAll("td")].map(cell => cell.innerText.trim().replace(/\s+/g, " "));
+          assert(cells.join("|") === "0% 0 of 25|5% 10 of 200|25% 1 of 4|1% 1 of 96" &&
+            data!.textContent?.includes("Latest 200"), "wrong sample or denominator " + cells.join("|"));
+          data!.querySelector("summary")!.click();
+          data!.scrollIntoView({ block: "center" });
+          await tick();
+          assert(data!.innerText.includes("days 21 through 27") && data!.scrollWidth <= data!.clientWidth + 1 &&
+            data!.getBoundingClientRect().right <= innerWidth + 1, "counting details clipped");
+          await globals.captureLoadingProofState(phone ? "member-returns-phone" : "member-returns");
+          await show(null);
+          assert(document.querySelector('[role="status"]')?.textContent?.includes("couldn’t load") &&
+            document.querySelector(".analytics-v1-figs"), "partial reporting failure silently hidden");
+        } finally {
+          if (layout) html.dataset.layout = layout; else delete html.dataset.layout;
+          if (theme) html.dataset.theme = theme; else delete html.dataset.theme;
+        }
+      });
     }
+
+    await test("member returns · slow sign-in cannot replace a newer range or community", async () => {
+      const requests: string[] = [];
+      globals.fixtureRequest = async (name: string, args: any) => {
+        if (name === "fetchCloudCommunityAnalyticsSnapshot") return { summary: {}, series: {} };
+        requests.push(args.communityId + "/" + args.range);
+        return { range: args.range };
+      };
+      const initial = { session: viewer, activeCommunityId: "west", communityAnalyticsRange: "30d", ensureSession };
+      let finish!: (session: unknown) => void;
+      const slow = () => new Promise(resolve => { finish = resolve; });
+      const hook = await mountHook(props => {
+        const [summary, setCommunityAnalyticsSummary] = React.useState<any>({});
+        const [error, setCommunityAnalyticsError] = React.useState<string | null>(null);
+        const [busy, setIsLoadingCommunityAnalytics] = React.useState(false);
+        const controller = useCommunityAdminController({
+          ...props, setCommunityAnalyticsSummary, setCommunityAnalyticsError, setIsLoadingCommunityAnalytics,
+          setCommunityAnalyticsSeries: () => {},
+        });
+        useCommunityAdminAnalyticsLifecycle({
+          ...props, ...controller, activePage: "community", communityTab: "analytics", canViewActiveCommunityAnalytics: true,
+        });
+        return { summary, error, busy };
+      }, { ...initial, ensureSession: slow });
+      await hook.update({ ...initial, communityAnalyticsRange: "7d" });
+      finish(viewer); await tick();
+      assert(hook.value.summary.retention?.range === "7d" && requests.join() === "west/7d", "old range replaced the new report");
+      await hook.update({ ...initial, ensureSession: slow });
+      await hook.update({ ...initial, activeCommunityId: "east", communityAnalyticsRange: "all" });
+      finish(viewer); await tick();
+      assert(hook.value.summary.retention?.range === "all" && requests.join() === "west/7d,east/all", "previous group returned");
+      await hook.update({ ...initial, ensureSession: async () => ({ user: { id: "other" } }) });
+      assert(!hook.value.busy && hook.value.error && !hook.value.summary.retention && requests.length === 2, "new account inherited data");
+    });
 
     await test("member directory · an open list follows joins and exits and ignores late rows", async () => {
       history.replaceState({}, "", "/c/club/members");
@@ -203,7 +288,7 @@ export async function proveMemberJourney({ root, test, tick, assert, mountHook }
           return () => events.delete(key);
         } };
       };
-      const initial = { session: viewer, ensureSession, activeCommunityId: "west", resumeEpoch: 0 };
+      const initial = { session: viewer, ensureSession, activeCommunityId: "west", communityOpen: true, resumeEpoch: 0, foregroundEpoch: 0 };
       const hook = await mountHook(useWebActiveCommunityShellController, initial);
       const check = async (key: string, count: number) => {
         counts.set(key, count);
@@ -227,6 +312,82 @@ export async function proveMemberJourney({ root, test, tick, assert, mountHook }
       events.get("reader/west")?.();
       await tick();
       assert(hook.value.communitySocialSummary.memberCount === 9, "a different account changed the total");
+    });
+
+    await test("web visits · only signed-in foreground entries count, including a retry and an idle return", async () => {
+      const beats: string[] = [];
+      const preview = readMemberPreviewCommunityId();
+      const originalInterval = window.setInterval, originalNow = Date.now;
+      const descriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+      let pulse!: () => void;
+      let hidden = false, fail = false;
+      const visible = async (value: boolean) => {
+        hidden = !value;
+        document.dispatchEvent(new Event("visibilitychange"));
+        await tick();
+      };
+      globals.fixtureWatch = () => ({ localQueryResult: () => 2, onUpdate: () => () => {} });
+      globals.fixtureRequest = async (name: string, args: any) => {
+        if (name !== "refreshCloudCommunityPresence") return { community_id: args.communityId, can_read_chat: true };
+        if (fail) { fail = false; throw new Error("Offline fixture"); }
+        beats.push(args.webVisit ? args.session.user.id + "/" + args.communityId : "-");
+        return { member_count: 2 };
+      };
+      try {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => hidden ? "hidden" : "visible" });
+        window.setInterval = ((fn: TimerHandler, ms?: number) => {
+          if (ms === COMMUNITY_PRESENCE_HEARTBEAT_INTERVAL_MS) pulse = fn as () => void;
+          return originalInterval(fn, ms);
+        }) as typeof window.setInterval;
+        const initial = { session: viewer, ensureSession, activeCommunityId: "west", communityOpen: true, resumeEpoch: 0 };
+        const hook = await mountHook(props => {
+          const activity = useWebAppActivityController();
+          return useWebActiveCommunityShellController({ ...props, foregroundEpoch: activity.foregroundEpoch,
+            resumeEpoch: props.resumeEpoch + activity.resumeEpoch });
+        }, { ...initial, communityOpen: false });
+        await hook.update(initial);
+        pulse(); await tick();
+        await hook.update({ ...initial, resumeEpoch: 1 });
+        assert(beats.join() === "-,reader/west,-,-", "passive refresh counted " + beats);
+        await visible(false);
+        pulse(); await tick();
+        assert(beats.length === 4, "hidden tab sent a heartbeat");
+        await visible(true);
+        assert(beats.at(-1) === "reader/west", "foreground return lost");
+        writeMemberPreview("west", true);
+        await visible(false);
+        await visible(true);
+        assert(beats.at(-1) === "-", "preview counted");
+        writeMemberPreview(null, false);
+        fail = true;
+        await visible(false);
+        await visible(true);
+        pulse(); await tick();
+        assert(beats.at(-1) === "reader/west", "failed delivery lost the visit");
+        pulse(); await tick();
+        assert(beats.at(-1) === "-", "visit replayed on ordinary renewal");
+        Date.now = () => originalNow() + 4 * 60_000;
+        pulse(); await tick();
+        window.dispatchEvent(new Event("pointerdown"));
+        await tick();
+        assert(beats.at(-1) === "reader/west", "idle return lost");
+        const count = beats.length;
+        const other = { user: { id: "other" } };
+        await hook.update({ ...initial, ensureSession: async () => other });
+        assert(beats.length === count, "stale session created another account's visit");
+        await hook.update({ ...initial, session: other, activeCommunityId: "east" });
+        assert(beats.at(-1) === "other/east", "wrong account or community");
+        await hook.update({ ...initial, session: null });
+        await visible(false);
+        await visible(true);
+        assert(beats.length === count + 1, "sign-out left visit listeners behind");
+      } finally {
+        window.setInterval = originalInterval;
+        Date.now = originalNow;
+        writeMemberPreview(preview, Boolean(preview));
+        if (descriptor) Object.defineProperty(document, "visibilityState", descriptor);
+        else Reflect.deleteProperty(document, "visibilityState");
+      }
     });
   } finally {
     await globals.setMemberViewport(false);

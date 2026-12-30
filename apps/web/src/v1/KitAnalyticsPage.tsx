@@ -99,6 +99,8 @@ function RetentionAnalyticsSection(props: { retention: CommunityRetentionAnalyti
         <Figs figures={retentionFigures} />
       </div>
 
+      {retention.returns ? <MemberReturns returns={retention.returns} /> : null}
+
       {(hasAnyMembers && milestoneLift.length > 0) || hasAnyCohort ? (
         <div className="analytics-v1-grid">
           {hasAnyMembers && milestoneLift.length > 0 ? (
@@ -171,6 +173,60 @@ function RetentionAnalyticsSection(props: { retention: CommunityRetentionAnalyti
           ) : null}
         </div>
       ) : null}
+    </section>
+  );
+}
+
+function MemberReturns({ returns }: { returns: NonNullable<CommunityRetentionAnalytics["returns"]> }) {
+  const rows = [["Day 7", returns.day7], ["Week 4", returns.week4]] as const;
+  const hasResults = rows.some(([, row]) => row.eligible > 0);
+  return (
+    <section className="analytics-v1-block analytics-v1-returns" aria-label="Member returns">
+      <span className={cx("lab")}>Member returns</span>
+      {hasResults ? (
+        <table aria-label="Member returns after joining">
+          <thead>
+            <tr>
+              <th scope="col">After joining</th>
+              <th scope="col">Came back</th>
+              <th scope="col">Participated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([label, row]) => (
+              <tr key={label}>
+                <th scope="row">
+                  {label}
+                  {row.is_capped ? <small>Latest {formatCount(row.eligible)}</small> : null}
+                </th>
+                {row.eligible ? (
+                  <>
+                    <td>
+                      {ratePercent(row.visit_rate)}
+                      <small>{row.tracked ? `${row.returned} of ${row.tracked}` : "Not tracked"}</small>
+                    </td>
+                    <td>
+                      {ratePercent(row.participation_rate)}
+                      <small>{row.participated} of {row.eligible}</small>
+                    </td>
+                  </>
+                ) : (
+                  <td colSpan={2} className="analytics-v1-subnote">No completed windows</td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="analytics-v1-subnote">No return windows ended in this period. Day 7 results appear eight days after someone joins.</p>
+      )}
+      <details>
+        <summary>How it’s counted</summary>
+        <p>Only windows ending in the selected period count. Day 7 covers the 24 hours starting seven days after joining. Week 4 covers days 21 through 27.</p>
+        <p><b>Came back</b> counts members who visited on the web before that window and opened the community again during it. Only members with visit tracking from the start are included.</p>
+        <p><b>Participated</b> counts everyone who posted or replied in the community without AI, or completed a lesson, out of all eligible members.</p>
+        <p>The owner is excluded. Leaving or rejoining keeps the original join date.</p>
+      </details>
     </section>
   );
 }
@@ -291,7 +347,10 @@ export function KitAnalyticsPage(props: { state: CommunityAnalyticsState; action
             {planList}
           </div>
 
-          {summary.retention ? <RetentionAnalyticsSection retention={summary.retention} /> : null}
+          {summary.retention ? <RetentionAnalyticsSection retention={summary.retention} /> :
+            summary.retention === null && !state.isLoadingCommunityAnalytics && !state.communityAnalyticsError ? (
+              <p className="analytics-v1-subnote" role="status">Membership and return data couldn’t load. Refresh to try again.</p>
+            ) : null}
         </div>
       </KitApp>
     </>

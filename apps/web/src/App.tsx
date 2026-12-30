@@ -551,6 +551,9 @@ export default function App() {
   });
   const communityAdministration = useWebCommunityAdministrationState({
     activeCommunityId,
+    communityOpen: publicRoute.kind === "app" && activePage === "community" &&
+      activeView === "home" && Boolean(activeCommunity),
+    foregroundEpoch: appActivity.foregroundEpoch,
     ensureSession: ensureUsableAuthSession,
     resumeEpoch: appActivity.resumeEpoch,
     session,

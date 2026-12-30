@@ -6,7 +6,7 @@ import {
 } from "./communitySubscriptionLifecycle";
 export { communitySubscriptionStatusGrantsAccess, normalizeCommunitySubscriptionStatus };
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { resolveCommunityInferenceFundingAdmission } from "./founderInferenceCore";
 import {
@@ -87,6 +87,7 @@ export type CommunityMembershipLike = {
   activationSequence?: number;
   connectedAppGeneration?: number;
   activatedAt?: number;
+  webVisits?: Doc<"communityMemberships">["webVisits"];
   revokedAt?: number;
   revokedReason?: string;
   attributionAnonymousId?: string;
@@ -1441,10 +1442,10 @@ export async function requireCommunityChatAccess(args: {
   ctx: any;
   communityId: any;
   userId: any;
-}): Promise<{ community: CommunityLike }> {
+}): Promise<{ community: CommunityLike; membership: CommunityMembershipLike | null }> {
   const lens = await requireCommunityLens(args);
   if (!lens.can.readChat) throw new Error("community_entitlement_required");
-  return { community: lens.community };
+  return { community: lens.community, membership: lens.membership };
 }
 
 export async function resolveCommunityAccessBundle(args: {

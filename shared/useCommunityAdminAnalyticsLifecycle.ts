@@ -34,7 +34,7 @@ export function useCommunityAdminAnalyticsLifecycle<TSession>(params: {
 
   useEffect(() => {
     resetCommunityAnalyticsRef.current();
-  }, [params.activeCommunityId]);
+  }, [params.activeCommunityId, sessionIdentity, params.communityAnalyticsRange]);
 
   useEffect(() => {
     const shouldLoadForSurface =

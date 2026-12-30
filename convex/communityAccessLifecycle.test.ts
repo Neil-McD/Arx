@@ -18,6 +18,7 @@ const modules = import.meta.glob([
   "./communityAdmin.ts",
   "./communityAccessQueries.ts",
   "./communityDirectory.ts",
+  "./communityRetentionAnalytics.ts",
   "./communityCapabilityContext.ts",
   "./communityIntelligenceDirectory.ts",
   "./communityMemberWorkflows.ts",
@@ -44,6 +45,7 @@ const OWNER_SUBJECT = "community-access-owner";
 const MEMBER_SUBJECT = "community-access-member";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
@@ -222,6 +224,62 @@ async function executeSemanticList(args: {
     input: { path: "/" },
   });
 }
+
+test("a real web return needs an earlier visit and a visible re-entry, independent of membership status", async () => {
+  vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const t = convexTest(schema, modules);
+  const { openCommunityId: communityId } = await createFixture(t);
+  const owner = t.withIdentity({ subject: OWNER_SUBJECT });
+  const member = t.withIdentity({ subject: MEMBER_SUBJECT });
+  const joinTime = Date.UTC(2026, 11, 1, 15, 30);
+  const at = (day: number, extraMs = 0) => vi.setSystemTime(joinTime + day * 86_400_000 + extraMs);
+  const beat = (webVisit?: boolean) => member.mutation(api.communityPublic.heartbeatCommunityPresence, {
+    communityId, webVisit,
+  });
+  const report = async (range = "30d") => (await owner.query(api.communityRetentionAnalytics.getCommunityRetentionAnalytics, {
+    communityId, range,
+  })).returns;
+  const stamps = () => t.run(async ctx => (await ctx.db.query("communityMemberships")
+    .withIndex("by_community", q => q.eq("communityId", communityId)).unique())?.webVisits);
+  at(0);
+  await expect(beat(true)).rejects.toThrow();
+  await siteJoin(t, MEMBER_SUBJECT, { communityId });
+  expect(await stamps()).toEqual({});
+  await beat(); // Previous web build. A heartbeat is not a visit.
+  expect(await stamps()).toEqual({});
+  await beat(true);
+  expect(await stamps()).toEqual({ firstAt: joinTime });
+  await expect(member.query(api.communityRetentionAnalytics.getCommunityRetentionAnalytics, { communityId })).rejects.toThrow();
+  at(7, -1);
+  await beat(true);
+  at(7);
+  await beat(false);
+  expect((await stamps())?.day7At).toBeUndefined();
+  await beat(true);
+  at(7, 50);
+  await beat(true);
+  expect((await stamps())?.day7At).toBe(joinTime + 7 * 86_400_000);
+  expect((await report()).day7).toMatchObject({ eligible: 0, visit_rate: null });
+  at(8);
+  await beat(true);
+  expect((await report("7d")).day7).toMatchObject({ eligible: 1, tracked: 1, returned: 1, visit_rate: 1, participated: 0 });
+  await member.mutation(api.communityAdmin.leaveCommunity, { communityId });
+  await expect(beat(true)).rejects.toThrow();
+  expect((await report()).day7.returned).toBe(1);
+  at(16);
+  await siteJoin(t, MEMBER_SUBJECT, { communityId });
+  expect((await report("7d")).day7.eligible).toBe(0);
+  at(21);
+  await beat(true);
+  at(28, -1);
+  expect((await report()).week4.visit_rate).toBeNull();
+  at(28);
+  const data = await report();
+  expect(data.week4).toMatchObject({ eligible: 1, tracked: 1, returned: 1, visit_rate: 1 });
+  expect(data.day7).toMatchObject({ eligible: 1, returned: 1 });
+  expect(JSON.stringify(data)).not.toContain(MEMBER_SUBJECT);
+});
 
 test("the signed-in member counter follows an app join, repeat join and exit just like the roster", async () => {
   vi.stubEnv("ARX_PUBLIC_APP_URL", "https://polynet.test");

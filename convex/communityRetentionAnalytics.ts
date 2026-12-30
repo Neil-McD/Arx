@@ -36,6 +36,7 @@ import {
   type RetentionMemberInput,
 } from "../shared/retentionAnalytics";
 import { resolveAcquisitionSource } from "../shared/distributionAttribution";
+import { readMemberReturns } from "./communityMemberReturns";
 
 const DAY_MS = 24 * 60 * 60_000;
 const MAX_RETENTION_MEMBERS = 200;
@@ -551,7 +552,7 @@ export const getCommunityRetentionAnalytics = query({
     communityId: v.id("communities"),
     range: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<CommunityRetentionAnalytics> => {
+  handler: async (ctx, args) => {
     const actorUserId = await resolveUserIdForAuthenticatedRequest({
       ctx,
       userId: args.userId,
@@ -562,12 +563,17 @@ export const getCommunityRetentionAnalytics = query({
       communityId: args.communityId,
       userId: actorUserId,
     });
-    const { analytics } = await loadCommunityRetentionSignals(ctx, {
-      communityId: args.communityId,
-      community,
-      range: args.range,
-    });
-    return analytics;
+    const nowMs = Date.now();
+    const range = normalizeAnalyticsRange(args.range);
+    const since = resolveAnalyticsWindowStartMs({ range, nowMs, communityCreatedAt: community.createdAt });
+    const [{ analytics }, returns] = await Promise.all([
+      loadCommunityRetentionSignals(ctx, { communityId: args.communityId, community, range, nowMs }),
+      readMemberReturns(ctx, {
+        communityId: args.communityId, ownerId: community.ownerId,
+        since, now: nowMs, limit: MAX_RETENTION_MEMBERS,
+      }),
+    ]);
+    return { ...analytics, returns };
   },
 });
 

@@ -51,6 +51,8 @@ function readInitialAnalyticsRange(): AnalyticsRange {
 
 export function useWebCommunityAdministrationState(params: {
   activeCommunityId: string | null;
+  communityOpen: boolean;
+  foregroundEpoch: number;
   ensureSession: EnsureAuthSession;
   resumeEpoch: number;
   session: AuthSession | null;
@@ -75,6 +77,8 @@ export function useWebCommunityAdministrationState(params: {
 
   const access = useWebActiveCommunityShellController<AuthSession>({
     activeCommunityId,
+    communityOpen: params.communityOpen,
+    foregroundEpoch: params.foregroundEpoch,
     session,
     ensureSession,
     resumeEpoch,

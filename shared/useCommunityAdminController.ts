@@ -263,13 +263,22 @@ export function useCommunityAdminController<
     range: AnalyticsRange,
   ) => {
     const current = argsRef.current;
-    const usableSession = await resolveUsableSession(session, current.ensureSession);
-    if (!usableSession) return;
+    // Reserve the request before refreshing credentials. A late refresh for
+    // a previous range or community must not become the newest request.
     const seq = (communityAnalyticsLoadSeqRef.current += 1);
+    const subject = resolveAuthSubject(session);
+    const isCurrent = () => communityAnalyticsLoadSeqRef.current === seq &&
+      argsRef.current.activeCommunityId === communityId && resolveAuthSubject(argsRef.current.session) === subject;
     current.setIsLoadingCommunityAnalytics(true);
     current.setCommunityAnalyticsError(null);
 
     try {
+      const usableSession = await resolveUsableSession(session, current.ensureSession);
+      if (!isCurrent()) return;
+      if (!usableSession || !subject || resolveAuthSubject(usableSession) !== subject) {
+        current.setCommunityAnalyticsError("Couldn’t confirm your session. Sign in again to view analytics.");
+        return;
+      }
       const [snapshot, retentionResult] = await Promise.all([
         fetchCloudCommunityAnalyticsSnapshot({
           session: usableSession,
@@ -283,7 +292,7 @@ export function useCommunityAdminController<
         }).catch(() => null),
       ]);
 
-      if (communityAnalyticsLoadSeqRef.current !== seq) return;
+      if (!isCurrent()) return;
 
       const baseSummary = snapshot?.summary ?? emptyAnalyticsSummary();
       current.setCommunityAnalyticsSummary({
@@ -292,7 +301,7 @@ export function useCommunityAdminController<
       });
       current.setCommunityAnalyticsSeries(snapshot?.series ?? emptyAnalyticsMetricSeries());
     } catch (error) {
-      if (communityAnalyticsLoadSeqRef.current !== seq) return;
+      if (!isCurrent()) return;
       const message = typeof error === "string"
         ? error
         : error instanceof Error
@@ -300,7 +309,7 @@ export function useCommunityAdminController<
           : "Failed to load analytics.";
       current.setCommunityAnalyticsError(message);
     } finally {
-      if (communityAnalyticsLoadSeqRef.current === seq) {
+      if (isCurrent()) {
         current.setIsLoadingCommunityAnalytics(false);
       }
     }

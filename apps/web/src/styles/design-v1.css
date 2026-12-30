@@ -3635,6 +3635,29 @@
 :root[data-design="v1"] .analytics-v1-retention { margin-top: 10px; }
 :root[data-design="v1"] .analytics-v1-subnote { font-size: 12px; color: var(--ink3); }
 :root[data-design="v1"] .analytics-v1-block { margin-top: 28px; }
+:root[data-design="v1"] .analytics-v1-returns table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-design="v1"] .analytics-v1-returns :is(th, td) {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  font-weight: 500;
+}
+:root[data-design="v1"] .analytics-v1-returns th:first-child { text-align: left; }
+:root[data-design="v1"] .analytics-v1-returns :is(thead th, small, details) {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink2);
+}
+:root[data-design="v1"] .analytics-v1-returns small { display: block; margin-top: 2px; }
+:root[data-design="v1"] .analytics-v1-returns details { line-height: 1.5; max-width: 68ch; }
+:root[data-design="v1"] .analytics-v1-returns summary { cursor: pointer; padding: 10px 0; width: fit-content; }
+:root[data-design="v1"] .analytics-v1-returns p { margin: 6px 0; }
 :root[data-design="v1"] .analytics-v1-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin-top: 28px; }
 :root[data-design="v1"] .analytics-v1-grid > .analytics-v1-block { margin-top: 0; min-width: 0; }
 @media (min-width: 1280px) {

@@ -93,6 +93,18 @@ export type RetentionSavedRevenueSummary = {
   mixed_currency: boolean;
 };
 
+// Windows that finished in the selected period. Participation uses retained
+// records. Web returns require coverage from the member's first admission.
+export type MemberReturnWindow = {
+  eligible: number;
+  tracked: number;
+  returned: number;
+  visit_rate: number | null;
+  participated: number;
+  participation_rate: number | null;
+  is_capped: boolean;
+};
+
 export type CommunityRetentionAnalytics = {
   range: string;
   sampled_members: number;
@@ -102,6 +114,7 @@ export type CommunityRetentionAnalytics = {
   currency_decimals: number;
   mixed_currency: boolean;
   activation: RetentionActivationSummary;
+  returns?: { day7: MemberReturnWindow; week4: MemberReturnWindow };
   milestone_lift: RetentionMilestoneLiftRow[];
   by_source: RetentionSourceRow[];
   saved_revenue: RetentionSavedRevenueSummary;
