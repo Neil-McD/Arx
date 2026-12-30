@@ -7,6 +7,7 @@ Read in this order:
    retirement candidates.
 3. [system-map.md](system-map.md): every area, its code, entry points, tables
    and contract.
+4. [Product direction](../PLATFORM.md#local-and-hosted-direction) covers the desktop, browser and hosted service, including future ownership goals.
 
 Implementation status is owned by current code, executable proofs, Git refs,
 deployment markers and live evidence. Docs describe rules and design; they do
