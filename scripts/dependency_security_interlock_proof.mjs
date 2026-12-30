@@ -54,14 +54,21 @@ for (const [packageName, expectedVersion] of Object.entries(exactRootResolutions
 
 assert.equal(
   webManifest.overrides?.["brace-expansion"],
-  "5.0.12",
+  "5.1.6",
   "web must pin the patched brace-expansion release",
 );
 assert.equal(
   webLock.packages?.["node_modules/brace-expansion"]?.version,
-  "5.0.12",
-  "web lock must resolve brace-expansion@5.0.12",
+  "5.1.6",
+  "web lock must resolve brace-expansion@5.1.6",
 );
+// npm's report did not flag the copy recorded in Dependabot alert 23.
+// Keep the Sentry build chain on a patched minimatch 11 release.
+for (const [path, entry] of Object.entries(webLock.packages)) {
+  if (!path.endsWith("/minimatch")) continue;
+  const match = /^11\.(\d+)\.(\d+)$/.exec(entry.version);
+  assert.ok(match && (+match[1] > 0 || +match[2] >= 25), `${path} must resolve a patched minimatch 11 (>=11.0.25)`);
+}
 assert.equal(
   rootLock.packages?.["node_modules/postcss"]?.version,
   "8.5.23",
