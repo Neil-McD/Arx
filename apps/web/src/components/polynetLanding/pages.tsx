@@ -80,7 +80,7 @@ const pages: Record<
         "Add the Guide to your app. It uses shared notes from past conversations to answer the next member who asks. Update a note and the next answer changes.",
         "/#brain",
         "Try editing a note",
-        "/docs/guides/build-a-connected-member-app",
+        "/docs/guides/build-a-connected-member-app#characters-and-guide-conversations",
         "Guide SDK",
       ],
       [
@@ -89,14 +89,14 @@ const pages: Record<
         "Send milestones from your product to the Members board. Your Chief of Staff can flag members who stall and draft a personal check-in for you.",
         "/#chief-of-staff",
         "Try a follow-up",
-        "/docs/guides/connect-your-app",
+        "/docs/guides/connect-your-app#member-milestones",
         "Milestones API",
       ],
       [
         CreditCard,
         "Choose your checkout",
         "Choose Stripe Connect, your own Stripe checkout or Whop in Settings → Plans → Add plan. To connect your product, copy the setup prompt in Settings → Your app.",
-        "/docs/guides/connect-your-app",
+        "/docs/guides/connect-your-app#choose-one-checkout-for-your-community",
         "Checkout guide",
       ],
       [

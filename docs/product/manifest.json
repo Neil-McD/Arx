@@ -244,7 +244,7 @@
       "search": {
         "aliases": ["custom domain", "external landing page", "build a world", "browser app", "app sdk", "custom frontend", "public browser app", "pkce"],
         "keywords": ["app.join", "checkout", "own domain", "landing page", "app-sdk", "browser", "pkce", "public client", "world", "static site", "three.js", "guide sse", "member api", "polynet_connect_app"],
-        "queries": ["build a landing page on my domain with checkout", "how do I build a custom app on polynet", "how do I use @polynet/app-sdk", "connect a browser world without secrets"],
+        "queries": ["can I put the community on my domain", "build a landing page on my domain with checkout", "how do I build a custom app on polynet", "how do I use @polynet/app-sdk", "connect a browser world without secrets"],
         "relatedSlugs": ["guides/connect-your-app", "guides/connect-polynet-mcp", "primitives/agent"],
         "boost": 1.25
       }

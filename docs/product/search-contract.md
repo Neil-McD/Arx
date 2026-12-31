@@ -1,7 +1,7 @@
 # Product Docs Search Contract
 
 This contract defines the searchable product documentation directory used by the
-web docs surface and future agent documentation tools.
+public web reader and external Polynet MCP.
 
 ## Purpose
 
@@ -19,7 +19,7 @@ The canonical source remains the Markdown files listed in
   offline ingestion and debugging.
 
 Run `npm run generate:product-docs-index` after editing product docs.
-Run `npm run check:product-docs-index-proof` before release.
+Run `npm run test:unit -- scripts/agent_discovery.test.ts scripts/productDocSections.test.ts` before release.
 
 ## Index Shape
 
@@ -52,26 +52,29 @@ Each chunk includes:
 
 ## Retrieval Rules
 
-Future documentation tools should expose two operations first:
+The public reader at `/docs` and external MCP share section IDs and ranking.
+Only manifest entries are searched. Private community content is outside this index.
 
-1. `search_product_docs(query, filters?)`
-   Returns ranked snippets with `slug`, `title`, `section`, `chunk_id`,
-   `heading`, and a short excerpt.
-2. `get_product_doc(slug, section?)`
-   Returns one full document, or one heading section when requested.
+1. Call `polynet_list` at `/` and follow `/docs/` to discover the guides.
+2. Call `polynet_search` with `path: "/docs/"`, a query up to 500 characters and
+   an optional limit from 1 to 20. Each result includes a Markdown path, title,
+   heading, chunk ID, browser URL, snippet, revision, offset and limit.
+3. Call `polynet_read` with the path, offset and limit to read the matching section.
+   To read the entire guide use the path alone and follow `next_offset` until complete.
+   The browser URL opens the matching section directly.
 
 Default search responses should be small. The tool should return enough context
 to choose the next lookup, not the entire docs corpus.
 
 ## Ranking Baseline
 
-The first implementation should be deterministic lexical search:
+Both readers use deterministic lexical search.
 
 - exact slug/title matches rank highest;
 - exact curated query and alias matches rank alongside slug/title matches;
 - title, summary, section, and heading matches rank above body matches;
 - curated aliases, keywords, and queries rank above body matches;
-- common terms across many docs contribute less than rare terms;
+- common English question words are ignored;
 - chunk matches rank above full-document fallback matches;
 - return top five results by default.
 

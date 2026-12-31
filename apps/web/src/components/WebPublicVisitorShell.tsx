@@ -26,7 +26,8 @@ const PublicFindPage = lazy(() =>
 const InformationPage = lazy(() =>
   import("./polynetLanding/pages").then((module) => ({ default: module.Detail })),
 );
-const isPublicInformation = (route: PublicEntryRoute) => route.kind === "pricing" || route.kind === "information";
+const PublicDocs = lazy(() => import("./polynetLanding/PublicDocs"));
+const isPublicInformation = (route: PublicEntryRoute) => route.kind === "pricing" || route.kind === "information" || route.kind === "docs";
 const PricingPage = lazy(() =>
   import("./polynetLanding/PricingPage").then((module) => ({ default: module.PricingPage })),
 );
@@ -52,7 +53,14 @@ export function WebPublicVisitorShell(props: { initialRoute: PublicEntryRoute })
   // redirects, and auth recovery stay authoritative.
   useEffect(() => {
     let cancelled = false;
+    // Public documentation has no account data. A failed session lookup must
+    // never replace the guide or lose its section link. Other routes still
+    // hand off to Studio for recovery, including community checkout.
     void bootstrapSessionDetailed()
+      .catch((error: unknown) => {
+        if (routeRef.current.kind === "docs") return { session: null };
+        throw error;
+      })
       .then((result) => {
         if (cancelled) return;
         if (result.session) {
@@ -149,6 +157,8 @@ export function WebPublicVisitorShell(props: { initialRoute: PublicEntryRoute })
         />
       ) : route.kind === "discover" ? (
         <PublicFindPage onJoin={handleStartBuilderPurchase} />
+      ) : route.kind === "docs" ? (
+        <PublicDocs slug={route.slug} onJoin={handleStartBuilderPurchase} />
       ) : route.kind === "information" ? (
         <InformationPage page={route.page} onJoin={handleStartBuilderPurchase} />
       ) : route.kind === "pricing" ? (

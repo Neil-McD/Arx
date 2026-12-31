@@ -1,3 +1,4 @@
+import { buildChunks, normalizeSearchText, wordCount } from "../shared/productDocSections.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -157,25 +158,6 @@ function parseFrontmatter(raw: string): {
   };
 }
 
-function wordCount(value: string): number {
-  const words = value.match(/[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*/g);
-  return words?.length ?? 0;
-}
-
-function normalizeSearchText(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/`{1,3}/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function slugify(value: string): string {
-  const normalized = normalizeSearchText(value).replace(/\s+/g, "-");
-  return normalized || "section";
-}
-
 function extractHeadings(content: string): Array<{ level: number; title: string; lineIndex: number }> {
   const headings: Array<{ level: number; title: string; lineIndex: number }> = [];
   const lines = content.split("\n");
@@ -189,62 +171,6 @@ function extractHeadings(content: string): Array<{ level: number; title: string;
     });
   });
   return headings;
-}
-
-function buildChunks(slug: string, content: string): ProductDocChunk[] {
-  const lines = content.split("\n");
-  const chunks: ProductDocChunk[] = [];
-  const seenIds = new Map<string, number>();
-  let activeHeading: { level: number; title: string } | null = null;
-  let activeLines: string[] = [];
-
-  function pushActive() {
-    const text = activeLines.join("\n").trim();
-    if (!text) return;
-    const baseId = `${slug}#${activeHeading ? slugify(activeHeading.title) : "overview"}`;
-    const seenCount = seenIds.get(baseId) ?? 0;
-    seenIds.set(baseId, seenCount + 1);
-    const id = seenCount === 0 ? baseId : `${baseId}-${seenCount + 1}`;
-    chunks.push({
-      id,
-      slug,
-      heading: activeHeading?.title ?? null,
-      level: activeHeading?.level ?? null,
-      text,
-      word_count: wordCount(text),
-      search_text: normalizeSearchText([activeHeading?.title, text].filter(Boolean).join(" ")),
-    });
-  }
-
-  for (const line of lines) {
-    const headingMatch = line.match(/^(#{1,6})\s+(.+?)\s*$/);
-    if (headingMatch) {
-      pushActive();
-      activeHeading = {
-        level: headingMatch[1].length,
-        title: headingMatch[2].replace(/\s+#+$/, "").trim(),
-      };
-      activeLines = [line];
-      continue;
-    }
-    activeLines.push(line);
-  }
-  pushActive();
-
-  if (chunks.length > 0) return chunks;
-
-  const text = content.trim();
-  return [
-    {
-      id: `${slug}#overview`,
-      slug,
-      heading: null,
-      level: null,
-      text,
-      word_count: wordCount(text),
-      search_text: normalizeSearchText(text),
-    },
-  ];
 }
 
 function keywordTokens(values: string[]): string[] {
@@ -480,6 +406,7 @@ function buildCatalogTs(index: ProductDocsIndex): string {
     title: doc.title,
     section: doc.section,
     summary: doc.summary,
+    search: doc.search,
     content: doc.content,
   }));
   return [
@@ -491,9 +418,11 @@ function buildCatalogTs(index: ProductDocsIndex): string {
     "  title: string;",
     "  section: string;",
     "  summary: string;",
+    "  search: { aliases: string[]; keywords: string[]; queries: string[]; related_slugs: string[]; boost: number };",
     "  content: string;",
     "};",
     "",
+    `export const PRODUCT_DOCS_REVISION = "${index.source_hash}";`,
     `export const PRODUCT_DOCS_CATALOG: ReadonlyArray<ProductDocCatalogEntry> = ${JSON.stringify(entries, null, 2)};`,
     "",
   ].join("\n");

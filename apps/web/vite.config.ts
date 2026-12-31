@@ -96,8 +96,8 @@ function polynetBuildVersionPlugin(params: {
 }
 
 // `docs/product/generated/index.json` carries duplicated search `chunks` and
-// `search_text` (~340 KiB) for CLI/LLM ingestion. The in-app reader only renders
-// page metadata + `content`, so strip unused offline-search fields when bundling
+// `search_text` (~340 KiB) for CLI/LLM ingestion. The reader rebuilds sections from content and
+// uses curated search metadata. Strip duplicate fields when bundling
 // for the browser while leaving the generated JSON on disk untouched.
 function slimProductDocsPlugin(root: string): Plugin {
   const targetPath = resolve(root, "docs/product/generated/index.json").replace(/\\/g, "/");
@@ -122,6 +122,7 @@ function slimProductDocsPlugin(root: string): Plugin {
           section: doc.section,
           summary: doc.summary,
           audience: doc.audience,
+          search: doc.search,
           content: doc.content,
         })),
       };
@@ -237,6 +238,9 @@ export default defineConfig(({ mode }) => {
         react: resolve(webRoot, "node_modules/react"),
         "react-dom": resolve(webRoot, "node_modules/react-dom"),
         convex: resolve(webRoot, "node_modules/convex"),
+        // Share the Markdown parser with shared/markdownUi across both package roots.
+        "react-markdown": resolve(repoRoot, "node_modules/react-markdown"),
+        "remark-gfm": resolve(repoRoot, "node_modules/remark-gfm"),
         "highlight.js": resolve(webRoot, "node_modules/highlight.js"),
         "lucide-react": resolve(webRoot, "node_modules/lucide-react"),
       },

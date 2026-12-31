@@ -56,7 +56,7 @@ test("external MCP exposes /docs/ and builder plans.json + apps.json (fail-close
     webhookUrl: "https://app.example.com/webhook?token=secret_query",
   });
 
-  const call = (subject: string, userId: any, toolName: "polynet_list" | "polynet_read", path: string, principalKind: "external_mcp" | "community_agent" = "external_mcp") =>
+  const call = (subject: string, userId: any, toolName: "polynet_list" | "polynet_read" | "polynet_search", path: string, principalKind: "external_mcp" | "community_agent" = "external_mcp") =>
     executePolynetCanonicalTool({
       ctx: execCtx(t, subject),
       authSubject: subject,
@@ -64,7 +64,7 @@ test("external MCP exposes /docs/ and builder plans.json + apps.json (fail-close
       principalKind,
       evidenceSurface: "external_mcp",
       toolName,
-      input: { path },
+      input: { path, ...(toolName === "polynet_search" ? { query: "verify a paid membership", limit: 1 } : {}) },
     });
 
   // 1. Root lists /docs/, /docs/ lists guides, and polynet_read reads raw guide markdown.
@@ -88,6 +88,29 @@ test("external MCP exposes /docs/ and builder plans.json + apps.json (fail-close
   // Community agent cannot read /docs/.
   const agentDocs: any = await call("owner-sub", ids.ownerId, "polynet_list", "/docs/", "community_agent");
   expect(agentDocs.ok).toBe(false);
+
+  const search: any = await call("member-sub", ids.memberId, "polynet_search", "/docs/");
+  expect(search.ok).toBe(true);
+  expect(search.value.results).toMatchObject([{
+    path: "/docs/guides/connect-your-app.md",
+    url: "https://www.polynet.ai/docs/guides/connect-your-app#verify-a-paid-membership",
+  }]);
+  const { path, offset, limit, revision } = search.value.results[0];
+  const section: any = await executePolynetCanonicalTool({
+    ctx: execCtx(t, "member-sub"),
+    authSubject: "member-sub",
+    userId: ids.memberId,
+    principalKind: "external_mcp",
+    evidenceSurface: "external_mcp",
+    toolName: "polynet_read",
+    input: { path, offset, limit },
+  });
+  expect(section.value.body.startsWith("### Verify a paid membership")).toBe(true);
+  expect(section.value.body.length).toBe(limit);
+  expect(revision).toBeTruthy();
+  expect(section.value.revision).toBe(revision);
+  expect((await call("owner-sub", ids.ownerId, "polynet_search", "/docs/", "community_agent")).ok).toBe(false);
+  expect((await call("owner-sub", ids.ownerId, "polynet_search", "/docs/internal")).ok).toBe(false);
 
   // 2. Owner lists builder/ and reads builder/plans.json + builder/apps.json (zero secrets).
   const builderDir: any = await call("owner-sub", ids.ownerId, "polynet_list", "/communities/eon-mcp/builder/");

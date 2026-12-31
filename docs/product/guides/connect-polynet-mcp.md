@@ -36,6 +36,23 @@ The official provider exposes three general read tools (`polynet_list`,
 authenticated person's role. Every tool routes through the same canonical
 authorization, rate limits, and idempotent receipts.
 
+## Find a guide with your agent
+
+Ask your connected agent to find the guide for a task, such as verifying a paid
+membership. The public reader at [Polynet Docs](https://www.polynet.ai/docs)
+has a **Copy for agent** button for sharing a specific guide or section.
+
+1. Call `polynet_list` at `/` and follow the returned `/docs/` directory.
+2. Use `polynet_search` there with a short query, or list the directory to see
+   every guide. Search results include the section link and its Markdown path.
+3. Pass the result’s `path`, `offset` and `limit` to `polynet_read` for that section.
+   If the revision changes, search again. To read the full guide, start with
+   just the path and follow `next_offset` until complete. Cite the section link.
+
+An agent without MCP can start at [llms.txt](https://www.polynet.ai/llms.txt)
+and fetch the linked Markdown. Public guides describe the product. Checking
+a particular community's plans or settings requires a separate authorized read.
+
 ## Authority Boundary
 
 The setup packet identifies the Polynet provider. It does not grant community

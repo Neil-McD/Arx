@@ -8,6 +8,14 @@ last_verified: 2026-12-30
 
 # Connect Your App
 
+Choose what a purchase unlocks.
+
+- **Your product includes the community.** [Report qualifying purchases](#1-report-your-own-sales) and keep renewals and cancellations in sync.
+- **Your community includes the product.** [Verify a paid membership](#verify-a-paid-membership) on your server before unlocking a feature.
+- **One purchase covers both.** [Honor existing purchases](#honor-existing-purchases-of-a-shared-bundle) from either source. Choose one checkout for new sales.
+
+For a website on your own domain, use the [browser SDK guide](build-a-connected-member-app.md).
+
 ## Set up with one prompt
 
 In your community, open **Settings → Your app → Copy setup prompt**. Paste it
@@ -107,6 +115,7 @@ they are in. Gate features on grants, never on prices.
 
 ## Honor existing purchases of a shared bundle
 
+For example, you can bundle a workshop in your app with community membership.
 A buyer pays once. Check both sources for existing purchases even after
 choosing one checkout for new sales.
 
@@ -346,6 +355,8 @@ Authorization: Bearer {POLYNET_APP_SECRET}
   `{ "allowed": false, "tier": null, "grants": [] }`.
 - `tier` is the highest plan they hold; `grants` are all of them.
 
+### Verify a paid membership
+
 For a paid bundle use `GET /apps/v1/access?email=<verified_email>&source=polynet`.
 It restricts the check to the current Polynet-billed subscription and that
 plan's grants. It excludes app sales, manual seats and pod grants. The
@@ -489,18 +500,23 @@ If you are building a new app and want Polynet to be your only sign-in and check
    A confidential app with a registered app address can append its public
    `app` ID to return there. Preserve the plan and period. For a signed-in
    browser return use [app.join](build-a-connected-member-app.md).
-5. To report key product milestones, wins, or daily active usage onto a member's Member Board card (and keep active app users marked active for Chief of Staff even when they don't post in channels):
-   ```http
-   POST {POLYNET_API_ORIGIN}/apps/v1/milestones
-   Authorization: Bearer {POLYNET_APP_SECRET}
-   Content-Type: application/json
 
-   { "user_id": "pusr_...", "milestone": "launched_first_campaign", "label": "Launched first campaign", "outcome": "Launched first campaign", "idempotency_key": "camp_123" }
-   ```
-   - Identify the member with either `user_id` (`pusr_...` from Sign in with Polynet) or their verified `email` (if both are supplied, they must refer to the same verified member).
-   - To report daily active app usage without a milestone (works for UI, API, and MCP usage), send `{ "email": "member@example.com", "active": true }` (or `"user_id": "pusr_..."`). Pure active pings are deduplicated to at most one write per UTC day.
-   - Matching custom checkpoints on the Member Board tick automatically (and auto-advance if Auto-move is enabled). Unconfigured milestones are surfaced on the Member Board for one-click tracking.
-   - Returns `{ "recorded": true, "stage_key": "...", "stage_name": "...", ... }` for active verified members (`"deduplicated": true` on repeat `idempotency_key` or same-day active pings), and `{ "recorded": false }` for unknown, unverified, non-member, or blocked users. Always send fire-and-forget with a short timeout so it never blocks app actions.
+## Member milestones
+
+Report a product milestone or daily activity to the Members board. This lets
+Chief of Staff recognize active members even when they have not posted.
+
+```http
+POST {POLYNET_API_ORIGIN}/apps/v1/milestones
+Authorization: Bearer {POLYNET_APP_SECRET}
+Content-Type: application/json
+
+{ "user_id": "pusr_...", "milestone": "launched_first_campaign", "label": "Launched first campaign", "outcome": "Launched first campaign", "idempotency_key": "camp_123" }
+```
+- Identify the member with either `user_id` (`pusr_...` from Sign in with Polynet) or their verified `email` (if both are supplied, they must refer to the same verified member).
+- To report daily active app usage without a milestone (works for UI, API, and MCP usage), send `{ "email": "member@example.com", "active": true }` (or `"user_id": "pusr_..."`). Pure active pings are deduplicated to at most one write per UTC day.
+- Matching custom checkpoints on the Member Board tick automatically (and auto-advance if Auto-move is enabled). Unconfigured milestones are surfaced on the Member Board for one-click tracking.
+- Returns `{ "recorded": true, "stage_key": "...", "stage_name": "...", ... }` for active verified members (`"deduplicated": true` on repeat `idempotency_key` or same-day active pings), and `{ "recorded": false }` for unknown, unverified, non-member, or blocked users. Always send fire-and-forget with a short timeout so it never blocks app actions.
 
 ## Rules
 

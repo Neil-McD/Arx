@@ -8,6 +8,8 @@ const read = (relativePath: string) => readFileSync(resolve(ROOT, relativePath),
 
 describe("Wave 3C: instant public links and lightweight visitor entry", () => {
   it("routes clean public URLs into the lightweight visitor shell", () => {
+    expect(resolvePublicEntryRoute({ pathname: "/docs" })).toEqual({ kind: "docs", slug: null });
+    expect(resolvePublicEntryRoute({ pathname: "/docs/guides/connect-your-app" })).toEqual({ kind: "docs", slug: "guides/connect-your-app" });
     expect(resolvePublicEntryRoute({ pathname: "/" })).toEqual({ kind: "landing" });
     expect(resolvePublicEntryRoute({ pathname: "/", search: "?utm_source=youtube&ref=founder" })).toEqual({
       kind: "landing",
@@ -43,7 +45,9 @@ describe("Wave 3C: instant public links and lightweight visitor entry", () => {
     expect(resolvePublicEntryRoute({ pathname: "/c/100%" })).toBeNull();
     expect(resolvePublicEntryRoute({ pathname: "/c/%E0%A4%A" })).toBeNull();
     expect(resolvePublicEntryRoute({ pathname: "/settings" })).toBeNull();
-    expect(resolvePublicEntryRoute({ pathname: "/docs" })).toBeNull();
+    expect(resolvePublicEntryRoute({ pathname: "/docs", search: "?code=abc" })).toBeNull();
+    expect(resolvePublicEntryRoute({ pathname: "/docs", hasRecentAuthFlowPending: true })).toBeNull();
+    expect(resolvePublicEntryRoute({ pathname: "/docs/guides/connect-your-app.md" })).toBeNull();
     expect(resolvePublicEntryRoute({ pathname: "/m/" })).toBeNull();
   });
 

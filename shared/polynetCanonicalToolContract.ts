@@ -590,7 +590,7 @@ export const POLYNET_CANONICAL_TOOL_DEFINITIONS: Readonly<
     name: "polynet_search",
     title: "Search Polynet",
     description:
-      "Search one folder you can read (a community, its channels/, resources/ or memory/) and return short snippets with exact paths to read next. On channels/ it searches every post and reply you can read, across all history, by whole words: use one to three keywords, try another form of a word if nothing matches, and narrow with author (a member's handle), from/to dates, kind or sort newest. truncated means more matched than returned.",
+      "Search /docs/ for public guide sections with citation links, or one folder you can read (a community, its channels/, resources/ or memory/) and return short snippets with exact paths to read next. On channels/ it searches every post and reply you can read, across all history, by whole words: use one to three keywords, try another form of a word if nothing matches, and narrow with author (a member's handle), from/to dates, kind or sort newest. truncated means more matched than returned.",
     inputSchema: SEARCH_INPUT_SCHEMA,
     outputSchema: SEARCH_OUTPUT_SCHEMA,
     annotations: {

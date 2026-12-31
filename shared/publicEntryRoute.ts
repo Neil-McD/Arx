@@ -4,6 +4,7 @@ export type PublicEntryRoute =
   | { kind: "landing" }
   | { kind: "discover" }
   | { kind: "pricing" }
+  | { kind: "docs"; slug: string | null }
   | { kind: "information"; page: "ownership" | "developers" | "lab" }
   | { kind: "community_landing"; slug: string };
 
@@ -69,6 +70,9 @@ export function resolvePublicEntryRoute(params: {
   }
   if (segments.length === 1 && segments[0].toLowerCase() === "pricing") {
     return { kind: "pricing" };
+  }
+  if (segments[0] === "docs" && segments.slice(1).every((part) => /^[a-z0-9-]+$/.test(part))) {
+    return { kind: "docs", slug: segments.slice(1).join("/") || null };
   }
   if (segments.length === 1) {
     const page = segments[0].toLowerCase();

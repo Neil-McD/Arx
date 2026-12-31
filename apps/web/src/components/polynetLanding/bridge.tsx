@@ -8,7 +8,7 @@ const ways: Array<[string, typeof ArrowRight, string, string, string, string]> =
     "Include your community.",
     "Choose which product subscriptions include community access.",
     "Report subscriptions",
-    "/docs/guides/connect-your-app",
+    "/docs/guides/connect-your-app#1-report-your-own-sales",
   ],
   [
     "Shared access",
@@ -16,7 +16,7 @@ const ways: Array<[string, typeof ArrowRight, string, string, string, string]> =
     "One purchase unlocks both.",
     "Sell through one checkout. If you switch, existing subscribers keep access.",
     "Set up shared access",
-    "/docs/guides/connect-your-app",
+    "/docs/guides/connect-your-app#honor-existing-purchases-of-a-shared-bundle",
   ],
   [
     "Community first",
@@ -24,7 +24,7 @@ const ways: Array<[string, typeof ArrowRight, string, string, string, string]> =
     "Include your product.",
     "Your app checks each paid membership and unlocks the features it includes.",
     "Verify paid access",
-    "/docs/guides/connect-your-app",
+    "/docs/guides/connect-your-app#verify-a-paid-membership",
   ],
 ];
 

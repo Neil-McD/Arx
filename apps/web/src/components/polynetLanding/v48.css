@@ -268,3 +268,14 @@ html[data-version='percent'] .program48 .all48 {
     min-height: 2.86em;
   }
 }
+
+.pn-landing .reader47 .section-link {
+  padding-inline: 0.4em;
+  font-size: 0.7em;
+  font-weight: 400;
+  opacity: 0.55;
+  text-decoration: none;
+}
+.pn-landing .reader47 .section-link:is(:hover, :focus-visible) {
+  opacity: 1;
+}

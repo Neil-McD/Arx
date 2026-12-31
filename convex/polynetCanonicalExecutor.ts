@@ -50,7 +50,8 @@ import {
   POLYNET_PODS_DIRECTORY_PATH,
 } from "../shared/communitySemanticRepository.ts";
 import { PERSONAL_MEMORY_OPERATION, PERSONAL_MEMORY_PATH } from "../shared/personalMemory.ts";
-import { PRODUCT_DOCS_CATALOG } from "../shared/productDocsCatalog.generated.ts";
+import { createDocSearch } from "../shared/productDocSections.ts";
+import { PRODUCT_DOCS_CATALOG, PRODUCT_DOCS_REVISION } from "../shared/productDocsCatalog.generated.ts";
 import { COMMUNITY_SOUL_PATH, PERSONAL_SOUL_OPERATION, PERSONAL_SOUL_PATH } from "../shared/agentSoul.ts";
 import { lensCalls, lensReads, resolveLens, type Lens, type LensView } from "../shared/lens.ts";
 import { askAt, guideAskFor, handedBackToPerson, operationFor } from "../shared/operationCatalog.ts";
@@ -4600,12 +4601,31 @@ function isDocsPath(value: unknown): boolean {
   return typeof value === "string" && (value === "/docs" || value.startsWith(DOCS_DIRECTORY_PATH));
 }
 
+let searchGuides: ReturnType<typeof createDocSearch> | undefined;
+
 function executeDocs(args: {
   toolName: PolynetCanonicalToolName;
   input: Record<string, unknown>;
 }): PolynetCanonicalExecutionResult {
   const rawPath = String(args.input.path ?? "").trim();
   const normalized = rawPath === "/docs" ? DOCS_DIRECTORY_PATH : rawPath;
+  if (args.toolName === "polynet_search") {
+    const { query, limit } = args.input;
+    if (normalized !== DOCS_DIRECTORY_PATH || typeof query !== "string" || !query.trim() || query.length > 500 ||
+        (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 20))) {
+      return canonicalError("invalid_tool_args", "Search /docs/ with a short query and an optional limit from 1 to 20.");
+    }
+    searchGuides ??= createDocSearch(PRODUCT_DOCS_CATALOG);
+    const { results, truncated } = searchGuides(query, typeof limit === "number" ? limit : undefined);
+    return {
+      ok: true,
+      value: {
+        path: DOCS_DIRECTORY_PATH,
+        results: results.map((hit) => ({ ...hit, revision: PRODUCT_DOCS_REVISION })),
+        truncated,
+      },
+    };
+  }
   if (args.toolName === "polynet_list") {
     if (normalized !== DOCS_DIRECTORY_PATH) {
       return canonicalError("semantic_not_found", "List /docs/ to see available Polynet documentation.");
@@ -4645,6 +4665,7 @@ function executeDocs(args: {
       ok: true,
       value: {
         path: `${DOCS_DIRECTORY_PATH}${doc.slug}.md`,
+        revision: PRODUCT_DOCS_REVISION,
         title: doc.title,
         section: doc.section,
         body,
@@ -4656,7 +4677,7 @@ function executeDocs(args: {
       },
     };
   }
-  return canonicalError("invalid_tool_args", "Polynet documentation is read-only. Use polynet_list or polynet_read.");
+  return canonicalError("invalid_tool_args", "Polynet documentation is read-only. Use polynet_search or polynet_list on /docs/ and polynet_read on a guide.");
 }
 
 // A person's own direct messages through their own AI, or the guide in their
@@ -4817,6 +4838,7 @@ export async function executePolynetCanonicalTool(args: {
       : isDocsPath(args.input?.path)
         ? {
             path: String(args.input?.path ?? "").slice(0, 200),
+            ...(args.toolName === "polynet_search" ? { query: args.input.query, limit: args.input.limit } : {}),
             ...(typeof args.input?.offset === "number" ? { offset: args.input.offset } : {}),
             ...(typeof args.input?.limit === "number" ? { limit: args.input.limit } : {}),
           }
