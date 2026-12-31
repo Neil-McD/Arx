@@ -92,7 +92,7 @@ export async function memberEvents(ctx: QueryCtx, actor: ConnectedMemberActor, r
     const provider = normalizeCallRoomProvider(row.callRoomProvider);
     return {
       event_id: String(row._id), title: row.title, description_md: row.descriptionMd ?? null,
-      starts_at: new Date(at).toISOString(),
+      starts_at: new Date(at).toISOString(), is_recurring_instance: at !== row.startsAt,
       ends_at: row.endsAt === undefined ? null : new Date(at + Math.max(0, row.endsAt - row.startsAt)).toISOString(),
       timezone: normalizeCommunityEventTimeZone(row.timezone), pod_slug: channel?.slug ?? null,
       provider, external_url: provider === "external" ? safeMemberUrl(row.url) : null,

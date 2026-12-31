@@ -175,12 +175,29 @@ function appView(row: Doc<"connectedApps">) {
   };
 }
 
+// Check the same active public origin and callback the Mac discovers. A
+// display name is never evidence that a client belongs to the desktop flow.
+function desktopRegistration(apps: Doc<"connectedApps">[]) {
+  const matches = apps.filter(app => allowsBrowserOrigin(app, DESKTOP_ORIGIN));
+  if (!matches.length) return apps.length >= APPS_MAX ? { status: "full" as const } : { status: "available" as const };
+  const [app] = matches;
+  if (matches.length !== 1 || app.allowedOrigins?.length !== 1 || !app.redirectUrls?.includes(DESKTOP_CALLBACK)) {
+    return { status: "conflict" as const, name: app.name };
+  }
+  return { status: "enabled" as const, appId: app.appId };
+}
+
 export const listConnectedApps = query({
   args: { authSubject: v.optional(v.string()), communityId: v.id("communities") },
   handler: async (ctx, args) => {
     const { community } = await manager(ctx, args);
-    const apps = (await appsOf(ctx, args.communityId)).map(appView);
-    return { apps, checkout_plans: apps.length ? (await publicAdmission(ctx, community)).plans : [] };
+    const apps = await appsOf(ctx, args.communityId);
+    const desktop = desktopRegistration(apps);
+    const admission = apps.length ? await publicAdmission(ctx, community) : null;
+    return {
+      apps: apps.map(appView), checkout_plans: admission?.plans ?? [],
+      desktop: desktop.status === "enabled" ? { ...desktop, communityUrl: admission!.join_url } : desktop,
+    };
   },
 });
 
@@ -267,6 +284,31 @@ function publicRedirects(origin: string, paths = ["/"]) {
   return normalizeRedirectUrls(urls)!;
 }
 
+async function insertPublicApp(ctx: MutationCtx, userId: Id<"users">, communityId: Id<"communities">,
+  origin: string, redirectUrls: string[], name: string) {
+  const appId = `app_${randomToken(10)}`;
+  const now = Date.now();
+  await ctx.db.insert("connectedApps", {
+    appId, communityId, name, clientKind: "public", allowedOrigins: [origin], redirectUrls,
+    memberCursorKey: crypto.randomUUID(),
+    secretHint: "", createdByUserId: userId, createdAt: now, updatedAt: now,
+  });
+  return appId;
+}
+
+// Unlike a browser app update, enabling the Mac must never rename another
+// integration or merge callbacks, even if another manager just registered it.
+export const enableDesktopAccess = mutation({
+  args: { authSubject: v.optional(v.string()), communityId: v.id("communities") },
+  handler: async (ctx, args) => {
+    const { userId } = await manager(ctx, args);
+    const desktop = desktopRegistration(await appsOf(ctx, args.communityId));
+    if (desktop.status !== "available") return desktop;
+    const appId = await insertPublicApp(ctx, userId, args.communityId, DESKTOP_ORIGIN, [DESKTOP_CALLBACK], "PolyNet for Mac");
+    return { status: "enabled" as const, appId };
+  },
+});
+
 async function upsertPublicApp(ctx: MutationCtx, userId: Id<"users">, communityId: Id<"communities">,
   origin: string, redirects: string[], name?: string) {
   const { community } = await requireCommunityManager({ ctx, communityId, userId });
@@ -276,25 +318,10 @@ async function upsertPublicApp(ctx: MutationCtx, userId: Id<"users">, communityI
   const appName = (name ?? existing?.name ?? community.name).replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
   if (!appName) throw new Error("connected_app_name_required");
   const redirectUrls = normalizeRedirectUrls([...(existing?.redirectUrls ?? []), ...redirects])!;
-  const appId = existing?.appId ?? `app_${randomToken(10)}`;
-  // A sign-in origin may be a sales page. Only a manager setting the
-  // member-facing app address should place it in community navigation.
-  const now = Date.now();
-  if (!existing) {
-    await ctx.db.insert("connectedApps", {
-      appId, communityId, name: appName, clientKind: "public", allowedOrigins: [origin], redirectUrls,
-      memberCursorKey: crypto.randomUUID(),
-      secretHint: "", createdByUserId: userId, createdAt: now, updatedAt: now,
-    });
-  } else if (
-    existing.name !== appName ||
-    existing.redirectUrls?.length !== redirectUrls.length
-  ) {
-    await ctx.db.patch(existing._id, {
-      name: appName,
-      redirectUrls,
-      updatedAt: now,
-    });
+  // Only a manager setting the member-facing app address should place it in navigation.
+  const appId = existing?.appId ?? await insertPublicApp(ctx, userId, communityId, origin, redirectUrls, appName);
+  if (existing && (existing.name !== appName || existing.redirectUrls?.length !== redirectUrls.length)) {
+    await ctx.db.patch(existing._id, { name: appName, redirectUrls, updatedAt: Date.now() });
   }
   return { client_id: appId, name: appName, client_kind: "public" as const,
     allowed_origins: [origin], redirect_urls: redirectUrls };

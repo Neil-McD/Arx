@@ -230,6 +230,20 @@ these confidential clients.
 
 #### Desktop extension for PolyNet for Mac
 
+In **Settings → Your app → PolyNet for Mac**, choose **Enable Mac access**.
+Share the community link with existing members who have the Mac preview.
+They paste it into **Connect** and approve access in their browser. Anyone
+using that unlocked Mac account can read the offline copy. **Manage →
+Disconnect** stops future access for this app. It cannot erase saved copies.
+
+Studio calls `connectedApps.enableDesktopAccess` with the community ID.
+Convex checks current manager access and uses one of the three connected app
+slots for a public client with only the callback below. It issues no member
+credentials. Repeating setup preserves an existing compatible client and its
+other callbacks. A conflicting registration or full list is left unchanged.
+Review the existing apps under **Manage** and disconnect only an unused app.
+The link comes from the community’s current admission page and grants no access.
+
 The public client with the registered `http://127.0.0.1:47615/connected`
 callback can request `access_type=offline` and `scope=member:read`.
 Explicit consent chooses four hours or a fixed 30-day deadline. The shorter
@@ -706,6 +720,7 @@ type Pod = {
 
 type EventOccurrence = {
   event_id: string
+  is_recurring_instance: boolean // Later date, even when the original is outside this page or window
   title: string
   description_md: string | null
   starts_at: string

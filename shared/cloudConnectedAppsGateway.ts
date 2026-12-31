@@ -45,11 +45,25 @@ export type ConnectedAppOffer = {
   checkout_url: string;
 };
 
-export async function fetchCloudConnectedApps(params: AppsCall): Promise<{ apps: CloudConnectedApp[]; offers: ConnectedAppOffer[] }> {
+export type DesktopAccess =
+  | { status: "available" }
+  | { status: "full" }
+  | { status: "conflict"; name: string }
+  | { status: "enabled"; appId: string; communityUrl: string };
+
+export async function enableCloudDesktopAccess(params: AppsCall): Promise<void> {
+  const { client: convex, authSubject } = await client(params.session);
+  await convex.mutation("connectedApps:enableDesktopAccess" as any, { authSubject, communityId: params.communityId });
+}
+
+export async function fetchCloudConnectedApps(params: AppsCall): Promise<{
+  apps: CloudConnectedApp[]; offers: ConnectedAppOffer[]; desktop?: DesktopAccess;
+}> {
   const { client: convex, authSubject } = await client(params.session);
   const result = await convex.query("connectedApps:listConnectedApps" as any, { authSubject, communityId: params.communityId });
   return {
     apps: Array.isArray(result?.apps) ? result.apps : [],
+    desktop: result?.desktop,
     offers: Array.isArray(result?.checkout_plans) ? result.checkout_plans : [],
   };
 }

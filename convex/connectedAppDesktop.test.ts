@@ -12,7 +12,90 @@ const consent = api.connectedApps.approveConnectedAppAuthorization;
 const list = api.connectedApps.listMyDesktopSignIns;
 const stop = api.connectedApps.revokeMyDesktopSignIn;
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+const enable = api.connectedApps.enableDesktopAccess;
+const settings = api.connectedApps.listConnectedApps;
+
+test("a founder enables an empty community and a member discovers the exact read-only sign-in", async () => {
+  vi.stubEnv("ARX_PUBLIC_APP_URL", "https://www.polynet.ai/");
+  const { owner, member, t, communityId, app, auth } = await fixture();
+  await owner.mutation(api.connectedApps.revokeConnectedApp, { communityId, appId: app.app_id });
+  const discover = () => t.fetch("/apps/v1/public/config?community=club", { headers: { origin } });
+  expect((await discover()).ok).toBe(false);
+  expect(await owner.query(settings, { communityId })).toMatchObject({ apps: [], desktop: { status: "available" } });
+  await expect(member.query(settings, { communityId })).rejects.toThrow("community_forbidden");
+  await expect(member.mutation(enable, { communityId })).rejects.toThrow("community_forbidden");
+  const first = await owner.mutation(enable, { communityId });
+  if (first.status !== "enabled") throw new Error(first.status);
+  expect(await owner.mutation(enable, { communityId })).toEqual(first);
+  expect(await owner.query(settings, { communityId })).toMatchObject({
+    apps: [{ app_id: first.appId, name: "PolyNet for Mac", client_kind: "public", allowed_origins: [origin],
+      redirect_urls: [redirectUri], webhook_url: null, app_url: null, secret_hint: "" }],
+    desktop: { ...first, communityUrl: "https://www.polynet.ai/c/club" },
+  });
+  expect(await (await discover()).json()).toMatchObject({
+    client_id: first.appId, redirect_urls: [redirectUri], desktop_posting: true,
+  });
+  expect(await t.run(ctx => ctx.db.query("connectedAppMemberSessions").collect())).toEqual([]);
+  const request = { ...auth, clientId: first.appId, redirectUri, scope: read, desktopRenewal: true };
+  expect(await member.query(authorize, request)).toMatchObject({ already_approved: false, scopes: [read] });
+  const { code } = await member.mutation(consent, request);
+  const response = await t.fetch("/apps/v1/oauth/token", {
+    method: "POST", headers: { origin, "content-type": "application/json" },
+    body: JSON.stringify({ grant_type: "authorization_code", client_id: first.appId, redirect_uri: redirectUri,
+      code, code_verifier: "a".repeat(64) }),
+  });
+  expect(await response.json()).toMatchObject({ scope: read, member_token: expect.any(String) });
+  expect(await owner.mutation(enable, { communityId })).toEqual(first);
+  expect((await member.query(list, {})).signIns).toHaveLength(1);
+  await owner.mutation(api.connectedApps.revokeConnectedApp, { communityId, appId: first.appId });
+  expect((await discover()).ok).toBe(false);
+  expect(await owner.mutation(enable, { communityId })).toMatchObject({ status: "enabled", appId: expect.not.stringMatching(first.appId) });
+});
+
+test("Mac setup checks current manager authority even on an idempotent retry", async () => {
+  const { member, t, communityId, membershipId } = await fixture();
+  await t.run(ctx => ctx.db.patch(membershipId, { role: "admin" }));
+  expect((await member.mutation(enable, { communityId })).status).toBe("enabled");
+  await t.run(ctx => ctx.db.patch(membershipId, { role: "moderator" }));
+  await expect(member.mutation(enable, { communityId })).rejects.toThrow("community_forbidden");
+  await expect(member.mutation(enable, { communityId, authSubject: "owner" })).rejects.toThrow();
+});
+
+test("a conflicting origin or full app list stays intact even after a stale enable click", async () => {
+  const { owner, communityId, register } = await fixture();
+  const current = () => owner.query(settings, { communityId });
+  expect((await current()).desktop.status).toBe("available");
+  const site = await owner.mutation(api.connectedApps.registerPublicConnectedApp, {
+    communityId, origin, name: "Local project", redirectPaths: ["/other"],
+  });
+  const before = await current();
+  expect(before.desktop).toEqual({ status: "conflict", name: "Local project" });
+  expect(await owner.mutation(enable, { communityId })).toEqual(before.desktop);
+  expect(await current()).toEqual(before);
+  await owner.mutation(api.connectedApps.revokeConnectedApp, { communityId, appId: site.client_id });
+  const extra = await register();
+  await register();
+  const full = await current();
+  expect(full.desktop.status).toBe("full");
+  expect(await owner.mutation(enable, { communityId })).toEqual(full.desktop);
+  expect(await current()).toEqual(full);
+  await owner.mutation(api.connectedApps.revokeConnectedApp, { communityId, appId: extra.app_id });
+  expect((await owner.mutation(enable, { communityId })).status).toBe("enabled");
+});
+
+test("an existing Mac registration is recognized at capacity without rewriting any app", async () => {
+  const { owner, communityId, register } = await fixture();
+  const existing = await owner.mutation(api.connectedApps.registerPublicConnectedApp, {
+    communityId, origin, name: "Existing preview", redirectPaths: ["/", "/connected"],
+  });
+  await register();
+  const before = await owner.query(settings, { communityId });
+  expect(before.desktop).toMatchObject({ status: "enabled", appId: existing.client_id });
+  expect(await owner.mutation(enable, { communityId })).toEqual({ status: "enabled", appId: existing.client_id });
+  expect(await owner.query(settings, { communityId })).toEqual(before);
+});
 
 async function desktop() {
   vi.useFakeTimers({ toFake: ["Date"] });

@@ -9,6 +9,7 @@ import { tryCopyTextToClipboard } from "../../../../shared/chatUi";
 import { announceCommunityAppLinksChanged, COMMUNITY_PLANS_CHANGED_EVENT } from "../controllers/communityAppLinks";
 import { buildCommunityPlanCheckoutUrl } from "../../../../shared/connectedAppSetupPrompt";
 import {
+  enableCloudDesktopAccess,
   fetchCloudConnectedApps,
   finishCloudAppSetup,
   registerCloudConnectedApp,
@@ -17,9 +18,11 @@ import {
   rotateCloudConnectedAppSecret,
   updateCloudConnectedApp,
   type CloudConnectedApp,
+  type DesktopAccess,
   type ConnectedAppOffer,
 } from "../../../../shared/cloudConnectedAppsGateway";
 import { SettingsButton, SettingsGroup, SettingsNote, SettingsRow, settingsButtonClass } from "./SettingsRows";
+import { CommunityMacAccess } from "./CommunityMacAccess";
 import { CommunityDistributionEngineerSection } from "./CommunityDistributionEngineerSection";
 
 type Shown = { appId: string; secret?: string; signingSecret?: string };
@@ -37,6 +40,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
   const [details, setDetails] = useState<string | null>(null);
   const install = details && props.communitySlug ? readAppInstall(details, props.communitySlug) : null;
   const [apps, setApps] = useState<CloudConnectedApp[] | null>(null);
+  const [desktop, setDesktop] = useState<DesktopAccess>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [adding, setAdding] = useState<{ mode: "public" | "confidential"; name: string; originUrl: string; appUrl: string; webhookUrl: string } | null>(null);
   // One address at a time: where members open the app, where webhooks go, or adding a Sign in with Polynet callback.
@@ -62,6 +66,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
       if (!current) throw new Error("signed_out");
       if (read !== latestRead.current) return;
       setApps(current.apps);
+      setDesktop(current.desktop);
       setOffers(current.offers);
     } catch {
       if (read === latestRead.current) setLoadFailed(true);
@@ -93,7 +98,8 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
     try { await work(); await load(); announceCommunityAppLinksChanged(); }
     catch (failure) {
       const code = String((failure as Error)?.message ?? "");
-      setError(code.includes("setup_required") ? "Copy a fresh prompt from the same account that manages this community."
+      setError(code.includes("signed_out") ? "Sign in again and retry."
+        : code.includes("setup_required") ? "Copy a fresh prompt from the same account that manages this community."
         : code.includes("already_connected") || code.includes("ambiguous") ? "Check the existing app first. Its connection hasn’t been changed."
         : code.includes("webhook_url_invalid") ? "Use your app's public https address for webhooks."
         : code.includes("origin_invalid") ? "Use a public https website address (or http://localhost:PORT for local dev)."
@@ -117,7 +123,7 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
   if (loadFailed && !shown) return (
     <SettingsGroup>
       <SettingsRow label="Couldn’t check connected apps" help="Check your sign-in and try again.">
-        <SettingsButton onClick={() => void load()}>Try again</SettingsButton>
+        <SettingsButton onClick={() => { setApps(null); void load(); }}>Try again</SettingsButton>
       </SettingsRow>
     </SettingsGroup>
   );
@@ -140,6 +146,18 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
         copyTimerRef.current = null;
       }, 2000);
     });
+  };
+  const macControls = {
+    busy, copied: copied === "mac",
+    onEnable: () => void run(async () => {
+      const session = await props.ensureSession(props.session);
+      if (!session) throw new Error("signed_out");
+      await enableCloudDesktopAccess({ session, communityId: props.communityId });
+    }),
+    onCopy: (url: string) => {
+      setError(null);
+      copyText("mac", url, "Couldn’t copy automatically. Select the community link and copy it manually.");
+    },
   };
   const addressRow = (app: CloudConnectedApp, field: "appUrl" | "webhookUrl") => {
     const isApp = field === "appUrl";
@@ -204,21 +222,30 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
           </SettingsRow>
         </SettingsGroup>
       ) : null}
+      {desktop && desktop.status !== "enabled" && !shown && !adding && !editing ? (
+        <SettingsGroup><CommunityMacAccess desktop={desktop} {...macControls} /></SettingsGroup>
+      ) : null}
       {apps.map((app) => {
         const isPublic = app.client_kind === "public";
         const memberPath = app.app_url && props.communitySlug && buildSetupReturnUrl({
           kind: "community", community: props.communitySlug, app: app.app_id, memberOnly: true,
         });
+        const mac = desktop?.status === "enabled" && desktop.appId === app.app_id ? desktop : null;
+        const manage = (
+          <SettingsButton disabled={busy} aria-expanded={managing === app.app_id} onClick={() => {
+            setManaging(managing === app.app_id ? null : app.app_id);
+            setEditing(null);
+            setConfirmRevoke(null);
+            setError(null);
+          }}>{managing === app.app_id ? "Done" : "Manage"}</SettingsButton>
+        );
         return (
         <SettingsGroup key={app.app_id}>
-          <SettingsRow label={app.name} help={app.app_url ?? (isPublic ? "Browser app" : "Server app")}>
-            <SettingsButton disabled={busy} aria-expanded={managing === app.app_id} onClick={() => {
-              setManaging(managing === app.app_id ? null : app.app_id);
-              setEditing(null);
-              setConfirmRevoke(null);
-              setError(null);
-            }}>{managing === app.app_id ? "Done" : "Manage"}</SettingsButton>
-          </SettingsRow>
+          {mac ? <CommunityMacAccess desktop={mac} {...macControls} manage={manage} appName={app.name} /> : (
+            <SettingsRow label={app.name} help={app.app_url ?? (isPublic ? "Browser app" : "Server app")}>
+              {manage}
+            </SettingsRow>
+          )}
           {managing === app.app_id ? <>
           <SettingsRow
             label={isPublic ? "Client ID" : "App ID"}
@@ -317,7 +344,9 @@ export function CommunityConnectedAppsSection(props: { communityId: string; comm
               })}>New secret</SettingsButton>
             </SettingsRow>
           )}
-          <SettingsRow label="Disconnect" help="Members lose the link, and your app loses access.">
+          <SettingsRow label="Disconnect" help={mac
+            ? "Stops sign-ins and updates for this app. Copies already saved on members’ Macs stay there."
+            : "Members lose the link, and your app loses access."}>
             {confirmRevoke === app.app_id ? (
               <>
                 <SettingsButton variant="quiet" onClick={() => setConfirmRevoke(null)}>Keep</SettingsButton>

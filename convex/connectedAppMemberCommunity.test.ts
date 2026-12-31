@@ -161,7 +161,10 @@ test("offset windows include ongoing events, expand series, skip cancellations, 
   const all = (await ok(get("/events"))).items;
   expect(all).toHaveLength(4);
   expect(all[0].title).toBe("Ongoing");
-  expect(all[3]).toEqual({ event_id: series, title: "Repeat", description_md: null, starts_at: iso(at + 2 * DAY),
+  expect(all.find((item: any) => item.event_id === series).is_recurring_instance).toBe(false);
+  const later = await ok(get("/events?from=" + iso(at + 2 * DAY) + "&to=" + iso(at + 3 * DAY)));
+  expect(later.items).toEqual([all[3]]);
+  expect(all[3]).toEqual({ event_id: series, is_recurring_instance: true, title: "Repeat", description_md: null, starts_at: iso(at + 2 * DAY),
     ends_at: iso(event.endsAt + 2 * DAY), timezone: "UTC", provider: "external", external_url: "https://example.org", pod_slug: null });
   expect(await ok(get(detail(series, false, at + 2 * DAY).replace("Z", "%2B00:00")))).toEqual(all[3]);
   const page = await ok(get("/events?limit=2"));
