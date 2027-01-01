@@ -140,6 +140,14 @@ community context, and member interactions and autonomous community-agent author
   sign-in approved with it (`desktopMembers`) reads Members and profiles, with
   Studio's member-facing rules and app-specific IDs. Earlier approvals never
   gain it and no other connected app can ask for it.
+- **Files, reactions and edits on the Mac are disclosed at consent.** Only a
+  Mac sign-in approved with it (`desktopMedia`) opens files on posts, and only
+  with posting does it add files, react, or edit the member's own words.
+  Earlier approvals never gain it and no other connected app can ask for it.
+  Each file request checks the member, room and message again, and answers with
+  bytes, never an address. A file uploaded on the Mac is unsent until one
+  message claims it, from the same approval, room and thread. An edit names the
+  version it replaces, keeps the files, and adds no mention.
 - **Each person controls their Mac Inbox.** PolyNet for Mac reads
   and answers direct messages only under that person's own approval for that
   Mac (`macInboxGrants`). Community credentials, connected apps and managers

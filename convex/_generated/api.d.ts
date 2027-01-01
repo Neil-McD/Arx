@@ -161,6 +161,7 @@ import type * as communityWeeklyDigestWorker from "../communityWeeklyDigestWorke
 import type * as communityWikiArchitect from "../communityWikiArchitect.js";
 import type * as connectedAppDesktop from "../connectedAppDesktop.js";
 import type * as connectedAppMemberAccess from "../connectedAppMemberAccess.js";
+import type * as connectedAppMemberAttachments from "../connectedAppMemberAttachments.js";
 import type * as connectedAppMemberCommunity from "../connectedAppMemberCommunity.js";
 import type * as connectedAppMemberContent from "../connectedAppMemberContent.js";
 import type * as connectedAppMemberDirectory from "../connectedAppMemberDirectory.js";
@@ -216,6 +217,7 @@ import type * as httpDirectMessageAttachments from "../httpDirectMessageAttachme
 import type * as httpEmail from "../httpEmail.js";
 import type * as httpInferenceConfig from "../httpInferenceConfig.js";
 import type * as httpMacInbox from "../httpMacInbox.js";
+import type * as httpMemberAttachments from "../httpMemberAttachments.js";
 import type * as httpMcp from "../httpMcp.js";
 import type * as httpRuntimeRoutes from "../httpRuntimeRoutes.js";
 import type * as httpRuntimeSupport from "../httpRuntimeSupport.js";
@@ -434,6 +436,7 @@ declare const fullApi: ApiFromModules<{
   communityWikiArchitect: typeof communityWikiArchitect;
   connectedAppDesktop: typeof connectedAppDesktop;
   connectedAppMemberAccess: typeof connectedAppMemberAccess;
+  connectedAppMemberAttachments: typeof connectedAppMemberAttachments;
   connectedAppMemberCommunity: typeof connectedAppMemberCommunity;
   connectedAppMemberContent: typeof connectedAppMemberContent;
   connectedAppMemberDirectory: typeof connectedAppMemberDirectory;
@@ -489,6 +492,7 @@ declare const fullApi: ApiFromModules<{
   httpEmail: typeof httpEmail;
   httpInferenceConfig: typeof httpInferenceConfig;
   httpMacInbox: typeof httpMacInbox;
+  httpMemberAttachments: typeof httpMemberAttachments;
   httpMcp: typeof httpMcp;
   httpRuntimeRoutes: typeof httpRuntimeRoutes;
   httpRuntimeSupport: typeof httpRuntimeSupport;

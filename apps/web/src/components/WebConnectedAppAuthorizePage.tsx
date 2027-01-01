@@ -14,7 +14,7 @@ import {
   stripShellVariantFromPathname,
 } from "../../../../shared/webAppRouteState";
 import { rememberAuthorization } from "../../../../shared/publicPlanJoin";
-import { parseConnectedAppScopes, requestsDesktopMembers, requestsDesktopPosting, requestsDesktopReadSync, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
+import { invalidDesktopChoice, parseConnectedAppScopes, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
 import { bindGlobalAttributionToCommunity } from "../../../../shared/distributionAttribution";
 import "./WebCommunityLandingPage.css";
 
@@ -64,16 +64,22 @@ function formatSessionDuration(seconds: number): string {
 }
 
 // What a Mac sign-in covers, before anyone allows it.
-export function DesktopAccessNote(props: { community: string; posting: boolean; members: boolean }) {
+export function DesktopAccessNote(props: { community: string; posting: boolean; members: boolean; media: boolean }) {
   return (
     <>
       <p>
-        This Mac can save posts, replies, courses and events you can see.
-        {props.posting ? " It can post and reply as you. Messages you send offline are queued until you reconnect." : null}
-        {" "}End access in Settings → Account. Anything already copied stays on the Mac.
+        This Mac can save posts, replies, courses and events you can access.
+        {props.posting ? " It can post and reply as you. Offline messages send when you reconnect." : null}
+        {" "}End access in Settings → Account. Local copies stay on this Mac.
       </p>
+      {props.media ? (
+        <p>
+          It can open files attached to posts and replies.
+          {props.posting ? " It can also add files and reactions as you, and edit posts and replies you wrote." : null}
+        </p>
+      ) : null}
       {props.members ? (
-        <p>It can also show you the member directory of {props.community} and the profiles people share there.</p>
+        <p>It can show the member directory of {props.community} and the profiles people share there.</p>
       ) : null}
     </>
   );
@@ -91,8 +97,8 @@ export function DesktopReadSyncChoice(props: {
         <span>Sync what you’ve read on this Mac</span>
       </label>
       <p id="desktop-read-sync-note">
-        Reading a channel or pod in {props.community} here also marks it read for you in Polynet on your other devices.
-        This choice doesn’t add posting, replies or reactions. Uncheck it to keep reads on this Mac local.
+        Reading a channel or pod in {props.community} marks it read for you in Polynet across devices.
+        Sync doesn’t add posting, replies or reactions.
       </p>
     </div>
   );
@@ -120,11 +126,10 @@ export function WebConnectedAppAuthorizePage() {
       scope: params.get("scope") ?? undefined,
       desktopRenewal: requestsDesktopRenewal(params),
       desktopPosting: params.has("desktop_posting"),
-      invalidPosting: params.has("desktop_posting") && !requestsDesktopPosting(params),
       desktopReadSync: params.has("desktop_read_sync"),
-      invalidReadSync: params.has("desktop_read_sync") && !requestsDesktopReadSync(params),
       desktopMembers: params.has("desktop_members"),
-      invalidMembers: params.has("desktop_members") && !requestsDesktopMembers(params),
+      desktopMedia: params.has("desktop_media"),
+      invalidChoice: invalidDesktopChoice(params),
       duplicateScope: params.getAll("scope").length > 1,
       state: params.get("state"),
       prompt: String(params.get("prompt") ?? "").trim().toLowerCase(),
@@ -144,7 +149,7 @@ export function WebConnectedAppAuthorizePage() {
 
   const paramError = useMemo(() => {
     if (query.responseType !== "code") return "invalid_response_type";
-    if (query.invalidPosting || query.invalidReadSync || query.invalidMembers || query.duplicateScope || !parseConnectedAppScopes(query.scope)) return "invalid_scope";
+    if (query.invalidChoice || query.duplicateScope || !parseConnectedAppScopes(query.scope)) return "invalid_scope";
     if (!query.clientId) return "invalid_client";
     if (!query.redirectUri) return "invalid_redirect_uri";
     if (query.codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(query.codeChallenge)) {
@@ -387,7 +392,7 @@ export function WebConnectedAppAuthorizePage() {
               {query.desktopPosting ? "Read, post and reply on this Mac" : desktop ? "Read-only access on this Mac" : `Allow ${app.name} for ${formatSessionDuration(context.session_ttl_seconds)}`}
             </div>
             {desktop ? (
-              <DesktopAccessNote community={community.name} posting={query.desktopPosting} members={query.desktopMembers} />
+              <DesktopAccessNote community={community.name} posting={query.desktopPosting} members={query.desktopMembers} media={query.desktopMedia} />
             ) : <p>Read your membership, plan, and visible community content in {community.name}.</p>}
             {!query.desktopPosting && context.scopes.includes("member:write") ? (
               <p>
@@ -491,7 +496,7 @@ export function WebConnectedAppAuthorizePage() {
       <header className="cl-top">
         <a href="/" className="cl-brand">Polynet</a>
       </header>
-      <main style={{ maxWidth: query.desktopRenewal ? 552 : 440, margin: query.desktopRenewal ? "8px auto 24px" : "64px auto 48px", padding: "0 20px" }}>
+      <main style={{ maxWidth: query.desktopRenewal ? 620 : 440, margin: query.desktopRenewal ? "8px auto 24px" : "64px auto 48px", padding: "0 20px" }}>
         {renderCard()}
       </main>
     </div>

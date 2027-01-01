@@ -6,6 +6,7 @@ import { internal } from "./_generated/api";
 import { DESKTOP_ORIGIN } from "../shared/connectedAppMemberScopes";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { inspectCheckout } from "./communityCheckoutApproval";
+import { memberAttachmentRequest } from "./httpMemberAttachments";
 import { normalizeCommunityAcquisitionAttribution } from "./distributionAttributionCore";
 
 const publicConfigPath = "/apps/v1/public/config";
@@ -57,10 +58,12 @@ const memberErrors = {
   participation_denied: [403, "Participation is unavailable here."],
   read_sync_approval_changed: [403, "Turn on read sync again for this sign-in."],
   posting_approval_changed: [409, "Review the message and send it again under this sign-in."],
+  edit_conflict: [409, "This was edited somewhere else. Load it again before you edit."],
+  attachment_unavailable: [409, "Attach the file again."],
   idempotency_key_conflict: [409, "This key was already used for another request."],
   operation_in_progress: [409, "The operation is already in progress."],
   payload_too_large: [413, "Request body is too large."],
-  unsupported_media_type: [415, "Send a JSON request body."],
+  unsupported_media_type: [415, "This content type isn't accepted here."],
   app_secret_required: [401, "Provide the app secret."],
   app_secret_invalid: [401, "The app secret is invalid."],
   member_token_required: [401, "Provide a member token."],
@@ -138,6 +141,18 @@ async function memberOperation(ctx: any, req: Request, credentials: { memberToke
   const edgeAttested = hasVerifiedEdgeAttestation(req);
   const me = req.method === "GET" && url.pathname === CONNECTED_APP_MEMBER_ME_PATH;
   if (me && url.search) return memberError("invalid_request");
+  const file = /^attachments(?:\/([^/]+))?$/.exec(url.pathname.slice(memberPrefix.length));
+  if (file) {
+    // Bytes pass only through the web edge, which limits requests first.
+    if (!edgeAttested) return memberError("service_unavailable");
+    if (url.search || (req.method === "POST") !== (file[1] === undefined)) return memberError("invalid_request");
+    try {
+      const result = await memberAttachmentRequest(ctx, req, credentials, file[1]);
+      return result instanceof Response ? result : memberError(result.error as keyof typeof memberErrors, result.retryAfterMs);
+    } catch (error) {
+      return thrownMemberError(error);
+    }
+  }
   const key = req.headers.get("idempotency-key") ?? "";
   let body = "";
   if (req.method === "POST") {
@@ -217,10 +232,14 @@ async function memberOperation(ctx: any, req: Request, credentials: { memberToke
     if (handoff) return withAppHeader(json(200, { ...result.data, join_url: result.data.join_url + "#handoff=" + handoff }), result.appId, edgeAttested);
     return withAppHeader(json(result.status ?? 200, result.data), result.appId, edgeAttested);
   } catch (error) {
-    if (error instanceof ConvexError && (error.data === "resource_not_found" ||
-        error.data === "invalid_request" || error.data === "participation_denied" || error.data === "invalid_cursor")) return memberError(error.data);
-    return memberError("service_unavailable");
+    return thrownMemberError(error);
   }
+}
+
+function thrownMemberError(error: unknown) {
+  const code = error instanceof ConvexError ? error.data : null;
+  return memberError(code === "resource_not_found" || code === "invalid_request" || code === "participation_denied" ||
+    code === "invalid_cursor" || code === "attachment_unavailable" ? code : "service_unavailable");
 }
 
 function withOrigin(response: Response, origin: string) {
@@ -236,7 +255,8 @@ async function preflight(ctx: any, req: Request) {
   }
   return withOrigin(new Response(null, { status: 204, headers: {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Polynet-Member-Token",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Polynet-Member-Token" +
+      (origin === DESKTOP_ORIGIN ? ", X-Polynet-Posting-Id, X-Polynet-Channel-Id, X-Polynet-Root-Id, X-Polynet-File-Name" : ""),
     "Access-Control-Max-Age": "600",
   } }), origin);
 }
@@ -327,6 +347,7 @@ async function oauthRequest(ctx: any, req: Request, revoke: boolean) {
     ...(exchanged.posting_id ? { posting_id: exchanged.posting_id } : {}),
     ...(exchanged.read_sync_id ? { read_sync_id: exchanged.read_sync_id } : {}),
     ...(exchanged.directory_id ? { directory_id: exchanged.directory_id } : {}),
+    ...(exchanged.media_id ? { media_id: exchanged.media_id } : {}),
     ...(exchanged.community ? { community: exchanged.community } : {}),
     ...(exchanged.refresh_expires_in && refreshToken ? {
       refresh_token: refreshToken, refresh_expires_in: exchanged.refresh_expires_in,

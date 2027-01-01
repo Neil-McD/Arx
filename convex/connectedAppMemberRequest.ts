@@ -1,5 +1,6 @@
 import { normalizeCharacterSlug } from "../shared/communityCharacters";
 import { parseCommunityEventDateTimeInputValue } from "../shared/communityEventTime";
+import { COMMUNITY_ATTACHMENT_MAX_COUNT } from "../shared/communityAttachmentPolicy";
 import { MAX_INTERACTION_TEXT_CHARS } from "./communityInteractionBundlesCore";
 import { textContainsEverybodyMentionToken } from "./communityMentionBroadcasts";
 
@@ -14,11 +15,14 @@ export type MemberRead = {
   to?: number;
   occurrence?: number;
 };
+// The approval and the room a Mac write was made under.
+type Posting = { postingId: string; channelId: string };
 export type MemberWrite =
   | { route: "request_join"; target: string }
   | { route: "call_room_join"; target: string; occurrence: number }
-  | { route: "post" | "reply"; target: string; text: string; desktop?: { postingId: string; channelId: string } }
-  | { route: "reaction"; target: string; type: "root" | "reply"; emoji: string; on: boolean }
+  | { route: "post" | "reply"; target: string; text: string; attachments?: string[]; desktop?: Posting }
+  | { route: "reaction"; target: string; type: "root" | "reply"; emoji: string; on: boolean; desktop?: Posting }
+  | { route: "edit"; target: string; type: "root" | "reply"; text: string; expected: number | null; desktop: Posting }
   | { route: "mark"; target: string; through: number | null; desktop?: { readSyncId: string; channelId: string } }
   | { route: "done"; target: string; done: boolean };
 
@@ -32,7 +36,7 @@ const paths = {
   },
   POST: {
     "pods/:/request_join": "request_join", "events/:/call_room_join": "call_room_join",
-    "channels/:/threads": "post", "threads/:/replies": "reply", reactions: "reaction",
+    "channels/:/threads": "post", "threads/:/replies": "reply", reactions: "reaction", edits: "edit",
     "channels/:/mark_read": "mark", "lessons/:/progress": "done",
   },
 } as const;
@@ -82,8 +86,38 @@ function readRequest(path: string, target: string, search: string): MemberRead |
 
 // A desktop write names the approval behind it and the channel it was meant for.
 const approvalPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const isApprovalId = (value: unknown): value is string => typeof value === "string" && approvalPattern.test(value);
-const isChannelId = (value: unknown): value is string => typeof value === "string" && !!value && value.length <= 128;
+export const isApprovalId = (value: unknown): value is string => typeof value === "string" && approvalPattern.test(value);
+const isId = (value: unknown): value is string => typeof value === "string" && !!value && value.length <= 128;
+const isTarget = (value: unknown): value is "root" | "reply" => value === "root" || value === "reply";
+
+function postingOf(body: Record<string, unknown>): Posting | null {
+  const { posting_id: postingId, channel_id: channelId } = body;
+  return isApprovalId(postingId) && isId(channelId) ? { postingId, channelId } : null;
+}
+
+// Optional, and each file once.
+function fileIds(raw: unknown): string[] | null {
+  if (raw === undefined) return [];
+  return Array.isArray(raw) && raw.length <= COMMUNITY_ATTACHMENT_MAX_COUNT && raw.every(isId) &&
+    new Set(raw).size === raw.length ? raw : null;
+}
+
+// What a connected app may not write: a mention, an HTML tag or an embedded image.
+const unsafeText = /(?:^|[^\p{L}\p{N}_])@[^\s]|<\/?[a-z!][^>]*>|!\[[^\]]*\]\(|\u0000/iu;
+const unsafeParts = /(?<![\p{L}\p{N}_])@(?=\S)(?:[\p{L}\p{N}_]+(?:[.-]+[\p{L}\p{N}_]+)*)?|<\/?[a-z!][^>]*>|!\[[^\]]*\]\([^\n)]*\)?/giu;
+
+// An edit may keep what its author already had there, and add none.
+export function addsUnsafeText(next: string, before: string) {
+  const parts = (text: string) => (text.match(unsafeParts) ?? []).map(part => part.startsWith("@") ? part.toLowerCase() : part);
+  const remaining = new Map<string, number>();
+  for (const part of parts(before)) remaining.set(part, (remaining.get(part) ?? 0) + 1);
+  for (const part of parts(next)) {
+    const count = remaining.get(part);
+    if (!count) return true;
+    remaining.set(part, count - 1);
+  }
+  return false;
+}
 
 // A single emoji, including skin tones, flags, keycaps and ZWJ sequences.
 const emojiPattern = /^(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)$/u;
@@ -103,21 +137,34 @@ function writeRequest(path: string, target: string, raw: string): MemberWrite | 
     }
     case "post":
     case "reply": {
-      if (!only("text", "posting_id", "channel_id") || typeof body.text !== "string") return null;
+      if (!only("text", "posting_id", "channel_id", "attachment_ids") || typeof body.text !== "string") return null;
       const text = body.text.replace(/\r\n?/g, "\n").trim();
-      if (!text || text.length > MAX_INTERACTION_TEXT_CHARS || textContainsEverybodyMentionToken(text) ||
-          /(?:^|[^\p{L}\p{N}_])@[^\s]|<\/?[a-z!][^>]*>|!\[[^\]]*\]\(|\u0000/iu.test(text)) return null;
+      const attachments = fileIds(body.attachment_ids);
+      if (!attachments || (!text && !attachments.length) || text.length > MAX_INTERACTION_TEXT_CHARS ||
+          textContainsEverybodyMentionToken(text) || unsafeText.test(text)) return null;
       if (only("text")) return { route, target, text };
-      const { posting_id: postingId, channel_id: channelId } = body;
-      if (!isApprovalId(postingId) || !isChannelId(channelId)) return null;
-      return { route, target, text, desktop: { postingId, channelId } };
+      const desktop = postingOf(body);
+      return desktop && { route, target, text, ...(attachments.length ? { attachments } : {}), desktop };
+    }
+    case "edit": {
+      const { target_type: type, target_id: id, expected_edited_at_ms: expected } = body;
+      const desktop = postingOf(body);
+      if (!only("target_type", "target_id", "text", "posting_id", "channel_id", "expected_edited_at_ms") || !desktop ||
+          !isTarget(type) || !isId(id) || typeof body.text !== "string" ||
+          (expected !== null && !(typeof expected === "number" && Number.isSafeInteger(expected) && expected >= 0))) return null;
+      const text = body.text.replace(/\r\n?/g, "\n").trim();
+      return text && text.length <= MAX_INTERACTION_TEXT_CHARS && !text.includes("\0")
+        ? { route, target: id, type, text, expected, desktop } : null;
     }
     case "reaction": {
       const { target_type: type, target_id: id, emoji, on } = body;
-      if (!only("target_type", "target_id", "emoji", "on") || (type !== "root" && type !== "reply") ||
+      if (!only("target_type", "target_id", "emoji", "on", "posting_id", "channel_id") || !isTarget(type) ||
           typeof id !== "string" || !id || typeof on !== "boolean" ||
           typeof emoji !== "string" || emoji.length > 32 || !emojiPattern.test(emoji)) return null;
-      return { route, target: id, type, emoji, on };
+      const reaction = { route, target: id, type, emoji, on };
+      if (only("target_type", "target_id", "emoji", "on")) return reaction;
+      const desktop = postingOf(body);
+      return desktop && { ...reaction, desktop };
     }
     case "mark": {
       const through = body.through_at_ms;
@@ -125,7 +172,7 @@ function writeRequest(path: string, target: string, raw: string): MemberWrite | 
           (typeof through !== "number" || !Number.isSafeInteger(through) || through < 0))) return null;
       if (only("through_at_ms")) return { route, target, through: through ?? null };
       const { read_sync_id: readSyncId, channel_id: channelId } = body;
-      if (!through || !isApprovalId(readSyncId) || !isChannelId(channelId)) return null;
+      if (!through || !isApprovalId(readSyncId) || !isId(channelId)) return null;
       return { route, target, through, desktop: { readSyncId, channelId } };
     }
     case "done":

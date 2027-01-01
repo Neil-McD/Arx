@@ -13,6 +13,11 @@ import { readEnv, type EdgeEnv, type RateLimitBinding } from "./env";
 const SAFE_SEGMENT = "[A-Za-z0-9_-]{1,128}";
 const GUIDE_TURN_EVENTS_RE = new RegExp(`^/apps/v1/member/guide/turns/(${SAFE_SEGMENT})/events$`);
 
+// Files on posts and replies in PolyNet for Mac: bytes each way, and the only
+// routes with their own request headers.
+const ATTACHMENT_RE = new RegExp(`^/apps/v1/member/attachments(?:/${SAFE_SEGMENT})?$`);
+const ATTACHMENT_REQUEST_HEADERS = ["x-polynet-posting-id", "x-polynet-channel-id", "x-polynet-root-id", "x-polynet-file-name"];
+
 const EXACT_ROUTES: Array<{ methods: ReadonlySet<string>; pattern: RegExp }> = [
   { methods: new Set(["GET", "OPTIONS"]), pattern: /^\/apps\/v1\/public\/config$/ },
   { methods: new Set(["POST", "OPTIONS"]), pattern: /^\/apps\/v1\/oauth\/token$/ },
@@ -35,6 +40,9 @@ const EXACT_ROUTES: Array<{ methods: ReadonlySet<string>; pattern: RegExp }> = [
   { methods: new Set(["GET", "OPTIONS"]), pattern: new RegExp(`^/apps/v1/member/threads/${SAFE_SEGMENT}$`) },
   { methods: new Set(["GET", "POST", "OPTIONS"]), pattern: new RegExp(`^/apps/v1/member/threads/${SAFE_SEGMENT}/replies$`) },
   { methods: new Set(["POST", "OPTIONS"]), pattern: /^\/apps\/v1\/member\/reactions$/ },
+  { methods: new Set(["POST", "OPTIONS"]), pattern: /^\/apps\/v1\/member\/edits$/ },
+  { methods: new Set(["POST", "OPTIONS"]), pattern: /^\/apps\/v1\/member\/attachments$/ },
+  { methods: new Set(["GET", "OPTIONS"]), pattern: new RegExp(`^/apps/v1/member/attachments/${SAFE_SEGMENT}$`) },
   { methods: new Set(["GET", "OPTIONS"]), pattern: /^\/apps\/v1\/member\/courses$/ },
   { methods: new Set(["GET", "OPTIONS"]), pattern: new RegExp(`^/apps/v1/member/courses/${SAFE_SEGMENT}$`) },
   { methods: new Set(["GET", "OPTIONS"]), pattern: new RegExp(`^/apps/v1/member/courses/${SAFE_SEGMENT}/lessons$`) },
@@ -404,12 +412,22 @@ export async function handleConnectedAppsEdgeRequest(
 
   const targetUrl = `${convexBase}${url.pathname}${url.search}`;
   const hasBody = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  const headers = buildUpstreamHeaders(request, env, bridgeSecret);
+  const attachment = ATTACHMENT_RE.test(url.pathname);
+  for (const name of attachment ? ATTACHMENT_REQUEST_HEADERS : []) {
+    const value = request.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
   const upstream = await fetch(targetUrl, {
     method,
-    headers: buildUpstreamHeaders(request, env, bridgeSecret),
+    headers,
     ...(hasBody ? { body: request.body } : {}),
     redirect: "manual",
   });
+  // A file never leaves by way of another address.
+  if (attachment && upstream.status >= 300 && upstream.status < 400) {
+    return jsonError(503, "service_unavailable", "The service is temporarily unavailable.", { "Cache-Control": "private, no-store" });
+  }
 
   return new Response(upstream.body, {
     status: upstream.status,

@@ -142,6 +142,7 @@ const communityInteractionComposerArgs = {
 // One composer path. The public mutation verifies the signed-in caller; the
 // internal variant serves trusted server adapters (community apps) that have
 // already authenticated the member, and must never take a client-chosen user.
+// `args.stagedKey` is theirs alone too: no public argument can carry it.
 export async function createCommunityInteractionComposerMessageCore(
   ctx: any,
   args: any,
@@ -160,7 +161,7 @@ export async function createCommunityInteractionComposerMessageCore(
     const forMember = args.asCommunityAgent === true;
     if (delegatedActor && (delegatedActor.kind !== "community_app" || delegatedActor.isManager ||
         delegatedActor.userId !== userId || delegatedActor.communityId !== args.communityId ||
-        (forMember && !approvedGuidePost) || args.mentions?.length || args.attachments?.length || textContainsEverybodyMentionToken(args.text))) {
+        (forMember && !approvedGuidePost) || args.mentions?.length || (args.attachments?.length && !args.stagedKey) || textContainsEverybodyMentionToken(args.text))) {
       throw new Error("community_channel_actor_invalid");
     }
     const channelActor = delegatedActor ?? await resolveCommunityChannelActor({
@@ -172,7 +173,7 @@ export async function createCommunityInteractionComposerMessageCore(
     const text = normalizeBoundedText(args.text, MAX_INTERACTION_TEXT_CHARS);
     const attachments = await resolveInteractionAttachmentClaims({ ctx, communityId: args.communityId,
       actorUserId: userId, messageKey: args.idempotencyKey, rootId: args.rootId,
-      attachments: args.attachments ?? [] });
+      attachments: args.attachments ?? [], stagedKey: args.stagedKey });
     if (!text && attachments.length === 0) throw new Error("interaction_content_required");
     if (args.rootId && textContainsEverybodyMentionToken(text)) {
       throw new Error("interaction_mention_everybody_reply_not_allowed");
@@ -306,6 +307,8 @@ export async function createCommunityInteractionComposerMessageCore(
         await claimInteractionAttachmentsForTarget({
           ctx,
           messageKey: args.idempotencyKey,
+          stagedKey: args.stagedKey,
+          actor: delegatedActor,
           communityId: args.communityId,
           rootId: root._id,
           attachments,
@@ -482,6 +485,8 @@ export async function createCommunityInteractionComposerMessageCore(
       await claimInteractionAttachmentsForTarget({
         ctx,
         messageKey: args.idempotencyKey,
+        stagedKey: args.stagedKey,
+        actor: delegatedActor,
         communityId: root.communityId,
         replyId: reply._id,
         attachments,
@@ -1582,9 +1587,9 @@ async function tombstoneCommunityInteractionTargetCore(args: {
   });
 }
 
-async function editCommunityInteractionMessageCore(ctx: any, args: {
+export async function editCommunityInteractionMessageCore(ctx: any, args: {
   targetType: "root" | "reply"; targetId: string; text: string;
-}, userId: any) {
+}, userId: any, delegatedActor?: ChannelActor) {
   const text = normalizeBoundedText(args.text, MAX_INTERACTION_TEXT_CHARS);
   if (!text) throw new Error("interaction_content_required");
   const { target, communityId } = await loadCommunityInteractionTarget({
@@ -1593,15 +1598,16 @@ async function editCommunityInteractionMessageCore(ctx: any, args: {
     targetId: args.targetId,
   });
   assertLiveInteractionTarget(target);
-  await requireCommunityChatAccess({ ctx, communityId, userId });
-  await requireTargetChannelAccess({ ctx, target, userId });
+  if (!delegatedActor) await requireCommunityChatAccess({ ctx, communityId, userId });
+  await requireTargetChannelAccess({ ctx, target, userId, delegatedActor });
   // The community agent's words stay its own, even in a post made for you.
   if (normalizeIdValue(target.actorUserId) !== normalizeIdValue(userId) || target.actorType !== "human") {
     throw new Error("interaction_edit_forbidden");
   }
   if (target.status !== "live") throw new Error("interaction_not_editable");
 
-  const editNowMs = Date.now();
+  // Each edit gets its own time, so a stale one can always be told apart.
+  const editNowMs = Math.max(Date.now(), (target.editedAt ?? 0) + 1);
   await editCommunityInteractionTargetCore({
     ctx,
     targetType: args.targetType,

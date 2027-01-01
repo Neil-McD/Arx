@@ -4,6 +4,12 @@ import { v } from "convex/values";
 import { communityWeeklyDigestSnapshotValidator } from "./communityWeeklyDigestValidators";
 import { channelAccessModeValidator, channelPostingPolicyValidator, channelReplyPolicyValidator } from "./communityChannelValidators";
 
+// The seat a Mac consent was given from. Exchange must still find it.
+const desktopSeat = {
+  membershipId: v.optional(v.id("communityMemberships")),
+  membershipActivationSequence: v.optional(v.number()),
+  ownerAtIssue: v.boolean(),
+};
 const connectedAppClientKind = v.optional(v.union(v.literal("confidential"), v.literal("public")));
 const connectedAppMemberScope = v.union(
   v.literal("member:read"), v.literal("member:write"), v.literal("guide:chat"),
@@ -1771,36 +1777,21 @@ export default defineSchema({
   // ("Sign in with Polynet", connectedApps.ts). Only the SHA-256 hash is stored.
   connectedAppAuthCodes: defineTable({
     // Posting always needs a fresh, seat-bound approval, even for four hours.
+    // Read sync is chosen on the same consent screen, separately from posting.
     desktopPosting: v.optional(v.object({
-      membershipId: v.optional(v.id("communityMemberships")),
-      membershipActivationSequence: v.optional(v.number()),
-      ownerAtIssue: v.boolean(),
-      renewable: v.boolean(),
-      // Chosen on the same consent screen, separately from posting.
-      readSync: v.optional(v.boolean()),
-      members: v.optional(v.boolean()),
+      ...desktopSeat, renewable: v.boolean(), readSync: v.optional(v.boolean()),
+      members: v.optional(v.boolean()), media: v.optional(v.boolean()),
     })),
     // A read-only sign-in that may also move this member's read positions.
     desktopReadSync: v.optional(v.object({
-      membershipId: v.optional(v.id("communityMemberships")),
-      membershipActivationSequence: v.optional(v.number()),
-      ownerAtIssue: v.boolean(),
-      renewable: v.boolean(),
-      members: v.optional(v.boolean()),
+      ...desktopSeat, renewable: v.boolean(), members: v.optional(v.boolean()), media: v.optional(v.boolean()),
     })),
     // Read-only with the member directory, and no read sync.
-    desktopMembers: v.optional(v.object({
-      membershipId: v.optional(v.id("communityMemberships")),
-      membershipActivationSequence: v.optional(v.number()),
-      ownerAtIssue: v.boolean(),
-      renewable: v.boolean(),
-    })),
+    desktopMembers: v.optional(v.object({ ...desktopSeat, renewable: v.boolean(), media: v.optional(v.boolean()) })),
+    // Read-only with attached files, and neither of the others.
+    desktopMedia: v.optional(v.object({ ...desktopSeat, renewable: v.boolean() })),
     // A renewable code must still represent the same seat at exchange.
-    desktopRenewal: v.optional(v.object({
-      membershipId: v.optional(v.id("communityMemberships")),
-      membershipActivationSequence: v.optional(v.number()),
-      ownerAtIssue: v.boolean(),
-    })),
+    desktopRenewal: v.optional(v.object(desktopSeat)),
     scopes: v.optional(v.array(connectedAppMemberScope)),
     appGeneration: v.optional(v.number()),
     memberGeneration: v.optional(v.number()),
@@ -1828,6 +1819,9 @@ export default defineSchema({
     // This approval disclosed the member directory and profiles. Sign-ins from
     // before it existed stay without it.
     desktopMembers: v.optional(v.literal(true)),
+    // This approval disclosed attached files and, with posting, sending them,
+    // reacting, and editing one's own words. Earlier ones stay without it.
+    desktopMedia: v.optional(v.literal(true)),
     // Renewable desktop sessions have a fixed final expiry. Their current
     // bearer is still valid for at most four hours from its own issue time.
     desktopTokenIssuedAt: v.optional(v.number()),
@@ -2380,6 +2374,7 @@ export default defineSchema({
     .index("by_community_createdAt", ["communityId", "createdAt"])
     .index("by_community_status_createdAt", ["communityId", "status", "createdAt"])
     .index("by_uploader_status", ["createdByUserId", "status"])
+    .index("by_uploader_key", ["createdByUserId", "uploadMessageKey"])
     .index("by_storage", ["storageId"])
     .index("by_contentHash", ["contentHash"]),
 

@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import { requestsDesktopMembers, requestsDesktopPosting, requestsDesktopReadSync, requestsDesktopRenewal } from "../shared/connectedAppMemberScopes";
+import { invalidDesktopChoice, requestsDesktopRenewal } from "../shared/connectedAppMemberScopes";
 import { selectInitialLandingPlanIndex } from "../apps/web/src/components/WebCommunityLandingPage";
 import { DesktopSignInRows } from "../apps/web/src/components/WebAccountSettingsSection";
 import { buildSetupReturnUrl, sanitizeOAuthAuthorizeReturnPath } from "../shared/webAppRouteState";
@@ -30,90 +30,68 @@ test("the desktop consent choice appears only for the exact loopback callback wi
   expect(requestsDesktopRenewal(params)).toBe(false);
 });
 
+const readOnly = { redirect_uri: "http://127.0.0.1:47615/connected", access_type: "offline", scope: "member:read", prompt: "consent" };
+const posting = { ...readOnly, scope: "member:read member:write", desktop_posting: "1" };
+const authorizePath = (params: URLSearchParams) => "/oauth/authorize?" + new URLSearchParams([
+  ["response_type", "code"], ["client_id", "app_0123456789abcdef0123"], ...params]);
+// Refused on the consent page, and never carried through sign-in or setup.
+function refuses(params: URLSearchParams, why: string) {
+  expect(invalidDesktopChoice(params), why).toBe(true);
+  expect(sanitizeOAuthAuthorizeReturnPath(authorizePath(params)), why).toBeNull();
+}
+
 test("Mac posting needs a single explicit consent request with precisely the posting scopes", () => {
-  const fields = {
-    redirect_uri: "http://127.0.0.1:47615/connected", access_type: "offline",
-    scope: "member:read member:write", prompt: "consent", desktop_posting: "1",
-  };
-  expect(requestsDesktopPosting(new URLSearchParams(fields))).toBe(true);
-  for (const [name, value] of Object.entries(fields)) {
-    const params = new URLSearchParams(fields);
+  expect(invalidDesktopChoice(new URLSearchParams(posting))).toBe(false);
+  for (const [name, value] of Object.entries(posting)) {
+    const params = new URLSearchParams(posting);
     params.append(name, value);
-    expect(requestsDesktopPosting(params)).toBe(false);
+    refuses(params, name);
     params.delete(name);
-    expect(requestsDesktopPosting(params)).toBe(false);
+    // Without its own flag this is an ordinary request, checked by the server.
+    if (name === "desktop_posting") expect(invalidDesktopChoice(params)).toBe(false);
+    else refuses(params, name);
   }
   for (const scope of ["member:read", "member:read member:write guide:chat", "member:read member:write member:write"]) {
-    expect(requestsDesktopPosting(new URLSearchParams({ ...fields, scope }))).toBe(false);
+    refuses(new URLSearchParams({ ...posting, scope }), scope);
   }
-  expect(requestsDesktopPosting(new URLSearchParams({ ...fields, prompt: "none" }))).toBe(false);
+  refuses(new URLSearchParams({ ...posting, prompt: "none" }), "prompt");
+  // Another client's request is never read as a Mac's.
+  expect(invalidDesktopChoice(new URLSearchParams({ redirect_uri: "https://example.com/callback", scope: "member:read guide:chat" }))).toBe(false);
 });
 
-test("read sync is asked for exactly, with read-only or with a valid posting request", () => {
-  const readOnly = {
-    redirect_uri: "http://127.0.0.1:47615/connected", access_type: "offline",
-    scope: "member:read", prompt: "consent", desktop_read_sync: "1",
-  };
-  const posting = { ...readOnly, scope: "member:read member:write", desktop_posting: "1" };
-  const path = (params: URLSearchParams) => "/oauth/authorize?" + new URLSearchParams([
-    ["response_type", "code"], ["client_id", "app_0123456789abcdef0123"], ...params]);
-  for (const fields of [readOnly, posting]) {
+test.each(["desktop_read_sync", "desktop_members", "desktop_media"])("%s is asked for exactly, alone or beside any other valid choice", choice => {
+  const alone = { ...readOnly, [choice]: "1" };
+  const all = { desktop_read_sync: "1", desktop_members: "1", desktop_media: "1" };
+  for (const fields of [alone, { ...posting, [choice]: "1" }, { ...readOnly, ...all }, { ...posting, ...all }]) {
     const valid = new URLSearchParams(fields);
-    expect(requestsDesktopReadSync(valid)).toBe(true);
+    expect(invalidDesktopChoice(valid)).toBe(false);
     // Signing in, and finishing setup, come back to the same request.
-    expect(normalizeReturnToPath(path(valid))).toBe(path(valid));
-    expect(buildSetupReturnUrl({ kind: "oauth", path: path(valid) })).toBe(path(valid));
+    expect(normalizeReturnToPath(authorizePath(valid))).toBe(authorizePath(valid));
+    expect(buildSetupReturnUrl({ kind: "oauth", path: authorizePath(valid) })).toBe(authorizePath(valid));
     for (const [name, value] of Object.entries(fields)) {
       const params = new URLSearchParams(fields);
       params.append(name, value);
-      expect(requestsDesktopReadSync(params), name).toBe(false);
-      expect(sanitizeOAuthAuthorizeReturnPath(path(params)), name).toBeNull();
+      refuses(params, name);
       params.delete(name);
-      expect(requestsDesktopReadSync(params), name).toBe(false);
-      if (!["desktop_read_sync", "redirect_uri"].includes(name)) expect(sanitizeOAuthAuthorizeReturnPath(path(params)), name).toBeNull();
+      if (!name.startsWith("desktop_")) refuses(params, name);
     }
   }
-  for (const change of [{ scope: posting.scope }, { scope: "member:read guide:chat" }, { desktop_posting: "1" }, { prompt: "none" },
-    { desktop_read_sync: "true" }, { redirect_uri: "https://example.com/connected" }]) {
-    expect(requestsDesktopReadSync(new URLSearchParams({ ...readOnly, ...change }))).toBe(false);
+  for (const change of [{ scope: posting.scope }, { scope: "member:read guide:chat" }, { desktop_posting: "1" }, { prompt: "none" }, { access_type: "online" },
+    { [choice]: "true" }, { [choice]: "0" }, { desktop_read_sync: "" }, { desktop_members: "0" }, { desktop_media: "yes" }, { redirect_uri: "https://example.com/connected" }]) {
+    refuses(new URLSearchParams({ ...alone, ...change }), JSON.stringify(change));
   }
 });
 
-test("the member directory is asked for exactly, alone or beside a valid posting or read sync request", () => {
-  const alone = {
-    redirect_uri: "http://127.0.0.1:47615/connected", access_type: "offline",
-    scope: "member:read", prompt: "consent", desktop_members: "1",
-  };
-  const sync = { ...alone, desktop_read_sync: "1" };
-  const posting = { ...alone, scope: "member:read member:write", desktop_posting: "1" };
-  const path = (params: URLSearchParams) => "/oauth/authorize?" + new URLSearchParams([
-    ["response_type", "code"], ["client_id", "app_0123456789abcdef0123"], ...params]);
-  for (const fields of [alone, sync, posting, { ...posting, desktop_read_sync: "1" }]) {
-    const valid = new URLSearchParams(fields);
-    expect(requestsDesktopMembers(valid)).toBe(true);
-    expect(normalizeReturnToPath(path(valid))).toBe(path(valid));
-    expect(buildSetupReturnUrl({ kind: "oauth", path: path(valid) })).toBe(path(valid));
-    for (const [name, value] of Object.entries(fields)) {
-      const params = new URLSearchParams(fields);
-      params.append(name, value);
-      expect(requestsDesktopMembers(params), name).toBe(false);
-      expect(sanitizeOAuthAuthorizeReturnPath(path(params)), name).toBeNull();
-    }
-  }
-  for (const change of [{ scope: posting.scope }, { scope: "member:read guide:chat" }, { desktop_posting: "1" }, { desktop_read_sync: "0" },
-    { prompt: "none" }, { access_type: "online" }, { desktop_members: "true" }, { redirect_uri: "https://example.com/connected" }]) {
-    const params = new URLSearchParams({ ...alone, ...change });
-    expect(requestsDesktopMembers(params), JSON.stringify(change)).toBe(false);
-    expect(sanitizeOAuthAuthorizeReturnPath(path(params))).toBeNull();
-  }
-});
-
-test("consent says when a Mac may see members, and only then", () => {
-  const note = (posting: boolean, members: boolean) => renderToStaticMarkup(createElement(DesktopAccessNote, { community: "Run Club", posting, members }));
+test("consent says when a Mac may see members or files, and only then", () => {
+  const note = (posting: boolean, members: boolean, media = false) =>
+    renderToStaticMarkup(createElement(DesktopAccessNote, { community: "Run Club", posting, members, media }));
   for (const posting of [false, true]) {
     expect(note(posting, true)).toContain("the member directory of Run Club and the profiles people share there");
     expect(note(posting, false)).not.toContain("member directory");
     expect(note(posting, true).includes("post and reply as you")).toBe(posting);
+    expect(note(posting, true)).not.toMatch(/open files|add files/);
+    expect(note(posting, false, true)).toContain("open files attached to posts and replies");
+    expect(note(posting, false, true).includes("add files and reactions as you, and edit posts and replies you wrote")).toBe(posting);
   }
 });
 
@@ -132,6 +110,8 @@ test("read sync is a labelled choice of its own, and Settings names what each Ma
   }));
   expect(access({})).toContain("Read only ·");
   expect(access({ members: true })).toContain("Read only · See members and profiles ·");
+  expect(access({ media: true })).toContain("Read only · Open files ·");
+  expect(access({ posting: true, media: true, members: true })).toContain("Read, post and reply · Files, reactions and edits · See members and profiles ·");
   expect(access({ readSync: true })).toContain("Read and sync what you’ve read ·");
   expect(access({ posting: true })).toContain("Read, post and reply ·");
   expect(access({ posting: true, readSync: true })).toContain("Read, post, reply and sync what you’ve read ·");

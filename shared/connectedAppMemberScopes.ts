@@ -16,26 +16,22 @@ export function requestsDesktopRenewal(params: URLSearchParams): boolean {
   return exactly(params, "redirect_uri", DESKTOP_CALLBACK) && exactly(params, "access_type", "offline");
 }
 
+// Each choice beside reading and posting. None adds a scope. All need the same
+// exact callback, consent prompt and valid posting or read-only request, and
+// one malformed choice refuses the whole request.
+const choices = ["desktop_read_sync", "desktop_members", "desktop_media"];
+
 function desktopConsent(params: URLSearchParams) {
   return requestsDesktopRenewal(params) && exactly(params, "prompt", "consent") &&
+    choices.every(name => !params.has(name) || exactly(params, name, "1")) &&
     (params.has("desktop_posting")
       ? exactly(params, "desktop_posting", "1") && exactly(params, "scope", DESKTOP_POSTING_SCOPE)
       : exactly(params, "scope", "member:read"));
 }
 
-export function requestsDesktopPosting(params: URLSearchParams): boolean {
-  return params.has("desktop_posting") && desktopConsent(params);
-}
-
-// Neither extra choice adds a scope. Both need the same exact callback,
-// consent prompt and valid posting or read-only request.
-export function requestsDesktopReadSync(params: URLSearchParams): boolean {
-  return exactly(params, "desktop_read_sync", "1") && desktopConsent(params);
-}
-
-export function requestsDesktopMembers(params: URLSearchParams): boolean {
-  return exactly(params, "desktop_members", "1") && desktopConsent(params) &&
-    (!params.has("desktop_read_sync") || exactly(params, "desktop_read_sync", "1"));
+// Any Mac choice outside a request the Mac itself would make.
+export function invalidDesktopChoice(params: URLSearchParams): boolean {
+  return ["desktop_posting", ...choices].some(name => params.has(name)) && !desktopConsent(params);
 }
 
 // Only an omitted scope is identity-only. Never silently discard a permission.

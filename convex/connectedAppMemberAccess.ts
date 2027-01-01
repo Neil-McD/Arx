@@ -149,7 +149,7 @@ async function resolveBinding(
       return { error: "member_session_invalid" } as const;
     }
   }
-  if (session.desktopMembers && (issued === undefined || !validApprovalSeat(session))) return { error: "member_session_invalid" } as const;
+  if ((session.desktopMembers || session.desktopMedia) && (issued === undefined || !validApprovalSeat(session))) return { error: "member_session_invalid" } as const;
   if (issued !== undefined && (!allowsDesktopGrant(app, session.redirectUri, session.scopes, !!session.desktopPostingId) ||
       issued < session.createdAt || issued > now)) return { error: "member_session_invalid" } as const;
   if (use === "renewal" && issued === undefined) return { error: "member_session_invalid" } as const;
@@ -195,7 +195,7 @@ async function resolveBinding(
     actor, community, user, access, app,
     desktop: allowsDesktopGrant(app, session.redirectUri, session.scopes, !!session.desktopPostingId),
     desktopPostingId: session.desktopPostingId, desktopReadSyncId: session.desktopReadSyncId,
-    desktopMembers: session.desktopMembers === true,
+    desktopMembers: session.desktopMembers === true, desktopMedia: session.desktopMedia === true,
   };
 }
 

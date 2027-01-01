@@ -165,7 +165,8 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `communityChat` (typing presence only; keeps its name for the cached production web).
 - **Tables:** `communityChannels`, `communityChannelParticipants`,
   `communityInteractionRoots`, `communityInteractionReplies`,
-  `communityInteractionAttachments`, `communityInteractionEmbeds`,
+  `communityInteractionAttachments` (a Mac upload is found again by
+  `by_uploader_key`), `communityInteractionEmbeds`,
   `communityInteractionContentBlocks`, `communitySearchDocs`, `communityInteractionMentions`,
   `communityInteractionReactions`, `communityInteractionModerationEvents`,
   `communityMentionBroadcasts`, `communityTypingPresence`, `communityReadCursors`,
@@ -599,11 +600,18 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `desktop_members=1` adds the member directory to the same consent
   (`desktopMembers` on the session). `connectedAppMemberDirectory` serves
   `GET /members` and `/members/:id` from the `communityMemberProfiles` rules.
+  `desktop_media=1` discloses files on posts (`desktopMedia` on the session)
+  and, with posting, sending files, reacting and editing one's own words.
+  `httpMemberAttachments` streams bytes each way and
+  `connectedAppMemberAttachments` authorizes each step, over the shared
+  `communityAttachmentUploads` and `communityAttachmentDownloads` owners.
+  `connectedAppMemberContent` claims files at Send, and edits and reacts
+  through `communityInteractions`.
 - **Connected app Member API** under `/apps/v1/member` supports both client kinds.
   `httpConnectedApps` checks headers and returns private, uncached JSON.
   `connectedApps.connectedAppMemberContentInternal` runs each request in a
   single mutation. `connectedAppMemberRequest` validates 18 content GETs
-  and seven POSTs. `connectedAppMemberPages` signs positions with a private
+  and eight POSTs. `connectedAppMemberPages` signs positions with a private
   per-app HMAC key bound to the user, community, route, target and filters.
   `connectedAppMemberContent` uses the `community_app` channel actor for
   shared and private channels, threads, replies, reactions and read cursors.

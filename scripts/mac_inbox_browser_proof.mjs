@@ -23,6 +23,7 @@ async function check(choice, channel, start = false) {
   const narrow = choice === "short";
   const params = channel ? { ...desktop,
     ...(channel.members ? { desktop_members: "1" } : {}),
+    ...(channel.media ? { desktop_media: "1" } : {}),
     ...(channel.prompt ? { desktop_read_sync: "1" } : {}),
     ...(channel.posting ? { scope: "member:read member:write", desktop_posting: "1" } : {}),
   } : start ? { ...input, start: "1" } : input;
@@ -83,7 +84,7 @@ async function check(choice, channel, start = false) {
     return route.fulfill({ status: 404, body: "" });
   });
   try {
-    const suffix = channel?.members ? "&desktop_members=1" : channel ? "&desktop_read_sync=1" : start ? "&start=1" : "&scope=member";
+    const suffix = channel?.media ? "&desktop_media=1" : channel?.members ? "&desktop_members=1" : channel ? "&desktop_read_sync=1" : start ? "&start=1" : "&scope=member";
     await page.goto(host + entry + (choice === "invalid" ? suffix : ""), { waitUntil: "commit" });
     const allow = page.getByRole("button", { name: /Allow for/ });
     if (choice === "login") {
@@ -97,6 +98,8 @@ async function check(choice, channel, start = false) {
       if (channel) {
         await page.getByText(channel.posting ? "Read, post and reply on this Mac" : "Read-only access on this Mac", { exact: true }).waitFor();
         assert.equal(await page.getByText(/member directory of Run Club/).count(), channel.members ? 1 : 0);
+        assert.equal(await page.getByText(/open files attached to posts and replies/).count(), channel.media ? 1 : 0);
+        assert.equal(await page.getByText(/add files and reactions as you/).count(), channel.media && channel.posting ? 1 : 0);
         const box = page.getByRole("checkbox", { name: "Sync what you’ve read on this Mac" });
         assert.equal(await box.count(), channel.prompt ? 1 : 0);
         if (channel.prompt) {
@@ -115,6 +118,8 @@ async function check(choice, channel, start = false) {
       if (channel && choice === "long") {
         const short = page.getByRole("button", { name: "Allow for 4 hours only" });
         assert(await short.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight), "Both durations should be visible on a laptop");
+        assert(await page.getByRole("button", { name: "Cancel", exact: true }).evaluate(el => el.getBoundingClientRect().bottom <= innerHeight),
+          "Cancel should be visible beside both choices on a laptop");
       }
       if (process.env.MAC_INBOX_SHOTS && ["long", "short"].includes(choice))
         await page.screenshot({ path: join(process.env.MAC_INBOX_SHOTS, engine.name() + "-" + label + ".png"), fullPage: true });
@@ -140,6 +145,7 @@ async function check(choice, channel, start = false) {
       assert.equal(approvals.length, 1);
       assert.equal(approvals[0].desktopReadSync, channel.sync || undefined);
       assert.equal(approvals[0].desktopMembers, channel.members || undefined);
+      assert.equal(approvals[0].desktopMedia, channel.media || undefined);
       assert.equal(approvals[0].desktopPosting, channel.posting || undefined);
       assert.equal(approvals[0].desktopRenewal, choice === "long" || undefined);
       assert.equal(approvals[0].scope, params.scope);
@@ -170,5 +176,10 @@ try {
   }
   await check("long", { name: "members-read-only", members: true });
   await check("short", { name: "members-posting", posting: true, members: true });
+  // Everything a Mac can ask for, on one screen.
+  for (const choice of ["long", "short", "cancel", "login", "invalid", "setup"]) {
+    await check(choice, { name: "media-" + choice, media: true, members: true, posting: true, prompt: true, sync: choice === "long" });
+  }
+  await check("long", { name: "media-read-only", media: true });
   for (const choice of ["login", "invalid", "cancel", "setup"]) await check(choice, { name: "channel-" + choice, prompt: true });
 } finally { await browser.close(); }

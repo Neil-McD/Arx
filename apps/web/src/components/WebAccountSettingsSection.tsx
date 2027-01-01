@@ -171,7 +171,7 @@ export function DesktopSignInRows(props: {
         ))}
         {rows.map(row => (
           <SettingsRow key={row.id} label={`${row.app} · ${row.community}`}
-            help={`${desktopAccess(row)}${row.members ? " · See members and profiles" : ""} · ${dates(row)}`}>
+            help={`${desktopAccess(row)}${row.media ? row.posting ? " · Files, reactions and edits" : " · Open files" : ""}${row.members ? " · See members and profiles" : ""} · ${dates(row)}`}>
             <SettingsButton disabled={Boolean(busy)} onClick={() => props.onEndApp(row.id)}>
               {busy === row.id ? "Stopping…" : row.posting ? "Sign out Mac" : "Stop updates"}
             </SettingsButton>

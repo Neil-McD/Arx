@@ -137,6 +137,7 @@ type Authorization = {
   desktopPosting?: boolean;
   desktopReadSync?: boolean;
   desktopMembers?: boolean;
+  desktopMedia?: boolean;
   desktopRenewal?: boolean;
 };
 
@@ -152,6 +153,7 @@ function authorizationFields(params: Authorization) {
     ...(params.desktopPosting ? { desktopPosting: true } : {}),
     ...(params.desktopReadSync ? { desktopReadSync: true } : {}),
     ...(params.desktopMembers ? { desktopMembers: true } : {}),
+    ...(params.desktopMedia ? { desktopMedia: true } : {}),
     ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
   };
 }
@@ -173,7 +175,7 @@ export async function approveConnectedAppAuthorization(params: Authorization & {
   });
 }
 
-export type DesktopSignIn = { id: string; app: string; community: string; createdAt: number; expiresAt: number; posting?: boolean; readSync?: boolean; members?: boolean };
+export type DesktopSignIn = { id: string; app: string; community: string; createdAt: number; expiresAt: number; posting?: boolean; readSync?: boolean; members?: boolean; media?: boolean };
 
 export async function fetchDesktopSignIns(session: unknown): Promise<DesktopSignIn[]> {
   const { client: convex, authSubject } = await client(session);

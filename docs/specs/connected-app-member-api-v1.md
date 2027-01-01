@@ -252,7 +252,8 @@ and `refresh_expires_in` (seconds remaining) to the exchange response.
 
 Where public configuration advertises `desktop_posting: true`, a separate
 browser approval with `desktop_posting=1`, `prompt=consent` and exactly
-`scope=member:read member:write` permits text posts and replies only. Neither
+`scope=member:read member:write` permits text posts and replies only, unless
+it also discloses [files, reactions and edits](#files-reactions-and-edits-on-the-mac). Neither
 duration allows other member writes or Guide access. Both are revocable under
 Account → Desktop sign-ins. A read-only approval can never be upgraded by
 exchange or refresh. Consent and exchange must identify the same membership.
@@ -382,6 +383,91 @@ There are no emails, account IDs, plans, notes or other communities.
 false for yourself, someone on hold, and a block in either direction. Sending
 is a separate approval: see the
 [Mac Inbox contract](mac-inbox-api-v1.md#first-messages).
+
+##### Files, reactions and edits on the Mac
+
+Where public configuration advertises `desktop_media: true`, the Mac can add
+`desktop_media=1` to an authorization with `access_type=offline` and
+`prompt=consent`. It goes with exactly `scope=member:read`, or the posting
+request above, and with or without `desktop_read_sync=1` and
+`desktop_members=1`. Any other shape is refused. There is no checkbox. The
+consent screen says this Mac can open files attached to posts and replies, and,
+with posting, that it can add files and reactions and edit what the member
+wrote. The requested scope does not change.
+
+When allowed, the exchange and every renewal include `community.slug` and a
+non-secret `media_id` naming this sign-in. An approval without it never gains
+it. Every other client is refused the file endpoints.
+
+Every thread and reply read by a registered Mac sign-in, with or without this
+approval, has two more fields, and `text` is exactly what was written: `""` for
+a message that is only files. Other clients keep their shape.
+
+```ts
+edited_at_ms: number | null  // the last edit of the words, here or in Studio
+has_files: boolean
+attachments?: {              // only with media_id
+  id: string; name: string; mime: string; size: number; width?: number; height?: number
+}[]
+```
+
+`attachments` can be empty while `has_files` is true, for an old file that
+Polynet holds no protected copy of. When an older Mac approval reads a
+files-only post, the preview says “Shared attachment” and omits the filenames.
+
+`GET /attachments/:id` returns the bytes as `application/octet-stream`, private
+and uncached, through the web edge only. It never redirects. Current access to
+the member's seat, the room and the message is checked before and after storage
+answers. Anything not readable now is 404 `resource_not_found`.
+
+`POST /attachments` takes the bytes as the body, a UUID `Idempotency-Key`,
+`Content-Type`, and these headers:
+
+| Header | Value |
+|---|---|
+| `X-Polynet-Posting-Id` | this approval's `posting_id` |
+| `X-Polynet-Channel-Id` | the channel's ID |
+| `X-Polynet-Root-Id` | the thread's ID, only for a file on a reply |
+| `X-Polynet-File-Name` | the name, percent-encoded, up to 255 UTF-16 units without path separators or control characters |
+
+It answers 201 `{attachment}`, or 200 with the same one when the key is sent
+again. The type is read from the bytes. Limits are those of Studio
+(`shared/communityAttachmentPolicy.ts`): 25 MiB an image, 50 MiB audio or
+video, 5 MiB anything else. Nothing is posted. An unsent file is deleted after
+30 minutes, and a person can have 16 unsent across all their devices.
+
+To send, add `attachment_ids` (up to 8, each once) to the posting request.
+`text` can then be `""`. Each file must come from the same approval, room and
+thread and be unsent, or nothing is posted. After a lost response, replay
+the identical send with its original key. Only a definitive 409
+`attachment_unavailable` allows the Mac to retry each upload under its
+existing key and send the resulting file IDs with that same message key.
+The server always checks for a completed message before checking for expired
+uploads.
+
+To react, add `posting_id` and `channel_id` to `POST /reactions`. A retry
+answers with the reactions as they are now.
+
+`POST /edits` takes exactly `{target_type, target_id, text, posting_id,
+channel_id, expected_edited_at_ms}` and answers with the whole thread or reply.
+`expected_edited_at_ms` is the `edited_at_ms` the member was looking at, `null`
+if never edited. Only the author can edit, and not what the Guide wrote for
+them. Files and existing mentions stay. New mentions, HTML tags and embedded
+images are refused, and an edit notifies no one. A message cannot be emptied or
+deleted here. A retry answers with the message as it is now.
+
+| Result | Meaning |
+|---|---|
+| 400 `invalid_request` | A missing, extra or malformed field or header, or a new mention in an edit |
+| 403 `insufficient_scope` | This sign-in did not disclose files, reactions and edits |
+| 403 `participation_denied` | Not the author, or the member cannot post here now |
+| 404 `resource_not_found` | Not readable now, or in another room than `channel_id` |
+| 409 `posting_approval_changed` | `posting_id` belongs to another approval. Reactions and edits say so on retries too |
+| 409 `edit_conflict` | Edited since `expected_edited_at_ms` |
+| 409 `attachment_unavailable` | A file is expired, already sent, or uploaded for somewhere else |
+| 409 `operation_in_progress` | The same upload is still running |
+| 413 `payload_too_large`, 415 `unsupported_media_type` | Over the limit, or an image type whose bytes are not one |
+| 429 `rate_limited` | Too many requests or unsent files |
 
 To renew, send JSON with only `grant_type: "refresh_token"`, `client_id`
 and `refresh_token` to `POST /apps/v1/oauth/token` from the registered
@@ -883,6 +969,9 @@ All paths below are relative to `/apps/v1/member`.
 | `GET /threads/:id/replies` | `member:read` | `P` | `Page<MemberReply>` |
 | `POST /threads/:id/replies` | `member:write` | `{text}` | `201 MemberReply` |
 | `POST /reactions` | `member:write` | `{target_type,target_id,emoji,on}` | `{target_type,target_id,reactions:MemberReaction[]}` |
+| `POST /edits` | [Files, reactions and edits on the Mac](#files-reactions-and-edits-on-the-mac) only | See there | `MemberThread` or `MemberReply` |
+| `POST /attachments` | [Files, reactions and edits on the Mac](#files-reactions-and-edits-on-the-mac) only | Bytes | `{attachment}` |
+| `GET /attachments/:id` | [Files, reactions and edits on the Mac](#files-reactions-and-edits-on-the-mac) only | None | Bytes |
 | `POST /channels/:slug/mark_read` | `member:write`, or [read sync on the Mac](#mentions-and-read-positions-on-the-mac) | `{through_at_ms?}` | `{advanced,seen_through_at_ms}` |
 | `GET /members` | [Members on the Mac](#members-and-profiles-on-the-mac) only | `P` | `Page<Member>` |
 | `GET /members/:member_id` | [Members on the Mac](#members-and-profiles-on-the-mac) only | None | `MemberProfile` |
@@ -909,7 +998,7 @@ All paths below are relative to `/apps/v1/member`.
 
 - Post and reply text must contain 1–8,000 characters after normalization. Existing bound is [communityInteractionBundlesCore.ts:123](../../convex/communityInteractionBundlesCore.ts:123).
 - Reactions use `target_type="root"|"reply"`, one supported emoji up to 32 characters and explicit boolean `on`.
-- Reject attachments, structured mentions, `@everybody` broadcasts, caller-selected authoring modes and arbitrary HTML in Phase 1 writes.
+- Outside the [Mac approval](#files-reactions-and-edits-on-the-mac), reject attachments. Everywhere, reject structured mentions, `@everybody` broadcasts, caller-selected authoring modes and arbitrary HTML in Phase 1 writes.
 - `through_at_ms` must be a safe nonnegative integer, bounded by current time and readable state.
 - Event timestamps require offsets. Default event window includes ongoing events and the next 30 days. Maximum requested window is 90 days.
 - Render Markdown using a safe renderer with an allowlist of link protocols. Never expose unpublished resource material or raw storage credentials.

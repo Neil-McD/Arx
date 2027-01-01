@@ -7,7 +7,7 @@ import {
   type CommunityTab,
   type SettingsPage,
 } from "./appShellNavigation";
-import { requestsDesktopMembers, requestsDesktopReadSync } from "./connectedAppMemberScopes";
+import { invalidDesktopChoice } from "./connectedAppMemberScopes";
 import { MAC_INBOX_CLIENT_ID, parseMacInboxAuthorize } from "./macInbox";
 
 export type CommunityKnowledgeView = "guide" | "brain" | "calls";
@@ -336,8 +336,7 @@ export function sanitizeOAuthAuthorizeReturnPath(
       return null;
     }
     if (expectedAppId && clientId !== expectedAppId) return null;
-    if (parsed.searchParams.has("desktop_read_sync") && !requestsDesktopReadSync(parsed.searchParams)) return null;
-    if (parsed.searchParams.has("desktop_members") && !requestsDesktopMembers(parsed.searchParams)) return null;
+    if (invalidDesktopChoice(parsed.searchParams)) return null;
     return `${parsed.pathname}${parsed.search}`;
   } catch {
     return null;

@@ -1,4 +1,5 @@
-
+import type { Doc, Id } from "./_generated/dataModel";
+import type { ChannelActor } from "./communityChannelAccess";
 import { normalizeIdValue } from "./communityCore";
 import { requireAttachmentUploadScope } from "./communityAttachmentUploads";
 import { COMMUNITY_ATTACHMENT_MAX_COUNT } from "../shared/communityAttachmentPolicy";
@@ -31,12 +32,22 @@ export type NormalizedInteractionAttachmentInput = {
   dataUrl?: string;
 };
 
+// The Mac uploads each file under its own key before the message exists. All
+// of one approval's keys share a prefix no other approval can produce.
+export const desktopUploadKey = (postingId: string, key = "") => `desktop:${postingId}:${key}`;
+
+// Set only by a trusted connected-app caller: claim files by that prefix, with
+// the narrower access of the actor who uploaded them.
+type DelegatedClaim = { stagedKey?: string; actor?: ChannelActor };
+
+const namesMessage = (row: any, args: DelegatedClaim & { messageKey: string }) => !!row.uploadMessageKey &&
+  (args.stagedKey ? row.uploadMessageKey.startsWith(args.stagedKey) : row.uploadMessageKey === args.messageKey.trim());
 
 // New writes accept only canonical claims. Metadata and storage handles are read
 // from the server-owned row.
 export async function resolveInteractionAttachmentClaims(args: {
   ctx: any; communityId: any; actorUserId: any; messageKey: string;
-  rootId?: any; attachments: Array<{ attachmentId: any }>;
+  rootId?: any; attachments: Array<{ attachmentId: any }>; stagedKey?: string;
 }): Promise<NormalizedInteractionAttachmentInput[]> {
   if (args.attachments.length > COMMUNITY_ATTACHMENT_MAX_COUNT) throw new Error("message_attachment_limit_exceeded");
   const seen = new Set<string>();
@@ -46,7 +57,7 @@ export async function resolveInteractionAttachmentClaims(args: {
     if (seen.has(String(input.attachmentId))) throw new Error("community_attachment_duplicate");
     seen.add(String(input.attachmentId));
     if (!row || !row.storageId || row.createdByUserId !== args.actorUserId || row.communityId !== args.communityId ||
-      !row.uploadMessageKey || row.uploadMessageKey !== args.messageKey.trim() ||
+      !namesMessage(row, args) ||
       String(row.uploadRootId ?? "") !== String(args.rootId ?? "") ||
       !["pending", "uploaded"].includes(row.status) ||
       (row.status === "pending" && (!row.uploadExpiresAt || row.uploadExpiresAt <= Date.now()))) {
@@ -61,7 +72,7 @@ export async function resolveInteractionAttachmentClaims(args: {
 export async function claimInteractionAttachmentsForTarget(args: {
   ctx: any; communityId: any; rootId?: any; replyId?: any;
   attachments: NormalizedInteractionAttachmentInput[]; actorUserId: any; nowMs: number; messageKey: string;
-}) {
+} & DelegatedClaim) {
   if (Boolean(args.rootId) === Boolean(args.replyId)) throw new Error("interaction_attachment_target_required");
   if (!args.attachments.length) return;
   const reply = args.replyId ? await args.ctx.db.get(args.replyId) : null;
@@ -71,12 +82,12 @@ export async function claimInteractionAttachmentsForTarget(args: {
   }
   const channel = await requireAttachmentUploadScope(args.ctx, {
     ownerId: args.actorUserId, communityId: args.communityId, channelId: root.channelId,
-    uploadRootId: reply ? root._id : undefined,
+    uploadRootId: reply ? root._id : undefined, actor: args.actor,
   });
   for (const input of args.attachments) {
     const row = input.attachmentId ? await args.ctx.db.get(input.attachmentId) : null;
     if (!row || row.createdByUserId !== args.actorUserId || row.communityId !== args.communityId ||
-      row.channelId !== channel._id || row.uploadMessageKey !== args.messageKey.trim() || !row.storageId ||
+      row.channelId !== channel._id || !namesMessage(row, args) || !row.storageId ||
       String(row.uploadRootId ?? "") !== String(reply ? root._id : "")) throw new Error("community_attachment_scope_mismatch");
     if (row.status === "uploaded" && row.rootId === args.rootId && row.replyId === args.replyId) continue;
     if (row.status !== "pending" || row.rootId || row.replyId || (row.uploadExpiresAt ?? 0) <= args.nowMs) {
@@ -86,6 +97,15 @@ export async function claimInteractionAttachmentsForTarget(args: {
       status: "uploaded", updatedAt: args.nowMs });
   }
 }
+
+// A reader can fetch this file by ID. Neither helper names a storage handle or URL.
+export const isStoredInChannel = (row: Doc<"communityInteractionAttachments">, channelId: Id<"communityChannels">) =>
+  row.status === "uploaded" && !!row.storageId && row.channelId === channelId;
+
+export const interactionFile = (row: Doc<"communityInteractionAttachments">) => ({
+  id: row._id, name: row.name, mime: row.mimeType ?? "application/octet-stream", size: row.sizeBytes,
+  ...(row.width && row.height ? { width: row.width, height: row.height } : {}),
+});
 
 type PreloadedAttachmentScope = {
   root?: { _id: any; communityId: any; channelId?: any } | null;
