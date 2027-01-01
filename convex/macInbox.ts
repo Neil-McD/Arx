@@ -18,10 +18,13 @@ import { loadAccountSetupStatusForUserId } from "./accountSetupCore";
 import { resolveUserIdForAuthenticatedRequest } from "./authActor";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { pairwiseMemberId } from "./connectedAppMemberAccess";
+import { ownDirectorySession, resolveDirectoryContact } from "./connectedAppMemberDirectory";
 import { isValidPkceVerifier, pkceS256Challenge } from "./connectedApps";
 import {
-  DM_MESSAGE_RATE_WINDOW_MS, MAX_DM_TEXT_CHARS, directConversationSummary, findExistingDirectMessageByClientMessageId,
-  markDirectConversationReadForUser, readDirectMessageRowsForUser, requireActiveUserParticipant, sendDirectMessageForUser,
+  DirectMessageRateLimitError, MAX_DM_TEXT_CHARS, canDirectMessageInCommunity, directConversationSummary,
+  findDirectConversationByUsers, findExistingDirectMessageByClientMessageId, markDirectConversationReadForUser,
+  readDirectMessageRowsForUser, requireActiveUserParticipant, requireDirectConversationSendAccess, sendDirectMessageForUser,
+  sendDirectMessageToTargetForUser,
   type DirectMessageConversationLike, type DirectMessageLike,
 } from "./directMessages";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
@@ -69,7 +72,7 @@ export const getMacInboxConsent = query({
 });
 
 export const approveMacInbox = mutation({
-  args: { authSubject: v.optional(v.string()), codeChallenge: v.string(), remember: v.boolean() },
+  args: { authSubject: v.optional(v.string()), codeChallenge: v.string(), remember: v.boolean(), start: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId: Id<"users"> = await resolveUserIdForAuthenticatedRequest({ ctx, authSubject: args.authSubject ?? null });
     if (!MAC_INBOX_CHALLENGE.test(args.codeChallenge)) throw new Error("mac_inbox_invalid_pkce");
@@ -83,6 +86,7 @@ export const approveMacInbox = mutation({
     const code = "pinc_" + randomHex();
     await ctx.db.insert("macInboxAuthCodes", {
       codeHash: await sha256Hex(code), userId, codeChallenge: args.codeChallenge, renewable: args.remember,
+      ...(args.start ? { canStart: true as const } : {}),
       expiresAt: now + CODE_TTL_MS, createdAt: now,
     });
     return { code };
@@ -97,7 +101,7 @@ export const listMyMacInboxSignIns = query({
     const rows = await ctx.db.query("macInboxGrants")
       .withIndex("by_user_active", q => q.eq("userId", userId).eq("revokedAt", undefined).gt("expiresAt", Date.now()))
       .order("desc").take(100);
-    return rows.map(row => ({ id: row._id, createdAt: row.createdAt, expiresAt: row.expiresAt }));
+    return rows.map(row => ({ id: row._id, createdAt: row.createdAt, expiresAt: row.expiresAt, ...(row.canStart ? { start: true } : {}) }));
   },
 });
 
@@ -130,6 +134,7 @@ async function issue(ctx: MutationCtx, grant: Doc<"macInboxGrants">, accessHash:
     expires_in: Math.min(MAC_INBOX_ACCESS_SECONDS, remaining),
     user: { id: await pairwiseMemberId(MAC_INBOX_CLIENT_ID, grant.userId), name: personName(profile.display_name) },
     approval_id: grant.approvalId,
+    ...(grant.canStart ? { can_start: true } : {}),
     ...(grant.renewable ? { refresh_expires_in: remaining } : {}),
   };
 }
@@ -147,6 +152,7 @@ export const exchangeMacInboxCodeInternal = internalMutation({
     const grantId = await ctx.db.insert("macInboxGrants", {
       userId: code.userId, approvalId: crypto.randomUUID(), renewable: code.renewable, accessIssuedAt: now, createdAt: now,
       expiresAt: now + (code.renewable ? MAC_INBOX_REMEMBER_SECONDS : MAC_INBOX_ACCESS_SECONDS) * 1000,
+      ...(code.canStart ? { canStart: code.canStart } : {}),
     });
     return await issue(ctx, (await ctx.db.get(grantId))!, args.accessHash, args.refreshHash, now);
   },
@@ -215,7 +221,7 @@ async function resolveViewer(ctx: QueryCtx, tokenHash: string) {
     return { error: "expired" } as const;
   }
   if (!await accountAllowed(ctx, grant.userId)) return { error: "account_unavailable" } as const;
-  return { userId: grant.userId, approvalId: grant.approvalId };
+  return { userId: grant.userId, approvalId: grant.approvalId, canStart: grant.canStart === true };
 }
 
 // ---- Messages
@@ -328,6 +334,26 @@ export const markMacInboxReadInternal = internalMutation({
   },
 });
 
+// Too long is refused, never cut.
+function messageText(raw: string) {
+  if (raw.length > MAX_DM_TEXT_CHARS) return { error: "message_too_long" } as const;
+  return raw.trim() || { error: "invalid_request" } as const;
+}
+
+// One ID from the Mac is one message, whichever conversation it landed in.
+const findSent = (ctx: QueryCtx, senderUserId: Id<"users">, clientMessageId: string) =>
+  ctx.db.query("dmMessages").withIndex("by_sender_clientMessageId",
+    q => q.eq("senderUserId", senderUserId).eq("clientMessageId", clientMessageId)).first();
+
+// Studio's own refusals, as this API says them.
+function sendRefusal<Denied extends string>(error: unknown, denied: Denied) {
+  if (error instanceof DirectMessageRateLimitError) {
+    return { error: "rate_limited", retryAfterMs: Math.max(1000, error.retryAfterMs),
+      ...(error.kind === "conversation" ? { scope: "new_conversations" as const } : {}) } as const;
+  }
+  return error instanceof Error && error.message === "dm_conversation_access_required" ? { error: denied } : null;
+}
+
 export const replyFromMacInboxInternal = internalMutation({
   args: {
     tokenHash: v.string(), conversationId: v.string(), text: v.string(), approvalId: v.string(), clientMessageId: v.string(),
@@ -337,15 +363,13 @@ export const replyFromMacInboxInternal = internalMutation({
     if (viewer.error !== undefined) return viewer;
     const conversation = await activeConversation(ctx, viewer.userId, args.conversationId);
     if (!conversation) return { error: "conversation_not_found" } as const;
-    if (args.text.length > MAX_DM_TEXT_CHARS) return { error: "message_too_long" } as const;
-    const text = args.text.trim();
-    if (!text) return { error: "invalid_request" } as const;
+    const text = messageText(args.text);
+    if (typeof text !== "string") return text;
 
     // A reply that already landed is returned as it is, whatever has changed
     // since: a new approval, a block, or the end of the last shared community.
     const receipt = { ctx, conversationId: conversation._id, senderUserId: viewer.userId, clientMessageId: args.clientMessageId };
-    const sent = await ctx.db.query("dmMessages").withIndex("by_sender_clientMessageId",
-      q => q.eq("senderUserId", viewer.userId).eq("clientMessageId", args.clientMessageId)).first();
+    const sent = await findSent(ctx, viewer.userId, args.clientMessageId);
     if (sent) {
       const message = macMessage(sent, viewer.userId);
       if (sent.conversationId !== conversation._id || message.text !== text || message.has_files || message.via_ai) {
@@ -359,16 +383,86 @@ export const replyFromMacInboxInternal = internalMutation({
       await sendDirectMessageForUser(ctx, viewer.userId, { conversationId: conversation._id, text, clientMessageId: args.clientMessageId });
     } catch (error) {
       // Both are refused before anything is written.
-      const code = error instanceof Error ? error.message : "";
-      if (code === "dm_conversation_access_required") return { error: "send_denied" } as const;
-      if (code !== "dm_rate_limited") throw error;
-      const counter = await ctx.db.query("dmRateCounters")
-        .withIndex("by_user_kind", q => q.eq("userId", viewer.userId).eq("kind", "message")).first();
-      const retryAfterMs = Math.max(1000, (counter?.windowStartMs ?? Date.now()) + DM_MESSAGE_RATE_WINDOW_MS - Date.now());
-      return { error: "rate_limited", retryAfterMs } as const;
+      const refusal = sendRefusal(error, "send_denied");
+      if (!refusal) throw error;
+      return refusal;
     }
     const message = await findExistingDirectMessageByClientMessageId(receipt);
     if (!message) throw new Error("dm_message_create_failed");
     return { data: { message: macMessage(message, viewer.userId) } };
+  },
+});
+
+// ---- Someone in a community's member directory. Both name them by the
+// directory sign-in, membership and app-specific ID the Mac was given
+// (connectedAppMemberDirectory.ts); none of these is an account ID.
+
+const contactArgs = { directoryId: v.string(), memberId: v.string(), pairwiseUserId: v.string() };
+
+// The conversation these two already have, if the person could write in it now.
+// Opening a profile's Message creates nothing.
+export const contactFromMacInboxInternal = internalQuery({
+  args: { tokenHash: v.string(), ...contactArgs },
+  handler: async (ctx, args) => {
+    const viewer = await resolveViewer(ctx, args.tokenHash);
+    if (viewer.error !== undefined) return viewer;
+    if (!viewer.canStart) return { error: "start_not_allowed" } as const;
+    const contact = await resolveDirectoryContact(ctx, viewer.userId, args);
+    if (contact.error !== undefined) return contact;
+    if (!await canDirectMessageInCommunity(ctx, viewer.userId, contact.targetId, contact.communityId)) {
+      return { error: "message_not_allowed" } as const;
+    }
+    const conversation = await findDirectConversationByUsers(ctx, viewer.userId, contact.targetId);
+    const open = conversation && await requireDirectConversationSendAccess({ ctx, conversation, viewerUserId: viewer.userId })
+      .then(() => true, error => { if (sendRefusal(error, "message_not_allowed")) return false; throw error; });
+    return { data: { conversation_id: open ? String(conversation._id) : null } };
+  },
+});
+
+// Only this sends, and only it can begin a conversation: the conversation and
+// its first message are one transaction.
+export const startFromMacInboxInternal = internalMutation({
+  args: { tokenHash: v.string(), ...contactArgs, text: v.string(), approvalId: v.string(), clientMessageId: v.string() },
+  handler: async (ctx, args) => {
+    const viewer = await resolveViewer(ctx, args.tokenHash);
+    if (viewer.error !== undefined) return viewer;
+    if (!viewer.canStart) return { error: "start_not_allowed" } as const;
+    const text = messageText(args.text);
+    if (typeof text !== "string") return text;
+
+    // As with a reply, a message that already landed is returned as it is. The
+    // sign-in it named may have ended since; it only says which app's ID for
+    // the recipient to compare.
+    const sent = await findSent(ctx, viewer.userId, args.clientMessageId);
+    if (sent) {
+      const session = await ownDirectorySession(ctx, viewer.userId, args.directoryId);
+      if (!session) return { error: "directory_unavailable" } as const;
+      const peer = (await ctx.db.query("dmParticipants")
+        .withIndex("by_conversation", q => q.eq("conversationId", sent.conversationId)).collect())
+        .find(row => row.userId && row.userId !== viewer.userId);
+      const message = macMessage(sent, viewer.userId);
+      if (!peer?.userId || await pairwiseMemberId(session.appId, peer.userId) !== args.pairwiseUserId ||
+          message.text !== text || message.has_files || message.via_ai) return { error: "idempotency_key_conflict" } as const;
+      return { data: { conversation_id: String(sent.conversationId), message } };
+    }
+    if (args.approvalId !== viewer.approvalId) return { error: "approval_changed" } as const;
+    const contact = await resolveDirectoryContact(ctx, viewer.userId, args);
+    if (contact.error !== undefined) return contact;
+    const { targetId, communityId } = contact;
+    const target = await ctx.db.get(targetId);
+    if (!target || !await canDirectMessageInCommunity(ctx, viewer.userId, targetId, communityId)) {
+      return { error: "message_not_allowed" } as const;
+    }
+    try {
+      await sendDirectMessageToTargetForUser(ctx, viewer.userId, target, { communityId, text, clientMessageId: args.clientMessageId });
+    } catch (error) {
+      // No conversation or message is written before either refusal.
+      const refusal = sendRefusal(error, "message_not_allowed");
+      if (!refusal) throw error;
+      return refusal;
+    }
+    const message = await findSent(ctx, viewer.userId, args.clientMessageId);
+    if (!message) throw new Error("dm_message_create_failed");
+    return { data: { conversation_id: String(message.conversationId), message: macMessage(message, viewer.userId) } };
   },
 });

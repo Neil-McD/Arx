@@ -14,7 +14,7 @@ import {
   stripShellVariantFromPathname,
 } from "../../../../shared/webAppRouteState";
 import { rememberAuthorization } from "../../../../shared/publicPlanJoin";
-import { parseConnectedAppScopes, requestsDesktopPosting, requestsDesktopReadSync, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
+import { parseConnectedAppScopes, requestsDesktopMembers, requestsDesktopPosting, requestsDesktopReadSync, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
 import { bindGlobalAttributionToCommunity } from "../../../../shared/distributionAttribution";
 import "./WebCommunityLandingPage.css";
 
@@ -63,6 +63,22 @@ function formatSessionDuration(seconds: number): string {
   return minutes === 1 ? "1 minute" : `${minutes} minutes`;
 }
 
+// What a Mac sign-in covers, before anyone allows it.
+export function DesktopAccessNote(props: { community: string; posting: boolean; members: boolean }) {
+  return (
+    <>
+      <p>
+        This Mac can save posts, replies, courses and events you can see.
+        {props.posting ? " It can post and reply as you. Messages you send offline are queued until you reconnect." : null}
+        {" "}End access in Settings → Account. Anything already copied stays on the Mac.
+      </p>
+      {props.members ? (
+        <p>It can also show you the member directory of {props.community} and the profiles people share there.</p>
+      ) : null}
+    </>
+  );
+}
+
 // Its own choice, apart from reading and posting. Unchecking it still signs in.
 export function DesktopReadSyncChoice(props: {
   community: string; checked: boolean; disabled: boolean; onChange: (checked: boolean) => void;
@@ -107,6 +123,8 @@ export function WebConnectedAppAuthorizePage() {
       invalidPosting: params.has("desktop_posting") && !requestsDesktopPosting(params),
       desktopReadSync: params.has("desktop_read_sync"),
       invalidReadSync: params.has("desktop_read_sync") && !requestsDesktopReadSync(params),
+      desktopMembers: params.has("desktop_members"),
+      invalidMembers: params.has("desktop_members") && !requestsDesktopMembers(params),
       duplicateScope: params.getAll("scope").length > 1,
       state: params.get("state"),
       prompt: String(params.get("prompt") ?? "").trim().toLowerCase(),
@@ -126,7 +144,7 @@ export function WebConnectedAppAuthorizePage() {
 
   const paramError = useMemo(() => {
     if (query.responseType !== "code") return "invalid_response_type";
-    if (query.invalidPosting || query.invalidReadSync || query.duplicateScope || !parseConnectedAppScopes(query.scope)) return "invalid_scope";
+    if (query.invalidPosting || query.invalidReadSync || query.invalidMembers || query.duplicateScope || !parseConnectedAppScopes(query.scope)) return "invalid_scope";
     if (!query.clientId) return "invalid_client";
     if (!query.redirectUri) return "invalid_redirect_uri";
     if (query.codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(query.codeChallenge)) {
@@ -175,6 +193,7 @@ export function WebConnectedAppAuthorizePage() {
       desktopRenewal: query.desktopRenewal,
       desktopPosting: query.desktopPosting,
       desktopReadSync: query.desktopReadSync,
+      desktopMembers: query.desktopMembers,
       clientId: query.clientId,
       redirectUri: query.redirectUri,
       codeChallenge: query.codeChallenge,
@@ -211,6 +230,7 @@ export function WebConnectedAppAuthorizePage() {
         desktopRenewal: Boolean(query.desktopRenewal && context.desktop_ttl_seconds && options?.remember),
         desktopPosting: query.desktopPosting,
         desktopReadSync: query.desktopReadSync && readSync,
+        desktopMembers: query.desktopMembers,
         clientId: query.clientId,
         redirectUri: context.redirect_uri,
         codeChallenge: query.codeChallenge,
@@ -383,11 +403,7 @@ export function WebConnectedAppAuthorizePage() {
               {query.desktopPosting ? "Read, post and reply on this Mac" : desktop ? "Read-only access on this Mac" : `Allow ${app.name} for ${formatSessionDuration(context.session_ttl_seconds)}`}
             </div>
             {desktop ? (
-              <p>
-                This Mac can save posts, replies, courses and events you can see.
-                {query.desktopPosting ? " It can post and reply as you. Messages you send offline are queued until you reconnect." : null}
-                {" "}End access in Settings → Account. Anything already copied stays on the Mac.
-              </p>
+              <DesktopAccessNote community={community.name} posting={query.desktopPosting} members={query.desktopMembers} />
             ) : <p>Read your membership, plan, and visible community content in {community.name}.</p>}
             {!query.desktopPosting && context.scopes.includes("member:write") ? (
               <p>

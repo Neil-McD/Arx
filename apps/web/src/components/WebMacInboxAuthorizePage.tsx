@@ -12,6 +12,8 @@ import "./WebCommunityLandingPage.css";
 
 export function MacInboxConsentCard(props: {
   consent: MacInboxConsent;
+  // The Mac also asked to send first messages.
+  start?: boolean;
   busy: boolean;
   error: string | null;
   onAllow: (remember: boolean) => void;
@@ -38,6 +40,9 @@ export function MacInboxConsentCard(props: {
         <p>Read and save a copy of all your direct messages, from every community.</p>
         <p>Mark messages as read on the web when you read them here.</p>
         <p>Reply as you in existing conversations. Replies written offline and queued with Send go out when you reconnect.</p>
+        {props.start ? (
+          <p>Send the first message as you to community members you’re allowed to message. Nothing is sent until you press Send.</p>
+        ) : null}
         <p className="cl-fine">
           Stop access in Settings → Account on the web. Saved messages stay on the Mac after access ends until you remove them in Personal Settings.
         </p>
@@ -118,7 +123,7 @@ export function WebMacInboxAuthorizePage() {
     setBusy(true);
     setError(null);
     try {
-      const { code } = await approveMacInbox(session, { codeChallenge: request.codeChallenge, remember });
+      const { code } = await approveMacInbox(session, { codeChallenge: request.codeChallenge, remember, ...(request.start ? { start: true } : {}) });
       window.location.assign(buildOAuthRedirectUrl(DESKTOP_CALLBACK, { code, state: request.state }));
     } catch (failure) {
       setError(approvalError(failure));
@@ -156,7 +161,7 @@ export function WebMacInboxAuthorizePage() {
               : <button type="button" className="cl-primary" onClick={() => window.location.reload()}>Try again</button>}
           </div>
         ) : consent ? (
-          <MacInboxConsentCard consent={consent} busy={busy} error={error}
+          <MacInboxConsentCard consent={consent} start={request.start} busy={busy} error={error}
             onAllow={remember => void allow(remember)} onCancel={cancel} onFinishSetup={finishSetup} />
         ) : (
           <div className="cl-card">

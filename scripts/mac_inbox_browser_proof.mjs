@@ -18,12 +18,14 @@ const session = { user, access_token: "fixture", expires_at: Math.floor(Date.now
 const engine = process.argv.includes("--webkit") ? webkit : chromium;
 const browser = await engine.launch();
 
-async function check(choice, channel) {
+async function check(choice, channel, start = false) {
+  const label = channel?.name ?? (start ? "first-" + choice : choice);
   const narrow = choice === "short";
   const params = channel ? { ...desktop,
+    ...(channel.members ? { desktop_members: "1" } : {}),
     ...(channel.prompt ? { desktop_read_sync: "1" } : {}),
     ...(channel.posting ? { scope: "member:read member:write", desktop_posting: "1" } : {}),
-  } : input;
+  } : start ? { ...input, start: "1" } : input;
   const entry = "/oauth/authorize?" + new URLSearchParams(params);
   const context = await browser.newContext({ viewport: narrow ? { width: 360, height: 680 } : { width: 1200, height: 780 }, serviceWorkers: "block" });
   await context.routeWebSocket("**/*", socket => socket.close());
@@ -81,7 +83,7 @@ async function check(choice, channel) {
     return route.fulfill({ status: 404, body: "" });
   });
   try {
-    const suffix = channel ? "&desktop_read_sync=1" : "&scope=member";
+    const suffix = channel?.members ? "&desktop_members=1" : channel ? "&desktop_read_sync=1" : start ? "&start=1" : "&scope=member";
     await page.goto(host + entry + (choice === "invalid" ? suffix : ""), { waitUntil: "commit" });
     const allow = page.getByRole("button", { name: /Allow for/ });
     if (choice === "login") {
@@ -94,6 +96,7 @@ async function check(choice, channel) {
     } else {
       if (channel) {
         await page.getByText(channel.posting ? "Read, post and reply on this Mac" : "Read-only access on this Mac", { exact: true }).waitFor();
+        assert.equal(await page.getByText(/member directory of Run Club/).count(), channel.members ? 1 : 0);
         const box = page.getByRole("checkbox", { name: "Sync what you’ve read on this Mac" });
         assert.equal(await box.count(), channel.prompt ? 1 : 0);
         if (channel.prompt) {
@@ -104,14 +107,17 @@ async function check(choice, channel) {
             assert.equal(await box.isChecked(), false);
           }
         }
-      } else await page.getByText(user.email, { exact: true }).waitFor();
+      } else {
+        await page.getByText(user.email, { exact: true }).waitFor();
+        assert.equal(await page.getByText(/Send the first message/).count(), start ? 1 : 0);
+      }
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       if (channel && choice === "long") {
         const short = page.getByRole("button", { name: "Allow for 4 hours only" });
         assert(await short.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight), "Both durations should be visible on a laptop");
       }
       if (process.env.MAC_INBOX_SHOTS && ["long", "short"].includes(choice))
-        await page.screenshot({ path: join(process.env.MAC_INBOX_SHOTS, engine.name() + "-" + (channel?.name ?? choice) + ".png"), fullPage: true });
+        await page.screenshot({ path: join(process.env.MAC_INBOX_SHOTS, engine.name() + "-" + label + ".png"), fullPage: true });
       if (choice === "setup") {
         assert.equal(await allow.count(), 0);
         await page.getByRole("button", { name: "Finish setup" }).click();
@@ -133,16 +139,17 @@ async function check(choice, channel) {
     if (channel && accepted) {
       assert.equal(approvals.length, 1);
       assert.equal(approvals[0].desktopReadSync, channel.sync || undefined);
+      assert.equal(approvals[0].desktopMembers, channel.members || undefined);
       assert.equal(approvals[0].desktopPosting, channel.posting || undefined);
       assert.equal(approvals[0].desktopRenewal, choice === "long" || undefined);
       assert.equal(approvals[0].scope, params.scope);
       assert.equal(approvals[0].codeChallenge, params.code_challenge);
-    } else assert.deepEqual(approvals, accepted ? [{ authSubject: user.id, codeChallenge: input.code_challenge, remember: !narrow }] : []);
+    } else assert.deepEqual(approvals, accepted ? [{ authSubject: user.id, codeChallenge: input.code_challenge, remember: !narrow, ...(start ? { start: true } : {}) }] : []);
     assert.deepEqual(redirects, accepted ? [{ code: "synthetic-code", state: input.state }] :
       choice === "cancel" ? [{ error: "access_denied", state: input.state }] : []);
     assert.deepEqual(unexpected, []);
     assert.deepEqual(crashes, []);
-    console.log(engine.name(), channel?.name ?? choice, "passed");
+    console.log(engine.name(), label, "passed");
   } catch (error) {
     console.error(choice, await page.locator("body").innerText(), unexpected, crashes);
     throw error;
@@ -157,5 +164,11 @@ try {
     }
   }
   await check("long", { name: "legacy" });
+  for (const choice of ["long", "short", "cancel", "login", "invalid", "verify", "setup"]) await check(choice, null, true);
+  for (const choice of ["long", "short", "cancel", "login", "invalid", "setup"]) {
+    await check(choice, { name: "members-" + choice, members: true, posting: true, prompt: true, sync: choice === "long" });
+  }
+  await check("long", { name: "members-read-only", members: true });
+  await check("short", { name: "members-posting", posting: true, members: true });
   for (const choice of ["login", "invalid", "cancel", "setup"]) await check(choice, { name: "channel-" + choice, prompt: true });
 } finally { await browser.close(); }

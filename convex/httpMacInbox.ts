@@ -15,13 +15,15 @@ const STATUS = {
   // 401 always means this sign-in or its account, never one conversation.
   token_required: 401, invalid_token: 401, expired: 401, revoked: 401, account_unavailable: 401,
   origin_denied: 403, send_denied: 403,
-  not_found: 404, conversation_not_found: 404,
+  // Never the Inbox sign-in itself: 403s about one person or one community's.
+  start_not_allowed: 403, directory_unavailable: 403, message_not_allowed: 403,
+  not_found: 404, conversation_not_found: 404, member_not_found: 404,
   idempotency_key_conflict: 409, approval_changed: 409,
   rate_limited: 429, too_early: 429,
   service_unavailable: 503,
 } as const;
 type Code = keyof typeof STATUS;
-type Result = { error: Code; retryAfterMs?: number } | { error?: undefined; data: unknown };
+type Result = { error: Code; retryAfterMs?: number; scope?: "new_conversations" } | { error?: undefined; data: unknown };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -31,13 +33,13 @@ function reply(status: number, payload: unknown, headers: Record<string, string>
   });
 }
 
-function refuse(code: Code, retryAfterMs?: number) {
-  return reply(STATUS[code], { error: { code } },
+function refuse(code: Code, retryAfterMs?: number, scope?: "new_conversations") {
+  return reply(STATUS[code], { error: { code, ...(scope ? { scope } : {}) } },
     retryAfterMs === undefined ? {} : { "retry-after": String(Math.max(1, Math.ceil(retryAfterMs / 1000))) });
 }
 
 const answer = (result: Result, status = 200) =>
-  result.error !== undefined ? refuse(result.error, result.retryAfterMs) : reply(status, result.data);
+  result.error !== undefined ? refuse(result.error, result.retryAfterMs, result.scope) : reply(status, result.data);
 
 const opaque = (prefix: string) => prefix + Array.from(crypto.getRandomValues(new Uint8Array(32)),
   byte => byte.toString(16).padStart(2, "0")).join("");
@@ -95,6 +97,7 @@ async function token(ctx: ActionCtx, req: Request) {
   return reply(200, {
     token_type: "PolynetInbox", scope: "inbox", access_token: access, expires_in: result.expires_in,
     user: result.user, approval_id: result.approval_id,
+    ...(result.can_start ? { can_start: true } : {}),
     ...(result.refresh_expires_in !== undefined ? { refresh_token: refresh, refresh_expires_in: result.refresh_expires_in } : {}),
   });
 }
@@ -121,10 +124,11 @@ async function route(ctx: ActionCtx, req: Request): Promise<Response> {
   if (isAccount && first === "revoke") return revoke(ctx, req);
 
   const isMatch = isAccount && first === "match";
+  const isContact = isAccount && (first === "contact" || first === "start");
   const isList = !post && first === "conversations" && id === undefined;
   const isConversation = first === "conversations" && MAC_INBOX_ID.test(id ?? "") && rest.length === 0 &&
     (post ? action === "read" || action === "reply" : action === "messages");
-  if (!isMatch && !isList && !isConversation) return refuse("not_found");
+  if (!isMatch && !isContact && !isList && !isConversation) return refuse("not_found");
 
   const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
   if (!bearer) return refuse("token_required");
@@ -161,6 +165,20 @@ async function route(ctx: ActionCtx, req: Request): Promise<Response> {
     return answer(await ctx.runQuery(internal.macInbox.matchMacInboxIdentityInternal, {
       tokenHash, clientId: body.client_id as string, pairwiseUserId: body.user_id as string,
     }));
+  }
+  if (isContact) {
+    const start = first === "start";
+    if (!hasExactly(body, ["directory_id", "member_id", "user_id", ...(start ? ["text", "approval_id", "client_message_id"] : [])]) ||
+        !MAC_INBOX_ID.test(body.directory_id as string) || !MAC_INBOX_ID.test(body.member_id as string) ||
+        !/^pusr_[a-f0-9]{32}$/.test(body.user_id as string) || !UUID.test(key)) return refuse("invalid_request");
+    const contact = {
+      tokenHash, directoryId: body.directory_id as string, memberId: body.member_id as string, pairwiseUserId: body.user_id as string,
+    };
+    if (!start) return answer(await ctx.runQuery(internal.macInbox.contactFromMacInboxInternal, contact));
+    if (!UUID.test(body.approval_id as string) || key !== body.client_message_id) return refuse("invalid_request");
+    return answer(await ctx.runMutation(internal.macInbox.startFromMacInboxInternal, {
+      ...contact, text: body.text as string, approvalId: body.approval_id as string, clientMessageId: key,
+    }), 201);
   }
   if (action === "read") {
     const throughSeq = body.through_seq;

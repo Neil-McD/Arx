@@ -326,6 +326,7 @@ async function oauthRequest(ctx: any, req: Request, revoke: boolean) {
     user: exchanged.user, access: exchanged.access,
     ...(exchanged.posting_id ? { posting_id: exchanged.posting_id } : {}),
     ...(exchanged.read_sync_id ? { read_sync_id: exchanged.read_sync_id } : {}),
+    ...(exchanged.directory_id ? { directory_id: exchanged.directory_id } : {}),
     ...(exchanged.community ? { community: exchanged.community } : {}),
     ...(exchanged.refresh_expires_in && refreshToken ? {
       refresh_token: refreshToken, refresh_expires_in: exchanged.refresh_expires_in,

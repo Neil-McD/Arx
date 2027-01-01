@@ -58,6 +58,7 @@ export async function rotateDesktopSession(ctx: MutationCtx, args: Rotation) {
     scope: current.actor.scopes.join(" "),
     ...(session.desktopPostingId ? { posting_id: session.desktopPostingId } : {}),
     ...(session.desktopReadSyncId ? { read_sync_id: session.desktopReadSyncId } : {}),
+    ...(session.desktopMembers ? { directory_id: String(session._id) } : {}),
     expires_in: Math.min(PUBLIC_MEMBER_SESSION_SECONDS, remaining),
     refresh_expires_in: remaining,
   };
@@ -79,6 +80,7 @@ export async function listDesktopSignIns(ctx: QueryCtx, args: { authSubject?: st
       id: row._id, app: app?.name ?? "Desktop app",
       ...(row.desktopPostingId ? { posting: true } : {}),
       ...(row.desktopReadSyncId ? { readSync: true } : {}),
+      ...(row.desktopMembers ? { members: true } : {}),
       community: (await ctx.db.get(row.communityId))?.name ?? "Community",
       createdAt: row.createdAt, expiresAt: row.expiresAt,
     };

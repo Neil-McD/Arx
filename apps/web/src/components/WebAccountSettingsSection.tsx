@@ -163,7 +163,7 @@ export function DesktopSignInRows(props: {
       <SettingsGroup label="Desktop sign-ins">
         {inboxes.map(row => (
           <SettingsRow key={row.id} label="PolyNet for Mac · Your messages"
-            help={`Read, mark read and reply in all your direct messages · ${dates(row)}`}>
+            help={`Read, mark read and reply in all your direct messages${row.start ? ", and message members first" : ""} · ${dates(row)}`}>
             <SettingsButton disabled={Boolean(busy)} onClick={() => props.onEndInbox(row.id)}>
               {busy === row.id ? "Stopping…" : "Sign out messages"}
             </SettingsButton>
@@ -171,7 +171,7 @@ export function DesktopSignInRows(props: {
         ))}
         {rows.map(row => (
           <SettingsRow key={row.id} label={`${row.app} · ${row.community}`}
-            help={`${desktopAccess(row)} · ${dates(row)}`}>
+            help={`${desktopAccess(row)}${row.members ? " · See members and profiles" : ""} · ${dates(row)}`}>
             <SettingsButton disabled={Boolean(busy)} onClick={() => props.onEndApp(row.id)}>
               {busy === row.id ? "Stopping…" : row.posting ? "Sign out Mac" : "Stop updates"}
             </SettingsButton>

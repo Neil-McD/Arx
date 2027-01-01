@@ -7,6 +7,7 @@ import { findReceipt, receiptScope } from "./polynetCanonicalReceipts";
 import { pairwiseMemberId, resolveConnectedMemberActor, type Credentials } from "./connectedAppMemberAccess";
 import { parseMemberRequest, type MemberRead, type MemberWrite } from "./connectedAppMemberRequest";
 import { issueCallHandoff, memberEvents, memberPods, memberPodsRead, memberRoomStatus } from "./connectedAppMemberCommunity";
+import { memberDirectory } from "./connectedAppMemberDirectory";
 import { memberPage } from "./connectedAppMemberPages";
 import { memberLearning, memberLearningRead, safeMemberUrl } from "./connectedAppMemberLearning";
 import { readMemberChanges } from "./communityChanges";
@@ -60,6 +61,10 @@ export async function readMemberThread(ctx: QueryCtx, communityId: Doc<"communit
   if (!interactionBelongsToChannel(root, channel)) return notFound();
   return { root, channel };
 }
+
+// The member directory belongs only to a Mac sign-in that disclosed it.
+const beyondDirectoryApproval = (auth: ResolvedMemberAuth, request: { route: string }) =>
+  (request.route === "members" || request.route === "member") && !(auth.desktop && auth.desktopMembers);
 
 type ResolvedMemberAuth = Extract<Awaited<ReturnType<typeof resolveConnectedMemberActor>>, { actor: unknown }>;
 
@@ -126,8 +131,11 @@ async function makeMemberContentReader(ctx: QueryCtx, auth: ResolvedMemberAuth) 
   const replyDto = async (row: Reply) => ({ ...await message(row), thread_id: row.rootId });
 
   async function read(request: MemberRead, secret: string) {
-    const pagination = await memberPage(actor, request, secret);
     const { route, target, limit, section } = request;
+    // A directory cursor is signed for the current owner, who is listed first.
+    const pagination = await memberPage(actor, route === "members" ? { ...request, target: auth.community.ownerId } : request, secret);
+    if (route === "members") return await memberDirectory(ctx, actor, auth.community).page(pagination);
+    if (route === "member") return await memberDirectory(ctx, actor, auth.community).profile(target);
     if (route === "changes") return await readMemberChanges(ctx, actor, channelActor, pagination);
     if (route === "characters") {
       const items = await listActiveCharactersForMember(ctx, communityId);
@@ -197,6 +205,7 @@ export async function connectedMemberContentRead(
   if (auth.error) return auth;
   const request = parseMemberRequest({ method: "GET", path: input.path, search: input.search, body: "", key: "" });
   if (!request || !("cursor" in request)) return { error: "invalid_request" } as const;
+  if (beyondDirectoryApproval(auth, request)) return { error: "insufficient_scope" } as const;
   if (!auth.app.memberCursorKey) {
     return { needsCursorKey: true as const, appDocId: auth.app._id };
   }
@@ -223,6 +232,7 @@ export async function executeMemberContent(ctx: MutationCtx,
   const { actor, community, app } = auth;
   const { communityId, userId, appId } = actor;
   const read = "cursor" in request;
+  if (beyondDirectoryApproval(auth, request)) return { error: "insufficient_scope" };
   // These approvals are narrower than a normal member:write grant. Both the
   // channel and the original approval are part of the receipt fingerprint.
   const posting = request.route === "post" || request.route === "reply" ? request.desktop : undefined;

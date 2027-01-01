@@ -100,7 +100,7 @@ const MAX_DM_CLIENT_MESSAGE_ID_CHARS = 64;
 const MAX_DM_BLOCK_SCAN_ROWS = 200;
 const DM_EMAIL_NOTIFY_DELAY_MS = 2 * 60 * 1000;
 const DM_MESSAGE_RATE_LIMIT = 25;
-export const DM_MESSAGE_RATE_WINDOW_MS = 60 * 1000;
+const DM_MESSAGE_RATE_WINDOW_MS = 60 * 1000;
 const DM_NEW_CONVERSATION_RATE_LIMIT = 15;
 const DM_NEW_CONVERSATION_RATE_WINDOW_MS = 60 * 60 * 1000;
 const DIRECT_CONVERSATION_KIND = "direct" as const;
@@ -220,47 +220,38 @@ async function listDirectMessageBlockedUserKeysForViewer(
   return keys;
 }
 
+// Callers that answer over HTTP can say when to try again.
+export class DirectMessageRateLimitError extends Error {
+  constructor(readonly retryAfterMs: number, readonly kind: "conversation" | "message") { super("dm_rate_limited"); }
+}
+
+// Check both allowances before spending either one. The Mac returns a
+// structured refusal from the transaction, so a caught error does not roll
+// back a counter already advanced for a message that never went out.
 async function enforceDirectMessageRateLimit(args: {
   ctx: any;
   userId: any;
-  kind: "message" | "conversation";
+  kind: "message" | "conversation" | "first";
 }): Promise<void> {
-  const limit = args.kind === "message" ? DM_MESSAGE_RATE_LIMIT : DM_NEW_CONVERSATION_RATE_LIMIT;
-  const windowMs =
-    args.kind === "message" ? DM_MESSAGE_RATE_WINDOW_MS : DM_NEW_CONVERSATION_RATE_WINDOW_MS;
-  const nowMs = Date.now();
-  const counter = (await args.ctx.db
-    .query("dmRateCounters" as any)
-    .withIndex("by_user_kind", (q: any) => q.eq("userId", args.userId).eq("kind", args.kind))
-    .first()) as DirectMessageRateCounterLike | null;
-  if (!counter) {
-    await args.ctx.db.insert("dmRateCounters" as any, {
-      userId: args.userId,
-      kind: args.kind,
-      windowStartMs: nowMs,
-      count: 1,
-      updatedAt: nowMs,
-    });
-    return;
+  const now = Date.now();
+  const kinds: ("message" | "conversation")[] = args.kind === "first" ? ["message", "conversation"] : [args.kind];
+  const changes = [];
+  for (const kind of kinds) {
+    const limit = kind === "message" ? DM_MESSAGE_RATE_LIMIT : DM_NEW_CONVERSATION_RATE_LIMIT;
+    const windowMs = kind === "message" ? DM_MESSAGE_RATE_WINDOW_MS : DM_NEW_CONVERSATION_RATE_WINDOW_MS;
+    const counter = (await args.ctx.db.query("dmRateCounters")
+      .withIndex("by_user_kind", (q: any) => q.eq("userId", args.userId).eq("kind", kind))
+      .first()) as DirectMessageRateCounterLike | null;
+    const start = Math.max(0, Math.floor(counter?.windowStartMs ?? 0));
+    const current = counter && now - start < windowMs;
+    const count = current ? Math.max(0, Math.floor(counter.count ?? 0)) : 0;
+    if (count >= limit) throw new DirectMessageRateLimitError(start + windowMs - now, kind);
+    changes.push({ kind, counter, data: { count: count + 1, windowStartMs: current ? start : now, updatedAt: now } });
   }
-  const windowStartMs = Math.max(0, Math.floor(counter.windowStartMs ?? 0));
-  const isSameWindow = nowMs - windowStartMs < windowMs;
-  if (!isSameWindow) {
-    await args.ctx.db.patch(counter._id, {
-      windowStartMs: nowMs,
-      count: 1,
-      updatedAt: nowMs,
-    });
-    return;
+  for (const { counter, kind, data } of changes) {
+    if (counter) await args.ctx.db.patch(counter._id, data);
+    else await args.ctx.db.insert("dmRateCounters", { userId: args.userId, kind, ...data });
   }
-  const count = Math.max(0, Math.floor(counter.count ?? 0));
-  if (count >= limit) {
-    throw new Error("dm_rate_limited");
-  }
-  await args.ctx.db.patch(counter._id, {
-    count: count + 1,
-    updatedAt: nowMs,
-  });
 }
 
 export async function requireDirectMessageRelationshipAccess(args: {
@@ -293,6 +284,21 @@ export async function requireDirectMessageRelationshipAccess(args: {
     throw new Error("dm_conversation_access_required");
   }
   return messageContextCommunityId;
+}
+
+// Whether one person may write to another as members of this community, by the
+// same rule a send applies. A block answers like any other lack of access.
+export async function canDirectMessageInCommunity(ctx: any, viewerUserId: any, targetUserId: any, communityId: any): Promise<boolean> {
+  if (normalizeIdValue(viewerUserId) === normalizeIdValue(targetUserId)) return false;
+  try {
+    await requireDirectMessageRelationshipAccess({
+      ctx, viewerUserId, targetUserId, preferredCommunityId: communityId, requiredCommunityId: communityId,
+    });
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message === "dm_conversation_access_required") return false;
+    throw error;
+  }
 }
 
 function normalizeRecipientSearch(raw: unknown): string {
@@ -1624,7 +1630,7 @@ export const sendDirectMessage = mutation({
   },
 });
 
-async function sendDirectMessageToTargetForUser(
+export async function sendDirectMessageToTargetForUser(
   ctx: any,
   viewerUserId: any,
   targetUser: UserRow,
@@ -1654,11 +1660,9 @@ async function sendDirectMessageToTargetForUser(
       };
     }
   }
-  await enforceDirectMessageRateLimit({ ctx, userId: viewerUserId, kind: "message" });
-
   const isNewConversation = !conversation;
+  await enforceDirectMessageRateLimit({ ctx, userId: viewerUserId, kind: isNewConversation ? "first" : "message" });
   if (!conversation) {
-    await enforceDirectMessageRateLimit({ ctx, userId: viewerUserId, kind: "conversation" });
     const conversationId = await ctx.db.insert("dmConversations" as any, {
       kind: DIRECT_CONVERSATION_KIND,
       canonicalKey: buildDirectConversationCanonicalKey(viewerUserId, targetUser._id),

@@ -136,13 +136,19 @@ community context, and member interactions and autonomous community-agent author
 - The registered Mac sign-in may see which unseen posts tagged its member, as
   ids, times and flags for channels it can already read. Hidden, removed and
   moved posts are left out, and an owner gets no wider view.
+- **The member directory on the Mac is disclosed at consent.** Only a Mac
+  sign-in approved with it (`desktopMembers`) reads Members and profiles, with
+  Studio's member-facing rules and app-specific IDs. Earlier approvals never
+  gain it and no other connected app can ask for it.
 - **Each person controls their Mac Inbox.** PolyNet for Mac reads
   and answers direct messages only under that person's own approval for that
   Mac (`macInboxGrants`). Community credentials, connected apps and managers
   cannot obtain, see, use or end it, and it grants no community access. It
-  always asks, never starts a conversation, and sends under Studio's own
-  relationship, block and rate rules, checked again at each send. Words
-  approved under one approval are never sent under another.
+  always asks, and sends under Studio's own relationship, block and rate rules,
+  checked again at each send. Words approved under one approval are never sent
+  under another. It starts a conversation only if that approval disclosed it
+  (`canStart`), only with a first message the person sends, and only to someone
+  named by their own standing directory sign-in and still listed there.
 - Managed characters share the community Guide's funding and member permissions.
   The app, member, community and character identify a private conversation.
   Archiving a character blocks approval posts and tool access. Usage already

@@ -214,7 +214,10 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `directMessages` helpers for the person named by the grant. `httpMacInbox`
   serves `/apps/v1/inbox/*` and accepts only requests from
   `workers/polynet-edge/src/macInboxProxy.ts`, which allowlists the exact
-  routes and applies the connected-app rate limiters. **Settings → Account →
+  routes and applies the connected-app rate limiters. An approval with `start=1`
+  (`canStart`) can also find or start a conversation with someone from a
+  community's directory, resolved by
+  `connectedAppMemberDirectory.resolveDirectoryContact`. **Settings → Account →
   Desktop sign-ins** ends one. Tables: `macInboxAuthCodes`, `macInboxGrants`,
   `macInboxTokens` (hashes only), purged hourly once a grant's deadline passes.
 
@@ -593,10 +596,13 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `communityAttention.acknowledgeCommunityChatReadForUser`. Every registered
   Mac sign-in also gets `attention` on `GET /channels`: the shared read
   position and the unseen tags from `communityAttention.listUnseenRoomTags`.
+  `desktop_members=1` adds the member directory to the same consent
+  (`desktopMembers` on the session). `connectedAppMemberDirectory` serves
+  `GET /members` and `/members/:id` from the `communityMemberProfiles` rules.
 - **Connected app Member API** under `/apps/v1/member` supports both client kinds.
   `httpConnectedApps` checks headers and returns private, uncached JSON.
   `connectedApps.connectedAppMemberContentInternal` runs each request in a
-  single mutation. `connectedAppMemberRequest` validates 14 content GETs
+  single mutation. `connectedAppMemberRequest` validates 18 content GETs
   and seven POSTs. `connectedAppMemberPages` signs positions with a private
   per-app HMAC key bound to the user, community, route, target and filters.
   `connectedAppMemberContent` uses the `community_app` channel actor for

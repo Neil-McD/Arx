@@ -3,7 +3,7 @@ import { parseCommunityEventDateTimeInputValue } from "../shared/communityEventT
 import { MAX_INTERACTION_TEXT_CHARS } from "./communityInteractionBundlesCore";
 import { textContainsEverybodyMentionToken } from "./communityMentionBroadcasts";
 
-type ReadRoute = "changes" | "characters" | "channels" | "threads" | "thread" | "replies" | "courses" | "course" | "lessons" | "lesson" | "progress" | "pods" | "pod" | "events" | "event" | "room";
+type ReadRoute = "members" | "member" | "changes" | "characters" | "channels" | "threads" | "thread" | "replies" | "courses" | "course" | "lessons" | "lesson" | "progress" | "pods" | "pod" | "events" | "event" | "room";
 export type MemberRead = {
   route: ReadRoute;
   target: string;
@@ -24,6 +24,7 @@ export type MemberWrite =
 
 const paths = {
   GET: {
+    members: "members", "members/:": "member",
     changes: "changes", characters: "characters", pods: "pods", "pods/:": "pod", events: "events", "events/:": "event", "events/:/call_room": "room",
     channels: "channels", "channels/:/threads": "threads", "threads/:": "thread", "threads/:/replies": "replies",
     courses: "courses", "courses/:": "course", "courses/:/lessons": "lessons", "lessons/:": "lesson",
@@ -50,7 +51,7 @@ function readRequest(path: string, target: string, search: string): MemberRead |
   if (!Object.prototype.hasOwnProperty.call(paths.GET, path)) return null;
   const params = new URLSearchParams(search);
   const detail = route === "event" || route === "room";
-  const page = !detail && !["thread", "course", "lesson", "pod"].includes(route);
+  const page = !detail && !["thread", "course", "lesson", "pod", "member"].includes(route);
   const allowed = page ? ["cursor", "limit"] : [];
   if (route === "channels") allowed.push("section");
   if (route === "events") allowed.push("from", "to");

@@ -28,18 +28,20 @@ export function isMacInboxAuthorize(search: string): boolean {
   return new URLSearchParams(search).getAll("client_id").includes(MAC_INBOX_CLIENT_ID);
 }
 
-// The whole request is fixed except for the challenge and state. Anything
-// missing, repeated, changed or added makes it invalid.
-export function parseMacInboxAuthorize(search: string): { codeChallenge: string; state: string } | null {
+// The whole request is fixed except for the challenge, the state and `start=1`,
+// which asks to send first messages too. Anything else missing, repeated,
+// changed or added makes it invalid.
+export function parseMacInboxAuthorize(search: string): { codeChallenge: string; state: string; start?: true } | null {
   const params = new URLSearchParams(search);
   // Polynet's own login adds these when it returns here without a session.
   params.delete("error");
   params.delete("error_description");
   const codeChallenge = params.get("code_challenge") ?? "";
   const state = params.get("state") ?? "";
-  const names = [...Object.keys(FIXED), "code_challenge", "state"];
+  const start = params.has("start");
+  const names = [...Object.keys(FIXED), "code_challenge", "state", ...(start ? ["start"] : [])];
   if (Array.from(params.keys()).length !== names.length || names.some(name => params.getAll(name).length !== 1) ||
       Object.entries(FIXED).some(([name, value]) => params.get(name) !== value) ||
-      !MAC_INBOX_CHALLENGE.test(codeChallenge) || !/^[A-Za-z0-9_-]{32}$/.test(state)) return null;
-  return { codeChallenge, state };
+      (start && params.get("start") !== "1") || !MAC_INBOX_CHALLENGE.test(codeChallenge) || !/^[A-Za-z0-9_-]{32}$/.test(state)) return null;
+  return { codeChallenge, state, ...(start ? { start } : {}) };
 }

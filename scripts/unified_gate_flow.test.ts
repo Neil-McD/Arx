@@ -1,13 +1,14 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import { requestsDesktopPosting, requestsDesktopReadSync, requestsDesktopRenewal } from "../shared/connectedAppMemberScopes";
+import { requestsDesktopMembers, requestsDesktopPosting, requestsDesktopReadSync, requestsDesktopRenewal } from "../shared/connectedAppMemberScopes";
 import { selectInitialLandingPlanIndex } from "../apps/web/src/components/WebCommunityLandingPage";
 import { DesktopSignInRows } from "../apps/web/src/components/WebAccountSettingsSection";
 import { buildSetupReturnUrl, sanitizeOAuthAuthorizeReturnPath } from "../shared/webAppRouteState";
 import { normalizeReturnToPath } from "../workers/polynet-edge/src/cookies";
 import {
   buildOAuthRedirectUrl,
+  DesktopAccessNote,
   DesktopReadSyncChoice,
   isConnectedAppAuthorizePathname,
 } from "../apps/web/src/components/WebConnectedAppAuthorizePage";
@@ -78,6 +79,44 @@ test("read sync is asked for exactly, with read-only or with a valid posting req
   }
 });
 
+test("the member directory is asked for exactly, alone or beside a valid posting or read sync request", () => {
+  const alone = {
+    redirect_uri: "http://127.0.0.1:47615/connected", access_type: "offline",
+    scope: "member:read", prompt: "consent", desktop_members: "1",
+  };
+  const sync = { ...alone, desktop_read_sync: "1" };
+  const posting = { ...alone, scope: "member:read member:write", desktop_posting: "1" };
+  const path = (params: URLSearchParams) => "/oauth/authorize?" + new URLSearchParams([
+    ["response_type", "code"], ["client_id", "app_0123456789abcdef0123"], ...params]);
+  for (const fields of [alone, sync, posting, { ...posting, desktop_read_sync: "1" }]) {
+    const valid = new URLSearchParams(fields);
+    expect(requestsDesktopMembers(valid)).toBe(true);
+    expect(normalizeReturnToPath(path(valid))).toBe(path(valid));
+    expect(buildSetupReturnUrl({ kind: "oauth", path: path(valid) })).toBe(path(valid));
+    for (const [name, value] of Object.entries(fields)) {
+      const params = new URLSearchParams(fields);
+      params.append(name, value);
+      expect(requestsDesktopMembers(params), name).toBe(false);
+      expect(sanitizeOAuthAuthorizeReturnPath(path(params)), name).toBeNull();
+    }
+  }
+  for (const change of [{ scope: posting.scope }, { scope: "member:read guide:chat" }, { desktop_posting: "1" }, { desktop_read_sync: "0" },
+    { prompt: "none" }, { access_type: "online" }, { desktop_members: "true" }, { redirect_uri: "https://example.com/connected" }]) {
+    const params = new URLSearchParams({ ...alone, ...change });
+    expect(requestsDesktopMembers(params), JSON.stringify(change)).toBe(false);
+    expect(sanitizeOAuthAuthorizeReturnPath(path(params))).toBeNull();
+  }
+});
+
+test("consent says when a Mac may see members, and only then", () => {
+  const note = (posting: boolean, members: boolean) => renderToStaticMarkup(createElement(DesktopAccessNote, { community: "Run Club", posting, members }));
+  for (const posting of [false, true]) {
+    expect(note(posting, true)).toContain("the member directory of Run Club and the profiles people share there");
+    expect(note(posting, false)).not.toContain("member directory");
+    expect(note(posting, true).includes("post and reply as you")).toBe(posting);
+  }
+});
+
 test("read sync is a labelled choice of its own, and Settings names what each Mac may do", () => {
   const choice = (checked: boolean, disabled = false) => renderToStaticMarkup(createElement(DesktopReadSyncChoice,
     { community: "Run Club", checked, disabled, onChange() {} }));
@@ -92,6 +131,7 @@ test("read sync is a labelled choice of its own, and Settings names what each Ma
     inboxes: [], busy: null, error: false, onEndApp() {}, onEndInbox() {}, onRetry() {},
   }));
   expect(access({})).toContain("Read only ·");
+  expect(access({ members: true })).toContain("Read only · See members and profiles ·");
   expect(access({ readSync: true })).toContain("Read and sync what you’ve read ·");
   expect(access({ posting: true })).toContain("Read, post and reply ·");
   expect(access({ posting: true, readSync: true })).toContain("Read, post, reply and sync what you’ve read ·");

@@ -9,7 +9,7 @@ import { readEnv, type EdgeEnv } from "./env";
 
 const ID = "[A-Za-z0-9_-]{1,128}";
 const ROUTES: Array<[method: string, path: RegExp]> = [
-  ["POST", /^\/apps\/v1\/inbox\/(?:token|revoke|match)$/],
+  ["POST", /^\/apps\/v1\/inbox\/(?:token|revoke|match|contact|start)$/],
   ["GET", /^\/apps\/v1\/inbox\/conversations$/],
   ["GET", new RegExp(`^/apps/v1/inbox/conversations/${ID}/messages$`)],
   ["POST", new RegExp(`^/apps/v1/inbox/conversations/${ID}/(?:read|reply)$`)],

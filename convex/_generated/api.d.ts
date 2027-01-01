@@ -163,6 +163,7 @@ import type * as connectedAppDesktop from "../connectedAppDesktop.js";
 import type * as connectedAppMemberAccess from "../connectedAppMemberAccess.js";
 import type * as connectedAppMemberCommunity from "../connectedAppMemberCommunity.js";
 import type * as connectedAppMemberContent from "../connectedAppMemberContent.js";
+import type * as connectedAppMemberDirectory from "../connectedAppMemberDirectory.js";
 import type * as connectedAppMemberGuide from "../connectedAppMemberGuide.js";
 import type * as connectedAppMemberLearning from "../connectedAppMemberLearning.js";
 import type * as connectedAppMemberPages from "../connectedAppMemberPages.js";
@@ -435,6 +436,7 @@ declare const fullApi: ApiFromModules<{
   connectedAppMemberAccess: typeof connectedAppMemberAccess;
   connectedAppMemberCommunity: typeof connectedAppMemberCommunity;
   connectedAppMemberContent: typeof connectedAppMemberContent;
+  connectedAppMemberDirectory: typeof connectedAppMemberDirectory;
   connectedAppMemberGuide: typeof connectedAppMemberGuide;
   connectedAppMemberLearning: typeof connectedAppMemberLearning;
   connectedAppMemberPages: typeof connectedAppMemberPages;

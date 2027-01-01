@@ -130,6 +130,7 @@ export async function revokeCloudConnectedApp(params: AppsCall & { appId: string
 export async function fetchConnectedAppAuthorizeContext(params: {
   desktopPosting?: boolean;
   desktopReadSync?: boolean;
+  desktopMembers?: boolean;
   desktopRenewal?: boolean;
   session: unknown;
   clientId: string;
@@ -143,6 +144,7 @@ export async function fetchConnectedAppAuthorizeContext(params: {
     authSubject,
     ...(params.desktopPosting ? { desktopPosting: true } : {}),
     ...(params.desktopReadSync ? { desktopReadSync: true } : {}),
+    ...(params.desktopMembers ? { desktopMembers: true } : {}),
     ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
     clientId: params.clientId,
     redirectUri: params.redirectUri,
@@ -155,6 +157,7 @@ export async function fetchConnectedAppAuthorizeContext(params: {
 export async function approveConnectedAppAuthorization(params: {
   desktopPosting?: boolean;
   desktopReadSync?: boolean;
+  desktopMembers?: boolean;
   desktopRenewal?: boolean;
   session: unknown;
   clientId: string;
@@ -169,6 +172,7 @@ export async function approveConnectedAppAuthorization(params: {
     authSubject,
     ...(params.desktopPosting ? { desktopPosting: true } : {}),
     ...(params.desktopReadSync ? { desktopReadSync: true } : {}),
+    ...(params.desktopMembers ? { desktopMembers: true } : {}),
     ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
     clientId: params.clientId,
     redirectUri: params.redirectUri,
@@ -179,7 +183,7 @@ export async function approveConnectedAppAuthorization(params: {
   });
 }
 
-export type DesktopSignIn = { id: string; app: string; community: string; createdAt: number; expiresAt: number; posting?: boolean; readSync?: boolean };
+export type DesktopSignIn = { id: string; app: string; community: string; createdAt: number; expiresAt: number; posting?: boolean; readSync?: boolean; members?: boolean };
 
 export async function fetchDesktopSignIns(session: unknown): Promise<DesktopSignIn[]> {
   const { client: convex, authSubject } = await client(session);
@@ -202,14 +206,14 @@ export async function endDesktopSignIn(session: unknown, sessionId: string): Pro
 
 // The native Mac Inbox: a person's own account approval (convex/macInbox.ts).
 export type MacInboxConsent = { name: string | null; email: string | null; email_verified: boolean; setup_required: boolean };
-export type MacInboxSignIn = { id: string; createdAt: number; expiresAt: number };
+export type MacInboxSignIn = { id: string; createdAt: number; expiresAt: number; start?: boolean };
 
 export async function fetchMacInboxConsent(session: unknown): Promise<MacInboxConsent> {
   const { client: convex, authSubject } = await client(session);
   return await convex.query("macInbox:getMacInboxConsent" as any, { authSubject });
 }
 
-export async function approveMacInbox(session: unknown, params: { codeChallenge: string; remember: boolean }): Promise<{ code: string }> {
+export async function approveMacInbox(session: unknown, params: { codeChallenge: string; remember: boolean; start?: true }): Promise<{ code: string }> {
   const { client: convex, authSubject } = await client(session);
   return await convex.mutation("macInbox:approveMacInbox" as any, { authSubject, ...params });
 }

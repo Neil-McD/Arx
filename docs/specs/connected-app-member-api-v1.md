@@ -326,6 +326,63 @@ The approval and channel are checked again on retries. Any other write under
 read sync alone is refused. Clients without these fields keep the ordinary
 `mark_read` under `member:write`.
 
+##### Members and profiles on the Mac
+
+Where public configuration advertises `desktop_members: true`, the Mac can add
+`desktop_members=1` to an authorization with `access_type=offline` and
+`prompt=consent`. It goes with exactly `scope=member:read`, or the posting
+request above, and with or without `desktop_read_sync=1`. Any other shape is
+refused. The consent screen says this Mac can show the member directory and the
+profiles people share. There is no checkbox, and declining read sync on the
+same screen does not change it. Four hours and 30 days both work. The requested
+scope does not change.
+
+When allowed, the exchange and every renewal include `community.slug` and a
+non-secret `directory_id` naming this sign-in. It stays the same across
+renewals. An approval without it never gains it, and every other client is
+refused both endpoints with 403 `insufficient_scope`.
+
+`GET /apps/v1/member/members` returns `Page<Member>`, 1 to 50 at a time. The
+owner is first, then everyone listed in the order they joined. A page can be
+short or empty and still have a `next_cursor`. Continue until it is null. A
+cursor belongs to one viewer and one owner. After ownership moves it answers
+400 `invalid_cursor`, and the list starts again.
+
+```ts
+type Member = {
+  member_id: string          // the membership, or "owner"
+  user_id: string            // the same pusr_ ID as a channel author
+  name: string
+  role: "owner" | "admin" | "moderator" | "member"
+  you: boolean
+  working_on: string | null  // an approved goal
+  here_now: boolean
+  avatar_url: string | null
+  avatar_focus_x: number
+  avatar_focus_y: number
+  avatar_zoom: number
+}
+
+type MemberProfile = Member & {
+  handle: string | null
+  bio: string | null
+  links: { youtube: string; x: string; instagram: string }  // "" when absent
+  facts: { kind: string; label: string; body: string }[]
+  in_common: string[]
+  can_message: boolean
+}
+```
+
+`GET /apps/v1/member/members/:member_id` returns `MemberProfile`, or 404
+`resource_not_found` for anyone not listed now. Both use Studio's own rules
+(`communityMemberProfiles`): the newest membership must be active or on payment
+hold, and blocked people are left out. Only facts the person approved appear.
+There are no emails, account IDs, plans, notes or other communities.
+`can_message` applies the direct message rule within this community, so it is
+false for yourself, someone on hold, and a block in either direction. Sending
+is a separate approval: see the
+[Mac Inbox contract](mac-inbox-api-v1.md#first-messages).
+
 To renew, send JSON with only `grant_type: "refresh_token"`, `client_id`
 and `refresh_token` to `POST /apps/v1/oauth/token` from the registered
 origin. Renewal opens after three hours. An earlier attempt receives 429 and
@@ -827,6 +884,8 @@ All paths below are relative to `/apps/v1/member`.
 | `POST /threads/:id/replies` | `member:write` | `{text}` | `201 MemberReply` |
 | `POST /reactions` | `member:write` | `{target_type,target_id,emoji,on}` | `{target_type,target_id,reactions:MemberReaction[]}` |
 | `POST /channels/:slug/mark_read` | `member:write`, or [read sync on the Mac](#mentions-and-read-positions-on-the-mac) | `{through_at_ms?}` | `{advanced,seen_through_at_ms}` |
+| `GET /members` | [Members on the Mac](#members-and-profiles-on-the-mac) only | `P` | `Page<Member>` |
+| `GET /members/:member_id` | [Members on the Mac](#members-and-profiles-on-the-mac) only | None | `MemberProfile` |
 | `GET /courses` | `member:read` | `P` | `Page<MemberCourse>` |
 | `GET /courses/:id` | `member:read` | None | `MemberCourse` |
 | `GET /courses/:id/lessons` | `member:read` | `P` | `Page<MemberLessonSummary>` |

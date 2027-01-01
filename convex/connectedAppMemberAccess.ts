@@ -122,8 +122,9 @@ export async function resolveConnectedMemberSession(
   return resolveBinding(ctx, app, session, required, "bearer", readSync);
 }
 
-// Called only inside the refresh mutation after matching a one-use refresh
-// hash. Renewal may outlive the last bearer, never the original consent.
+// Whether the sign-in itself still stands, whatever the age of its bearer. Used
+// to renew it after matching a one-use refresh hash, and to check the one a
+// person's own Mac Inbox names. Neither may outlive the original consent.
 export async function resolveDesktopRenewal(
   ctx: QueryCtx, app: Doc<"connectedApps">, session: Doc<"connectedAppMemberSessions">,
 ) {
@@ -148,6 +149,7 @@ async function resolveBinding(
       return { error: "member_session_invalid" } as const;
     }
   }
+  if (session.desktopMembers && (issued === undefined || !validApprovalSeat(session))) return { error: "member_session_invalid" } as const;
   if (issued !== undefined && (!allowsDesktopGrant(app, session.redirectUri, session.scopes, !!session.desktopPostingId) ||
       issued < session.createdAt || issued > now)) return { error: "member_session_invalid" } as const;
   if (use === "renewal" && issued === undefined) return { error: "member_session_invalid" } as const;
@@ -193,6 +195,7 @@ async function resolveBinding(
     actor, community, user, access, app,
     desktop: allowsDesktopGrant(app, session.redirectUri, session.scopes, !!session.desktopPostingId),
     desktopPostingId: session.desktopPostingId, desktopReadSyncId: session.desktopReadSyncId,
+    desktopMembers: session.desktopMembers === true,
   };
 }
 

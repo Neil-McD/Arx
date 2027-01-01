@@ -28,6 +28,16 @@ export function requestsDesktopReadSync(params: URLSearchParams): boolean {
     (params.has("desktop_posting") ? requestsDesktopPosting(params) : exactly("scope", "member:read"));
 }
 
+// Seeing the member directory and profiles is another separate request. It adds
+// no scope, and is valid only if every other choice beside it is.
+export function requestsDesktopMembers(params: URLSearchParams): boolean {
+  const exactly = (name: string, value: string) =>
+    params.getAll(name).length === 1 && params.get(name) === value;
+  return requestsDesktopRenewal(params) && exactly("desktop_members", "1") && exactly("prompt", "consent") &&
+    (params.has("desktop_posting") ? requestsDesktopPosting(params) : exactly("scope", "member:read")) &&
+    (!params.has("desktop_read_sync") || requestsDesktopReadSync(params));
+}
+
 // Only an omitted scope is identity-only. Never silently discard a permission.
 export function parseConnectedAppScopes(scope?: string): ConnectedAppMemberScope[] | null {
   if (scope === undefined) return [];

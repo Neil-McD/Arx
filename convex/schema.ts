@@ -1778,9 +1778,18 @@ export default defineSchema({
       renewable: v.boolean(),
       // Chosen on the same consent screen, separately from posting.
       readSync: v.optional(v.boolean()),
+      members: v.optional(v.boolean()),
     })),
     // A read-only sign-in that may also move this member's read positions.
     desktopReadSync: v.optional(v.object({
+      membershipId: v.optional(v.id("communityMemberships")),
+      membershipActivationSequence: v.optional(v.number()),
+      ownerAtIssue: v.boolean(),
+      renewable: v.boolean(),
+      members: v.optional(v.boolean()),
+    })),
+    // Read-only with the member directory, and no read sync.
+    desktopMembers: v.optional(v.object({
       membershipId: v.optional(v.id("communityMemberships")),
       membershipActivationSequence: v.optional(v.number()),
       ownerAtIssue: v.boolean(),
@@ -1816,6 +1825,9 @@ export default defineSchema({
     // The separate approval to move this member's read positions. Also stable
     // across rotation, and present only when the member chose it at consent.
     desktopReadSyncId: v.optional(v.string()),
+    // This approval disclosed the member directory and profiles. Sign-ins from
+    // before it existed stay without it.
+    desktopMembers: v.optional(v.literal(true)),
     // Renewable desktop sessions have a fixed final expiry. Their current
     // bearer is still valid for at most four hours from its own issue time.
     desktopTokenIssuedAt: v.optional(v.number()),
@@ -1864,6 +1876,7 @@ export default defineSchema({
     userId: v.id("users"),
     codeChallenge: v.string(),
     renewable: v.boolean(),
+    canStart: v.optional(v.literal(true)),
     expiresAt: v.number(),
     usedAt: v.optional(v.number()),
     createdAt: v.number(),
@@ -1876,6 +1889,8 @@ export default defineSchema({
     // Names this approval to the Mac. Not a credential; stable across rotation.
     approvalId: v.string(),
     renewable: v.boolean(),
+    // This approval disclosed first messages. Absent: replies only.
+    canStart: v.optional(v.literal(true)),
     // Only the access token issued at this moment is current.
     accessIssuedAt: v.number(),
     createdAt: v.number(),
