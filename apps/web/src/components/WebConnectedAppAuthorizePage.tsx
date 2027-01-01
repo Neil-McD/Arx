@@ -14,7 +14,7 @@ import {
   stripShellVariantFromPathname,
 } from "../../../../shared/webAppRouteState";
 import { rememberAuthorization } from "../../../../shared/publicPlanJoin";
-import { parseConnectedAppScopes, requestsDesktopPosting, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
+import { parseConnectedAppScopes, requestsDesktopPosting, requestsDesktopReadSync, requestsDesktopRenewal } from "../../../../shared/connectedAppMemberScopes";
 import { bindGlobalAttributionToCommunity } from "../../../../shared/distributionAttribution";
 import "./WebCommunityLandingPage.css";
 
@@ -63,6 +63,25 @@ function formatSessionDuration(seconds: number): string {
   return minutes === 1 ? "1 minute" : `${minutes} minutes`;
 }
 
+// Its own choice, apart from reading and posting. Unchecking it still signs in.
+export function DesktopReadSyncChoice(props: {
+  community: string; checked: boolean; disabled: boolean; onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="cl-tile">
+      <label className="cl-choice">
+        <input type="checkbox" checked={props.checked} disabled={props.disabled}
+          onChange={event => props.onChange(event.target.checked)} aria-describedby="desktop-read-sync-note" />
+        <span>Sync what you’ve read on this Mac</span>
+      </label>
+      <p id="desktop-read-sync-note">
+        Reading a channel or pod in {props.community} here also marks it read for you in Polynet on your other devices.
+        This choice doesn’t add posting, replies or reactions. Uncheck it to keep reads on this Mac local.
+      </p>
+    </div>
+  );
+}
+
 export function WebConnectedAppAuthorizePage() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
@@ -71,6 +90,7 @@ export function WebConnectedAppAuthorizePage() {
   const [busy, setBusy] = useState(false);
   const [autoReturning, setAutoReturning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [readSync, setReadSync] = useState(true);
   const autoApprovedRef = useRef(false);
 
   const query = useMemo(() => {
@@ -85,6 +105,8 @@ export function WebConnectedAppAuthorizePage() {
       desktopRenewal: requestsDesktopRenewal(params),
       desktopPosting: params.has("desktop_posting"),
       invalidPosting: params.has("desktop_posting") && !requestsDesktopPosting(params),
+      desktopReadSync: params.has("desktop_read_sync"),
+      invalidReadSync: params.has("desktop_read_sync") && !requestsDesktopReadSync(params),
       duplicateScope: params.getAll("scope").length > 1,
       state: params.get("state"),
       prompt: String(params.get("prompt") ?? "").trim().toLowerCase(),
@@ -104,7 +126,7 @@ export function WebConnectedAppAuthorizePage() {
 
   const paramError = useMemo(() => {
     if (query.responseType !== "code") return "invalid_response_type";
-    if (query.invalidPosting || query.duplicateScope || !parseConnectedAppScopes(query.scope)) return "invalid_scope";
+    if (query.invalidPosting || query.invalidReadSync || query.duplicateScope || !parseConnectedAppScopes(query.scope)) return "invalid_scope";
     if (!query.clientId) return "invalid_client";
     if (!query.redirectUri) return "invalid_redirect_uri";
     if (query.codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(query.codeChallenge)) {
@@ -152,6 +174,7 @@ export function WebConnectedAppAuthorizePage() {
       session,
       desktopRenewal: query.desktopRenewal,
       desktopPosting: query.desktopPosting,
+      desktopReadSync: query.desktopReadSync,
       clientId: query.clientId,
       redirectUri: query.redirectUri,
       codeChallenge: query.codeChallenge,
@@ -187,6 +210,7 @@ export function WebConnectedAppAuthorizePage() {
         session,
         desktopRenewal: Boolean(query.desktopRenewal && context.desktop_ttl_seconds && options?.remember),
         desktopPosting: query.desktopPosting,
+        desktopReadSync: query.desktopReadSync && readSync,
         clientId: query.clientId,
         redirectUri: context.redirect_uri,
         codeChallenge: query.codeChallenge,
@@ -334,7 +358,7 @@ export function WebConnectedAppAuthorizePage() {
       ? formatSessionDuration(context.desktop_ttl_seconds) : null;
 
     return (
-      <div className="cl-card">
+      <div className={desktop ? "cl-card cl-mac" : "cl-card"}>
         <h1 className="cl-card-title">Sign in to {app.name}</h1>
         <p className="cl-card-note">
           Connected to <strong>{community.name}</strong>.{" "}
@@ -362,7 +386,7 @@ export function WebConnectedAppAuthorizePage() {
               <p>
                 This Mac can save posts, replies, courses and events you can see.
                 {query.desktopPosting ? " It can post and reply as you. Messages you send offline are queued until you reconnect." : null}
-                {" "}Stop {query.desktopPosting ? "access" : "30-day access"} in Settings → Account. Anything already copied stays on the Mac.
+                {" "}End access in Settings → Account. Anything already copied stays on the Mac.
               </p>
             ) : <p>Read your membership, plan, and visible community content in {community.name}.</p>}
             {!query.desktopPosting && context.scopes.includes("member:write") ? (
@@ -380,10 +404,13 @@ export function WebConnectedAppAuthorizePage() {
             <p className="cl-fine">{desktop ? "Returns to this Mac at " : "After approval, you’ll return to "}{new URL(context.redirect_uri).origin}.</p>
           </div>
         ) : null}
-        <div className="cl-tile">
-          <div className="cl-tile-label">Your status in {community.name}</div>
+        {query.desktopReadSync ? (
+          <DesktopReadSyncChoice community={community.name} checked={readSync} disabled={busy} onChange={setReadSync} />
+        ) : null}
+        <div className={desktop ? "cl-mac-status" : "cl-tile"}>
+          {!desktop && <div className="cl-tile-label">Your status in {community.name}</div>}
           <div className="cl-row">
-            <span>{user.display_name || user.email || "Your account"}</span>
+            <span>{desktop && "Signed in as "}{user.display_name || user.email || "Your account"}</span>
             <span className="cl-dim">
               {user.is_blocked
                 ? "Blocked"
@@ -464,7 +491,7 @@ export function WebConnectedAppAuthorizePage() {
       <header className="cl-top">
         <a href="/" className="cl-brand">Polynet</a>
       </header>
-      <main style={{ maxWidth: 440, margin: query.desktopRenewal ? "8px auto 24px" : "64px auto 48px", padding: "0 20px" }}>
+      <main style={{ maxWidth: query.desktopRenewal ? 552 : 440, margin: query.desktopRenewal ? "8px auto 24px" : "64px auto 48px", padding: "0 20px" }}>
         {renderCard()}
       </main>
     </div>

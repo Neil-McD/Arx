@@ -35,7 +35,7 @@ test("a founder enables an empty community and a member discovers the exact read
     desktop: { ...first, communityUrl: "https://www.polynet.ai/c/club" },
   });
   expect(await (await discover()).json()).toMatchObject({
-    client_id: first.appId, redirect_urls: [redirectUri], desktop_posting: true,
+    client_id: first.appId, redirect_urls: [redirectUri], desktop_posting: true, desktop_read_sync: true,
   });
   expect(await t.run(ctx => ctx.db.query("connectedAppMemberSessions").collect())).toEqual([]);
   const request = { ...auth, clientId: first.appId, redirectUri, scope: read, desktopRenewal: true };
@@ -506,4 +506,305 @@ test("re-entry can recover a visible receipt but cannot publish an old send or c
   await t.run(ctx => ctx.db.patch(prior.id, { status: "deleted" }));
   expect((await write(next.member_token, body)).status).toBe(404);
   expect(await t.run(ctx => ctx.db.query("communityInteractionRoots").collect())).toHaveLength(2);
+});
+
+const uuid4 = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+async function syncingMac() {
+  const f = await postingMac();
+  const { t, member, oauth, grant, desktopAuth, communityId, userId, ownerId, general, write } = f;
+  const auth = { ...desktopAuth, desktopReadSync: true };
+  async function sync(more: object = {}, subject = member) {
+    const { code } = await subject.mutation(consent, { ...auth, ...more });
+    const res = await oauth(grant(code));
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+  const mark = (token: string, body: object, key: string = crypto.randomUUID(), slug = "general") =>
+    write(token, body, key, "channels/" + slug + "/mark_read");
+  async function say(more: object = {}) {
+    return t.run(ctx => ctx.db.insert("communityInteractionRoots", {
+      communityId, channelId: general, actorType: "human", actorUserId: ownerId, kind: "discussion",
+      idempotencyKey: crypto.randomUUID(), visibilityScope: "community", status: "live", contentSummary: "Private words", replyCount: 0,
+      reactionSummary: [], createdAt: Date.now(), updatedAt: Date.now(), ...more,
+    } as any));
+  }
+  async function tag(fields: object) {
+    return t.run(ctx => ctx.db.insert("communityInteractionMentions", {
+      communityId, channelId: general, mentionKind: "user", mentionedUserId: userId, notifyState: "pending",
+      createdAt: Date.now(), updatedAt: Date.now(), ...fields,
+    } as any));
+  }
+  const cursors = () => t.run(ctx => ctx.db.query("communityReadCursors").collect());
+  return { ...f, syncAuth: auth, sync, mark, say, tag, cursors };
+}
+
+test.each([[false, false], [false, true], [true, false], [true, true]])(
+  "read sync is its own approval (posting %s, remember %s)", async (posting, remember) => {
+    const { member, syncAuth, sync, refresh, advance, t } = await syncingMac();
+    const more = { desktopRenewal: remember, ...(posting ? { desktopPosting: true, scope: postingScopes } : {}) };
+    expect(await member.query(authorize, { ...syncAuth, ...more })).toMatchObject({ already_approved: false });
+    const mac = await sync(more);
+    expect(mac).toMatchObject({ scope: posting ? postingScopes : read, community: { slug: "club" }, expires_in: 14400 });
+    expect(mac.read_sync_id).toMatch(uuid4);
+    expect(mac.posting_id).not.toBe(mac.read_sync_id);
+    expect("posting_id" in mac).toBe(posting);
+    expect("refresh_token" in mac).toBe(remember);
+    const { signIns } = await member.query(list, {});
+    expect(signIns).toHaveLength(1);
+    expect(signIns[0]).toMatchObject({ readSync: true, expiresAt: Date.now() + (remember ? month : 4 * hour) });
+    expect("posting" in signIns[0]).toBe(posting);
+    expect(JSON.stringify(signIns)).not.toContain(mac.read_sync_id);
+    // A remembered choice here must never approve another app request quietly.
+    expect(await member.query(authorize, { ...syncAuth, ...more, desktopReadSync: false, desktopPosting: false, desktopRenewal: false }))
+      .toMatchObject({ already_approved: false });
+    if (!remember) {
+      expect(await t.run(ctx => ctx.db.query("connectedAppDesktopRefreshTokens").collect())).toEqual([]);
+      return;
+    }
+    advance(4 * hour);
+    expect(await (await refresh(mac.refresh_token)).json()).toMatchObject({
+      read_sync_id: mac.read_sync_id, scope: mac.scope, refresh_expires_in: (month - 4 * hour) / 1000,
+      ...(posting ? { posting_id: mac.posting_id } : {}),
+    });
+  },
+);
+
+test("an approval without read sync never gains it, at exchange, renewal or beside a newer sign-in", async () => {
+  const { member, auth, desktopAuth, syncAuth, oauth, grant, refresh, advance, sync, mark, general, say } = await syncingMac();
+  const macs = [];
+  for (const old of [desktopAuth, auth]) {
+    const { code } = await member.mutation(consent, old);
+    const mac = await (await oauth({ ...grant(code), desktop_read_sync: "1", read_sync_id: crypto.randomUUID() })).json();
+    expect(mac.member_token).toBeTruthy();
+    expect(mac).not.toHaveProperty("read_sync_id");
+    macs.push(mac);
+  }
+  const newer = await sync();
+  advance(4 * hour);
+  await say();
+  for (const mac of macs) {
+    expect((await refresh(mac.refresh_token, { desktop_read_sync: "1" })).status).toBe(400);
+    const next = await (await refresh(mac.refresh_token)).json();
+    expect(next).not.toHaveProperty("read_sync_id");
+    const response = await mark(next.member_token, { through_at_ms: Date.now(), channel_id: general, read_sync_id: newer.read_sync_id });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "insufficient_scope" } });
+  }
+  for (const bad of [{ ...syncAuth, scope: postingScopes }, { ...syncAuth, redirectUri: origin + "/" },
+    { ...syncAuth, scope: read + " guide:chat" }]) {
+    expect(await member.query(authorize, bad)).toMatchObject({ ok: false, error: "invalid_scope" });
+    await expect(member.mutation(consent, bad)).rejects.toThrow("oauth_invalid_scope");
+  }
+});
+
+test.each([false, true])("read sync consent is bound to the approving seat (remember %s)", async remember => {
+  const { member, syncAuth, oauth, grant, t, membershipId, sync, mark, general, say } = await syncingMac();
+  const mac = await sync({ desktopRenewal: remember });
+  const { code } = await member.mutation(consent, { ...syncAuth, desktopRenewal: remember });
+  await t.run(ctx => ctx.db.patch(membershipId, { activationSequence: 2 }));
+  expect((await oauth(grant(code))).status).toBe(400);
+  await say();
+  const body = { through_at_ms: Date.now(), channel_id: general, read_sync_id: mac.read_sync_id };
+  expect((await mark(mac.member_token, body)).status).toBe(401);
+  await t.run(ctx => ctx.db.patch(membershipId, { activationSequence: 0.5 }));
+  await expect(member.mutation(consent, syncAuth)).rejects.toThrow("oauth_member_access_denied");
+});
+
+test("a read-only Mac with read sync moves one channel forward, and can write nothing else", async () => {
+  const { sync, mark, write, say, general, readChannels, cursors, advance } = await syncingMac();
+  const mac = await sync();
+  const token = mac.member_token;
+  const first = Date.now();
+  const root = await say();
+  advance(1000);
+  await say();
+  const latest = Date.now();
+  const body = { through_at_ms: first, channel_id: general, read_sync_id: mac.read_sync_id };
+  const malformed = [{}, { through_at_ms: first }, { ...body, through_at_ms: undefined }, { ...body, channel_id: undefined },
+    { ...body, read_sync_id: undefined }, { ...body, through_at_ms: 0 }, { ...body, through_at_ms: 1.5 }, { ...body, through_at_ms: "1" },
+    { ...body, channel_id: "" }, { ...body, read_sync_id: "yes" }, { ...body, posting_id: mac.read_sync_id }];
+  for (const [index, bad] of malformed.entries()) {
+    // The two ordinary shapes are valid requests this approval doesn't cover.
+    expect((await mark(token, bad)).status, JSON.stringify(bad)).toBe(index < 2 ? 403 : 400);
+  }
+  const wrong = await mark(token, { ...body, read_sync_id: crypto.randomUUID() });
+  expect(wrong.status).toBe(403);
+  expect(await wrong.json()).toMatchObject({ error: { code: "read_sync_approval_changed" } });
+  expect((await mark(token, { ...body, channel_id: "another-channel" })).status).toBe(404);
+  const post = { text: "No", channel_id: general, posting_id: mac.read_sync_id };
+  for (const [path, data] of [["channels/general/threads", post], [`threads/${root}/replies`, post],
+    ["reactions", { target_type: "root", target_id: root, emoji: "👍", on: true }], ["lessons/any/progress", { done: true }],
+    ["pods/any/request_join", {}], ["guide/turns", { text: "Hi" }]] as const) {
+    expect((await write(token, data, "other", path)).status, path).toBe(403);
+  }
+  expect(await cursors()).toEqual([]);
+
+  const result = async (response: Promise<Response>) => { const r = await response; expect(r.status).toBe(200); return r.json(); };
+  expect(await result(mark(token, body, "one"))).toEqual({ advanced: true, seen_through_at_ms: first });
+  expect((await readChannels(token)).items[0]).toMatchObject({ unread: true, can_post: false,
+    attention: { seen_through_at_ms: first, latest_from_others_at_ms: latest } });
+  expect(await result(mark(token, { ...body, through_at_ms: Number.MAX_SAFE_INTEGER }))).toEqual({ advanced: true, seen_through_at_ms: latest });
+  expect(await result(mark(token, body))).toEqual({ advanced: false, seen_through_at_ms: latest });
+  // A retry reports its own outcome and never moves the position back.
+  expect(await result(mark(token, body, "one"))).toEqual({ advanced: true, seen_through_at_ms: first });
+  expect((await mark(token, { ...body, through_at_ms: latest }, "one")).status).toBe(409);
+  expect((await readChannels(token)).items[0]).toMatchObject({ unread: false, attention: { seen_through_at_ms: latest } });
+  expect(await cursors()).toHaveLength(1);
+});
+
+test("a replayed mark needs the same approval and channel, and ends with the sign-in", async () => {
+  const { t, member, communityId, sync, mark, say, general, advance, refresh, cursors } = await syncingMac();
+  const mac = await sync();
+  await say();
+  const body = { through_at_ms: Date.now(), channel_id: general, read_sync_id: mac.read_sync_id };
+  expect((await mark(mac.member_token, body, "kept")).status).toBe(200);
+  const other = await sync();
+  expect((await mark(other.member_token, body, "kept")).status).toBe(403);
+  advance(4 * hour);
+  expect((await mark(mac.member_token, body, "kept")).status).toBe(401);
+  const next = await (await refresh(mac.refresh_token)).json();
+  expect(await (await mark(next.member_token, body, "kept")).json()).toEqual({ advanced: true, seen_through_at_ms: body.through_at_ms });
+  // The same address now names a different room.
+  const old = await t.run(ctx => ctx.db.insert("communityChannels", { communityId, slug: "crew", name: "Crew", position: 1,
+    accessMode: "all_members", status: "active", postingPolicy: "members", createdAt: 1, updatedAt: 1 }));
+  await say({ channelId: old });
+  const crew = { ...body, through_at_ms: Date.now(), channel_id: old };
+  expect((await mark(next.member_token, crew, "crew", "crew")).status).toBe(200);
+  await t.run(async ctx => {
+    await ctx.db.patch(old, { slug: "old-crew" });
+    await ctx.db.insert("communityChannels", { communityId, slug: "crew", name: "Crew", position: 2,
+      accessMode: "all_members", status: "active", postingPolicy: "members", createdAt: 1, updatedAt: 1 });
+  });
+  for (const key of ["crew", "again"]) expect((await mark(next.member_token, crew, key, "crew")).status).toBe(404);
+  const before = await cursors();
+  const row = (await member.query(list, {})).signIns.find(item => item.expiresAt === mac.refresh_expires_in * 1000 + body.through_at_ms);
+  await member.mutation(stop, { sessionId: row!.id });
+  expect((await mark(next.member_token, body, "kept")).status).toBe(401);
+  expect(await cursors()).toEqual(before);
+});
+
+test("an ordinary app keeps its own mark_read and channel shape, without the desktop fields", async () => {
+  const { t, app, mint, member, say, general } = await syncingMac();
+  const headers = { authorization: "Bearer " + app.secret, "x-polynet-member-token": await mint(member, app, postingScopes) };
+  await say();
+  const mark = (body: object, key: string) => t.fetch("/apps/v1/member/channels/general/mark_read", { method: "POST",
+    headers: { ...headers, "content-type": "application/json", "idempotency-key": key }, body: JSON.stringify(body) });
+  const { items } = await (await t.fetch("/apps/v1/member/channels", { headers })).json();
+  expect(items[0]).toMatchObject({ unread: true });
+  expect(items[0]).not.toHaveProperty("attention");
+  const body = { through_at_ms: Date.now(), channel_id: general, read_sync_id: crypto.randomUUID() };
+  expect((await mark(body, "desktop")).status).toBe(400);
+  expect(await (await mark({}, "ordinary")).json()).toEqual({ advanced: true, seen_through_at_ms: Date.now() });
+});
+
+test.each(["four hours", "thirty days", "posting"])("an existing %s approval sees who tagged it, by reference only", async kind => {
+  const { t, owner, member, begin, signIn, readChannels, communityId, general, userId, ownerId, say, advance, mark } = await syncingMac();
+  vi.stubEnv("ARX_AUTH_BRIDGE_SECRET", "edge-secret");
+  const mac = kind === "posting" ? await signIn() : await begin(member, kind === "thirty days");
+  const compose = (subject: typeof owner, args: object) => subject.mutation(api.communityInteractions.createCommunityInteractionComposerMessage,
+    { communityId, channelId: general, idempotencyKey: crypto.randomUUID(), ...args } as any);
+  const start = Date.now();
+  const mine = (await compose(member, { text: "My question" })).interaction.root_id;
+  advance(1000);
+  const named = (await compose(owner, { text: "@member secret plan", mentions: [{ userId }] })).interaction.root_id;
+  advance(1000);
+  const answer = (await compose(owner, { rootId: mine, text: "An answer" })).interaction;
+  advance(1000);
+  const all = (await compose(owner, { text: "@everybody hello", mentions: [{ roleKey: "everybody" }] })).interaction.root_id;
+  const broadcast = await t.run(ctx => ctx.db.query("communityMentionBroadcasts").first());
+  await t.mutation(internal.communityMentionBroadcasts.processQueuedCommunityMentionBroadcastsInternal,
+    { broadcastId: broadcast!._id, nowMs: Date.now() });
+  const page = await readChannels(mac.member_token);
+  const id = expect.any(String);
+  expect(page.items[0].attention).toEqual({ seen_through_at_ms: 0, latest_from_others_at_ms: start + 3000, mentions: [
+    { id, root_id: all, reply_id: null, created_at_ms: start + 3000, everybody: true, reply: false },
+    { id, root_id: mine, reply_id: answer.reply_id, created_at_ms: start + 2000, everybody: false, reply: true },
+    { id, root_id: named, reply_id: null, created_at_ms: start + 1000, everybody: false, reply: false },
+  ] });
+  for (const hidden of ["secret plan", "An answer", userId, ownerId]) expect(JSON.stringify(page)).not.toContain(hidden);
+  const headers = { origin, authorization: "Bearer " + mac.member_token, "x-arx-auth-bridge-secret": "edge-secret" };
+  expect(await (await t.fetch("/apps/v1/member/channels", { headers })).json()).toEqual(page);
+  // Studio's read position is the same one.
+  await member.mutation(api.communityAttention.acknowledgeCommunityChatRead, { communityId, channelId: general, throughAtMs: start + 2000 });
+  expect((await readChannels(mac.member_token)).items[0].attention).toMatchObject({ seen_through_at_ms: start + 2000, mentions: [{ root_id: all }] });
+  await say({ actorUserId: userId, createdAt: start + 4000 });
+  expect((await readChannels(mac.member_token)).items[0]).toMatchObject({ latest_activity_at_ms: start + 4000,
+    attention: { latest_from_others_at_ms: start + 3000 } });
+  expect((await mark(mac.member_token, { through_at_ms: 1 })).status).toBe(403);
+});
+
+test("marking a room read on the Mac clears its tags in Studio too", async () => {
+  const { member, communityId, sync, mark, say, tag, general, readChannels } = await syncingMac();
+  const mac = await sync();
+  await tag({ rootId: await say() });
+  const home = async () => (await member.query(api.communityAttention.listMyHomeTags, { communityId })).lines.length;
+  expect(await home()).toBe(1);
+  expect((await readChannels(mac.member_token)).items[0].attention.mentions).toHaveLength(1);
+  await mark(mac.member_token, { through_at_ms: Date.now(), channel_id: general, read_sync_id: mac.read_sync_id });
+  expect(await home()).toBe(0);
+  expect((await readChannels(mac.member_token)).items[0]).toMatchObject({ unread: false, attention: { mentions: [] } });
+});
+
+test("tags the Mac may not see are left out: taken down, moved, suppressed, your own, or someone else's", async () => {
+  const { t, communityId, ownerId, userId, begin, readChannels, say, tag, general } = await syncingMac();
+  const mac = await begin();
+  const other = await t.run(ctx => ctx.db.insert("communityChannels", { communityId, slug: "crew", name: "Crew", position: 1,
+    accessMode: "all_members", status: "active", postingPolicy: "members", createdAt: 1, updatedAt: 1 }));
+  const reply = (rootId: string, more: object = {}) => t.run(ctx => ctx.db.insert("communityInteractionReplies", {
+    communityId, channelId: general, rootId, seq: 1, idempotencyKey: crypto.randomUUID(), actorType: "human", actorUserId: ownerId, status: "live", visibilityScope: "community",
+    contentSummary: "Words", reactionSummary: [], createdAt: Date.now(), updatedAt: Date.now(), ...more,
+  } as any));
+  const live = await say();
+  const hidden = await say({ status: "hidden" });
+  const moved = await say({ channelId: other });
+  const cases: Record<string, object> = {
+    hidden: { rootId: hidden }, deleted: { rootId: await say({ status: "deleted" }) }, staff: { rootId: await say({ visibilityScope: "admin" }) },
+    moved: { rootId: moved }, "under a hidden post": { replyId: await reply(hidden) }, "under a moved post": { replyId: await reply(moved) },
+    "hidden reply": { replyId: await reply(live, { status: "hidden" }) }, mismatched: { rootId: live, replyId: await reply(moved) },
+    suppressed: { rootId: live, notifyState: "suppressed" }, own: { rootId: await say({ actorUserId: userId }) },
+    "someone else": { rootId: live, mentionedUserId: ownerId }, "without a post": {},
+  };
+  const found = async () => (await readChannels(mac.member_token)).items.flatMap((item: any) => item.attention.mentions);
+  for (const [name, fields] of Object.entries(cases)) {
+    const id = await tag(fields);
+    expect(await found(), name).toEqual([]);
+    await t.run(ctx => ctx.db.delete(id));
+  }
+  // A tag from before channels existed still belongs to General.
+  const legacy = await say({ channelId: undefined });
+  for (const notifyState of ["pending", "sent", "read"]) await tag({ channelId: undefined, rootId: legacy, notifyState });
+  expect((await found()).map((item: any) => item.root_id)).toEqual([legacy, legacy, legacy]);
+});
+
+test("a pod's tags need a seat in it, even for the owner, and one busy room stays bounded", async () => {
+  const { t, communityId, owner, ownerId, userId, membershipId, begin, say, tag, advance, general } = await syncingMac();
+  const { pod, seat } = await t.run(async ctx => {
+    const pod = await ctx.db.insert("communityChannels", { communityId, slug: "pod", name: "Pod", position: 1, accessMode: "restricted",
+      status: "active", postingPolicy: "members", createdAt: 1, updatedAt: 1 });
+    const seat = await ctx.db.insert("communityChannelParticipants", { communityId, channelId: pod, principalKey: "user:" + userId, membershipId,
+      membershipActivationSequence: 1, status: "active", createdByUserId: ownerId, createdAt: 1, updatedAt: 1 });
+    return { pod, seat };
+  });
+  const rootId = await say({ channelId: pod });
+  const byMember = await say({ channelId: pod, actorUserId: userId });
+  await tag({ channelId: pod, rootId });
+  await tag({ channelId: pod, rootId: byMember, mentionedUserId: ownerId });
+  const pods = async (token: string) => (await (await t.fetch("/apps/v1/member/channels?section=private", {
+    headers: { origin, authorization: "Bearer " + token } })).json()).items;
+  const mac = await begin();
+  expect(await pods(mac.member_token)).toMatchObject([{ id: pod, attention: { mentions: [{ root_id: rootId }] } }]);
+  expect(await pods((await begin(owner)).member_token)).toEqual([]);
+  await t.run(ctx => ctx.db.patch(seat, { status: "revoked" }));
+  expect(await pods(mac.member_token)).toEqual([]);
+
+  const times: number[] = [];
+  for (let i = 0; i < 18; i++) {
+    advance(10);
+    times.push(Date.now());
+    await tag({ rootId: await say(), notifyState: ["pending", "sent", "read"][i % 3] });
+  }
+  const shared = await (await t.fetch("/apps/v1/member/channels", { headers: { origin, authorization: "Bearer " + mac.member_token } })).json();
+  const room = shared.items.find((item: any) => item.id === general);
+  expect(room.attention.mentions.map((item: any) => item.created_at_ms)).toEqual(times.reverse().slice(0, 10));
 });

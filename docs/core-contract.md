@@ -119,13 +119,23 @@ community context, and member interactions and autonomous community-agent author
 ### Connected app authority
 
 - A renewable desktop sign-in requires explicit browser consent, S256 PKCE,
-  the registered loopback callback and exactly `member:read`. A code for a
+  the registered loopback callback and exactly `member:read`, or both member
+  scopes for a posting approval. A code for a
   short sign-in cannot be upgraded. Recheck the original account, app, seat,
   community and current permissions for renewal and for each content request.
 - Rotate the bearer and renewal credential together. Store hashes only and
   keep the original consent deadline. Reuse of a spent renewal or a member
   stopping their own sign-in ends both credentials for that sign-in. Ending
   access prevents further reads. It cannot erase an existing offline copy.
+- **Read sync on the Mac is the member's own choice.** Consent asks for it
+  apart from reading and posting, and unchecking it still signs in. The
+  approval (`desktopReadSyncId`) moves only that member's read position,
+  forward only, in a channel they can read now, and names both the approval
+  and the channel each time, retries included. It adds no scope. An older or
+  unchecked approval never gains it at exchange or renewal.
+- The registered Mac sign-in may see which unseen posts tagged its member, as
+  ids, times and flags for channels it can already read. Hidden, removed and
+  moved posts are left out, and an owner gets no wider view.
 - **Each person controls their Mac Inbox.** PolyNet for Mac reads
   and answers direct messages only under that person's own approval for that
   Mac (`macInboxGrants`). Community credentials, connected apps and managers
@@ -146,7 +156,7 @@ community context, and member interactions and autonomous community-agent author
 ## Current product rules (configurable, not invariant)
 
 - Public connected apps get at most four hours per bearer. A member can
-  explicitly allow read-only desktop renewals for up to 30 days. Confidential
+  explicitly allow desktop renewals for up to 30 days. Confidential
   app sessions retain their eight-hour limit.
 - Each connected app can run one queued or running Guide turn per member and
   community. An unanswered approval holds only its own thread.

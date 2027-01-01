@@ -2,7 +2,12 @@ import { communityWideEvents } from "./communityEventAudience";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { resolveMentionRecipientSource } from "./communityNotificationAccess";
-import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import {
+  communityInteractionEvidenceSourceIsReadable,
+  resolveCommunityInteractionEvidenceSource,
+} from "./communityInteractionEvidenceCore";
 import {
   type CommunityMemberSettingsLike,
   type CommunityResourceModuleLike,
@@ -923,6 +928,46 @@ export const listMyCommunityRailAttention = query({
 // How many of the newest tags of you Home looks through. Tags are indexed by
 // who was tagged, so this never reads the community's posts.
 const HOME_TAGS_SCAN_LIMIT = 40;
+
+// How many unseen tags of you one room reports to the Mac.
+const ROOM_TAGS_MAX = 10;
+
+// The same tags Home counts (by name, @everybody, and replies to you), for one
+// room the caller has already authorized for this actor. Newer than the shared
+// read position only. Each source is checked against this room itself, so a
+// delegated app never inherits an owner's wider view and a hidden, removed or
+// moved post says nothing. Identifiers and flags only, never words or names.
+export async function listUnseenRoomTags(
+  ctx: QueryCtx, communityId: Id<"communities">, userId: Id<"users">, channel: CommunityChannelLike, seenThroughAt: number,
+) {
+  // General also holds rows written before channels existed.
+  const channelIds = channel.systemRole === "general" && channel._id ? [channel._id, undefined] : [channel._id];
+  const rows = (await Promise.all(channelIds.flatMap(channelId =>
+    (["pending", "sent", "read"] as const).map(notifyState => ctx.db.query("communityInteractionMentions")
+      .withIndex("by_mentionedUser_community_channel_notifyState_createdAt", q =>
+        q.eq("mentionedUserId", userId).eq("communityId", communityId).eq("channelId", channelId)
+          .eq("notifyState", notifyState).gt("createdAt", seenThroughAt))
+      .order("desc").take(MENTION_SOURCE_SCAN_LIMIT))))).flat()
+    .sort((a, b) => b.createdAt - a.createdAt || a._id.localeCompare(b._id));
+  const tags = [];
+  for (const mention of rows) {
+    if (tags.length >= ROOM_TAGS_MAX) break;
+    if (mention.mentionKind !== "user" || !(mention.replyId ?? mention.rootId)) continue;
+    const source = await resolveCommunityInteractionEvidenceSource({
+      ctx, communityId, objectType: mention.replyId ? "reply" : "root", objectId: mention.replyId ?? mention.rootId,
+    });
+    if (!source || !communityInteractionEvidenceSourceIsReadable(source) ||
+        (mention.rootId && mention.rootId !== source.root._id) ||
+        !interactionBelongsToChannel(source.root, channel) || !interactionBelongsToChannel(source.row, channel) ||
+        normalizeIdValue(source.row.actorUserId) === normalizeIdValue(userId)) continue;
+    tags.push({
+      id: String(mention._id), root_id: String(source.root._id),
+      reply_id: mention.replyId ? String(mention.replyId) : null, created_at_ms: mention.createdAt,
+      everybody: Boolean(mention.sourceBroadcastId), reply: Boolean(mention.replyNotification),
+    });
+  }
+  return tags;
+}
 
 // Home's tag lines (shared/communityHomeTags.ts): every tag of this person in
 // this community they haven't seen, by the dots' own rule. A tag counts only

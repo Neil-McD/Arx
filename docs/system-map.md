@@ -577,8 +577,8 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   `POST /apps/v1/oauth/revoke` idempotently ends the caller app’s session.
   Expiry is enforced on every request and an hourly job purges expired rows.
 - **PolyNet for Mac** uses the public flow with the registered
-  `http://127.0.0.1:47615/connected` callback, exactly `member:read` and
-  `access_type=offline`. `WebConnectedAppAuthorizePage` offers four hours
+  `http://127.0.0.1:47615/connected` callback, `access_type=offline` and
+  exactly `member:read`, or both member scopes with `desktop_posting=1`. `WebConnectedAppAuthorizePage` offers four hours
   or 30 days. Only the longer choice binds renewal to the authorization code.
   `connectedAppDesktop` rotates both token hashes in one mutation, using
   `connectedAppMemberAccess` for the same authority checks as a read. The
@@ -587,6 +587,12 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   are purged by the hourly session job. Reuse stops that sign-in.
   `WebAccountSettingsSection` lists a member’s own renewable sign-ins and
   can stop updates on each independently. Offline content stays on the Mac.
+  `desktop_read_sync=1` adds a separate checkbox to that consent. When
+  checked, the session gets its own `desktopReadSyncId`, which permits only
+  `POST /channels/:slug/mark_read` for the named channel through
+  `communityAttention.acknowledgeCommunityChatReadForUser`. Every registered
+  Mac sign-in also gets `attention` on `GET /channels`: the shared read
+  position and the unseen tags from `communityAttention.listUnseenRoomTags`.
 - **Connected app Member API** under `/apps/v1/member` supports both client kinds.
   `httpConnectedApps` checks headers and returns private, uncached JSON.
   `connectedApps.connectedAppMemberContentInternal` runs each request in a

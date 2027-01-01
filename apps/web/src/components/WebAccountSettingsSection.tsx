@@ -144,6 +144,11 @@ function DesktopSignIns({ session }: { session: NonNullable<SessionLike> }) {
     onEndApp={id => void revoke(id, endDesktopSignIn)} onEndInbox={id => void revoke(id, endMacInboxSignIn)} />;
 }
 
+function desktopAccess(row: DesktopSignIn) {
+  if (row.posting) return row.readSync ? "Read, post, reply and sync what you’ve read" : "Read, post and reply";
+  return row.readSync ? "Read and sync what you’ve read" : "Read only";
+}
+
 export function DesktopSignInRows(props: {
   rows: DesktopSignIn[]; inboxes: MacInboxSignIn[]; busy: string | null; error: boolean;
   onEndApp: (id: string) => void; onEndInbox: (id: string) => void; onRetry: () => void;
@@ -166,7 +171,7 @@ export function DesktopSignInRows(props: {
         ))}
         {rows.map(row => (
           <SettingsRow key={row.id} label={`${row.app} · ${row.community}`}
-            help={`${row.posting ? "Read, post and reply" : "Read only"} · ${dates(row)}`}>
+            help={`${desktopAccess(row)} · ${dates(row)}`}>
             <SettingsButton disabled={Boolean(busy)} onClick={() => props.onEndApp(row.id)}>
               {busy === row.id ? "Stopping…" : row.posting ? "Sign out Mac" : "Stop updates"}
             </SettingsButton>

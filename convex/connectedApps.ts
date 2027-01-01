@@ -33,7 +33,7 @@ import { heldTiers } from "./communityHeldTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import {
   pairwiseMemberId, connectedMemberBinding, connectedMemberMe, connectedMemberMeRead,
-  memberSessionSeconds, memberCredentialArgs, allowsBrowserOrigin, allowsDesktopGrant, validPostingSeat, DESKTOP_SIGN_IN_SECONDS,
+  memberSessionSeconds, memberCredentialArgs, allowsBrowserOrigin, allowsDesktopGrant, validApprovalSeat, DESKTOP_SIGN_IN_SECONDS,
 } from "./connectedAppMemberAccess";
 import { rotateDesktopSession, listDesktopSignIns, revokeDesktopSignIn } from "./connectedAppDesktop";
 import { connectedMemberContent, connectedMemberContentRead } from "./connectedAppMemberContent";
@@ -518,7 +518,9 @@ export const resolvePublicAppInternal = internalQuery({
         ...(community.slug !== slug && { requested_slug: slug }),
         web_origin: webOrigin,
         scopes: LIVE_CONNECTED_APP_MEMBER_SCOPES,
-        ...(origin === DESKTOP_ORIGIN && app.redirectUrls?.includes(DESKTOP_CALLBACK) ? { desktop_posting: true } : {}),
+        ...(origin === DESKTOP_ORIGIN && app.redirectUrls?.includes(DESKTOP_CALLBACK) ? {
+          desktop_posting: true, desktop_read_sync: true,
+        } : {}),
         redirect_urls: app.redirectUrls ?? [],
         admission: await publicAdmission(ctx, community),
       };
@@ -866,6 +868,7 @@ async function hasRememberedConnectedAppConsent(
 export const getConnectedAppAuthorizeContext = query({
   args: {
     desktopPosting: v.optional(v.boolean()),
+    desktopReadSync: v.optional(v.boolean()),
     desktopRenewal: v.optional(v.boolean()),
     authSubject: v.optional(v.string()),
     clientId: v.string(),
@@ -884,7 +887,7 @@ export const getConnectedAppAuthorizeContext = query({
     const resolved = await resolveActiveAppForOAuth(ctx, args.clientId.trim(), args.redirectUri);
     if (!resolved.ok) return resolved;
     const { app, community, redirectUri } = resolved;
-    if ((args.desktopRenewal || args.desktopPosting) && !allowsDesktopGrant(app, redirectUri, scopes, args.desktopPosting)) {
+    if ((args.desktopRenewal || args.desktopPosting || args.desktopReadSync) && !allowsDesktopGrant(app, redirectUri, scopes, args.desktopPosting)) {
       return { ok: false as const, error: "invalid_scope" as const };
     }
     if (app.clientKind === "public" && !scopes.length) return { ok: false as const, error: "invalid_scope" as const };
@@ -912,7 +915,7 @@ export const getConnectedAppAuthorizeContext = query({
       entryPolicy === "open" &&
       !communityMembershipRequiresManagerReapproval(existingMembership);
     const alreadyApproved =
-      !args.desktopRenewal && !args.desktopPosting &&
+      !args.desktopRenewal && !args.desktopPosting && !args.desktopReadSync &&
       emailVerified &&
       !block &&
       !setupRequired &&
@@ -952,6 +955,7 @@ export const getConnectedAppAuthorizeContext = query({
 export const approveConnectedAppAuthorization = mutation({
   args: {
     desktopPosting: v.optional(v.boolean()),
+    desktopReadSync: v.optional(v.boolean()),
     desktopRenewal: v.optional(v.boolean()),
     authSubject: v.optional(v.string()),
     clientId: v.string(),
@@ -971,7 +975,7 @@ export const approveConnectedAppAuthorization = mutation({
     const resolved = await resolveActiveAppForOAuth(ctx, args.clientId.trim(), args.redirectUri);
     if (!resolved.ok) throw new Error(`oauth_${resolved.error}`);
     const { app, community, redirectUri } = resolved;
-    if ((args.desktopRenewal || args.desktopPosting) && !allowsDesktopGrant(app, redirectUri, scopes, args.desktopPosting)) {
+    if ((args.desktopRenewal || args.desktopPosting || args.desktopReadSync) && !allowsDesktopGrant(app, redirectUri, scopes, args.desktopPosting)) {
       throw new Error("oauth_invalid_scope");
     }
     if (app.clientKind === "public" && !scopes.length) throw new Error("oauth_invalid_scope");
@@ -1000,7 +1004,7 @@ export const approveConnectedAppAuthorization = mutation({
       current = scopes.length ? await connectedMemberBinding(ctx, community, userId) : null;
     }
     if (scopes.length && !current) throw new Error("oauth_member_access_denied");
-    if (args.desktopPosting && current && !validPostingSeat(current.binding)) throw new Error("oauth_member_access_denied");
+    if ((args.desktopPosting || args.desktopReadSync) && current && !validApprovalSeat(current.binding)) throw new Error("oauth_member_access_denied");
 
     const recentCodes = await ctx.db
       .query("connectedAppAuthCodes")
@@ -1017,7 +1021,10 @@ export const approveConnectedAppAuthorization = mutation({
       ownerAtIssue: current.binding.ownerAtIssue,
     };
     await ctx.db.insert("connectedAppAuthCodes", {
-      ...(args.desktopPosting && seat ? { desktopPosting: { ...seat, renewable: !!args.desktopRenewal } }
+      ...(args.desktopPosting && seat ? { desktopPosting: {
+          ...seat, renewable: !!args.desktopRenewal, ...(args.desktopReadSync ? { readSync: true } : {}),
+        } }
+        : args.desktopReadSync && seat ? { desktopReadSync: { ...seat, renewable: !!args.desktopRenewal } }
         : args.desktopRenewal && seat ? { desktopRenewal: seat } : {}),
       codeHash: await sha256Hex(code),
       appId: app.appId,
@@ -1127,10 +1134,13 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     )) return { ok: false as const, error: "invalid_grant" as const };
     // Approval is the only point where a long-lived grant can be chosen.
     // A short code cannot be upgraded, or a previous seat used after rejoining.
-    const desktop = row.desktopPosting ?? row.desktopRenewal;
-    const renewable = row.desktopPosting ? row.desktopPosting.renewable : !!row.desktopRenewal;
+    const approval = row.desktopPosting ?? row.desktopReadSync;
+    const desktop = approval ?? row.desktopRenewal;
+    const renewable = approval ? approval.renewable : !!row.desktopRenewal;
+    const readSync = !!row.desktopReadSync || !!row.desktopPosting?.readSync;
     if (desktop && (!current || !row.scopes || !allowsDesktopGrant(app, row.redirectUri, row.scopes, !!row.desktopPosting) ||
-        (row.desktopPosting && (row.desktopRenewal || !validPostingSeat(current.binding))) ||
+        [row.desktopPosting, row.desktopReadSync, row.desktopRenewal].filter(Boolean).length !== 1 ||
+        (approval && !validApprovalSeat(current.binding)) ||
         desktop.membershipId !== current.binding.membershipId ||
         desktop.membershipActivationSequence !== current.binding.membershipActivationSequence ||
         desktop.ownerAtIssue !== current.binding.ownerAtIssue ||
@@ -1168,6 +1178,7 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     }
     const ttl = memberSessionSeconds(app.clientKind);
     const postingId = row.desktopPosting ? crypto.randomUUID() : null;
+    const readSyncId = readSync ? crypto.randomUUID() : null;
     if (current && row.scopes && args.memberTokenHash) {
       const expiresAt = nowMs + (renewable ? DESKTOP_SIGN_IN_SECONDS : ttl) * 1000;
       const sessionId = await ctx.db.insert("connectedAppMemberSessions", {
@@ -1176,6 +1187,7 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
         appGeneration: app.memberSessionGeneration ?? 0, ...current.binding,
         createdAt: nowMs, expiresAt, ...(desktop ? { desktopTokenIssuedAt: nowMs } : {}),
         ...(postingId ? { desktopPostingId: postingId } : {}),
+        ...(readSyncId ? { desktopReadSyncId: readSyncId } : {}),
       });
       if (renewable && args.refreshTokenHash) {
         await ctx.db.insert("connectedAppDesktopRefreshTokens", {
@@ -1186,7 +1198,9 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     return {
       ok: true as const,
       ...(renewable ? { refresh_expires_in: DESKTOP_SIGN_IN_SECONDS } : {}),
-      ...(postingId ? { posting_id: postingId, community: { slug: community.slug } } : {}),
+      ...(postingId ? { posting_id: postingId } : {}),
+      ...(readSyncId ? { read_sync_id: readSyncId } : {}),
+      ...(approval ? { community: { slug: community.slug } } : {}),
       ...(current && row.scopes ? { scope: row.scopes.join(" "), expires_in: ttl } : {}),
       user: {
         id: pairwiseUserId,

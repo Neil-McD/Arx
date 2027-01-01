@@ -19,7 +19,7 @@ export type MemberWrite =
   | { route: "call_room_join"; target: string; occurrence: number }
   | { route: "post" | "reply"; target: string; text: string; desktop?: { postingId: string; channelId: string } }
   | { route: "reaction"; target: string; type: "root" | "reply"; emoji: string; on: boolean }
-  | { route: "mark"; target: string; through: number | null }
+  | { route: "mark"; target: string; through: number | null; desktop?: { readSyncId: string; channelId: string } }
   | { route: "done"; target: string; done: boolean };
 
 const paths = {
@@ -79,6 +79,11 @@ function readRequest(path: string, target: string, search: string): MemberRead |
   return request;
 }
 
+// A desktop write names the approval behind it and the channel it was meant for.
+const approvalPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const isApprovalId = (value: unknown): value is string => typeof value === "string" && approvalPattern.test(value);
+const isChannelId = (value: unknown): value is string => typeof value === "string" && !!value && value.length <= 128;
+
 // A single emoji, including skin tones, flags, keycaps and ZWJ sequences.
 const emojiPattern = /^(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)$/u;
 
@@ -103,8 +108,7 @@ function writeRequest(path: string, target: string, raw: string): MemberWrite | 
           /(?:^|[^\p{L}\p{N}_])@[^\s]|<\/?[a-z!][^>]*>|!\[[^\]]*\]\(|\u0000/iu.test(text)) return null;
       if (only("text")) return { route, target, text };
       const { posting_id: postingId, channel_id: channelId } = body;
-      if (typeof postingId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(postingId) ||
-          typeof channelId !== "string" || !channelId || channelId.length > 128) return null;
+      if (!isApprovalId(postingId) || !isChannelId(channelId)) return null;
       return { route, target, text, desktop: { postingId, channelId } };
     }
     case "reaction": {
@@ -116,9 +120,12 @@ function writeRequest(path: string, target: string, raw: string): MemberWrite | 
     }
     case "mark": {
       const through = body.through_at_ms;
-      if (!only("through_at_ms") || (through !== undefined &&
+      if (!only("through_at_ms", "channel_id", "read_sync_id") || (through !== undefined &&
           (typeof through !== "number" || !Number.isSafeInteger(through) || through < 0))) return null;
-      return { route, target, through: through ?? null };
+      if (only("through_at_ms")) return { route, target, through: through ?? null };
+      const { read_sync_id: readSyncId, channel_id: channelId } = body;
+      if (!through || !isApprovalId(readSyncId) || !isChannelId(channelId)) return null;
+      return { route, target, through, desktop: { readSyncId, channelId } };
     }
     case "done":
       return only("done") && typeof body.done === "boolean" ? { route, target, done: body.done } : null;

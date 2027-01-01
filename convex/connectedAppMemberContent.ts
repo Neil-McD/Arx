@@ -16,7 +16,7 @@ import {
   type CommunityChannelLike, interactionBelongsToChannel, listAuthorizedCommunityChannelPage,
   listChannelRootWindow, resolveAuthorizedCommunityChannel,
 } from "./communityChannelCore";
-import { acknowledgeCommunityChatReadForUser, getCommunityChannelActivityMarkers } from "./communityAttention";
+import { acknowledgeCommunityChatReadForUser, getCommunityChannelActivityMarkers, listUnseenRoomTags } from "./communityAttention";
 import { readCommunityChannelReadState } from "./communityReadCursorCore";
 import {
   createCommunityInteractionComposerMessageCore, listChannelReplyWindow, loadViewerReactionMapForTargets,
@@ -159,11 +159,15 @@ async function makeMemberContentReader(ctx: QueryCtx, auth: ResolvedMemberAuth) 
           getCommunityChannelActivityMarkers(ctx, communityId, channel, channelActor, userId),
           livePinnedRootId(channel),
         ]);
+        const mentions = auth.desktop
+          ? await listUnseenRoomTags(ctx, communityId, userId, channel, state.mentionSeenThroughAt) : null;
         return { id: channel._id, slug: channel.slug, name: channel.name, description: channel.description ?? null,
           section, pod_slug: section === "private" ? channel.slug : null, can_post: writable && caps.canPost,
           ...(auth.desktopPostingId ? { can_reply: caps.canReply } : {}),
           pinned_root_id: pinnedRootId, unread: (activity.latestFromOthersAt ?? 0) > state.chatSeenThroughAt,
-          latest_activity_at_ms: activity.latestAt };
+          latest_activity_at_ms: activity.latestAt,
+          ...(mentions ? { attention: { seen_through_at_ms: state.chatSeenThroughAt,
+            latest_from_others_at_ms: activity.latestFromOthersAt, mentions } } : {}) };
       }));
       return await pagination.page(items, result.isDone ? null : result.continueCursor);
     }
@@ -205,7 +209,7 @@ export async function connectedMemberContentRead(
 // *all* changes, including budgets, on a failed domain operation.
 export async function connectedMemberContent(ctx: MutationCtx, input: Input) {
   const auth = await resolveConnectedMemberActor(ctx, input, input.method === "GET"
-    ? ["member:read"] : ["member:read", "member:write"]);
+    ? ["member:read"] : ["member:read", "member:write"], /^channels\/[^/]+\/mark_read$/.test(input.path));
   if (auth.error) return auth;
   const request = parseMemberRequest(input);
   if (!request) return { error: "invalid_request" };
@@ -219,11 +223,17 @@ export async function executeMemberContent(ctx: MutationCtx,
   const { actor, community, app } = auth;
   const { communityId, userId, appId } = actor;
   const read = "cursor" in request;
-  // This approval is narrower than a normal member:write grant. Both the
+  // These approvals are narrower than a normal member:write grant. Both the
   // channel and the original approval are part of the receipt fingerprint.
-  const desktop = request.route === "post" || request.route === "reply" ? request.desktop : undefined;
-  if (!read && auth.desktopPostingId && !desktop) return { error: "insufficient_scope" };
-  if (desktop && !auth.desktopPostingId) return { error: "invalid_request" };
+  const posting = request.route === "post" || request.route === "reply" ? request.desktop : undefined;
+  const readSync = request.route === "mark" ? request.desktop : undefined;
+  const desktop = posting ?? readSync;
+  if (!read && (auth.desktopPostingId || auth.desktopReadSyncId) && !desktop) return { error: "insufficient_scope" };
+  if (posting && !auth.desktopPostingId) return { error: "invalid_request" };
+  if (readSync && !auth.desktopReadSyncId) return { error: auth.desktop ? "insufficient_scope" : "invalid_request" };
+  // Unlike a delivered message, an old read position is never worth
+  // recovering. Another sign-in cannot use this one, even as a replay.
+  if (readSync && readSync.readSyncId !== auth.desktopReadSyncId) return { error: "read_sync_approval_changed" };
   const scope = read ? null : await receiptScope({
     connectedAppId: appId, communityId, userId, principalKind: actor.principalKind,
     toolName: "polynet_write" as const, idempotencyKey: input.key,
@@ -236,7 +246,7 @@ export async function executeMemberContent(ctx: MutationCtx,
   if (!replay) {
     // A different sign-in can only recover a confirmed delivery. Never
     // create a queued message after revocation, sign-out or re-entry.
-    if (desktop && desktop.postingId !== auth.desktopPostingId) return { error: "posting_approval_changed" };
+    if (posting && posting.postingId !== auth.desktopPostingId) return { error: "posting_approval_changed" };
     const budget = await takeAccessBudgets(ctx, {
       userId, connectedAppId: appId,
       takes: read ? [{ budget: "read", scope: "" }] : writeBudgets(request, community.slug),

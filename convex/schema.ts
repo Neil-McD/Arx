@@ -1776,6 +1776,15 @@ export default defineSchema({
       membershipActivationSequence: v.optional(v.number()),
       ownerAtIssue: v.boolean(),
       renewable: v.boolean(),
+      // Chosen on the same consent screen, separately from posting.
+      readSync: v.optional(v.boolean()),
+    })),
+    // A read-only sign-in that may also move this member's read positions.
+    desktopReadSync: v.optional(v.object({
+      membershipId: v.optional(v.id("communityMemberships")),
+      membershipActivationSequence: v.optional(v.number()),
+      ownerAtIssue: v.boolean(),
+      renewable: v.boolean(),
     })),
     // A renewable code must still represent the same seat at exchange.
     desktopRenewal: v.optional(v.object({
@@ -1804,6 +1813,9 @@ export default defineSchema({
   connectedAppMemberSessions: defineTable({
     // Non-secret identifier of this approval. Stable across credential rotation.
     desktopPostingId: v.optional(v.string()),
+    // The separate approval to move this member's read positions. Also stable
+    // across rotation, and present only when the member chose it at consent.
+    desktopReadSyncId: v.optional(v.string()),
     // Renewable desktop sessions have a fixed final expiry. Their current
     // bearer is still valid for at most four hours from its own issue time.
     desktopTokenIssuedAt: v.optional(v.number()),

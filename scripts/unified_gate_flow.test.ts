@@ -1,8 +1,14 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import { requestsDesktopPosting, requestsDesktopRenewal } from "../shared/connectedAppMemberScopes";
+import { requestsDesktopPosting, requestsDesktopReadSync, requestsDesktopRenewal } from "../shared/connectedAppMemberScopes";
 import { selectInitialLandingPlanIndex } from "../apps/web/src/components/WebCommunityLandingPage";
+import { DesktopSignInRows } from "../apps/web/src/components/WebAccountSettingsSection";
+import { buildSetupReturnUrl, sanitizeOAuthAuthorizeReturnPath } from "../shared/webAppRouteState";
+import { normalizeReturnToPath } from "../workers/polynet-edge/src/cookies";
 import {
   buildOAuthRedirectUrl,
+  DesktopReadSyncChoice,
   isConnectedAppAuthorizePathname,
 } from "../apps/web/src/components/WebConnectedAppAuthorizePage";
 
@@ -40,6 +46,55 @@ test("Mac posting needs a single explicit consent request with precisely the pos
     expect(requestsDesktopPosting(new URLSearchParams({ ...fields, scope }))).toBe(false);
   }
   expect(requestsDesktopPosting(new URLSearchParams({ ...fields, prompt: "none" }))).toBe(false);
+});
+
+test("read sync is asked for exactly, with read-only or with a valid posting request", () => {
+  const readOnly = {
+    redirect_uri: "http://127.0.0.1:47615/connected", access_type: "offline",
+    scope: "member:read", prompt: "consent", desktop_read_sync: "1",
+  };
+  const posting = { ...readOnly, scope: "member:read member:write", desktop_posting: "1" };
+  const path = (params: URLSearchParams) => "/oauth/authorize?" + new URLSearchParams([
+    ["response_type", "code"], ["client_id", "app_0123456789abcdef0123"], ...params]);
+  for (const fields of [readOnly, posting]) {
+    const valid = new URLSearchParams(fields);
+    expect(requestsDesktopReadSync(valid)).toBe(true);
+    // Signing in, and finishing setup, come back to the same request.
+    expect(normalizeReturnToPath(path(valid))).toBe(path(valid));
+    expect(buildSetupReturnUrl({ kind: "oauth", path: path(valid) })).toBe(path(valid));
+    for (const [name, value] of Object.entries(fields)) {
+      const params = new URLSearchParams(fields);
+      params.append(name, value);
+      expect(requestsDesktopReadSync(params), name).toBe(false);
+      expect(sanitizeOAuthAuthorizeReturnPath(path(params)), name).toBeNull();
+      params.delete(name);
+      expect(requestsDesktopReadSync(params), name).toBe(false);
+      if (!["desktop_read_sync", "redirect_uri"].includes(name)) expect(sanitizeOAuthAuthorizeReturnPath(path(params)), name).toBeNull();
+    }
+  }
+  for (const change of [{ scope: posting.scope }, { scope: "member:read guide:chat" }, { desktop_posting: "1" }, { prompt: "none" },
+    { desktop_read_sync: "true" }, { redirect_uri: "https://example.com/connected" }]) {
+    expect(requestsDesktopReadSync(new URLSearchParams({ ...readOnly, ...change }))).toBe(false);
+  }
+});
+
+test("read sync is a labelled choice of its own, and Settings names what each Mac may do", () => {
+  const choice = (checked: boolean, disabled = false) => renderToStaticMarkup(createElement(DesktopReadSyncChoice,
+    { community: "Run Club", checked, disabled, onChange() {} }));
+  for (const text of ["Sync what you’ve read on this Mac", "Run Club", "marks it read for you in Polynet", "doesn’t add posting, replies or reactions"]) {
+    expect(choice(true)).toContain(text);
+  }
+  expect(choice(true)).toContain("checked");
+  expect(choice(false)).not.toContain("checked");
+  expect(choice(true, true)).toContain("disabled");
+  const access = (fields: object) => renderToStaticMarkup(createElement(DesktopSignInRows, {
+    rows: [{ id: "s", app: "PolyNet for Mac", community: "Run Club", createdAt: 1, expiresAt: 2, ...fields }],
+    inboxes: [], busy: null, error: false, onEndApp() {}, onEndInbox() {}, onRetry() {},
+  }));
+  expect(access({})).toContain("Read only ·");
+  expect(access({ readSync: true })).toContain("Read and sync what you’ve read ·");
+  expect(access({ posting: true })).toContain("Read, post and reply ·");
+  expect(access({ posting: true, readSync: true })).toContain("Read, post, reply and sync what you’ve read ·");
 });
 
 test("selectInitialLandingPlanIndex pre-selects requested tier or billing period cleanly", () => {

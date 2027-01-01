@@ -270,6 +270,62 @@ Without that receipt, a different approval returns 409
 `posting_approval_changed`. The member must review and send again. Unsent
 drafts stay on the device. Sign-out stops sends and preserves local text.
 
+##### Mentions and read positions on the Mac
+
+`GET /apps/v1/member/channels` adds `attention` to each channel for a sign-in
+at the registered Mac callback, including existing read-only and posting
+approvals. Every other client, and the embedded Guide, keeps its shape.
+
+```json
+"attention": {
+  "seen_through_at_ms": 0,
+  "latest_from_others_at_ms": null,
+  "mentions": [{
+    "id": "...", "root_id": "...", "reply_id": null,
+    "created_at_ms": 1800000000000, "everybody": false, "reply": false
+  }]
+}
+```
+
+`seen_through_at_ms` is the member’s shared Polynet read position, 0 when
+there is none. `mentions` are the unseen tags Home counts: by name, through
+@everybody (`everybody`), and replies to them (`reply`). Newest first, from
+the newest five per delivery state, at most ten per channel. Their own
+messages, suppressed tags, and posts that are hidden, removed, moved or under
+such a post are left out. Current channel access applies to owners like any
+member. The response has no names or text. The Mac joins ids to saved content.
+
+Where public configuration advertises `desktop_read_sync: true`, the Mac can
+add `desktop_read_sync=1` to an authorization with `access_type=offline` and
+`prompt=consent`. It goes with either exactly `scope=member:read`, or the
+posting request above. The consent screen shows a separate checkbox, checked
+to begin with, and nothing is granted until the member allows the sign-in.
+Unchecking it completes the same sign-in without read sync. Four hours and 30
+days both work. The requested scope does not change.
+
+When allowed, the exchange and every renewal include `community.slug` and a
+non-secret UUID `read_sync_id`, distinct from `posting_id`. When absent, read
+sync is off, and only a new browser approval can turn it on. Settings →
+Account → Desktop sign-ins names it.
+
+The Mac sends exactly `{through_at_ms, channel_id, read_sync_id}` to
+`POST /apps/v1/member/channels/:slug/mark_read` with a UUID
+`Idempotency-Key`. `through_at_ms` is a positive safe integer, capped at the
+newest readable activity. The position only moves forward. It returns
+`{advanced, seen_through_at_ms}`. A retry returns its first result.
+
+| Result | Meaning |
+|---|---|
+| 400 `invalid_request` | A missing, extra or malformed field |
+| 403 `insufficient_scope` | This sign-in has no read sync, or the body has no approval |
+| 403 `read_sync_approval_changed` | `read_sync_id` belongs to another approval |
+| 404 `resource_not_found` | The slug is unreadable or now names another channel |
+| 409 `idempotency_key_conflict` | The key was used with different fields |
+
+The approval and channel are checked again on retries. Any other write under
+read sync alone is refused. Clients without these fields keep the ordinary
+`mark_read` under `member:write`.
+
 To renew, send JSON with only `grant_type: "refresh_token"`, `client_id`
 and `refresh_token` to `POST /apps/v1/oauth/token` from the registered
 origin. Renewal opens after three hours. An earlier attempt receives 429 and
@@ -770,7 +826,7 @@ All paths below are relative to `/apps/v1/member`.
 | `GET /threads/:id/replies` | `member:read` | `P` | `Page<MemberReply>` |
 | `POST /threads/:id/replies` | `member:write` | `{text}` | `201 MemberReply` |
 | `POST /reactions` | `member:write` | `{target_type,target_id,emoji,on}` | `{target_type,target_id,reactions:MemberReaction[]}` |
-| `POST /channels/:slug/mark_read` | `member:write` | `{through_at_ms?}` | `{advanced,seen_through_at_ms}` |
+| `POST /channels/:slug/mark_read` | `member:write`, or [read sync on the Mac](#mentions-and-read-positions-on-the-mac) | `{through_at_ms?}` | `{advanced,seen_through_at_ms}` |
 | `GET /courses` | `member:read` | `P` | `Page<MemberCourse>` |
 | `GET /courses/:id` | `member:read` | None | `MemberCourse` |
 | `GET /courses/:id/lessons` | `member:read` | `P` | `Page<MemberLessonSummary>` |

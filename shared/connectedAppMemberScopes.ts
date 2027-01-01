@@ -19,6 +19,15 @@ export function requestsDesktopPosting(params: URLSearchParams): boolean {
     params.getAll("scope").length === 1 && params.get("scope") === DESKTOP_POSTING_SCOPE;
 }
 
+// Moving the member's read position is its own request. It never adds a scope,
+// and it rides along with a posting request only when that is valid too.
+export function requestsDesktopReadSync(params: URLSearchParams): boolean {
+  const exactly = (name: string, value: string) =>
+    params.getAll(name).length === 1 && params.get(name) === value;
+  return requestsDesktopRenewal(params) && exactly("desktop_read_sync", "1") && exactly("prompt", "consent") &&
+    (params.has("desktop_posting") ? requestsDesktopPosting(params) : exactly("scope", "member:read"));
+}
+
 // Only an omitted scope is identity-only. Never silently discard a permission.
 export function parseConnectedAppScopes(scope?: string): ConnectedAppMemberScope[] | null {
   if (scope === undefined) return [];

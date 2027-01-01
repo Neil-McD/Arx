@@ -27,8 +27,8 @@ export function allowsDesktopGrant(
 }
 
 // Zero is a valid legacy seat. An inexact number cannot identify which
-// activation approved a send, even if two stored values happen to compare equal.
-export function validPostingSeat(binding: {
+// activation approved a write, even if two stored values happen to compare equal.
+export function validApprovalSeat(binding: {
   ownerAtIssue: boolean; membershipId?: string; membershipActivationSequence?: number;
 }) {
   if (binding.membershipId === undefined) return binding.ownerAtIssue && binding.membershipActivationSequence === undefined;
@@ -96,7 +96,7 @@ export async function connectedMemberBinding(
 }
 
 export async function resolveConnectedMemberActor(
-  ctx: QueryCtx, credentials: Credentials, required: readonly ConnectedAppMemberScope[],
+  ctx: QueryCtx, credentials: Credentials, required: readonly ConnectedAppMemberScope[], readSync = false,
 ) {
   const session = await ctx.db.query("connectedAppMemberSessions")
     .withIndex("by_tokenHash", q => q.eq("tokenHash", credentials.memberTokenHash)).unique();
@@ -105,7 +105,7 @@ export async function resolveConnectedMemberActor(
     if (appSecretHash !== undefined || session?.clientKind !== "public") return { error: "member_session_invalid" } as const;
     const app = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", session.appId)).unique();
     if (!allowsBrowserOrigin(app, origin)) return { error: "member_session_invalid" } as const;
-    return resolveConnectedMemberSession(ctx, app, session, required);
+    return resolveConnectedMemberSession(ctx, app, session, required, readSync);
   }
   const app = appSecretHash ? await ctx.db.query("connectedApps")
     .withIndex("by_secretHash", q => q.eq("secretHash", appSecretHash)).unique() : null;
@@ -117,9 +117,9 @@ export async function resolveConnectedMemberActor(
 // authority checks as a bearer request without reconstructing either secret.
 export async function resolveConnectedMemberSession(
   ctx: QueryCtx, app: Doc<"connectedApps"> | null, session: Doc<"connectedAppMemberSessions"> | null,
-  required: readonly ConnectedAppMemberScope[],
+  required: readonly ConnectedAppMemberScope[], readSync = false,
 ) {
-  return resolveBinding(ctx, app, session, required, "bearer");
+  return resolveBinding(ctx, app, session, required, "bearer", readSync);
 }
 
 // Called only inside the refresh mutation after matching a one-use refresh
@@ -132,7 +132,7 @@ export async function resolveDesktopRenewal(
 
 async function resolveBinding(
   ctx: QueryCtx, app: Doc<"connectedApps"> | null, session: Doc<"connectedAppMemberSessions"> | null,
-  required: readonly ConnectedAppMemberScope[], use: "bearer" | "renewal",
+  required: readonly ConnectedAppMemberScope[], use: "bearer" | "renewal", readSync = false,
 ) {
   if (!app || app.revokedAt !== undefined || !session || session.appId !== app.appId || session.communityId !== app.communityId ||
       (session.clientKind ?? "confidential") !== (app.clientKind ?? "confidential") ||
@@ -143,8 +143,10 @@ async function resolveBinding(
   }
   const now = Date.now();
   const issued = session.desktopTokenIssuedAt;
-  if (session.desktopPostingId !== undefined && (!session.desktopPostingId || issued === undefined || !validPostingSeat(session))) {
-    return { error: "member_session_invalid" } as const;
+  for (const approval of [session.desktopPostingId, session.desktopReadSyncId]) {
+    if (approval !== undefined && (!approval || issued === undefined || !validApprovalSeat(session))) {
+      return { error: "member_session_invalid" } as const;
+    }
   }
   if (issued !== undefined && (!allowsDesktopGrant(app, session.redirectUri, session.scopes, !!session.desktopPostingId) ||
       issued < session.createdAt || issued > now)) return { error: "member_session_invalid" } as const;
@@ -154,7 +156,11 @@ async function resolveBinding(
       (use === "bearer" && (issued ?? session.createdAt) + memberSessionSeconds(session.clientKind) * 1000 <= now)) {
     return { error: "member_session_expired" } as const;
   }
-  if (!parseConnectedAppScopes(session.scopes.join(" ")) || required.some(scope => !session.scopes.includes(scope))) {
+  // Marking a channel read is the one write a read-sync approval stands in
+  // for. The caller still has to match the approval and the exact channel.
+  const held = (scope: ConnectedAppMemberScope) => session.scopes.includes(scope) ||
+    (readSync && scope === "member:write" && session.desktopReadSyncId !== undefined);
+  if (!parseConnectedAppScopes(session.scopes.join(" ")) || !required.every(held)) {
     return { error: "insufficient_scope" } as const;
   }
   const { userId, communityId, pairwiseUserId, appId, scopes } = session;
@@ -183,7 +189,11 @@ async function resolveBinding(
     appId, sessionId: session._id, userId, communityId, pairwiseUserId, scopes,
     principalKind: "community_app", lens: "member_site", isManager: false,
   };
-  return { actor, community, user, access, app, desktopPostingId: session.desktopPostingId };
+  return {
+    actor, community, user, access, app,
+    desktop: allowsDesktopGrant(app, session.redirectUri, session.scopes, !!session.desktopPostingId),
+    desktopPostingId: session.desktopPostingId, desktopReadSyncId: session.desktopReadSyncId,
+  };
 }
 
 async function projectConnectedMemberMe(

@@ -73,6 +73,14 @@
 .cl-tile { padding: 18px; border-radius: 12px; background: var(--cl-tile); border: 1px solid var(--cl-c14); display: flex; flex-direction: column; gap: 10px; font-size: 14px; min-width: 0; }
 .cl-tile p { margin: 0; color: var(--cl-c13); }
 .cl-tile-label { font-size: 13px; color: var(--cl-c2); }
+.cl-card.cl-mac { gap: 12px; overflow-wrap: anywhere; }
+.cl-card.cl-mac h1 { margin: 0; font-size: 18px; }
+.cl-mac .cl-tile { padding: 14px 16px; gap: 6px; }
+.cl-mac .cl-tile-label { color: var(--cl-ink); font-size: 14px; font-weight: 500; }
+.cl-mac-status { font-size: 13px; color: var(--cl-ink2); }
+.cl-mac-status .cl-dim { white-space: normal; }
+.cl-choice { display: flex; align-items: center; gap: 10px; min-height: 24px; font-size: 14px; color: var(--cl-ink); cursor: pointer; }
+.cl-choice input { width: 18px; height: 18px; margin: 0; flex: 0 0 auto; accent-color: var(--cl-accent); cursor: pointer; }
 .cl-tile.is-guide { background: var(--cl-c15); border-color: var(--cl-c16); }
 .cl-tile.is-guide .cl-tile-label { color: var(--cl-guide); }
 .cl-page .cl-tile.is-app { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 16px; color: var(--cl-ink); }
