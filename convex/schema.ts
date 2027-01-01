@@ -1844,6 +1844,49 @@ export default defineSchema({
   })
     .index("by_tokenHash", ["tokenHash"])
     .index("by_expiresAt", ["expiresAt"]),
+  // PolyNet for Mac's Inbox (macInbox.ts): a person's own approval for one Mac,
+  // never a community's. These rows have no community or app on purpose, so a
+  // manager cannot see or end them. Only hashes of credentials are stored.
+  macInboxAuthCodes: defineTable({
+    codeHash: v.string(),
+    userId: v.id("users"),
+    codeChallenge: v.string(),
+    renewable: v.boolean(),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.number()),
+    createdAt: v.number(),
+  })
+    .index("by_codeHash", ["codeHash"])
+    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_expiresAt", ["expiresAt"]),
+  macInboxGrants: defineTable({
+    userId: v.id("users"),
+    // Names this approval to the Mac. Not a credential; stable across rotation.
+    approvalId: v.string(),
+    renewable: v.boolean(),
+    // Only the access token issued at this moment is current.
+    accessIssuedAt: v.number(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    revokedAt: v.optional(v.number()),
+    revokedReason: v.optional(v.union(
+      v.literal("signed_out"), v.literal("user_revoked"), v.literal("refresh_reused"), v.literal("account_unavailable"),
+    )),
+  })
+    .index("by_user_active", ["userId", "revokedAt", "expiresAt"])
+    .index("by_expiresAt", ["expiresAt"]),
+  // Every credential is kept until its grant ends: a spent refresh token used
+  // again ends the grant, and an old access token can be told to renew.
+  macInboxTokens: defineTable({
+    grantId: v.id("macInboxGrants"),
+    kind: v.union(v.literal("access"), v.literal("refresh")),
+    tokenHash: v.string(),
+    issuedAt: v.number(),
+    usedAt: v.optional(v.number()),
+    grantExpiresAt: v.number(),
+  })
+    .index("by_tokenHash", ["tokenHash"])
+    .index("by_grantExpiresAt", ["grantExpiresAt"]),
   connectedAppGuideTurns: defineTable({
     appId: v.string(), userId: v.id("users"), communityId: v.id("communities"),
     sessionId: v.id("connectedAppMemberSessions"), threadId: v.id("threads"),
@@ -3240,7 +3283,9 @@ export default defineSchema({
     .index("by_conversation", ["conversationId"])
     .index("by_conversation_seq", ["conversationId", "seq"])
     .index("by_conversation_clientMessageId", ["conversationId", "clientMessageId"])
-    .index("by_senderUser", ["senderUserId"]),
+    .index("by_senderUser", ["senderUserId"])
+    // One send from the Mac belongs to one conversation (macInbox.ts).
+    .index("by_sender_clientMessageId", ["senderUserId", "clientMessageId"]),
 
   // A file sent in a direct message. The sender reserves a row, the server
   // stores the bytes itself, and one send claims the row for one message.

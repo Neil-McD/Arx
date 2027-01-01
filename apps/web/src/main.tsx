@@ -9,6 +9,7 @@ import { isLoginTrampolinePathname, LoginTrampolineRoute } from "./auth/loginTra
 import { hasRecentAuthFlowPending } from "./authBrowserMarkers";
 import { communityCheckoutReturnId, resolvePublicEntryRoute } from "../../../shared/publicEntryRoute";
 import { readPublicRouteFromLocation, stripShellVariantFromPathname } from "../../../shared/webAppRouteState";
+import { isMacInboxAuthorize } from "../../../shared/macInbox";
 import { CommunityVisualIdentityRegistryProvider } from "../../../shared/CommunityVisualIdentityRegistry";
 import { captureDistributionAttributionFromLocation } from '../../../shared/distributionAttribution';
 import {
@@ -190,6 +191,7 @@ class ErrorBoundary extends React.Component<
 const normalizedEntryPathname =
   stripShellVariantFromPathname(window.location.pathname || "/").replace(/\/+$/, "") || "/";
 const isConnectedAppAuthorize = normalizedEntryPathname === "/oauth/authorize";
+const isMacInboxConsent = isConnectedAppAuthorize && isMacInboxAuthorize(window.location.search);
 const isConnectedAppCallHandoff = /^\/c\/[^/]+\/call$/i.test(normalizedEntryPathname);
 const isStripeConnectCallback = normalizedEntryPathname === "/stripe/connect/callback";
 
@@ -246,6 +248,9 @@ const DesignLab = React.lazy(() => resilientImport(() => import("./v1/DesignLab"
 const WebConnectedAppAuthorizePage = React.lazy(() =>
   resilientImport(() => import("./components/WebConnectedAppAuthorizePage")).then((m) => ({ default: m.WebConnectedAppAuthorizePage })),
 );
+const WebMacInboxAuthorizePage = React.lazy(() =>
+  resilientImport(() => import("./components/WebMacInboxAuthorizePage")).then((m) => ({ default: m.WebMacInboxAuthorizePage })),
+);
 const WebConnectedAppCallHandoffPage = React.lazy(() =>
   resilientImport(() => import("./components/WebConnectedAppCallHandoffPage")).then((m) => ({ default: m.WebConnectedAppCallHandoffPage })),
 );
@@ -271,7 +276,7 @@ const rootView = isDesignLab
   : isLoginTrampoline
     ? <LoginTrampolineRoute />
     : isConnectedAppAuthorize
-      ? <React.Suspense fallback={null}><WebConnectedAppAuthorizePage /></React.Suspense>
+      ? <React.Suspense fallback={null}>{isMacInboxConsent ? <WebMacInboxAuthorizePage /> : <WebConnectedAppAuthorizePage />}</React.Suspense>
       : isConnectedAppCallHandoff
         ? <React.Suspense fallback={null}><WebConnectedAppCallHandoffPage /></React.Suspense>
         : isStripeConnectCallback

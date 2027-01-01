@@ -186,7 +186,7 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
 - The General-channel migration finished in production (Nov 7 2026: 453 rows,
   two clean audits) and its backfill and audit are deleted (residue map R-009).
 
-### 4. Direct messages — Keep (Studio only)
+### 4. Direct messages — Keep (Studio and PolyNet for Mac)
 
 - **Code:** `directMessages`, `directMessageReadCore`, `directMessageEmails`;
   files in `directMessageAttachmentCore` (what a send may claim, what a read
@@ -206,6 +206,17 @@ same authorization ([core-contract.md](core-contract.md), invariant 3).
   Files from before Nov 5 have no row and are not served.
 - **Tables:** `dmConversations`, `dmParticipants`, `dmMessages`, `dmBlocks`,
   `dmRateCounters`, `dmTypingPresence`, `dmAttachments`.
+- **PolyNet for Mac Inbox** ([contract](specs/mac-inbox-api-v1.md)): a
+  person approves their whole account for one Mac at `/oauth/authorize` with
+  the first-party client `polynet-mac-inbox` (`WebMacInboxAuthorizePage`,
+  strictly parsed by `shared/macInbox`). `macInbox` owns the approval,
+  renewal, sign-outs and every read and write, by running the
+  `directMessages` helpers for the person named by the grant. `httpMacInbox`
+  serves `/apps/v1/inbox/*` and accepts only requests from
+  `workers/polynet-edge/src/macInboxProxy.ts`, which allowlists the exact
+  routes and applies the connected-app rate limiters. **Settings → Account →
+  Desktop sign-ins** ends one. Tables: `macInboxAuthCodes`, `macInboxGrants`,
+  `macInboxTokens` (hashes only), purged hourly once a grant's deadline passes.
 
 ### 5. Courses and resources — Keep
 

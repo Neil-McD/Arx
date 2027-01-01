@@ -7,6 +7,7 @@ import {
   type CommunityTab,
   type SettingsPage,
 } from "./appShellNavigation";
+import { MAC_INBOX_CLIENT_ID, parseMacInboxAuthorize } from "./macInbox";
 
 export type CommunityKnowledgeView = "guide" | "brain" | "calls";
 const KNOWLEDGE_VIEWS = new Set<string>(["guide", "brain", "calls"]);
@@ -327,7 +328,10 @@ export function sanitizeOAuthAuthorizeReturnPath(
     const responseType = parsed.searchParams.get("response_type");
     const clientId = String(parsed.searchParams.get("client_id") ?? "").trim();
     const redirectUri = String(parsed.searchParams.get("redirect_uri") ?? "").trim();
-    if (responseType !== "code" || !SETUP_RETURN_APP_ID.test(clientId) || !redirectUri) {
+    const knownClient = clientId === MAC_INBOX_CLIENT_ID
+      ? parseMacInboxAuthorize(parsed.search) !== null
+      : SETUP_RETURN_APP_ID.test(clientId);
+    if (responseType !== "code" || !knownClient || !redirectUri) {
       return null;
     }
     if (expectedAppId && clientId !== expectedAppId) return null;

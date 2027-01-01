@@ -195,3 +195,27 @@ export async function endDesktopSignIn(session: unknown, sessionId: string): Pro
   const { client: convex, authSubject } = await client(session);
   await convex.mutation("connectedApps:revokeMyDesktopSignIn" as any, { authSubject, sessionId });
 }
+
+// The native Mac Inbox: a person's own account approval (convex/macInbox.ts).
+export type MacInboxConsent = { name: string | null; email: string | null; email_verified: boolean; setup_required: boolean };
+export type MacInboxSignIn = { id: string; createdAt: number; expiresAt: number };
+
+export async function fetchMacInboxConsent(session: unknown): Promise<MacInboxConsent> {
+  const { client: convex, authSubject } = await client(session);
+  return await convex.query("macInbox:getMacInboxConsent" as any, { authSubject });
+}
+
+export async function approveMacInbox(session: unknown, params: { codeChallenge: string; remember: boolean }): Promise<{ code: string }> {
+  const { client: convex, authSubject } = await client(session);
+  return await convex.mutation("macInbox:approveMacInbox" as any, { authSubject, ...params });
+}
+
+export async function fetchMacInboxSignIns(session: unknown): Promise<MacInboxSignIn[]> {
+  const { client: convex, authSubject } = await client(session);
+  return await convex.query("macInbox:listMyMacInboxSignIns" as any, { authSubject });
+}
+
+export async function endMacInboxSignIn(session: unknown, grantId: string): Promise<void> {
+  const { client: convex, authSubject } = await client(session);
+  await convex.mutation("macInbox:revokeMyMacInboxSignIn" as any, { authSubject, grantId });
+}

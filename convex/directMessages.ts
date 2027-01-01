@@ -34,7 +34,7 @@ type UserRow = {
   avatarUrl?: string;
 };
 
-type DirectMessageConversationLike = {
+export type DirectMessageConversationLike = {
   _id: any;
   kind: "direct";
   canonicalKey: string;
@@ -60,7 +60,7 @@ type DirectMessageParticipantLike = {
   updatedAt: number;
 };
 
-type DirectMessageLike = {
+export type DirectMessageLike = {
   _id: any;
   conversationId: any;
   seq: number;
@@ -83,7 +83,7 @@ type DirectMessageTypingPresenceLike = {
   updatedAt: number;
 };
 
-const MAX_DM_TEXT_CHARS = 4000;
+export const MAX_DM_TEXT_CHARS = 4000;
 const MAX_DM_PREVIEW_CHARS = 120;
 const MAX_DM_MESSAGE_ROWS = 200;
 const MAX_DM_GLOBAL_SOURCE_COMMUNITIES = 12;
@@ -100,7 +100,7 @@ const MAX_DM_CLIENT_MESSAGE_ID_CHARS = 64;
 const MAX_DM_BLOCK_SCAN_ROWS = 200;
 const DM_EMAIL_NOTIFY_DELAY_MS = 2 * 60 * 1000;
 const DM_MESSAGE_RATE_LIMIT = 25;
-const DM_MESSAGE_RATE_WINDOW_MS = 60 * 1000;
+export const DM_MESSAGE_RATE_WINDOW_MS = 60 * 1000;
 const DM_NEW_CONVERSATION_RATE_LIMIT = 15;
 const DM_NEW_CONVERSATION_RATE_WINDOW_MS = 60 * 60 * 1000;
 const DIRECT_CONVERSATION_KIND = "direct" as const;
@@ -540,12 +540,13 @@ async function mapDirectParticipant(ctx: any, row: DirectMessageParticipantLike)
   };
 }
 
-async function mapDirectConversation(
+// Both clients use the same viewer, block, mute, read and preview rules.
+// A Mac refresh does not need the community or the viewer's full profile.
+export async function directConversationSummary(
   ctx: any,
   row: DirectMessageConversationLike,
-  opts?: { viewerUserId?: any | null },
+  viewerUserId?: any | null,
 ) {
-  const community = (await ctx.db.get(row.createdFromCommunityId)) as CommunityLike | null;
   const participants = await listConversationParticipants(ctx, row._id);
   const lastSeq = Math.max(0, Math.floor(row.lastSeq ?? 0));
   const lastMessage =
@@ -557,7 +558,7 @@ async function mapDirectConversation(
           )
           .first()) as DirectMessageLike | null)
       : null;
-  const viewerUserKey = normalizeIdValue(opts?.viewerUserId);
+  const viewerUserKey = normalizeIdValue(viewerUserId);
   const viewerParticipant = viewerUserKey
     ? participants.find(
         (participant) =>
@@ -578,8 +579,33 @@ async function mapDirectConversation(
     : null;
   const viewerHasBlockedPeer =
     viewerUserKey && peerParticipant?.userId
-      ? Boolean(await findDirectMessageBlockRow(ctx, opts?.viewerUserId, peerParticipant.userId))
+      ? Boolean(await findDirectMessageBlockRow(ctx, viewerUserId, peerParticipant.userId))
       : false;
+  const mine = Boolean(viewerUserKey) && Boolean(lastMessage?.senderUserId) &&
+    normalizeIdValue(lastMessage?.senderUserId) === viewerUserKey;
+  const preview = lastMessage ? readDirectMessageTextPreview(lastMessage.contentJson) : null;
+  return {
+    participants, peerParticipant, mine, preview,
+    state: {
+      last_seq: lastSeq,
+      viewer_last_read_seq: viewerLastReadSeq,
+      unread_count: unreadCount,
+      has_unread: unreadCount > 0,
+      viewer_muted: Boolean(viewerParticipant?.mutedAt),
+      viewer_has_blocked_peer: viewerHasBlockedPeer,
+    },
+  };
+}
+
+async function mapDirectConversation(
+  ctx: any,
+  row: DirectMessageConversationLike,
+  opts?: { viewerUserId?: any | null },
+) {
+  const [community, { participants, state, mine, preview }] = await Promise.all([
+    ctx.db.get(row.createdFromCommunityId) as Promise<CommunityLike | null>,
+    directConversationSummary(ctx, row, opts?.viewerUserId),
+  ]);
   return {
     id: String(row._id),
     kind: row.kind,
@@ -590,25 +616,9 @@ async function mapDirectConversation(
           name: community.name,
         }
       : null,
-    last_seq: lastSeq,
-    viewer_last_read_seq: viewerLastReadSeq,
-    unread_count: unreadCount,
-    has_unread: unreadCount > 0,
-    viewer_muted: Boolean(viewerParticipant?.mutedAt),
-    viewer_has_blocked_peer: viewerHasBlockedPeer,
-    last_message_from_viewer:
-      Boolean(viewerUserKey) &&
-      Boolean(lastMessage?.senderUserId) &&
-      normalizeIdValue(lastMessage?.senderUserId) === viewerUserKey,
-    last_message_preview: (() => {
-      const preview = lastMessage ? readDirectMessageTextPreview(lastMessage.contentJson) : null;
-      if (!preview) return null;
-      const lastMessageIsViewer =
-        Boolean(viewerUserKey) &&
-        Boolean(lastMessage?.senderUserId) &&
-        normalizeIdValue(lastMessage?.senderUserId) === viewerUserKey;
-      return lastMessageIsViewer ? `You: ${preview}` : preview;
-    })(),
+    ...state,
+    last_message_from_viewer: mine,
+    last_message_preview: preview ? (mine ? `You: ${preview}` : preview) : null,
     last_message_at:
       typeof row.lastMessageAt === "number" && Number.isFinite(row.lastMessageAt)
         ? toIsoString(row.lastMessageAt)
@@ -836,7 +846,7 @@ function normalizeClientMessageId(raw: unknown): string | null {
   return normalized || null;
 }
 
-async function findExistingDirectMessageByClientMessageId(args: {
+export async function findExistingDirectMessageByClientMessageId(args: {
   ctx: any;
   conversationId: any;
   senderUserId: any;
@@ -1246,7 +1256,7 @@ export const listDirectMessagePeerPresenceForViewer = query({
   },
 });
 
-async function markDirectConversationReadForUser(
+export async function markDirectConversationReadForUser(
   ctx: any,
   viewerUserId: any,
   args: { conversationId: any; throughSeq?: number },
@@ -1465,11 +1475,13 @@ export const listDirectTyping = query({
   },
 });
 
-async function listDirectMessagesForUser(
+// A page of a conversation's rows, oldest first: the latest, those before a
+// sequence, or those after one.
+export async function readDirectMessageRowsForUser(
   ctx: any,
   viewerUserId: any,
-  args: { conversationId: any; beforeSeq?: number | null; limit?: number },
-) {
+  args: { conversationId: any; beforeSeq?: number | null; afterSeq?: number | null; limit?: number },
+): Promise<DirectMessageLike[]> {
   await requireActiveUserParticipant({
     ctx,
     conversationId: args.conversationId,
@@ -1481,6 +1493,14 @@ async function listDirectMessagesForUser(
     typeof args.beforeSeq === "number" && Number.isFinite(args.beforeSeq)
       ? Math.max(0, Math.floor(args.beforeSeq))
       : null;
+  if (typeof args.afterSeq === "number") {
+    return (await ctx.db
+      .query("dmMessages" as any)
+      .withIndex("by_conversation_seq", (q: any) =>
+        q.eq("conversationId", args.conversationId).gt("seq", args.afterSeq))
+      .order("asc")
+      .take(safeLimit)) as DirectMessageLike[];
+  }
   const rows = (await ctx.db
     .query("dmMessages" as any)
     .withIndex("by_conversation_seq", (q: any) =>
@@ -1490,8 +1510,17 @@ async function listDirectMessagesForUser(
     )
     .order("desc")
     .take(safeLimit)) as DirectMessageLike[];
+  return rows.reverse();
+}
+
+async function listDirectMessagesForUser(
+  ctx: any,
+  viewerUserId: any,
+  args: { conversationId: any; beforeSeq?: number | null; limit?: number },
+) {
+  const rows = await readDirectMessageRowsForUser(ctx, viewerUserId, args);
   const userIdCache = new Map<string, string | null>();
-  return await Promise.all(rows.reverse().map((row) => mapDirectMessage(ctx, row, userIdCache)));
+  return await Promise.all(rows.map((row) => mapDirectMessage(ctx, row, userIdCache)));
 }
 
 export const listDirectMessages = query({
@@ -1510,7 +1539,7 @@ export const listDirectMessages = query({
   },
 });
 
-async function sendDirectMessageForUser(
+export async function sendDirectMessageForUser(
   ctx: any,
   viewerUserId: any,
   args: { conversationId: any; text: string; attachments?: unknown; clientMessageId?: string | null; viaAi?: boolean },

@@ -19,6 +19,7 @@ import { registerDirectMessageAttachmentRoutes } from "./httpDirectMessageAttach
 import { registerCommunityLessonFileRoutes } from "./httpCommunityLessonFiles";
 import { registerCommunityLandingRoutes } from "./httpCommunityLanding";
 import { registerConnectedAppRoutes } from "./httpConnectedApps";
+import { registerMacInboxRoutes } from "./httpMacInbox";
 import type { RequireAuthenticatedActor } from "./runtimeTurnResolution";
 import { normalizeEmailForVerification } from "./workosEmailVerification";
 
@@ -288,6 +289,7 @@ registerCommunityLessonFileRoutes({ http, httpAction, jsonResponse, optionsRespo
 
 registerCommunityLandingRoutes({ http, httpAction });
 registerConnectedAppRoutes({ http, httpAction });
+registerMacInboxRoutes({ http, httpAction });
 
 
 registerRuntimeMcpRoutes({

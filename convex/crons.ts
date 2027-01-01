@@ -109,6 +109,8 @@ crons.interval("purge expired connected app call handoffs", { minutes: 5 },
   internal.communityCallRooms.purgeExpiredConnectedAppCallHandoffsInternal, {});
 crons.interval("purge expired connected app member sessions", { hours: 1 },
   internal.connectedApps.purgeExpiredConnectedAppMemberSessionsInternal, {});
+crons.interval("purge ended Mac Inbox sign-ins", { hours: 1 },
+  internal.macInbox.purgeEndedMacInboxInternal, {});
 crons.interval("purge expired community changes", { hours: 1 },
   (internal as any).communityChanges.purgeExpiredCommunityChangesInternal, {});
 // Emit deduplicated member retention (30d/90d), activation, and Chief of Staff save

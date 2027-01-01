@@ -126,6 +126,13 @@ community context, and member interactions and autonomous community-agent author
   keep the original consent deadline. Reuse of a spent renewal or a member
   stopping their own sign-in ends both credentials for that sign-in. Ending
   access prevents further reads. It cannot erase an existing offline copy.
+- **Each person controls their Mac Inbox.** PolyNet for Mac reads
+  and answers direct messages only under that person's own approval for that
+  Mac (`macInboxGrants`). Community credentials, connected apps and managers
+  cannot obtain, see, use or end it, and it grants no community access. It
+  always asks, never starts a conversation, and sends under Studio's own
+  relationship, block and rate rules, checked again at each send. Words
+  approved under one approval are never sent under another.
 - Managed characters share the community Guide's funding and member permissions.
   The app, member, community and character identify a private conversation.
   Archiving a character blocks approval posts and tool access. Usage already

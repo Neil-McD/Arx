@@ -1,5 +1,6 @@
 import { dispatchMemberGuide, handleAgentProxyRequest } from "./agentProxy";
 import { handleConnectedAppsEdgeRequest } from "./connectedAppsProxy";
+import { handleMacInboxEdgeRequest, isMacInboxPath } from "./macInboxProxy";
 import {
   handleAuthLogout,
   handleAuthRefresh,
@@ -114,7 +115,10 @@ export async function handleEdgeRequest(request: Request, env: EdgeEnv): Promise
   // Connected Apps API front door (`/apps/v1/*`): exact-route proxy, edge rate limiting,
   // pure-query GET attestation, and direct CommunityAgentDO SSE streaming.
   if (pathname.startsWith("/apps/v1/")) {
-    const response = await handleConnectedAppsEdgeRequest(request, env);
+    // The Mac Inbox is a person's own account access, not a connected app.
+    const response = isMacInboxPath(pathname)
+      ? await handleMacInboxEdgeRequest(request, env)
+      : await handleConnectedAppsEdgeRequest(request, env);
     const headers = new Headers(response.headers);
     headers.set("Strict-Transport-Security", STRICT_TRANSPORT_SECURITY);
     return new Response(response.body, {

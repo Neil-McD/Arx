@@ -109,7 +109,7 @@ async function memberRequest(ctx: any, req: Request) {
   return response;
 }
 
-function hasVerifiedEdgeAttestation(req: Request): boolean {
+export function hasVerifiedEdgeAttestation(req: Request): boolean {
   const expected = process.env.ARX_AUTH_BRIDGE_SECRET?.trim() ?? "";
   const provided = req.headers.get("x-arx-auth-bridge-secret") ?? "";
   if (!expected || provided.length !== expected.length) return false;
