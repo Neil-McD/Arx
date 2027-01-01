@@ -127,58 +127,48 @@ export async function revokeCloudConnectedApp(params: AppsCall & { appId: string
   await convex.mutation("connectedApps:revokeConnectedApp" as any, { authSubject, communityId: params.communityId, appId: params.appId });
 }
 
-export async function fetchConnectedAppAuthorizeContext(params: {
-  desktopPosting?: boolean;
-  desktopReadSync?: boolean;
-  desktopMembers?: boolean;
-  desktopRenewal?: boolean;
+type Authorization = {
   session: unknown;
   clientId: string;
   redirectUri: string;
   codeChallenge: string;
   codeChallengeMethod: string;
   scope?: string;
-}): Promise<ConnectedAppAuthorizeContext> {
-  const { client: convex, authSubject } = await client(params.session);
-  return await convex.query("connectedApps:getConnectedAppAuthorizeContext" as any, {
-    authSubject,
-    ...(params.desktopPosting ? { desktopPosting: true } : {}),
-    ...(params.desktopReadSync ? { desktopReadSync: true } : {}),
-    ...(params.desktopMembers ? { desktopMembers: true } : {}),
-    ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
+  desktopPosting?: boolean;
+  desktopReadSync?: boolean;
+  desktopMembers?: boolean;
+  desktopRenewal?: boolean;
+};
+
+// The two steps send the same allowlisted fields. Only approval may join a
+// community or change the Mac choices shown on the consent page.
+function authorizationFields(params: Authorization) {
+  return {
     clientId: params.clientId,
     redirectUri: params.redirectUri,
     codeChallenge: params.codeChallenge,
     codeChallengeMethod: params.codeChallengeMethod,
     ...(params.scope !== undefined ? { scope: params.scope } : {}),
+    ...(params.desktopPosting ? { desktopPosting: true } : {}),
+    ...(params.desktopReadSync ? { desktopReadSync: true } : {}),
+    ...(params.desktopMembers ? { desktopMembers: true } : {}),
+    ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
+  };
+}
+
+export async function fetchConnectedAppAuthorizeContext(params: Authorization): Promise<ConnectedAppAuthorizeContext> {
+  const { client: convex, authSubject } = await client(params.session);
+  return await convex.query("connectedApps:getConnectedAppAuthorizeContext" as any, {
+    authSubject, ...authorizationFields(params),
   });
 }
 
-export async function approveConnectedAppAuthorization(params: {
-  desktopPosting?: boolean;
-  desktopReadSync?: boolean;
-  desktopMembers?: boolean;
-  desktopRenewal?: boolean;
-  session: unknown;
-  clientId: string;
-  redirectUri: string;
-  codeChallenge: string;
-  codeChallengeMethod: string;
-  scope?: string;
+export async function approveConnectedAppAuthorization(params: Authorization & {
   joinCommunity?: boolean;
 }): Promise<{ code: string; redirect_uri: string }> {
   const { client: convex, authSubject } = await client(params.session);
   return await convex.mutation("connectedApps:approveConnectedAppAuthorization" as any, {
-    authSubject,
-    ...(params.desktopPosting ? { desktopPosting: true } : {}),
-    ...(params.desktopReadSync ? { desktopReadSync: true } : {}),
-    ...(params.desktopMembers ? { desktopMembers: true } : {}),
-    ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
-    clientId: params.clientId,
-    redirectUri: params.redirectUri,
-    codeChallenge: params.codeChallenge,
-    codeChallengeMethod: params.codeChallengeMethod,
-    ...(params.scope !== undefined ? { scope: params.scope } : {}),
+    authSubject, ...authorizationFields(params),
     ...(params.joinCommunity ? { joinCommunity: true } : {}),
   });
 }

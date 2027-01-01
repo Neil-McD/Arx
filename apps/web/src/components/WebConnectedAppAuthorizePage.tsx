@@ -188,18 +188,7 @@ export function WebConnectedAppAuthorizePage() {
     if (!session || paramError) return;
     let cancelled = false;
     setLoadingContext(true);
-    void fetchConnectedAppAuthorizeContext({
-      session,
-      desktopRenewal: query.desktopRenewal,
-      desktopPosting: query.desktopPosting,
-      desktopReadSync: query.desktopReadSync,
-      desktopMembers: query.desktopMembers,
-      clientId: query.clientId,
-      redirectUri: query.redirectUri,
-      codeChallenge: query.codeChallenge,
-      codeChallengeMethod: query.codeChallengeMethod,
-      scope: query.scope,
-    })
+    void fetchConnectedAppAuthorizeContext({ ...query, session })
       .then((next) => {
         if (cancelled) return;
         setContext(next);
@@ -226,17 +215,12 @@ export function WebConnectedAppAuthorizePage() {
     setError(null);
     try {
       const approved = await approveConnectedAppAuthorization({
+        ...query,
         session,
         desktopRenewal: Boolean(query.desktopRenewal && context.desktop_ttl_seconds && options?.remember),
-        desktopPosting: query.desktopPosting,
         desktopReadSync: query.desktopReadSync && readSync,
-        desktopMembers: query.desktopMembers,
-        clientId: query.clientId,
         redirectUri: context.redirect_uri,
-        codeChallenge: query.codeChallenge,
-        codeChallengeMethod: query.codeChallengeMethod,
-        scope: query.scope,
-        ...(inlineJoin ? { joinCommunity: true } : {}),
+        joinCommunity: inlineJoin,
       });
       window.location.assign(
         buildOAuthRedirectUrl(approved.redirect_uri, {
