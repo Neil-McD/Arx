@@ -205,7 +205,7 @@ Purpose: the guide is on, knows the community, and behaves the way the builder w
 - Do this now: check Home tomorrow.
 
 ### 3.5 What always needs your Yes
-- Role changes, removing or banning, removing others' posts, publishing the handbook, changing its instructions, opening the community, publishing or deleting a published course.
+- Role changes, removing or banning, removing others' posts, publishing the handbook, changing its instructions, opening the community, deleting a published course.
 - Posts in your name: it asks first unless you switch that on.
 - Do this now: look at Settings > Guide.
 

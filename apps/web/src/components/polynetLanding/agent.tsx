@@ -1,8 +1,6 @@
 import { useState } from "react";
 import { ArrowUpRight, ChevronDown, RotateCcw, Library } from "lucide-react";
-import { cx, KitApp } from "../../v1/kit";
-import { GuideAsks } from "../../v1/GuideAskView";
-import { coursePublishQuestion } from "../../../../../shared/guideQuestions";
+import { Btn, cx, KitApp } from "../../v1/kit";
 import { MARKS } from "./HarnessStack";
 
 const lessons = [
@@ -24,34 +22,9 @@ const lessons = [
   ],
 ];
 const course = "Start here";
-const request: import("../../../../../shared/guideQuestions").GuideQuestionView = {
-  text: null,
-  id: "course-preview",
-  kind: "change",
-  askedBy: "Claude",
-  question: coursePublishQuestion({ name: course, publish: true, lessons: lessons.length }),
-  items: [],
-  canAlways: false,
-};
 function Course() {
-  const [result, setResult] = useState<string | null>(null);
+  const [published, setPublished] = useState(false);
   const [lesson, setLesson] = useState<number | null>(null);
-  const [iteration, replay] = useState(0);
-  const published = result === "yes";
-  const answer = (
-    _id: string,
-    choice: string,
-  ): import("../../../../../shared/guideQuestions").GuideAnswerResult => {
-    setResult(choice);
-    return {
-      status: choice === "yes" ? "done" : "declined",
-      line:
-        choice === "yes"
-          ? "Published. Members can open all four lessons."
-          : "Kept as a draft. Members can’t see it.",
-      path: null,
-    };
-  };
   return (
     <div className="approval">
       <div className="rpw gsc-win">
@@ -87,7 +60,22 @@ function Course() {
                     </div>
                   ))}
                 </div>
-                <GuideAsks key={iteration} questions={result ? [] : [request]} submit={answer} />
+                <div className={cx("gask")}>
+                  {published ? (
+                    <div className={cx("gdid")} role="status">
+                      <span>Published. Members can open all four lessons.</span>
+                    </div>
+                  ) : (
+                    <section className={cx("gbox")} aria-label="Tell Claude to publish the course">
+                      <h3>Happy with the draft? Tell Claude.</h3>
+                      <div className={cx("gacts")}>
+                        <Btn small go onClick={() => setPublished(true)}>
+                          “Publish it”
+                        </Btn>
+                      </div>
+                    </section>
+                  )}
+                </div>
               </KitApp>
             </div>
           </div>
@@ -95,14 +83,13 @@ function Course() {
       </div>
       <div className="sample-foot">
         <span>Sample course · Founder view</span>
-        {result && (
+        {published && (
           <button
             type="button"
             className="text-link"
             onClick={() => {
-              setResult(null);
+              setPublished(false);
               setLesson(null);
-              replay((n) => n + 1);
             }}
           >
             <RotateCcw size={13} />
@@ -131,9 +118,9 @@ export function YourAI() {
             </svg>{" "}
             You, in Claude
           </span>
-          <blockquote>“Turn our welcome posts into a short course for new members and publish it.”</blockquote>
+          <blockquote>“Turn our welcome posts into a short course for new members.”</blockquote>
         </div>
-        <p className="prompt-result">Claude drafts four lessons. You decide whether they go live.</p>
+        <p className="prompt-result">Claude drafts four lessons. They go live when you tell it to publish.</p>
         <a className="text-link" href="/ai">
           Connect your AI <ArrowUpRight size={16} />
         </a>

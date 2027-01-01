@@ -840,9 +840,9 @@ async function deleteCourseCore(ctx: any, module: CommunityResourceModuleLike) {
   }
 }
 
-// What a person said Yes to their AI about (shared/operationCatalog.ts:
-// asked every time): publishing or unpublishing a course, or deleting a
-// published course or a lesson in one. The same steps as the app's Published
+// What a person's AI does for them (shared/operationCatalog.ts): publishing or
+// unpublishing a course when they say so, or, after their Yes in Polynet,
+// deleting a published course or a lesson in one. The same steps as the app's Published
 // switch and Delete, for a builder of this community.
 export const describeCourseTargetInternal = internalQuery({
   args: { communityId: v.id("communities"), course: v.optional(v.string()), lesson: v.optional(v.string()) },

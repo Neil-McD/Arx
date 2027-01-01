@@ -48,8 +48,10 @@ that can't be given back, or changes who holds power or what every member (or
 the guide) is told (shared/operationCatalog.ts; Nov 19): changing a role,
 removing or banning members, removing other people's posts, publishing the
 handbook, changing the guide's instructions, opening the community to
-everyone, and publishing, unpublishing or deleting a published course
-(`polynet_publish_course`, `polynet_delete_published`). Courses are built in
+everyone, and deleting a published course or lesson
+(`polynet_delete_published`). Publishing and unpublishing a course
+(`polynet_publish_course`) happen at once when the person says so, because
+either can be undone (Jan 1 2027). Courses are built in
 draft: a person's own AI gets one tool per job (`polynet_create_course`,
 `polynet_add_lesson`, `polynet_edit_lesson`, `polynet_edit_course`,
 `polynet_order_lessons`, `polynet_order_courses`, `polynet_delete_draft`),
@@ -179,9 +181,8 @@ can see `builder/` and send resource changesets there. A changeset is
 checked and applied as it is sent, all or nothing, for the guide and a
 builder's own AI alike; nothing waits for a second step. Agents build in
 draft: a changeset may not publish or unpublish a course, or delete a course
-or lesson that is in a published course. Those are a person's clicks in the
-app, and a changeset that tries one is refused whole with a sentence saying
-where the control is. Builder capabilities are advertised individually under
+or lesson that is in a published course. Those are their own tools, and a
+changeset that tries one is refused whole with a sentence naming the tool. Builder capabilities are advertised individually under
 the mutation model below.
 
 The community-owned agent always uses the member lane, even when its

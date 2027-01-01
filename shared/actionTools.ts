@@ -542,7 +542,7 @@ export const ACTION_TOOLS: ActionTool[] = [
   // The operations are spelled out here: left to "as builder/resources/
   // describes", the guide guessed at names (create_lesson) and was refused.
   tool("polynet_publish_course", "community.course.publish", "Publish or unpublish a course",
-    "Publish a course so members see it and its lessons, or unpublish it back to a draft so they stop seeing it. List builder/resources/ for the course's id. The person is asked first, every time.",
+    "Publish a course so members see it and its lessons, or unpublish it back to a draft so they stop seeing it. It happens at once and can be undone. List builder/resources/ for the course's id.",
     { community: COMMUNITY, course: { type: "string", minLength: 1, maxLength: 180, description: "The course's id from builder/resources/." },
       published: { type: "boolean", description: "true publishes it, false makes it a draft again." } }, ["community", "course", "published"],
     (a) => call("community.course.publish", a, { course: a.course, published: a.published })),
@@ -695,7 +695,7 @@ export const ACTION_TOOLS_THAT_NEED_CARE = new Set([
   "polynet_save_handbook_draft", "polynet_rename_channel", "polynet_describe_channel",
   "polynet_create_event", "polynet_update_event", "polynet_cancel_event", "polynet_announce",
   "polynet_approve_join_requests", "polynet_decline_join_requests", "polynet_unban_members", "polynet_change_courses",
-  "polynet_add_lesson", "polynet_edit_lesson", "polynet_edit_course", "polynet_order_lessons", "polynet_order_courses",
+  "polynet_add_lesson", "polynet_edit_lesson", "polynet_edit_course", "polynet_order_lessons", "polynet_order_courses", "polynet_publish_course",
   "polynet_move_member_stage", "polynet_set_member_status", "polynet_set_member_milestone",
   "polynet_record_member_win", "polynet_set_member_guide_note", "polynet_update_journey_stages",
   "polynet_decide_stage_move", "polynet_send_guide_draft", "polynet_skip_guide_draft",

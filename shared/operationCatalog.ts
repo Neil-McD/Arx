@@ -136,9 +136,10 @@ export const CALL_OPERATIONS = {
   "community.event.cancel": entry("builder", "broadcast", "builder_change", { ask: "every_time" }),
   // An @everybody announcement to the whole community (owners and admins only).
   "community.announcement.post": entry("builder", "broadcast", "builder_change", { ask: "every_time" }),
-  // A course members see, or stop seeing, all at once; and deleting what they
-  // can see. Asked every time (a course batch builds in draft only).
-  "community.course.publish": entry("builder", "broadcast", "builder_change", { ask: "every_time" }),
+  // Publishing or unpublishing a course is done when the person says so: it
+  // can be undone, and nothing is lost (Neil, Jan 1 2027). Deleting what
+  // members can see can't be, so that is asked every time.
+  "community.course.publish": entry("builder", "broadcast", "builder_change"),
   "community.course.delete": entry("builder", "destroy", "builder_change", { ask: "every_time" }),
   "community.members.set_role": entry("builder", "write", "builder_change", { ask: "every_time" }),
   // Removing or banning someone always waits for the person's yes.

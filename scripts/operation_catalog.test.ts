@@ -64,7 +64,6 @@ describe("the operations list", () => {
       "community.pod.set_guide_seat": "every_time",
       "community.event.cancel": "every_time",
       "community.announcement.post": "every_time",
-      "community.course.publish": "every_time",
       "community.course.delete": "every_time",
       "community.members.set_role": "every_time",
       "community.members.remove": "every_time",

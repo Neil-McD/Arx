@@ -59,7 +59,7 @@ import { ACTION_TOOLS, EVENT_FIELD_NAMES as EVENT_FIELDS } from "../shared/actio
 import { aiEventList } from "../shared/aiEventList.ts";
 import { GUIDE_SKILLS, GUIDE_SKILLS_DIRECTORY_PATH, guideSkillAt, guideSkillPath } from "../shared/guideSkills.ts";
 import {
-  announcementQuestion, communityNoteDeleteQuestion, courseDeleteQuestion, coursePublishQuestion, eventCancelQuestion, guideDraftSendQuestion, guideInstructionsQuestion, handbookQuestion, journeyStageRemoveQuestion, memberRemovalQuestion, openCommunityQuestion, podGuideSeatQuestion, podRemoveMembersQuestion, GUIDE_QUESTION_TEXT_MAX, messageQuestion, NOT_A_MEMBER_HERE, postQuestion, removeQuestion, roleQuestion, OWN_AI_WAITING_MAX, WAITING_FOR_PERSON, waitingToolAnswer,
+  announcementQuestion, communityNoteDeleteQuestion, courseDeleteQuestion, eventCancelQuestion, guideDraftSendQuestion, guideInstructionsQuestion, handbookQuestion, journeyStageRemoveQuestion, memberRemovalQuestion, openCommunityQuestion, podGuideSeatQuestion, podRemoveMembersQuestion, GUIDE_QUESTION_TEXT_MAX, messageQuestion, NOT_A_MEMBER_HERE, postQuestion, removeQuestion, roleQuestion, OWN_AI_WAITING_MAX, WAITING_FOR_PERSON, waitingToolAnswer,
 } from "../shared/guideQuestions.ts";
 import {
   JOURNEY_CARD_STATUSES,
@@ -1184,8 +1184,7 @@ function capabilityDocument(args: {
       result: "result: { action, character }", effects: ["save_community_character"] }
     : args.operation === COURSE_PUBLISH_OPERATION ? {
       required: ["course", "published"], course: "the course's id from builder/resources/", published: "true publishes it, false makes it a draft again",
-      result: "the person is shown the course with Yes and No, every time: the answer is waiting_for_person until they say. Then result: { course, published }",
-      effects: ["publish_or_unpublish_a_course_after_the_persons_yes"] }
+      result: "result: { course, published }", effects: ["publish_or_unpublish_a_course"] }
     : args.operation === COURSE_DELETE_OPERATION ? {
       required: [], optional: ["course", "lesson"], one_of: "course or lesson, not both", course: "a published course's id from builder/resources/ (deletes it with its lessons)",
       lesson: "a lesson's id in a published course", result: "the person is shown what goes with Yes and No, every time: the answer is waiting_for_person until they say. Then result: { deleted, name }",
@@ -3643,22 +3642,15 @@ async function askPersonFirst(args: {
     } else if (operation === JOIN_MODE_OPERATION) {
       if (callInput.mode !== "open") return null;
       question = openCommunityQuestion();
-    } else if (operation === COURSE_PUBLISH_OPERATION || operation === COURSE_DELETE_OPERATION) {
+    } else if (operation === COURSE_DELETE_OPERATION) {
       const course = typeof callInput.course === "string" ? callInput.course : undefined;
       const lesson = typeof callInput.lesson === "string" ? callInput.lesson : undefined;
-      if (operation === COURSE_PUBLISH_OPERATION && (!course || typeof callInput.published !== "boolean")) return null;
-      if (operation === COURSE_DELETE_OPERATION && Boolean(course) === Boolean(lesson)) return null;
+      if (Boolean(course) === Boolean(lesson)) return null;
       const found = await args.ctx.runQuery((internal as any).communityResources.describeCourseTargetInternal,
         { communityId: target.communityId, ...(lesson ? { lesson } : { course }) }) as { kind: "course" | "lesson"; name: string; course: string | null; live: boolean; lessons: number } | null;
       if (!found) return canonicalError("semantic_not_found", "No course or lesson with that id here. List builder/resources/ for the ids.");
-      if (operation === COURSE_PUBLISH_OPERATION) {
-        // Nothing to change is said now, not after the person is asked.
-        if (found.live === callInput.published) return canonicalError("nothing_to_change", found.live ? "That course is already published." : "That course is already a draft.");
-        question = coursePublishQuestion({ name: found.name, publish: callInput.published === true, lessons: found.lessons });
-      } else {
-        if (!found.live) return canonicalError("not_published", "That is a draft: delete it with polynet_delete_draft (the guide: a delete in polynet_change_courses), no question needed.");
-        question = courseDeleteQuestion(found);
-      }
+      if (!found.live) return canonicalError("not_published", "That is a draft: delete it with polynet_delete_draft (the guide: a delete in polynet_change_courses), no question needed.");
+      question = courseDeleteQuestion(found);
     } else if (operation === JOURNEY_REMOVE_STAGE_OPERATION) {
       const stage = typeof callInput.stage === "string" ? callInput.stage.trim() : "";
       const moveToStage = typeof callInput.move_to_stage === "string" ? callInput.move_to_stage.trim() : undefined;
@@ -4151,6 +4143,7 @@ async function executeMembersOperation(args: {
 
 // What a refused change to the community means, by the domain's code.
 const COMMUNITY_REFUSALS: Record<string, [string, string]> = {
+  community_resource_module_not_found: ["semantic_not_found", "No course with that id here. List builder/resources/ for the ids."],
   community_owner_required: ["owner_only", "Only the community's owner can change its name, address or visibility."],
   community_settings_conflict: ["community_settings_conflict", "The community changed since you read it. Read builder/community.json again and retry with its settings_revision."],
   community_slug_taken: ["community_slug_taken", "Another community already uses that address."],
@@ -4418,9 +4411,9 @@ async function executeCommunityOperation(args: {
       : operation === AGENT_INSTRUCTIONS_OPERATION
         ? personOnly({ what: "Changing the guide's instructions", where: "Settings: Guide",
           path: buildCommunityTabPath(target.communitySlug, "settings", null, "agent") })
-      : operation === COURSE_PUBLISH_OPERATION || operation === COURSE_DELETE_OPERATION
-        ? personOnly({ what: operation === COURSE_PUBLISH_OPERATION ? "Publishing or unpublishing a course" : "Deleting a published course or lesson",
-          where: "Knowledge: open the course, then the Published switch or Delete", path: buildCommunityTabPath(target.communitySlug, "resources") })
+      : operation === COURSE_DELETE_OPERATION
+        ? personOnly({ what: "Deleting a published course or lesson",
+          where: "Knowledge: open the course, then Delete", path: buildCommunityTabPath(target.communitySlug, "resources") })
       : operation === EVENT_CANCEL_OPERATION
         ? personOnly({ what: "Cancelling a community event", where: "Events: open the event, then Cancel event",
           path: buildCommunityTabPath(target.communitySlug, "events") })

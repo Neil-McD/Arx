@@ -112,12 +112,6 @@ export function guideInstructionsQuestion(text: string): string {
   return text.trim() ? "Replace the guide's instructions with this? It changes how the guide answers every member." : "Clear the guide's instructions?";
 }
 
-export function coursePublishQuestion(args: { name: string; publish: boolean; lessons: number }): string {
-  return args.publish
-    ? `Publish the course "${args.name}"? Members see it and its ${args.lessons === 1 ? "lesson" : `${args.lessons} lessons`} now.`
-    : `Unpublish the course "${args.name}"? Members stop seeing it until it is published again.`;
-}
-
 export function courseDeleteQuestion(args: { kind: "course" | "lesson"; name: string; course: string | null; lessons: number }): string {
   return args.kind === "course"
     ? `Delete the published course "${args.name}"${args.lessons ? ` and its ${args.lessons === 1 ? "lesson" : `${args.lessons} lessons`}` : ""}? Members lose it, and it can't be brought back.`

@@ -22,7 +22,7 @@
 
 - Read a community's rules (`/communities/<slug>/rules.md`) before writing anything there.
 - Posts and replies go out as the person, marked as made through an AI.
-- Some host actions (roles, removals, publishing) wait for the person's own Yes inside Polynet.
+- Some host actions (roles, removals, publishing the handbook) wait for the person's own Yes inside Polynet.
 - Joining and paying happen in Polynet, not through an AI.
 
 ## Documentation

@@ -73,7 +73,7 @@ Some changes are never left to an AI app, even if you have told it to run withou
 - removing or banning a member, or removing other people's posts
 - publishing the community's handbook, or changing its AI guide's instructions
 - opening a closed community to everyone
-- publishing, unpublishing or deleting a published course or lesson
+- deleting a published course or lesson
 
 An AI app can never make or change payments, and never delete a channel.
 

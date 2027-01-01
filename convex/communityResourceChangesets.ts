@@ -151,10 +151,10 @@ function normalizeChangesetModuleStatus(raw: unknown): "draft" | "live" {
 // Agents build in draft; people decide what members see. A batch (every
 // batch is sent by an agent: the guide or a builder's own AI) is applied as
 // it arrives, and it may not publish or unpublish a course, or delete a
-// course or lesson members can see. Those are a person's click in the app.
+// course or lesson members can see. Those are their own tools.
 // A refused step refuses the whole batch, so nothing is half done.
 export const AGENT_PUBLISH_REFUSAL =
-  "A batch builds in draft: publishing or unpublishing a course is its own step, polynet_publish_course, which asks the person first. Nothing in this batch was applied.";
+  "A batch builds in draft: publishing or unpublishing a course is its own step, polynet_publish_course. Nothing in this batch was applied.";
 export const AGENT_DELETE_LIVE_REFUSAL =
   "This is in a published course, so members can see it: deleting it is its own step, polynet_delete_published, which asks the person first. Nothing in this batch was applied.";
 
