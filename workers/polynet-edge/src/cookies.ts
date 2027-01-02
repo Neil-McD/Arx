@@ -640,19 +640,43 @@ export async function readSealedAuthSession(
   return await unsealAuthSession(decoded, env, nowMs);
 }
 
+// Each tab gets its own signed flow. A shared cookie (including a shared
+// list of flows) loses updates when two start responses arrive together.
+const FLOW_PATH = "/api/auth";
+const MAX_PENDING_FLOWS = 4;
+const FLOW_STATE = /^[A-Za-z0-9_-]{1,64}$/;
+
+function pendingFlowNames(request: Request): string[] {
+  const prefix = resolveCookieName(request, "flow") + ".";
+  return (request.headers.get("cookie") ?? "").split(/;\s*/)
+    .map(pair => pair.split("=", 1)[0]!)
+    .filter(name => name.startsWith(prefix) && FLOW_STATE.test(name.slice(prefix.length)));
+}
+
+function clearFlow(headers: Headers, request: Request, env: EdgeEnv, name: string): void {
+  const domain = resolveCookieDomain(request, env);
+  headers.append("Set-Cookie", serializeCookie(name, "", {
+    path: name === resolveCookieName(request, "flow") ? "/" : FLOW_PATH,
+    maxAge: 0, httpOnly: true, secure: shouldUseSecureCookies(request), sameSite: "Lax",
+    ...(domain ? { domain } : null),
+  }));
+}
+
 export async function appendAuthFlowCookie(
   headers: Headers,
   request: Request,
   payload: Partial<PendingAuthFlow>,
   env: EdgeEnv,
 ): Promise<void> {
-  const name = resolveCookieName(request, "flow");
+  const state = String(payload.state ?? "").trim();
+  if (!FLOW_STATE.test(state)) throw new Error("invalid_auth_flow_state");
+  const name = resolveCookieName(request, "flow") + "." + state;
   const domain = resolveCookieDomain(request, env);
   const signed = await signValue(
     JSON.stringify({
       attempt: payload.attempt,
       method: payload.method,
-      state: String(payload.state ?? "").trim(),
+      state,
       codeVerifier: String(payload.codeVerifier ?? "").trim(),
       redirectTo: String(payload.redirectTo ?? "").trim(),
       returnTo: normalizeReturnToPath(payload.returnTo),
@@ -660,9 +684,16 @@ export async function appendAuthFlowCookie(
     }),
     env,
   );
+  // Same-path cookies arrive oldest first in mainstream browsers. Retire
+  // abandoned attempts on the next start, never on an unrelated callback.
+  const previous = pendingFlowNames(request);
+  for (const stale of previous.slice(0, Math.max(0, previous.length + 1 - MAX_PENDING_FLOWS))) {
+    clearFlow(headers, request, env, stale);
+  }
   headers.append(
     "Set-Cookie",
     serializeCookie(name, encodeURIComponent(signed), {
+      path: FLOW_PATH,
       maxAge: Math.ceil(AUTH_FLOW_TTL_MS / 1000),
       httpOnly: true,
       secure: shouldUseSecureCookies(request),
@@ -676,19 +707,17 @@ export function appendClearAuthFlowCookie(
   headers: Headers,
   request: Request,
   env: EdgeEnv,
+  state: string,
 ): void {
-  const name = resolveCookieName(request, "flow");
-  const domain = resolveCookieDomain(request, env);
-  headers.append(
-    "Set-Cookie",
-    serializeCookie(name, "", {
-      maxAge: 0,
-      httpOnly: true,
-      secure: shouldUseSecureCookies(request),
-      sameSite: "Lax",
-      ...(domain ? { domain } : null),
-    }),
-  );
+  const base = resolveCookieName(request, "flow");
+  const name = base + "." + state;
+  if (FLOW_STATE.test(state) && getCookie(request, name)) clearFlow(headers, request, env, name);
+  else if (getCookie(request, base)) clearFlow(headers, request, env, base);
+}
+
+export function appendClearAllAuthFlows(headers: Headers, request: Request, env: EdgeEnv): void {
+  clearFlow(headers, request, env, resolveCookieName(request, "flow"));
+  for (const name of pendingFlowNames(request)) clearFlow(headers, request, env, name);
 }
 
 export async function readVerifiedAuthFlow(
@@ -696,8 +725,12 @@ export async function readVerifiedAuthFlow(
   env: EdgeEnv,
   nowMs = Date.now(),
 ): Promise<PendingAuthFlow | null> {
-  const name = resolveCookieName(request, "flow");
-  const rawValue = getCookie(request, name);
+  const base = resolveCookieName(request, "flow");
+  const requested = new URL(request.url).searchParams.get("state") ?? "";
+  // Accept an in-flight legacy sign-in during rollout. The callback must
+  // still match the signed state before using its destination or verifier.
+  const rawValue = (FLOW_STATE.test(requested) ? getCookie(request, base + "." + requested) : null)
+    ?? getCookie(request, base);
   if (!rawValue) return null;
   let decoded = rawValue;
   try {
@@ -713,7 +746,7 @@ export async function readVerifiedAuthFlow(
   const state = String(parsed.state ?? "").trim();
   const codeVerifier = String(parsed.codeVerifier ?? "").trim();
   const redirectTo = String(parsed.redirectTo ?? "").trim();
-  if (!state || !codeVerifier || !redirectTo) return null;
+  if (!state || !codeVerifier || !redirectTo || !timingSafeStringEquals(requested, state)) return null;
   return {
     attempt: typeof parsed.attempt === "string" ? parsed.attempt : undefined,
     method: readSignInMethod(parsed.method),

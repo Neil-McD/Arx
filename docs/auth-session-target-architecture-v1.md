@@ -36,6 +36,8 @@ The system has four jobs:
 
 ## 3. Refresh Concurrency & Multi-Tab Safety
 
+Each sign-in attempt has its own signed, HttpOnly cookie scoped to `/api/auth`. The callback selects the cookie by OAuth state and verifies the signed state before using its verifier or return path. Completing or cancelling a sign-in clears only its own attempt. A new start retains at most three existing attempts it can see. Each expires after 20 minutes. Logout clears all visible pending attempts. During rollout, callbacks still accept a matching signed legacy cookie. Authenticated tabs continue to share a single browser session.
+
 WorkOS enforces a 30-second refresh-token replay grace window: concurrent browser tabs presenting the same refresh token during rotation receive the exact same fresh access + refresh token pair and converge on the same sealed cookie without needing database locks or leader leases.
 
 ## 4. Lifetime, Deadlines, and Logout Confirmation

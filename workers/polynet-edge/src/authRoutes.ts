@@ -7,6 +7,7 @@ import {
 import {
   appendAuthFlowCookie,
   appendClearAuthFlowCookie,
+  appendClearAllAuthFlows,
   appendClearAuthSessionCookie,
   appendSealedAuthSessionCookie,
   buildRedirectUrl,
@@ -17,7 +18,6 @@ import {
   normalizeReturnToPath,
   readSealedAuthSession,
   readVerifiedAuthFlow,
-  timingSafeStringEquals,
   toClientSessionPayload,
 } from "./cookies";
 import type { EdgeEnv } from "./env";
@@ -173,7 +173,6 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
   } catch {
     authEvent(crypto.randomUUID(), "callback_failed");
     const headers = new Headers();
-    appendClearAuthFlowCookie(headers, request, env);
     return redirectResponse(
       buildRedirectUrl(request, "/", {
         error: "auth_callback_failed",
@@ -188,7 +187,7 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
   const redirectWithError = (errorDescription: string): Response => {
     authEvent(attempt, "callback_failed");
     const headers = new Headers();
-    appendClearAuthFlowCookie(headers, request, env);
+    if (pending) appendClearAuthFlowCookie(headers, request, env, pending.state);
     return redirectResponse(
       buildRedirectUrl(request, fallbackReturnTo, {
         error: "auth_callback_failed",
@@ -198,13 +197,8 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
     );
   };
 
-  if (!pending) {
-    return redirectWithError("Missing or expired auth flow state.");
-  }
-
   // Verify CSRF state BEFORE trusting error/error_description query params.
-  const callbackState = readString(url.searchParams.get("state"));
-  if (!callbackState || !timingSafeStringEquals(callbackState, pending.state)) {
+  if (!pending) {
     return redirectWithError("Invalid OAuth callback state.");
   }
 
@@ -242,7 +236,9 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
     // that pass has no method, so a second refusal is an ordinary failure.
     if (pending.method === "google" && (await readErrorCode(exchangeResponse)) === "email_verification_required") {
       authEvent(attempt, "needs_verification");
-      return await beginSignIn(request, env, { attempt, returnTo: pending.returnTo });
+      const retry = await beginSignIn(request, env, { attempt, returnTo: pending.returnTo });
+      appendClearAuthFlowCookie(retry.headers, request, env, pending.state);
+      return retry;
     }
     // Never reflect an upstream response (which may include a pending
     // authentication token) into a redirect.
@@ -271,7 +267,7 @@ export async function handleGoogleAuthCallback(request: Request, env: EdgeEnv): 
         : "Unable to persist auth session.",
     );
   }
-  appendClearAuthFlowCookie(headers, request, env);
+  appendClearAuthFlowCookie(headers, request, env, pending.state);
   authEvent(attempt, "signed_in");
   return redirectResponse(buildRedirectUrl(request, pending.returnTo), headers);
 }
@@ -618,6 +614,6 @@ export async function handleAuthLogout(request: Request, env: EdgeEnv): Promise<
 
   const headers = new Headers();
   appendClearAuthSessionCookie(headers, request, env);
-  appendClearAuthFlowCookie(headers, request, env);
+  appendClearAllAuthFlows(headers, request, env);
   return jsonResponse(200, { ok: true }, headers);
 }

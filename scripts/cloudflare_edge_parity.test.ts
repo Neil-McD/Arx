@@ -201,7 +201,7 @@ describe("Cloudflare Worker crypto, cookies, and apex redirect", () => {
     );
     const workerCookiePair = workerHeaders.get("set-cookie")!.split(";")[0]!;
     const verified = await readVerifiedAuthFlow(
-      new Request("https://www.polynet.ai/api/auth/google/callback", {
+      new Request("https://www.polynet.ai/api/auth/google/callback?state=state_worker_789", {
         headers: { cookie: workerCookiePair },
       }),
       env,
@@ -228,6 +228,82 @@ describe("Cloudflare Worker crypto, cookies, and apex redirect", () => {
 });
 
 describe("Cloudflare Worker auth routes parity", () => {
+  test("two tabs can sign in together, finish in reverse order and retain their own destinations", async () => {
+    const env = makeEnv();
+    const origin = "https://www.polynet.ai";
+    const exchanged: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (String(input).endsWith("/runtime/auth_begin_google_sign_in")) {
+        return Response.json({ auth_url: "https://auth.workos.test/authorize?state=" + body.state });
+      }
+      expect(String(input)).toContain("/runtime/auth_exchange_pkce_code");
+      exchanged.push(body.code_verifier);
+      return Response.json({
+        access_token: encodeJwt({ sub: "user_99", sid: "sid_99", exp: Math.floor(Date.now() / 1000) + 600 }),
+        refresh_token: "rt_new_99", user: { id: "user_99" },
+      });
+    });
+    const tabs = await Promise.all(["/c/club/chat", "/c/club/chat/general/post"].map(async destination => {
+      const start = new Request(origin + "/api/auth/google/start?return_to=" + encodeURIComponent(destination));
+      const response = await handleEdgeRequest(start, env);
+      const state = new URL(response.headers.get("location")!).searchParams.get("state")!;
+      const name = "__Secure-arx-auth-flow." + state;
+      return { state, name, destination, pair: extractCookiePair(getSetCookies(response), name) };
+    }));
+    const [first, second] = tabs;
+    const jar = tabs.map(t => t.pair).join("; ");
+    const finish = (state: string, cookie: string) => handleEdgeRequest(
+      new Request(origin + "/api/auth/google/callback?code=one-time&state=" + state, { headers: { cookie } }), env);
+    const mismatch = await finish(first!.state, second!.pair);
+    expect(mismatch.headers.get("location")).toContain("Invalid+OAuth+callback+state");
+    expect(getSetCookies(mismatch)).toEqual([]);
+    expect(exchanged).toEqual([]);
+    const last = await finish(second!.state, jar);
+    expect(last.headers.get("location")).toBe(origin + second!.destination);
+    const cleared = getSetCookies(last).filter(c => c.includes("Max-Age=0"));
+    expect(cleared).toHaveLength(1);
+    expect(cleared[0]).toContain(second!.name + "=; Path=/api/auth;");
+    const earlier = await finish(first!.state, first!.pair);
+    expect(earlier.headers.get("location")).toBe(origin + first!.destination);
+    expect(new Set(exchanged).size).toBe(2);
+  });
+
+  test("a cancelled tab clears only itself, legacy callbacks survive rollout, and logout clears every flow", async () => {
+    const env = makeEnv();
+    const origin = "https://www.polynet.ai";
+    const prefix = "__Secure-arx-auth-flow";
+    const make = async (state: string, cookie = "") => {
+      const headers = new Headers();
+      await appendAuthFlowCookie(headers, new Request(origin + "/api/auth/google/start", { headers: { cookie } }),
+        { state, codeVerifier: "test-verifier", redirectTo: origin + "/api/auth/google/callback", returnTo: "/c/" + state }, env);
+      return getSetCookies(new Response(null, { headers }));
+    };
+    const pairs = await Promise.all(["one", "two", "three", "four"].map(async state =>
+      extractCookiePair(await make(state), prefix + "." + state)));
+    const jar = pairs.join("; ");
+    const fifth = await make("five", jar);
+    expect(fifth.filter(c => c.includes("Max-Age=0"))).toEqual([
+      expect.stringContaining(prefix + ".one=; Path=/api/auth; Max-Age=0"),
+    ]);
+    expect(fifth).toContainEqual(expect.stringContaining("Path=/api/auth; Max-Age=1200; HttpOnly; Secure; SameSite=Lax"));
+    const cancel = (cookie: string) => handleEdgeRequest(new Request(
+      origin + "/api/auth/google/callback?state=two&error=access_denied", { headers: { cookie } }), env);
+    const cancelled = await cancel(jar);
+    expect(new URL(cancelled.headers.get("location")!).pathname).toBe("/c/two");
+    expect(getSetCookies(cancelled)).toEqual([expect.stringContaining(prefix + ".two=; Path=/api/auth; Max-Age=0")]);
+    const legacy = await cancel(pairs[1]!.replace(prefix + ".two=", prefix + "="));
+    expect(new URL(legacy.headers.get("location")!).pathname).toBe("/c/two");
+    expect(getSetCookies(legacy)).toEqual([expect.stringContaining(prefix + "=; Path=/; Max-Age=0")]);
+    const logout = await handleEdgeRequest(new Request(origin + "/api/auth/logout", {
+      method: "POST", headers: { cookie: jar, origin },
+    }), env);
+    expect(logout.status).toBe(200);
+    for (const pair of pairs) {
+      expect(getSetCookies(logout)).toContainEqual(expect.stringContaining(pair.split("=")[0] + "=; Path=/api/auth; Max-Age=0"));
+    }
+  });
+
   test("Google OAuth start -> callback verifies CSRF state before error params, exchanges code, and sets sealed cookie", async () => {
     const env = makeEnv();
     const nowSec = Math.floor(Date.now() / 1000);
@@ -266,7 +342,7 @@ describe("Cloudflare Worker auth routes parity", () => {
     const authUrl = new URL(startRes.headers.get("location")!);
     const state = authUrl.searchParams.get("state")!;
     expect(state).toBeTruthy();
-    const flowCookiePair = extractCookiePair(getSetCookies(startRes), "__Secure-arx-auth-flow");
+    const flowCookiePair = extractCookiePair(getSetCookies(startRes), `__Secure-arx-auth-flow.${state}`);
 
     // 2. Callback with wrong state + spoofed error_description MUST fail with invalid state, not spoofed text
     const badStateRes = await handleEdgeRequest(
@@ -291,7 +367,7 @@ describe("Cloudflare Worker auth routes parity", () => {
     expect(okRes.headers.get("location")).toBe("https://www.polynet.ai/");
     const cookies = getSetCookies(okRes);
     expect(cookies.some((c) => c.startsWith("__Secure-arx-auth-session=v2."))).toBe(true);
-    expect(cookies.some((c) => c.startsWith("__Secure-arx-auth-flow=; Path=/; Max-Age=0"))).toBe(true);
+    expect(cookies.some((c) => c.startsWith(`__Secure-arx-auth-flow.${state}=; Path=/api/auth; Max-Age=0`))).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
