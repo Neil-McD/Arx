@@ -128,6 +128,7 @@ export function WebConnectedAppAuthorizePage() {
       desktopPosting: params.has("desktop_posting"),
       desktopReadSync: params.has("desktop_read_sync"),
       desktopMembers: params.has("desktop_members"),
+      desktopGuide: params.has("desktop_guide"),
       desktopMedia: params.has("desktop_media"),
       invalidChoice: invalidDesktopChoice(params),
       duplicateScope: params.getAll("scope").length > 1,
@@ -400,7 +401,10 @@ export function WebConnectedAppAuthorizePage() {
                 progress, request to join pods, and join live call rooms in {community.name}.
               </p>
             ) : null}
-            {context.scopes.includes("guide:chat") ? (
+            {query.desktopGuide ? (
+              <p>Read and continue your private Guide conversation in {community.name} on this Mac and the web.
+                Only allow this if you just opened Guide in PolyNet for Mac. This access cannot post to channels.</p>
+            ) : context.scopes.includes("guide:chat") ? (
               <p>
                 Chat with {community.name}&apos;s community Guide in a separate app conversation
                 and approve posts you ask it to share.

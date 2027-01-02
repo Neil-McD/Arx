@@ -137,6 +137,7 @@ type Authorization = {
   desktopPosting?: boolean;
   desktopReadSync?: boolean;
   desktopMembers?: boolean;
+  desktopGuide?: boolean;
   desktopMedia?: boolean;
   desktopRenewal?: boolean;
 };
@@ -153,6 +154,7 @@ function authorizationFields(params: Authorization) {
     ...(params.desktopPosting ? { desktopPosting: true } : {}),
     ...(params.desktopReadSync ? { desktopReadSync: true } : {}),
     ...(params.desktopMembers ? { desktopMembers: true } : {}),
+    ...(params.desktopGuide ? { desktopGuide: true } : {}),
     ...(params.desktopMedia ? { desktopMedia: true } : {}),
     ...(params.desktopRenewal ? { desktopRenewal: true } : {}),
   };

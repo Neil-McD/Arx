@@ -1,3 +1,5 @@
+import { createCloudCommunityChatLiveClient } from "../../../../shared/cloudCommunityChatGateway";
+import { api } from "../../../../convex/_generated/api";
 import { GuideVoice } from "../../../../shared/entityChipsUi";
 import { useStickyBottomScroll } from "../../../../shared/useStickyBottomScroll";
 import type { CommunityChatMediaImage } from "../../../../shared/CommunityChatMediaGrid";
@@ -458,6 +460,7 @@ function WebCommunityAgentDock(props, ref) {
     async (
       targetThreadKey: string,
       session: AuthSession,
+      isCurrent: () => boolean = () => true,
     ): Promise<CommunityAgentMessage[] | null> => {
       const scope = agentScopeRef.current;
       const rows = await listConvexCloudNewestThreadMessagesByThreadKey({
@@ -465,7 +468,7 @@ function WebCommunityAgentDock(props, ref) {
         threadKey: targetThreadKey,
         limit: GUIDE_HISTORY_PAGE_SIZE,
       });
-      if (!isCurrentScope(scope) || activeThreadKeyRef.current !== targetThreadKey) return null;
+      if (!isCurrent() || !isCurrentScope(scope) || activeThreadKeyRef.current !== targetThreadKey) return null;
       const normalized = normalizeMessages(rows ?? []);
       setMessages((previous) => {
         if (previous.length === 0 || normalized.length === 0) return normalized;
@@ -914,6 +917,36 @@ function WebCommunityAgentDock(props, ref) {
     if (!turnIsActive) setSteeredNotice(null);
   }, [turnIsActive]);
   const composerIsBusy = turnIsActive || isUploadingAttachments || isSubmitting;
+  // Mac turns use a separate streaming connection. Observe the canonical
+  // sequence while idle so committed questions and answers arrive here too.
+  useEffect(() => {
+    const session = props.session;
+    if (!session || !threadKey || !props.isVisible || !isConversationSurfaceActive ||
+        isPreparing || isStartingNewChat || composerIsBusy) return;
+    let revision = 0;
+    let close: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    try {
+      const live = createCloudCommunityChatLiveClient<AuthSession>({ session, ensureSession: props.ensureSession });
+      close = live.close;
+      const watch = live.client.watchQuery(api.threads.getCloudThreadByThreadKey, {
+        authSubject: live.authSubject, threadKey,
+      });
+      const sync = () => {
+        try {
+          const seq = watch.localQueryResult()?.lastSeq ?? 0;
+          if (seq <= (messagesRef.current.at(-1)?.seq ?? 0)) return;
+          const current = ++revision;
+          void loadMessages(threadKey, session, () => current === revision).catch(() => {});
+        } catch { /* A signed-out live client can no longer read the thread. */ }
+      };
+      stop = watch.onUpdate(sync);
+      sync();
+    } catch { /* Initial load and reopening still work without a live client. */ }
+    return () => { revision++; stop?.(); close?.(); };
+  }, [composerIsBusy, isConversationSurfaceActive, isPreparing, isStartingNewChat, loadMessages,
+    props.ensureSession, props.isVisible, props.session, threadKey]);
+
   const visibleMessages = messages.filter((message) => message.role !== "system");
   const memberLimitNotice =
     !localError && inferenceIssue?.code === COMMUNITY_AGENT_LIMIT_CODE

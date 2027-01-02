@@ -1746,6 +1746,7 @@ export default defineSchema({
   // Connected apps (one door, connectedApps.ts): a builder's own app,
   // registered with their community. Its secret is kept only as a hash.
   connectedApps: defineTable({
+    officialMac: v.optional(v.literal(true)),
     clientKind: connectedAppClientKind,
     allowedOrigins: v.optional(v.array(v.string())),
     memberCursorKey: v.optional(v.string()),
@@ -1790,6 +1791,7 @@ export default defineSchema({
     desktopMembers: v.optional(v.object({ ...desktopSeat, renewable: v.boolean(), media: v.optional(v.boolean()) })),
     // Read-only with attached files, and neither of the others.
     desktopMedia: v.optional(v.object({ ...desktopSeat, renewable: v.boolean() })),
+    desktopGuide: v.optional(v.object(desktopSeat)),
     // A renewable code must still represent the same seat at exchange.
     desktopRenewal: v.optional(v.object(desktopSeat)),
     scopes: v.optional(v.array(connectedAppMemberScope)),
@@ -1822,6 +1824,7 @@ export default defineSchema({
     // This approval disclosed attached files and, with posting, sending them,
     // reacting, and editing one's own words. Earlier ones stay without it.
     desktopMedia: v.optional(v.literal(true)),
+    desktopGuide: v.optional(v.literal(true)),
     // Renewable desktop sessions have a fixed final expiry. Their current
     // bearer is still valid for at most four hours from its own issue time.
     desktopTokenIssuedAt: v.optional(v.number()),
@@ -1909,6 +1912,7 @@ export default defineSchema({
     .index("by_tokenHash", ["tokenHash"])
     .index("by_grantExpiresAt", ["grantExpiresAt"]),
   connectedAppGuideTurns: defineTable({
+    desktopGuide: v.optional(v.literal(true)),
     appId: v.string(), userId: v.id("users"), communityId: v.id("communities"),
     sessionId: v.id("connectedAppMemberSessions"), threadId: v.id("threads"),
     characterSlug: v.optional(v.string()),

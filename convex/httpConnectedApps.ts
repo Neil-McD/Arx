@@ -46,6 +46,7 @@ const memberErrors = {
   guide_plan_required: [403, "The community needs a funded Guide."],
   guide_unavailable: [503, "The Guide is unavailable."],
   guide_budget_exhausted: [429, "The Guide allowance is exhausted."],
+  guide_thread_changed: [409, "The active conversation has changed."],
   guide_turn_active: [409, "Finish the active turn first."],
   approval_expired: [409, "The approval has expired."],
   approval_already_answered: [409, "This approval has already been answered."],
@@ -198,7 +199,7 @@ async function memberOperation(ctx: any, req: Request, credentials: { memberToke
             body: JSON.stringify(result.dispatch), signal: AbortSignal.timeout(15000) });
           const ack = await response.json();
           if (response.status === 202 && ack.ok === true && ack.run_id === result.dispatch.runId) failure = null;
-          else if (["guide_budget_exhausted", "guide_plan_required", "rate_limited", "invalid_surface_context", "resource_not_found"].includes(ack.code)) failure = ack.code;
+          else if (["guide_turn_active", "guide_budget_exhausted", "guide_plan_required", "rate_limited", "invalid_surface_context", "resource_not_found"].includes(ack.code)) failure = ack.code;
         } catch { /* ambiguous delivery is reconciled against the one-use ticket */ }
         if (failure) {
           const failed = await ctx.runMutation(internal.connectedAppMemberGuide.failGuideDispatchInternal,
@@ -344,6 +345,7 @@ async function oauthRequest(ctx: any, req: Request, revoke: boolean) {
   if (!exchanged.ok) return reply(400, { error: exchanged.error });
   return reply(200, {
     user: exchanged.user, access: exchanged.access,
+    ...(exchanged.desktop_guide ? { desktop_guide: true } : {}),
     ...(exchanged.posting_id ? { posting_id: exchanged.posting_id } : {}),
     ...(exchanged.read_sync_id ? { read_sync_id: exchanged.read_sync_id } : {}),
     ...(exchanged.directory_id ? { directory_id: exchanged.directory_id } : {}),

@@ -153,3 +153,16 @@ test("OAuth authorize pathname matcher and redirect URL builder preserve query s
     }),
   ).toBe("http://localhost:3000/callback?error=access_denied&state=abc");
 });
+
+test("shared Guide permission survives sign-in only for an explicit, short Mac request", () => {
+  const guide = { redirect_uri: readOnly.redirect_uri, desktop_guide: "1", scope: "member:read guide:chat", prompt: "consent" };
+  const good = authorizePath(new URLSearchParams(guide));
+  expect(sanitizeOAuthAuthorizeReturnPath(good)).toBe(good);
+  for (const extra of [{ desktop_guide: "0" }, { prompt: "none" }, { access_type: "offline" },
+    { scope: "member:read guide:chat member:write" }, { desktop_members: "1" }, { redirect_uri: "https://example.com/" }]) {
+    refuses(new URLSearchParams({ ...guide, ...extra }), JSON.stringify(extra));
+  }
+  const duplicate = new URLSearchParams(guide);
+  duplicate.append("desktop_guide", "1");
+  refuses(duplicate, "duplicate Guide approval");
+});

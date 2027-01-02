@@ -1,3 +1,4 @@
+import type { Id } from "./_generated/dataModel";
 import { afterEach, expect, test, vi } from "vitest";
 import { fixture, denied } from "../tests/connectedAppMemberTestHelper";
 import { api, internal } from "./_generated/api";
@@ -348,4 +349,97 @@ test("edge-attested Guide GETs run as pure queries with read-time approval expir
   expect(expiredApprovals.items).toEqual([]);
   const rawTurn = await t.run(ctx => ctx.db.query("connectedAppGuideTurns").unique());
   expect(rawTurn?.status).toBe("waiting_for_approval");
+});
+
+const macOrigin = "http://127.0.0.1:47615";
+const macCallback = macOrigin + "/connected";
+async function macGuide(f: Awaited<ReturnType<typeof setup>>, shared = true) {
+  const { t, member, owner, communityId, auth } = f;
+  const app = await owner.mutation(api.connectedApps.enableDesktopAccess, { communityId });
+  if (app.status !== "enabled") throw new Error(app.status);
+  const request = { ...auth, clientId: app.appId, redirectUri: macCallback, scope: guide, desktopGuide: shared };
+  if (shared) expect(await member.query(api.connectedApps.getConnectedAppAuthorizeContext, request))
+    .toMatchObject({ ok: true, already_approved: false });
+  const { code } = await member.mutation(api.connectedApps.approveConnectedAppAuthorization, request);
+  const grant = await ok(t.fetch("/apps/v1/oauth/token", { method: "POST",
+    headers: { origin: macOrigin, "content-type": "application/json" },
+    body: JSON.stringify({ grant_type: "authorization_code", client_id: app.appId, redirect_uri: macCallback,
+      code, code_verifier: "a".repeat(64) }) }));
+  expect(grant.desktop_guide).toBe(shared ? true : undefined);
+  expect(grant.refresh_token).toBeUndefined();
+  const headers = { origin: macOrigin, authorization: "Bearer " + grant.member_token };
+  const base = "/apps/v1/member/guide/";
+  return {
+    get: (path = "thread") => t.fetch(base + path, { headers: { ...headers, "x-arx-auth-bridge-secret": bridgeSecret } }),
+    send: (expected_thread?: string, key = "mac") => t.fetch(base + "turns", { method: "POST",
+      headers: { ...headers, "content-type": "application/json", "idempotency-key": key },
+      body: JSON.stringify({ text: "From Mac", expected_thread }) }),
+  };
+}
+
+test("Mac and web read the same active episode, preserving old app isolation and turn permissions", async () => {
+  const f = await setup();
+  const { member, communityId, bridge } = f;
+  const web = await member.mutation(api.threads.ensureCommunityAgentConversation, { communityId });
+  const threadId = web.thread_id as Id<"threads">;
+  await member.mutation(api.threads.addCloudThreadMessage, { threadId, role: "user", contentJson: { text: "From web" } });
+  const old = await macGuide(f, false);
+  const mac = await macGuide(f);
+  expect((await ok(old.get())).items).toEqual([]);
+  expect(await ok(mac.get())).toMatchObject({ thread_id: threadId, items: [{ text: "From web" }] });
+  expect((await old.send(threadId)).status).toBe(400);
+  expect((await mac.send()).status).toBe(400);
+  const turn = await ok(mac.send(threadId), 202);
+  const b = bridge();
+  expect(b.scope.threadId).toBe(threadId);
+  const admit = await ok(b.call("admit"));
+  expect(admit.thread_key).toBe(web.thread_key);
+  expect(admit.messages.slice(-2).map((m: any) => m.content)).toEqual(["From web", "From Mac"]);
+  expect(admit.allowed_tool_names).not.toContain("polynet_post");
+  expect((await old.get("turns/" + turn.id)).status).toBe(404);
+  expect((await mac.send(threadId, "another")).status).toBe(409);
+  await expect(member.mutation(api.threads.startNewCommunityAgentConversation, { communityId,
+    expectedActiveEpisodeId: web.episode_id as Id<"memberAgentEpisodes"> })).rejects.toThrow("community_conversation_turn_running");
+  await ok(b.finish(admit));
+  expect(await ok(mac.get("turns/" + turn.id))).toMatchObject({ status: "completed", message: { text: "Private answer" } });
+  expect((await ok(mac.send(threadId), 202)).id).toBe(turn.id);
+  const rows = await member.query(api.threads.listNewestCloudThreadMessages, { threadId });
+  expect(rows.map(row => (row.contentJson as { text: string }).text)).toEqual(["From web", "From Mac", "Private answer"]);
+  expect((await ok(mac.get())).items.map((m: any) => m.id)).toEqual(rows.map(row => row._id));
+  const recent = await ok(mac.get("thread?limit=2"));
+  expect(recent.items.map((m: any) => m.text)).toEqual(["From Mac", "Private answer"]);
+  const older = "thread?cursor=" + recent.next_cursor;
+  expect((await ok(mac.get(older))).items).toMatchObject([{ text: "From web" }]);
+  expect((await old.get(older)).status).toBe(400);
+  expect((await ok(old.get())).items).toEqual([]);
+  expect((await ok(f.get("thread"))).items).toEqual([]);
+  const next = await member.mutation(api.threads.startNewCommunityAgentConversation, { communityId, expectedActiveEpisodeId: web.episode_id as Id<"memberAgentEpisodes"> });
+  expect(await ok(mac.get())).toMatchObject({ thread_id: next.thread_id, items: [] });
+  expect((await mac.get("turns/" + turn.id)).status).toBe(404);
+  expect((await mac.send(threadId, "stale")).status).toBe(409);
+  expect((await mac.get(older)).status).toBe(400);
+  await f.t.run(ctx => ctx.db.patch(f.membershipId, { activationSequence: 2 }));
+  expect((await mac.get()).ok).toBe(false);
+});
+
+test("Mac can create the first web episode and cannot admit after web changed it", async () => {
+  const f = await setup();
+  const mac = await macGuide(f);
+  expect(await ok(mac.get())).toMatchObject({ thread_id: "new", items: [] });
+  await ok(mac.send("new"), 202);
+  const web = await f.member.mutation(api.threads.ensureCommunityAgentConversation, { communityId: f.communityId });
+  expect(f.bridge().scope.threadId).toBe(web.thread_id);
+  await f.member.mutation(api.threads.startNewCommunityAgentConversation, { communityId: f.communityId, expectedActiveEpisodeId: web.episode_id as Id<"memberAgentEpisodes"> });
+  expect((await f.bridge().call("admit")).ok).toBe(false);
+  expect((await ok(mac.get())).items).toEqual([]);
+});
+
+test("matching a loopback address or app name cannot grant web Guide access", async () => {
+  const { owner, member, communityId, auth } = await setup();
+  const app = await owner.mutation(api.connectedApps.registerPublicConnectedApp, {
+    communityId, name: "PolyNet for Mac", origin: macOrigin, redirectPaths: ["/connected"],
+  });
+  const args = { ...auth, clientId: app.client_id, redirectUri: macCallback, scope: guide, desktopGuide: true };
+  expect(await member.query(api.connectedApps.getConnectedAppAuthorizeContext, args)).toMatchObject({ ok: false });
+  await expect(member.mutation(api.connectedApps.approveConnectedAppAuthorization, args)).rejects.toThrow("invalid_scope");
 });

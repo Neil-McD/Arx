@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { communityIsActive } from "../shared/communityLifecycle";
-import { DESKTOP_CALLBACK, DESKTOP_ORIGIN, DESKTOP_POSTING_SCOPE, parseConnectedAppScopes, type ConnectedAppMemberScope } from "../shared/connectedAppMemberScopes";
+import { DESKTOP_CALLBACK, DESKTOP_GUIDE_SCOPE, DESKTOP_ORIGIN, DESKTOP_POSTING_SCOPE, parseConnectedAppScopes, type ConnectedAppMemberScope } from "../shared/connectedAppMemberScopes";
 import { budgetTakesFor } from "../shared/operationCatalog";
 import { sha256Hex } from "./communityCheckoutBuyer";
 import { takeAccessBudgets } from "./accessBudgets";
@@ -26,6 +26,13 @@ export function allowsDesktopGrant(
     scopes.join(" ") === (posting ? DESKTOP_POSTING_SCOPE : "member:read");
 }
 
+// A public registration at the loopback address alone is never sufficient.
+export function allowsDesktopGuide(app: Doc<"connectedApps">, redirect: string, scopes: readonly string[]) {
+  return app.officialMac === true && allowsBrowserOrigin(app, DESKTOP_ORIGIN) &&
+    app.allowedOrigins?.length === 1 && app.redirectUrls?.length === 1 && app.redirectUrls[0] === DESKTOP_CALLBACK &&
+    redirect === DESKTOP_CALLBACK && scopes.join(" ") === DESKTOP_GUIDE_SCOPE;
+}
+
 // Zero is a valid legacy seat. An inexact number cannot identify which
 // activation approved a write, even if two stored values happen to compare equal.
 export function validApprovalSeat(binding: {
@@ -46,6 +53,7 @@ export function allowsBrowserOrigin(app: Doc<"connectedApps"> | null, origin: st
 }
 
 export type ConnectedMemberActor = {
+  desktopGuide?: true;
   appId: string;
   sessionId: Id<"connectedAppMemberSessions">;
   communityId: Id<"communities">;
@@ -144,6 +152,8 @@ async function resolveBinding(
   }
   const now = Date.now();
   const issued = session.desktopTokenIssuedAt;
+  if (session.desktopGuide && (issued !== undefined || !validApprovalSeat(session) ||
+      !allowsDesktopGuide(app, session.redirectUri, session.scopes))) return { error: "member_session_invalid" } as const;
   for (const approval of [session.desktopPostingId, session.desktopReadSyncId]) {
     if (approval !== undefined && (!approval || issued === undefined || !validApprovalSeat(session))) {
       return { error: "member_session_invalid" } as const;
@@ -188,6 +198,7 @@ async function resolveBinding(
     return { error: "member_session_invalid" } as const;
   }
   const actor: ConnectedMemberActor = {
+    ...(session.desktopGuide ? { desktopGuide: true } : {}),
     appId, sessionId: session._id, userId, communityId, pairwiseUserId, scopes,
     principalKind: "community_app", lens: "member_site", isManager: false,
   };

@@ -199,9 +199,9 @@ export function parseMemberRequest(input: {
 }
 
 export type GuideRequest =
-  | { route: "guide/thread" | "guide/approvals"; limit: number; cursor: string | null; section: "shared"; target: ""; character?: string }
+  | { route: "guide/thread" | "guide/approvals"; limit: number; cursor: string | null; section: "shared"; target: string; character?: string }
   | { route: "guide/turn"; target: string }
-  | { route: "guide/start"; text: string; character?: string; surface?: unknown }
+  | { route: "guide/start"; text: string; expectedThread?: string; character?: string; surface?: unknown }
   | { route: "guide/answer"; target: string; answer: "yes" | "no" };
 
 export function parseGuideRequest(input: Parameters<typeof parseMemberRequest>[0]): GuideRequest | null {
@@ -233,8 +233,10 @@ export function parseGuideRequest(input: Parameters<typeof parseMemberRequest>[0
   try { body = JSON.parse(input.body); } catch { return null; }
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   if (path === "guide/turns") {
-    if (Object.keys(body).some(k => k !== "text" && k !== "surface_context" && k !== "character") || typeof body.text !== "string") return null;
+    if (Object.keys(body).some(k => k !== "text" && k !== "surface_context" && k !== "character" && k !== "expected_thread") || typeof body.text !== "string") return null;
     let character: string | undefined;
+    if (body.expected_thread !== undefined && (typeof body.expected_thread !== "string" ||
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(body.expected_thread))) return null;
     if (body.character !== undefined) {
       const slug = normalizeCharacterSlug(body.character);
       if (!slug) return null;
@@ -242,7 +244,7 @@ export function parseGuideRequest(input: Parameters<typeof parseMemberRequest>[0
     }
     const text = body.text.replace(/\r\n?/g, "\n").trim();
     return text && text.length <= 4000 && !text.includes("\0")
-      ? { route: "guide/start", text, ...(character ? { character } : {}), surface: body.surface_context } : null;
+      ? { route: "guide/start", text, ...(body.expected_thread ? { expectedThread: body.expected_thread } : {}), ...(character ? { character } : {}), surface: body.surface_context } : null;
   }
   const id = /^guide\/approvals\/([^/]+)\/answer$/.exec(path)?.[1];
   return id && Object.keys(body).length === 1 && (body.answer === "yes" || body.answer === "no")

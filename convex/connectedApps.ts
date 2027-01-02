@@ -33,7 +33,7 @@ import { heldTiers } from "./communityHeldTiers";
 import { resolveUserProfileDisplayProjection } from "./userProfileProjection";
 import {
   pairwiseMemberId, connectedMemberBinding, connectedMemberMe, connectedMemberMeRead,
-  memberSessionSeconds, memberCredentialArgs, allowsBrowserOrigin, allowsDesktopGrant, validApprovalSeat, DESKTOP_SIGN_IN_SECONDS,
+  memberSessionSeconds, memberCredentialArgs, allowsBrowserOrigin, allowsDesktopGrant, allowsDesktopGuide, validApprovalSeat, DESKTOP_SIGN_IN_SECONDS,
 } from "./connectedAppMemberAccess";
 import { rotateDesktopSession, listDesktopSignIns, revokeDesktopSignIn } from "./connectedAppDesktop";
 import { connectedMemberContent, connectedMemberContentRead } from "./connectedAppMemberContent";
@@ -285,11 +285,12 @@ function publicRedirects(origin: string, paths = ["/"]) {
 }
 
 async function insertPublicApp(ctx: MutationCtx, userId: Id<"users">, communityId: Id<"communities">,
-  origin: string, redirectUrls: string[], name: string) {
+  origin: string, redirectUrls: string[], name: string, officialMac = false) {
   const appId = `app_${randomToken(10)}`;
   const now = Date.now();
   await ctx.db.insert("connectedApps", {
     appId, communityId, name, clientKind: "public", allowedOrigins: [origin], redirectUrls,
+    ...(officialMac ? { officialMac: true as const } : {}),
     memberCursorKey: crypto.randomUUID(),
     secretHint: "", createdByUserId: userId, createdAt: now, updatedAt: now,
   });
@@ -304,8 +305,25 @@ export const enableDesktopAccess = mutation({
     const { userId } = await manager(ctx, args);
     const desktop = desktopRegistration(await appsOf(ctx, args.communityId));
     if (desktop.status !== "available") return desktop;
-    const appId = await insertPublicApp(ctx, userId, args.communityId, DESKTOP_ORIGIN, [DESKTOP_CALLBACK], "PolyNet for Mac");
+    const appId = await insertPublicApp(ctx, userId, args.communityId, DESKTOP_ORIGIN, [DESKTOP_CALLBACK], "PolyNet for Mac", true);
     return { status: "enabled" as const, appId };
+  },
+});
+
+// Operator-only upgrade for a verified pre-marker registration. Existing
+// codes and sessions retain their original, app-isolated semantics.
+export const markExistingMacInternal = internalMutation({
+  args: { appId: v.string(), slug: v.string() },
+  handler: async (ctx, { appId, slug }) => {
+    const community = await communityAtAddress(ctx, slug);
+    if (!community || community.slug !== slug) throw new Error("community_not_found");
+    const apps = await appsOf(ctx, community._id);
+    const desktop = desktopRegistration(apps);
+    const app = apps.find(row => row.appId === appId);
+    if (!app || desktop.status !== "enabled" || desktop.appId !== appId || app.name !== "PolyNet for Mac" ||
+        app.redirectUrls?.length !== 1 || app.appUrl || app.webhookUrl) throw new Error("desktop_registration_mismatch");
+    if (!app.officialMac) await ctx.db.patch(app._id, { officialMac: true, updatedAt: Date.now() });
+    return { appId, slug };
   },
 });
 
@@ -314,6 +332,7 @@ async function upsertPublicApp(ctx: MutationCtx, userId: Id<"users">, communityI
   const { community } = await requireCommunityManager({ ctx, communityId, userId });
   const apps = await appsOf(ctx, communityId);
   const existing = apps.find(app => allowsBrowserOrigin(app, origin));
+  if (existing?.officialMac) throw new Error("connected_app_origin_reserved");
   if (!existing && apps.length >= APPS_MAX) throw new Error("connected_apps_full");
   const appName = (name ?? existing?.name ?? community.name).replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
   if (!appName) throw new Error("connected_app_name_required");
@@ -520,6 +539,7 @@ export const resolvePublicAppInternal = internalQuery({
         scopes: LIVE_CONNECTED_APP_MEMBER_SCOPES,
         ...(origin === DESKTOP_ORIGIN && app.redirectUrls?.includes(DESKTOP_CALLBACK) ? {
           desktop_posting: true, desktop_read_sync: true, desktop_members: true, desktop_media: true,
+          ...(app.officialMac ? { desktop_guide: true } : {}),
         } : {}),
         redirect_urls: app.redirectUrls ?? [],
         admission: await publicAdmission(ctx, community),
@@ -853,7 +873,7 @@ async function hasRememberedConnectedAppConsent(
   const appGen = app.memberSessionGeneration ?? 0;
   return prior.some(
     (row) =>
-      row.desktopTokenIssuedAt === undefined &&
+      row.desktopTokenIssuedAt === undefined && !row.desktopGuide &&
       String(row.communityId) === String(community._id) &&
       (row.clientKind ?? "confidential") === appKind &&
       row.appGeneration === appGen &&
@@ -866,6 +886,7 @@ async function hasRememberedConnectedAppConsent(
 }
 
 const desktopChoiceArgs = {
+  desktopGuide: v.optional(v.boolean()),
   desktopPosting: v.optional(v.boolean()),
   desktopReadSync: v.optional(v.boolean()),
   desktopMembers: v.optional(v.boolean()),
@@ -898,7 +919,9 @@ export const getConnectedAppAuthorizeContext = query({
     const resolved = await resolveActiveAppForOAuth(ctx, args.clientId.trim(), args.redirectUri);
     if (!resolved.ok) return resolved;
     const { app, community, redirectUri } = resolved;
-    if ((args.desktopRenewal || desktopApproval(args)) && !allowsDesktopGrant(app, redirectUri, scopes, args.desktopPosting)) {
+    if (args.desktopGuide
+      ? args.desktopRenewal || desktopApproval(args) || !allowsDesktopGuide(app, redirectUri, scopes)
+      : (args.desktopRenewal || desktopApproval(args)) && !allowsDesktopGrant(app, redirectUri, scopes, args.desktopPosting)) {
       return { ok: false as const, error: "invalid_scope" as const };
     }
     if (app.clientKind === "public" && !scopes.length) return { ok: false as const, error: "invalid_scope" as const };
@@ -926,7 +949,7 @@ export const getConnectedAppAuthorizeContext = query({
       entryPolicy === "open" &&
       !communityMembershipRequiresManagerReapproval(existingMembership);
     const alreadyApproved =
-      !args.desktopRenewal && !desktopApproval(args) &&
+      !args.desktopGuide && !args.desktopRenewal && !desktopApproval(args) &&
       emailVerified &&
       !block &&
       !setupRequired &&
@@ -984,7 +1007,9 @@ export const approveConnectedAppAuthorization = mutation({
     const resolved = await resolveActiveAppForOAuth(ctx, args.clientId.trim(), args.redirectUri);
     if (!resolved.ok) throw new Error(`oauth_${resolved.error}`);
     const { app, community, redirectUri } = resolved;
-    if ((args.desktopRenewal || desktopApproval(args)) && !allowsDesktopGrant(app, redirectUri, scopes, args.desktopPosting)) {
+    if (args.desktopGuide
+      ? args.desktopRenewal || desktopApproval(args) || !allowsDesktopGuide(app, redirectUri, scopes)
+      : (args.desktopRenewal || desktopApproval(args)) && !allowsDesktopGrant(app, redirectUri, scopes, args.desktopPosting)) {
       throw new Error("oauth_invalid_scope");
     }
     if (app.clientKind === "public" && !scopes.length) throw new Error("oauth_invalid_scope");
@@ -1013,7 +1038,7 @@ export const approveConnectedAppAuthorization = mutation({
       current = scopes.length ? await connectedMemberBinding(ctx, community, userId) : null;
     }
     if (scopes.length && !current) throw new Error("oauth_member_access_denied");
-    if (desktopApproval(args) && current && !validApprovalSeat(current.binding)) throw new Error("oauth_member_access_denied");
+    if ((desktopApproval(args) || args.desktopGuide) && current && !validApprovalSeat(current.binding)) throw new Error("oauth_member_access_denied");
 
     const recentCodes = await ctx.db
       .query("connectedAppAuthCodes")
@@ -1033,6 +1058,7 @@ export const approveConnectedAppAuthorization = mutation({
     const media = args.desktopMedia ? { media: true } : {};
     const more = { ...(args.desktopMembers ? { members: true } : {}), ...media };
     await ctx.db.insert("connectedAppAuthCodes", {
+      ...(args.desktopGuide && seat ? { desktopGuide: seat } : {}),
       ...(args.desktopPosting && seat ? { desktopPosting: {
           ...seat, renewable, ...(args.desktopReadSync ? { readSync: true } : {}), ...more,
         } }
@@ -1154,6 +1180,11 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
     const readSync = !!row.desktopReadSync || !!row.desktopPosting?.readSync;
     const members = !!(row.desktopMembers || row.desktopPosting?.members || row.desktopReadSync?.members);
     const media = !!(row.desktopMedia || row.desktopPosting?.media || row.desktopReadSync?.media || row.desktopMembers?.media);
+    if (row.desktopGuide && (desktop || !current || !row.scopes || !validApprovalSeat(current.binding) ||
+        !allowsDesktopGuide(app, row.redirectUri, row.scopes) ||
+        row.desktopGuide.membershipId !== current.binding.membershipId ||
+        row.desktopGuide.membershipActivationSequence !== current.binding.membershipActivationSequence ||
+        row.desktopGuide.ownerAtIssue !== current.binding.ownerAtIssue)) return { ok: false as const, error: "invalid_grant" as const };
     if (desktop && (!current || !row.scopes || !allowsDesktopGrant(app, row.redirectUri, row.scopes, !!row.desktopPosting) ||
         [row.desktopPosting, row.desktopReadSync, row.desktopMembers, row.desktopMedia, row.desktopRenewal].filter(Boolean).length !== 1 ||
         (approval && !validApprovalSeat(current.binding)) ||
@@ -1207,6 +1238,7 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
         ...(readSyncId ? { desktopReadSyncId: readSyncId } : {}),
         ...(members ? { desktopMembers: true as const } : {}),
         ...(media ? { desktopMedia: true as const } : {}),
+        ...(row.desktopGuide ? { desktopGuide: true as const } : {}),
       });
       approvalId = String(sessionId);
       if (renewable && args.refreshTokenHash) {
@@ -1222,7 +1254,8 @@ export const exchangeConnectedAppAuthCodeInternal = internalMutation({
       ...(readSyncId ? { read_sync_id: readSyncId } : {}),
       ...(approvalId && members ? { directory_id: approvalId } : {}),
       ...(approvalId && media ? { media_id: approvalId } : {}),
-      ...(approval ? { community: { slug: community.slug } } : {}),
+      ...(row.desktopGuide ? { desktop_guide: true as const } : {}),
+      ...(approval || row.desktopGuide ? { community: { slug: community.slug } } : {}),
       ...(current && row.scopes ? { scope: row.scopes.join(" "), expires_in: ttl } : {}),
       user: {
         id: pairwiseUserId,

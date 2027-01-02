@@ -715,21 +715,28 @@ function buildCommunityAgentChannelResponse(args: {
   };
 }
 
-// Foundation endpoint: not yet selected by the web UI. Never adopts global history.
+// The web dock and an explicitly authorized Mac share only the active community episode.
 const ensureCommunityAgentConversationArgs = { communityId: v.id("communities") };
 
-async function ensureCommunityAgentConversationHandler(ctx: MutationCtx, args: ObjectType<typeof ensureCommunityAgentConversationArgs>, ownerId: Id<"users">) {
-    await requireCommunityChatAccess({ ctx, communityId: args.communityId, userId: ownerId });
-    const existing = await ctx.db.query("memberAgentChannels")
-      .withIndex("by_owner_scope_community", q => q.eq("ownerId", ownerId).eq("scopeKey", "community").eq("communityId", args.communityId))
-      .unique();
-    if (existing) {
-      const episode = existing.activeEpisodeId ? await ctx.db.get(existing.activeEpisodeId) : null;
-      if (!episode || episode.channelId !== existing._id || episode.status !== "active") throw new Error("member_agent_active_episode_invalid");
-      const thread = await requireOwnedCloudThread({ ctx, ownerId, threadId: episode.threadId });
-      if (communityConversationScope(thread) !== args.communityId || typeof thread.archivedAt === "number") throw new Error("community_conversation_scope_mismatch");
-      return buildCommunityAgentChannelResponse({ channel: existing, episode, thread, communityId: args.communityId });
-    }
+export async function activeCommunityConversation(ctx: QueryCtx, communityId: Id<"communities">, ownerId: Id<"users">) {
+  await requireCommunityChatAccess({ ctx, communityId, userId: ownerId });
+  const channel = await ctx.db.query("memberAgentChannels")
+    .withIndex("by_owner_scope_community", q => q.eq("ownerId", ownerId).eq("scopeKey", "community").eq("communityId", communityId))
+    .unique();
+  if (!channel) return null;
+  const episode = channel.activeEpisodeId ? await ctx.db.get(channel.activeEpisodeId) : null;
+  if (!episode || episode.channelId !== channel._id || episode.status !== "active") throw new Error("member_agent_active_episode_invalid");
+  const thread = await ctx.db.get(episode.threadId);
+  if (!thread || thread.connectedAppId !== undefined || thread.ownerId !== ownerId || thread.archivedAt !== undefined ||
+      thread.communityId !== communityId || thread.threadKey !== buildCommunityConversationThreadKey(communityId, episode.ordinal)) {
+    throw new Error("community_conversation_scope_mismatch");
+  }
+  return { channel, episode, thread };
+}
+
+export async function ensureCommunityAgentConversationHandler(ctx: MutationCtx, args: ObjectType<typeof ensureCommunityAgentConversationArgs>, ownerId: Id<"users">) {
+    const active = await activeCommunityConversation(ctx, args.communityId, ownerId);
+    if (active) return buildCommunityAgentChannelResponse({ ...active, communityId: args.communityId });
     const now = Date.now();
     const threadKey = buildCommunityConversationThreadKey(args.communityId, 1);
     const collision = await ctx.db.query("threads").withIndex("by_owner_threadKey", q => q.eq("ownerId", ownerId).eq("threadKey", threadKey)).first();

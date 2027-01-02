@@ -258,6 +258,26 @@ Explicit consent chooses four hours or a fixed 30-day deadline. The shorter
 choice uses the existing exchange. The longer choice adds `refresh_token`
 and `refresh_expires_in` (seconds remaining) to the exchange response.
 
+Only the official Mac registration can advertise `desktop_guide: true`. The
+server marks new registrations created through **Enable Mac access**. Existing
+registrations require operator verification of the community and app ID before
+`connectedApps:markExistingMacInternal`. Matching the name or callback alone
+never grants access.
+
+Mac requests `desktop_guide=1`, `prompt=consent`, the exact loopback callback
+and `scope=member:read guide:chat`, with no other desktop choices or offline
+access. The short grant must confirm `desktop_guide: true` and the same
+community and member. Ordinary and previously issued Guide grants stay
+app-isolated. Earlier app conversations are never copied.
+
+For this permission only, `GET guide/thread` reads the member’s active web
+episode, returns `thread_id` (or `new` before creation) and `web_turn`
+(`running`, `waiting_approval` or null). Cursors are episode-specific. Send
+`expected_thread` with the text to `POST guide/turns`. A changed episode or
+busy thread returns 409. Mac uses the same message rows with read-only member
+tools. It cannot select arbitrary threads, post to channels, approve actions
+or open characters through this grant.
+
 Where public configuration advertises `desktop_posting: true`, a separate
 browser approval with `desktop_posting=1`, `prompt=consent` and exactly
 `scope=member:read member:write` permits text posts and replies only, unless

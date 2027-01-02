@@ -3,6 +3,7 @@ export const LIVE_CONNECTED_APP_MEMBER_SCOPES = ["member:read", "member:write", 
 
 export const DESKTOP_ORIGIN = "http://127.0.0.1:47615";
 export const DESKTOP_CALLBACK = DESKTOP_ORIGIN + "/connected";
+export const DESKTOP_GUIDE_SCOPE = "member:read guide:chat";
 export const DESKTOP_POSTING_SCOPE = "member:read member:write";
 
 function exactly(params: URLSearchParams, name: string, value: string) {
@@ -31,6 +32,11 @@ function desktopConsent(params: URLSearchParams) {
 
 // Any Mac choice outside a request the Mac itself would make.
 export function invalidDesktopChoice(params: URLSearchParams): boolean {
+  if (params.has("desktop_guide")) {
+    return !exactly(params, "desktop_guide", "1") || !exactly(params, "prompt", "consent") ||
+      !exactly(params, "redirect_uri", DESKTOP_CALLBACK) || !exactly(params, "scope", DESKTOP_GUIDE_SCOPE) ||
+      ["access_type", "desktop_posting", ...choices].some(name => params.has(name));
+  }
   return ["desktop_posting", ...choices].some(name => params.has(name)) && !desktopConsent(params);
 }
 

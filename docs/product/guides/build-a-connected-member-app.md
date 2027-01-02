@@ -8,14 +8,12 @@ last_verified: 2026-12-30
 
 # Build a landing page or member app on your domain
 
-You host your page. PolyNet checks membership, handles sign-in and returns
-the member to your site. Keep using your existing site, framework and domain.
+Keep your site and domain. PolyNet handles sign-in and membership checks.
 
 ## Start with one prompt
 
-In **Settings → Your app → Copy setup prompt**, copy the prompt into your coding
-agent with the website project open. Add the site address and the experience
-you want. For a site with no backend, this is enough.
+In **Settings → Your app → Copy setup prompt**, copy the prompt to your coding
+agent with your site project open. Add your domain and goal.
 
 > Build a landing page for my existing community at https://join.example.com.
 > Read the current offers with PolyNet MCP. Use a live price and period for
@@ -46,10 +44,8 @@ have both a free join and separately priced upgrades.
 
 ## 2. Connect your domain
 
-Choose the final HTTPS origin after redirects. Your host manages DNS, TLS
-and publishing. Verify that the callback loads your site directly, including
-on a fresh visit. A redirect to another hostname loses the original tab’s
-sign-in state. Configure the callback before sending buyers to checkout.
+Use your final HTTPS origin. Before checkout, test the callback in a fresh tab.
+A redirect to another hostname loses the tab’s sign-in state.
 
 Call `polynet_connect_app` through the [official MCP](connect-polynet-mcp.md)
 using your actual community and domain. Include `setup_id` when using a
@@ -163,7 +159,7 @@ buyer to pay again to restore a session.
 
 ### Verify before launch
 
-Check DNS, a valid certificate and the exact callback on the deployed host.
+Check DNS, TLS and the deployed callback.
 Request `GET https://www.polynet.ai/apps/v1/public/config?community=<slug>`
 with the site’s `Origin`. Expect its own `Access-Control-Allow-Origin`,
 the expected client ID and `redirect_urls`. An unregistered origin gets
@@ -172,27 +168,41 @@ access with test identities and simulated payments. A redirect or URL
 parameter grants no access.
 
 ### Browser Security Guarantees
-- **OAuth 2.1 PKCE S256** + random `state` (35-minute sign-in transaction) + exact registered redirect URL.
-- **4-hour `pmem_` bearer token** — held in memory or tab-scoped `sessionStorage` by default (never `localStorage` or cookies; pass `persistSession: false` for memory-only), and live-revalidated via `GET /apps/v1/member/me`.
-- **Exact registered-origin CORS** (`credentials: "omit"`, never `*`).
-- **No email disclosure** on public browser sign-in (pairwise `user.id`, `name`, `avatar_url`, and live `access` only).
-- **Strict member ceiling** — even community owners stay strictly member-scoped (`isManager: false`) inside connected worlds.
-- **Pure-query edge reads & fetch-SSE** — requests to `https://www.polynet.ai/apps/v1/*` run GET reads as pure Convex queries with Cloudflare edge rate limiting and stream Guide turns over `fetch`-SSE (`Authorization` header, never query strings).
-- If your site sets a `Content-Security-Policy`, allow PolyNet's exact API origin in `connect-src` (e.g. `connect-src 'self' https://www.polynet.ai`). Keep `script-src 'self'`.
+
+Use OAuth 2.1 with PKCE S256, random `state`, the exact callback and a 35-minute sign-in window.
+Keep the four-hour `pmem_` token in tab-scoped `sessionStorage` or memory
+(`persistSession: false`). Never use cookies or `localStorage`. Check `GET /apps/v1/member/me`
+for current access. Even owners have member permissions here. Sign-in returns a
+pairwise ID, name, avatar URL and access. It omits email.
+
+Use the registered CORS origin with `credentials: "omit"`. Allow
+`connect-src 'self' https://www.polynet.ai` and keep `script-src 'self'`.
+Cloudflare rate-limits reads. Send the token in the `Authorization` header, including for streams.
 
 ## 4. Add member features
 
-All three delegated scopes (`member:read`, `member:write`, `guide:chat`) are live:
+Request only the scopes you need from `member:read`, `member:write` and `guide:chat`.
 
-- **Identity, admission & access:** `discover()` → `{ client_id, community, web_origin, scopes, admission }`; `me()` → `{ user, community, access: { allowed, tier, grants }, scopes, guide }`
-- **Managed characters** share the community's Guide plan and member permissions. `characters.list()` (`GET /apps/v1/member/characters`) returns all active characters in one page, even with a smaller `limit`. It includes `slug`, `name`, `role`, `bio`, `avatar_url` and `location`. The member API omits the instructions field. The model receives those instructions, so keep secrets out.
-- **Cross-device change feed:** `changes.list({ cursor, limit })` → `{ items, next_cursor, has_more, reset_required }` (resumable 7-day invalidation hints for threads, replies, reactions, pins, events, and pod updates). Consumers should retain `next_cursor` even when `has_more` is `false`, deduplicate hints by `change.id`, and perform a full authorized refresh when `reset_required` is `true`.
-- **Channels & discussions:** `channels.list` (includes fail-closed `pinned_root_id`), `channels.markRead`, `threads.list`, `threads.get`, `threads.create`, `threads.replies`, `threads.reply` (roots/replies include `via_ai`), `reactions.set`
-- **Courses & progress:** `courses.list`, `courses.get`, `courses.lessons`, `courses.progress`, `lessons.get`, `lessons.setDone`
-- **Pods, events & live call rooms:** `pods.list`, `pods.get`, `pods.requestJoin`, `events.list`, `events.get`, `events.callRoom`, `events.joinCallRoom` (60s single-use participant-only PolyNet room handoff)
-- **Authenticated Community Guide & Character Conversations (app-isolated history):** `guide.thread({ character? })`, `guide.sendTurn({ text, character?, surface_context? })` (`character` opens an isolated per-character conversation thread; `surface_context` takes `location` plus at most one resource target), `guide.getTurn`, `guide.streamTurn` (live `fetch`-SSE with `Last-Event-ID` reconnect & polling fallback), `guide.waitForTurn`, `guide.approvals({ character? })`, `guide.answerApproval`
+- `discover()` returns client, community, origins, scopes and admission. `me()` returns user, community, access, scopes and Guide availability.
+- `changes.list({ cursor, limit })` covers seven days of thread, reply, reaction, pin, event and pod changes. Keep `next_cursor` even when `has_more` is false. Deduplicate by `change.id` and refresh authorized data on `reset_required`.
+- `channels.list` (visible `pinned_root_id`), `channels.markRead`, `threads.list`, `threads.get`, `threads.create`, `threads.replies`, `threads.reply` (posts and replies include `via_ai`), `reactions.set`
+- `courses.list`, `courses.get`, `courses.lessons`, `courses.progress`, `lessons.get`, `lessons.setDone`
+- `pods.list`, `pods.get`, `pods.requestJoin`, `events.list`, `events.get`, `events.callRoom`, `events.joinCallRoom` (single-use participant handoff valid for 60 seconds)
 
 ### Characters and Guide conversations
+
+Each app has private Guide history. Only PolyNet for Mac can request fresh,
+time-limited access to the active web chat. Older Mac chats stay separate.
+Neither `guide:chat` alone nor a loopback URL grants web history.
+
+Use `guide.thread({ character? })`, `guide.sendTurn({ text, character?, surface_context? })`,
+`guide.getTurn`, `guide.streamTurn` (fetch-SSE with `Last-Event-ID` and polling fallback),
+`guide.waitForTurn`, `guide.approvals({ character? })` and `guide.answerApproval`.
+Surface context accepts a location and at most one resource.
+
+`characters.list()` returns all active characters in one page, regardless of
+limit. They share the Guide plan and member permissions. The API returns
+`slug`, `name`, `role`, `bio`, `avatar_url` and `location`. The API omits instructions. The model sees them, so keep secrets out.
 
 Inspect `/communities/<slug>/builder/characters.json` and save characters with
 `polynet_save_character`. A community can have 12 active characters and 48 in
@@ -211,12 +221,10 @@ Call `guide.streamTurn(answer.turn_id)` to receive the follow-up.
 
 ## 5. Three.js / WebGL World Recipe
 
-1. **Map world landmarks to PolyNet primitives in your app config** (e.g. Forum → `#general`, Academy → Courses, Societies → Pods, Amphitheatre → Live Events, Guide → Eon).
-2. **Fetch on entry, window focus, and user actions — never inside `requestAnimationFrame`.**
-3. **Drive 3D visual state from live PolyNet signals:**
-   - Pulse a landmark beacon when `channel.unread` is true.
-   - Open a clean HTML overlay on landmark click.
-   - Unlock visual world states (lights, badges, private zones) from `me.access.grants` and `course.completed_count === course.lesson_count`.
+Map landmarks to community features, such as a forum to `#general` or an
+academy to courses. Fetch on entry, focus and actions, never in
+`requestAnimationFrame`. Update badges and gates from `me.access.grants`
+and `course.completed_count === course.lesson_count`.
 
 ## 6. Connect a backend when needed
 

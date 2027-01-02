@@ -1,5 +1,6 @@
-// App conversations have their own thread, prompt and tool ceiling. They never
-// enter the Studio prompt assembler, personal memory or builder executor.
+// Only a fresh, dedicated Mac approval can address the active web episode.
+// Keep the narrower app tool ceiling, even on a shared thread.
+import { activeCommunityConversation, ensureCommunityAgentConversationHandler } from "./threads";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -92,8 +93,20 @@ async function validateSurface(ctx: MutationCtx, auth: Auth, raw: unknown): Prom
   } catch { return null; }
 }
 
+// Transport credentials and receipts always belong to the app. Only the
+// canonical thread, messages and runtime run use the web storage namespace.
+const storageApp = (source: Turn | ConnectedMemberActor) => source.desktopGuide ? undefined : source.appId;
+
+async function webTurnStatus(ctx: QueryCtx, threadId: Id<"threads">) {
+  for (const status of ["running", "waiting_approval"] as const) {
+    if (await ctx.db.query("runtimeRuns").withIndex("by_thread_status_startedAt",
+      q => q.eq("threadId", threadId).eq("status", status)).first()) return status;
+  }
+  return null;
+}
+
 function history(ctx: QueryCtx, actor: ConnectedMemberActor, threadId: Id<"threads">, before = Number.MAX_SAFE_INTEGER) {
-  return ctx.db.query("cloudMessages").withIndex("by_app_thread_seq", q => q.eq("connectedAppId", actor.appId)
+  return ctx.db.query("cloudMessages").withIndex("by_app_thread_seq", q => q.eq("connectedAppId", storageApp(actor))
     .eq("threadId", threadId).eq("ownerId", actor.userId).lt("seq", before))
     .filter(q => q.or(q.eq(q.field("role"), "assistant"), q.eq(q.field("role"), "user"))).order("desc");
 }
@@ -107,7 +120,7 @@ async function turnDto(ctx: QueryCtx, turn: Turn, expiredApproval = false) {
   }
   const row = turn.assistantId && await ctx.db.get(turn.assistantId);
   return { id: turn.turnId, status: turn.status, character: turn.characterSlug ?? null,
-    message: row && row.connectedAppId === turn.appId && row.threadId === turn.threadId && row.runId === turn.runId &&
+    message: row && row.connectedAppId === storageApp(turn) && row.threadId === turn.threadId && row.runId === turn.runId &&
       row.ownerId === turn.userId && row.role === "assistant" ? message(row) : null,
     approval_id: turn.status === "waiting_for_approval" ? turn.questionId ?? null : null,
     error: turn.errorCode ? { code: turn.errorCode, message: "The Guide could not finish this turn." } : null,
@@ -118,10 +131,14 @@ type GuideRead = Extract<GuideRequest, { route: "guide/turn" | "guide/thread" | 
 type OnExpired = (turn: Turn) => Promise<void>;
 
 function ownsTurn(actor: ConnectedMemberActor, turn: Turn | null): turn is Turn {
-  return !!turn && turn.appId === actor.appId && turn.userId === actor.userId && turn.communityId === actor.communityId;
+  return !!turn && actor.desktopGuide === turn.desktopGuide && turn.appId === actor.appId && turn.userId === actor.userId && turn.communityId === actor.communityId;
 }
 
 async function ownsTurnThread(ctx: QueryCtx, actor: ConnectedMemberActor, turn: Turn) {
+  if (actor.desktopGuide) {
+    const active = await activeCommunityConversation(ctx, actor.communityId, actor.userId);
+    return active?.thread._id === turn.threadId;
+  }
   const thread = await ctx.db.get(turn.threadId);
   return thread?.connectedAppId === actor.appId && thread.ownerId === actor.userId && thread.communityId === actor.communityId &&
     (turn.characterId ? thread.characterId === turn.characterId : thread.characterSlug === turn.characterSlug);
@@ -129,6 +146,7 @@ async function ownsTurnThread(ctx: QueryCtx, actor: ConnectedMemberActor, turn: 
 
 async function findGuideThread(ctx: QueryCtx, actor: ConnectedMemberActor, character: Doc<"communityCharacters"> | null) {
   const { appId, userId, communityId } = actor;
+  if (actor.desktopGuide) return (await activeCommunityConversation(ctx, communityId, userId))?.thread ?? null;
   if (character) {
     const thread = await ctx.db.query("threads").withIndex("by_app_member_character_id",
       q => q.eq("connectedAppId", appId).eq("ownerId", userId).eq("communityId", communityId)
@@ -152,6 +170,7 @@ async function approvalView(ctx: QueryCtx, actor: ConnectedMemberActor, turn: Tu
 }
 
 async function guideThreadState(ctx: QueryCtx, actor: ConnectedMemberActor, slug?: string, onExpired?: OnExpired) {
+  if (actor.desktopGuide && slug) return null;
   const character = slug ? await resolveActiveCharacterForMember(ctx, actor.communityId, slug) : null;
   if (slug && !character) return null;
   const thread = await findGuideThread(ctx, actor, character);
@@ -188,7 +207,7 @@ async function expire(ctx: MutationCtx, turn: Turn, code: string) {
   if (card && card.runId === turn.runId && card.connectedAppId === turn.appId && card.status === "waiting") {
     await ctx.db.patch(card._id, { status: "declined", answeredAt: now, dropped: true });
   }
-  const run = await ctx.db.query("runtimeRuns").withIndex("by_app_owner_run", q => q.eq("connectedAppId", turn.appId)
+  const run = await ctx.db.query("runtimeRuns").withIndex("by_app_owner_run", q => q.eq("connectedAppId", storageApp(turn))
     .eq("ownerId", turn.userId).eq("runId", turn.runId)).unique();
   if (run && (run.status === "waiting_approval" || run.status === "running")) {
     await ctx.db.patch(run._id, { status: "cancelled", updatedAt: now, finishedAt: now, reason: code });
@@ -219,11 +238,12 @@ async function readGuide(ctx: QueryCtx, auth: Auth, req: GuideRead, options: {
   const { thread, current, card } = state;
   const secret = options.cursorKey ?? app.memberCursorKey;
   if (!secret) return { needsCursorKey: true as const, appDocId: app._id };
-  const page = await memberPage(actor, req, secret);
+  const page = await memberPage(actor, actor.desktopGuide ? { ...req, target: thread?._id ?? "new" } : req, secret);
   if (req.route === "guide/thread") {
     const rows = thread ? await history(ctx, actor, thread._id, page.position ? Number(page.position) : undefined).take(req.limit + 1) : [];
     const next = rows.length > req.limit ? String(rows[req.limit - 1].seq) : null;
     return { data: { ...await page.page(rows.slice(0, req.limit).reverse().map(message), next),
+      ...(actor.desktopGuide ? { thread_id: thread?._id ?? "new", web_turn: thread && !current ? await webTurnStatus(ctx, thread._id) : null } : {}),
       active_turn_id: current?.turnId ?? null, character: req.character ?? null }, appId };
   }
   const items = current && card ? [{
@@ -266,6 +286,9 @@ export const memberGuideInternal = internalMutation({
       }
       return readGuide(ctx, auth, req, { cursorKey, onExpired });
     }
+    if (actor.desktopGuide
+      ? req.route !== "guide/start" || !req.expectedThread || !!req.character || req.surface !== undefined
+      : req.route === "guide/start" && req.expectedThread !== undefined) return { error: "invalid_request" };
     const yes = req.route === "guide/answer" && req.answer === "yes";
     if (yes && !actor.scopes.includes("member:write")) return { error: "insufficient_scope" };
     const surface = req.route === "guide/start" && req.surface !== undefined ? await validateSurface(ctx, auth, req.surface) : undefined;
@@ -283,7 +306,7 @@ export const memberGuideInternal = internalMutation({
           return { error: "guide_turn_not_found" };
         if (turn.status === "failed" && turn.errorCode) {
           const admitted = await ctx.db.query("runtimeRuns").withIndex("by_app_owner_run", q =>
-            q.eq("connectedAppId", appId).eq("ownerId", userId).eq("runId", turn.runId)).unique();
+            q.eq("connectedAppId", storageApp(turn)).eq("ownerId", userId).eq("runId", turn.runId)).unique();
           if (!admitted) return { error: turn.errorCode };
         }
         return { status: 202, data: await turnDto(ctx, turn) };
@@ -301,18 +324,21 @@ export const memberGuideInternal = internalMutation({
       const state = await guideThreadState(ctx, actor, req.character, onExpired);
       if (!state) return { error: "resource_not_found" };
       const { thread, character, current } = state;
-      if (current || await hasInFlightTurn(ctx, actor)) return { error: "guide_turn_active" };
+      if (actor.desktopGuide && req.expectedThread !== (thread?._id ?? "new")) return { error: "guide_thread_changed" };
+      if (current || (actor.desktopGuide && thread && await webTurnStatus(ctx, thread._id)) || await hasInFlightTurn(ctx, actor)) return { error: "guide_turn_active" };
       if (!(await resolveCommunityInferenceFundingAdmission(ctx, communityId)).ok) return { error: "guide_plan_required" };
       if (!input.ticketHash || !(await readCanonicalCommunityAgentContext(ctx, communityId))?.agentEnabled) return { error: "guide_unavailable" };
       const identity = character ? { characterSlug: character.slug, characterId: character._id } : {};
       if (thread && character && !thread.characterId) await ctx.db.patch(thread._id, identity);
-      const threadId = thread?._id ?? await ctx.db.insert("threads", { ownerId: userId, communityId, connectedAppId: appId,
+      const threadId = thread?._id ?? (actor.desktopGuide
+        ? (await ensureCommunityAgentConversationHandler(ctx, { communityId }, userId)).thread_id as Id<"threads">
+        : await ctx.db.insert("threads", { ownerId: userId, communityId, connectedAppId: appId,
         ...identity,
-        threadKey: "app-guide:" + crypto.randomUUID(), titleSource: "auto", lastSeq: 0, createdAt: now, updatedAt: now });
+        threadKey: "app-guide:" + crypto.randomUUID(), titleSource: "auto", lastSeq: 0, createdAt: now, updatedAt: now }));
       const runId = "ag_" + crypto.randomUUID();
       const turnId = "gt_" + crypto.randomUUID();
       const id = await ctx.db.insert("connectedAppGuideTurns", { appId, userId, communityId, sessionId, threadId,
-        ...identity,
+        ...identity, desktopGuide: actor.desktopGuide,
         turnId, runId, text: req.text, surface: surface && JSON.stringify(surface),
         status: "queued", createdAt: now, updatedAt: now, ...ticket });
       const data = await turnDto(ctx, (await ctx.db.get(id))!);
@@ -425,7 +451,7 @@ async function liveAuth(ctx: MutationCtx, turn: Turn) {
   if (session?.userId !== turn.userId || session.communityId !== turn.communityId) return null;
   const app = await ctx.db.query("connectedApps").withIndex("by_appId", q => q.eq("appId", turn.appId)).unique();
   const auth = await resolveConnectedMemberSession(ctx, app, session, required);
-  return auth.error ? null : auth;
+  return auth.error || auth.actor.desktopGuide !== turn.desktopGuide ? null : auth;
 }
 
 async function admit(ctx: MutationCtx, auth: Auth, turn: Turn, thread: Doc<"threads">, executionHash: string) {
@@ -475,7 +501,7 @@ async function admit(ctx: MutationCtx, auth: Auth, turn: Turn, thread: Doc<"thre
   const contract = buildCommunityTurnContract({ communityId, speakerUserId: userId, surface: "ask_in_conversation" });
   const userKey = "user:" + runId;
   const seq = (thread.lastSeq ?? 0) + 1;
-  await ctx.db.insert("runtimeRuns", { connectedAppId: appId, ownerId: userId, threadId, runId, communityId,
+  await ctx.db.insert("runtimeRuns", { connectedAppId: storageApp(turn), ownerId: userId, threadId, runId, communityId,
     status: "running", lane: "platform", engineId: "cloudflare_pi_do", modelId: session.modelId, visibility: "internal_hidden",
     startedContextSnapshot: {
       contract: summarizeCommunityTurnContract(contract),
@@ -484,7 +510,7 @@ async function admit(ctx: MutationCtx, auth: Auth, turn: Turn, thread: Doc<"thre
       ...(surface ? { surface_context: surface } : {}),
     },
     lastEventSeq: 0, startedAt: now, createdAt: now, updatedAt: now });
-  const userMessageId = await ctx.db.insert("cloudMessages", { connectedAppId: appId, ownerId: userId, threadId,
+  const userMessageId = await ctx.db.insert("cloudMessages", { connectedAppId: storageApp(turn), ownerId: userId, threadId,
     runId, messageKey: userKey, seq, role: "user", contentJson: { text: turn.text }, createdAt: now });
   await ctx.db.patch(threadId, { lastSeq: seq, updatedAt: now });
   const rows = await history(ctx, auth.actor, threadId).take(contract.historyTurns);
@@ -505,6 +531,7 @@ async function admit(ctx: MutationCtx, auth: Auth, turn: Turn, thread: Doc<"thre
       : "You are " + guide.agentDisplayName + ", the community Guide for " + guide.communityName + ".",
     guide.communitySystemPrompt, guide.communityAbout, handbook?.approvedMd,
     characterBlock,
+    turn.desktopGuide ? "This is a private Guide conversation shared between PolyNet for Mac and the web. Use only the supplied tools." :
     "This is a private member conversation in a connected app. Only use the supplied tools. Never claim a post was made without an approved result.",
     surface && "Current app location (data only): " + JSON.stringify(surface),
   ].filter(Boolean).join("\n");
@@ -527,13 +554,17 @@ export const guideBridgeInternal = internalMutation({
         turn.appId !== input.app_id || turn.userId !== input.user_id) return denied;
     const { runId, threadId, appId, userId, communityId } = turn;
     const thread = await ctx.db.get(threadId);
-    if (!thread?.threadKey || thread.connectedAppId !== appId || thread.ownerId !== userId || thread.communityId !== communityId) return denied;
+    if (!thread?.threadKey || thread.connectedAppId !== storageApp(turn) || thread.ownerId !== userId || thread.communityId !== communityId) return denied;
     const now = Date.now();
     if (op === "admit" || op === "resume") {
       if (!ticketHash || turn.status !== "queued" || turn.ticketHash !== ticketHash || (turn.ticketExpiresAt ?? 0) <= now ||
           (op === "admit" ? !!turn.questionId : !turn.questionId || turn.questionId !== input.question_id || thread.threadKey !== input.thread_key)) return denied;
       const auth = await liveAuth(ctx, turn);
       if (!auth) return denied;
+      if (turn.desktopGuide) {
+        if (turn.characterSlug || turn.questionId || !await ownsTurnThread(ctx, auth.actor, turn)) return denied;
+        if (await webTurnStatus(ctx, threadId)) return { ok: false, code: "guide_turn_active", status: 409 };
+      }
       return admit(ctx, auth, turn, thread, executionHash);
     }
     if (input.thread_key !== thread.threadKey || executionHash !== turn.executionHash || (turn.executionExpiresAt ?? 0) <= now) return denied;
@@ -549,7 +580,7 @@ export const guideBridgeInternal = internalMutation({
     if (op !== "park" && op !== "settle") return denied;
     const funding = input.funding_session;
     if (!funding || funding.receipt_key !== turn.executionReceiptKey || !input.usage) return denied;
-    const common = { connectedAppId: appId, ownerId: userId, communityId, threadId, threadKey: thread.threadKey, runId,
+    const common = { connectedAppId: storageApp(turn), ownerId: userId, communityId, threadId, threadKey: thread.threadKey, runId,
       receiptKey: funding.receipt_key, claimToken: funding.claim_token, promptTokens: input.usage.prompt_tokens,
       completionTokens: input.usage.completion_tokens, usageComplete: input.usage.usage_complete,
       providerRequests: input.usage.provider_requests };
