@@ -100,7 +100,7 @@ jobs:
           if [ -n "${VITE_CONVEX_SITE_URL}" ]; then
             agent_args+=(--var "CONVEX_SITE_URL:${VITE_CONVEX_SITE_URL}")
           fi
-          npx --yes wrangler@4 deploy "${agent_args[@]}"
+          workers/polynet-agent/node_modules/.bin/wrangler deploy "${agent_args[@]}"
 
           args=()
           if [ -n "${VITE_CONVEX_URL}" ]; then

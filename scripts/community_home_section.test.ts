@@ -316,13 +316,13 @@ test("multiple ready stage moves and check-in drafts collapse into single groupe
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { GuideSuggests, stageBatchTitle, stageBatchDetail, coachBatchTitle, coachBatchDetail } = await import("../apps/web/src/v1/KitGuideSuggests");
   const proposals = [
-    { membership_id: "m1", user_id: "u1", member_name: "Rashid", member_handle: "rashid", from_stage_key: "active", from_stage_name: "Active", to_stage_key: "graduated", to_stage_name: "Graduated", to_stage_goal: null, completed_labels: ["3+ posts"] },
-    { membership_id: "m2", user_id: "u2", member_name: "Ray Lopez", member_handle: "ray", from_stage_key: "active", from_stage_name: "Active", to_stage_key: "graduated", to_stage_name: "Graduated", to_stage_goal: null, completed_labels: ["3+ posts"] },
-    { membership_id: "m3", user_id: "u3", member_name: "Thomas Thomison", member_handle: "thomas", from_stage_key: "active", from_stage_name: "Active", to_stage_key: "graduated", to_stage_name: "Graduated", to_stage_goal: null, completed_labels: ["3+ posts"] },
-    { membership_id: "m4", user_id: "u4", member_name: "Maya", member_handle: "maya", from_stage_key: "active", from_stage_name: "Active", to_stage_key: "graduated", to_stage_name: "Graduated", to_stage_goal: null, completed_labels: ["3+ posts"] },
+    { membership_id: "m1", user_id: "u1", member_name: "Pip", member_handle: "examplepip", from_stage_key: "active", from_stage_name: "Active", to_stage_key: "graduated", to_stage_name: "Graduated", to_stage_goal: null, completed_labels: ["3+ posts"] },
+    { membership_id: "m2", user_id: "u2", member_name: "Sam Quill", member_handle: "examplesam", from_stage_key: "active", from_stage_name: "Active", to_stage_key: "graduated", to_stage_name: "Graduated", to_stage_goal: null, completed_labels: ["3+ posts"] },
+    { membership_id: "m3", user_id: "u3", member_name: "Ivy Finch", member_handle: "exampleivy", from_stage_key: "active", from_stage_name: "Active", to_stage_key: "graduated", to_stage_name: "Graduated", to_stage_goal: null, completed_labels: ["3+ posts"] },
+    { membership_id: "m4", user_id: "u4", member_name: "Kit", member_handle: "examplekit", from_stage_key: "active", from_stage_name: "Active", to_stage_key: "graduated", to_stage_name: "Graduated", to_stage_goal: null, completed_labels: ["3+ posts"] },
   ];
   expect(stageBatchTitle(proposals)).toBe("4 members ready to advance");
-  expect(stageBatchDetail(proposals)).toBe("Rashid, Ray Lopez, Thomas Thomison and 1 more → Graduated.");
+  expect(stageBatchDetail(proposals)).toBe("Pip, Sam Quill, Ivy Finch and 1 more → Graduated.");
 
   const coachDrafts = [
     { id: "c1", member_name: "Josh Universe", member_handle: "josh", reason: "quiet_member" as const, reason_label: "Quiet member", signal_summary: "Quiet for 25 days", text: "Hey Josh!", created_at: "2026-11-25T10:00:00.000Z" },
