@@ -533,3 +533,18 @@ test("entering a joined community opens Home unless a specific tab was requested
     { view: "home", communitySlug: "swimmers", communityTab: "chat" },
   ]);
 });
+
+test("a direct Guide link explains why a community with Guide off has no composer", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { WebCommunityHomeSection } = await import("../apps/web/src/components/WebCommunityHomeSection");
+  const render = (agentOn: boolean, talking: boolean) => renderToStaticMarkup(React.createElement(WebCommunityHomeSection, {
+    communityId: "c1", communityName: "Kiln", firstName: "Neil", audience: "member" as const,
+    session: null, ensureSession: async () => null, agentOn,
+    onOpenJoinRequests: () => {}, onOpenChannelByName: () => {}, onOpenEvents: () => {},
+    kit: { talking, talk: React.createElement("div", { id: "talk" }), onTalkItOver: () => {} },
+  }));
+  expect(render(false, true)).toContain("Guide is off for Kiln");
+  expect(render(false, true)).not.toContain('id="talk"');
+  expect(render(false, false)).not.toContain("Guide is off");
+  expect(render(true, true)).toContain('id="talk"');
+});

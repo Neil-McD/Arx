@@ -80,7 +80,7 @@ import {
   listCloudJourneyStageAdvanceProposals,
   type CloudJourneyStageAdvanceProposal,
 } from "../../../../shared/cloudCommunityMemberJourneyGateway";
-import { Eyebrow, Hello, HomeBody, KitApp, Rail, TextLink, cx, useMinWidth } from "../v1/kit";
+import { Eyebrow, Hello, HomeBody, KitApp, Rail, Talk, TextLink, cx, useMinWidth } from "../v1/kit";
 import type { HomeTags } from "../../../../shared/communityHomeTags";
 import { useLiveQuery } from "../../../../shared/liveQuery";
 import { resolveAuthSubject, type AuthSessionLike } from "../../../../shared/authSession";
@@ -1005,7 +1005,9 @@ export function WebCommunityHomeSection(props: WebCommunityHomeSectionProps) {
         {offersConversation({ agentOn, talking: kit.talking, hasConversation: Boolean(kit.hasConversation), drawn: ready || failed }) ? (
           <TextLink style={{ marginTop: 20 }} onClick={kit.onTalkItOver}>Continue your conversation</TextLink>
         ) : null}
-        {kit.talk}
+        {kit.talking && !agentOn ? (
+          <Talk><p role="status">Guide is off for {props.communityName}. Go back to Home to see what’s happening in the community.</p></Talk>
+        ) : kit.talk}
       </HomeBody>
       {props.asideContainer && rail ? createPortal(rail, props.asideContainer) : null}
     </>
