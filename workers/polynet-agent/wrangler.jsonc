@@ -3,7 +3,8 @@
   "name": "polynet-agent",
   "main": "src/index.ts",
   "compatibility_date": "2026-03-01",
-  "compatibility_flags": ["nodejs_compat"],
+  // The authenticated Convex bridge must reject redirects before sending credentials.
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
   "workers_dev": false,
   // Preserve dashboard-configured runtime variables/secrets across deploys.
   "keep_vars": true,
