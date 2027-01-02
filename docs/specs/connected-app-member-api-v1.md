@@ -236,6 +236,14 @@ They paste it into **Connect** and approve access in their browser. Anyone
 using that unlocked Mac account can read the offline copy. **Manage →
 Disconnect** stops future access for this app. It cannot erase saved copies.
 
+Mac member links to a channel, thread, Guide, lesson, event, Inbox,
+conversation or account settings end with `#mac`. The web app removes the
+fragment and checks its own session. If signed out, it returns through login
+to the same internal destination. Public invitations, checkout and OAuth
+callbacks keep their existing routes. Anyone can add the fragment. It conveys
+no credentials, identity or permissions. A different browser account must
+still have access in its own right.
+
 Studio calls `connectedApps.enableDesktopAccess` with the community ID.
 Convex checks current manager access and uses one of the three connected app
 slots for a public client with only the callback below. It issues no member

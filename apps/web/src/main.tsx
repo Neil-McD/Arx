@@ -5,6 +5,7 @@ import ReactDOM from "react-dom/client";
 import "@fontsource-variable/geist/wght.css";
 import "@fontsource-variable/geist-mono/wght.css";
 import "./base.css";
+import { initialMacDestination } from "./auth/macDestination";
 import { isLoginTrampolinePathname, LoginTrampolineRoute } from "./auth/loginTrampoline";
 import { hasRecentAuthFlowPending } from "./authBrowserMarkers";
 import { communityCheckoutReturnId, resolvePublicEntryRoute } from "../../../shared/publicEntryRoute";
@@ -262,8 +263,12 @@ const WebPublicVisitorShell = React.lazy(() =>
   resilientImport(() => import("./components/WebPublicVisitorShell")).then((m) => ({ default: m.WebPublicVisitorShell })),
 );
 
+if (initialMacDestination) {
+  window.history.replaceState(window.history.state, "", initialMacDestination);
+}
+
 const publicEntryRoute =
-  !isDesignLab && !isLoginTrampoline && !isConnectedAppAuthorize && !isConnectedAppCallHandoff && !isStripeConnectCallback
+  !initialMacDestination && !isDesignLab && !isLoginTrampoline && !isConnectedAppAuthorize && !isConnectedAppCallHandoff && !isStripeConnectCallback
     ? resolvePublicEntryRoute({
         pathname: window.location.pathname || "/",
         search: window.location.search || "",

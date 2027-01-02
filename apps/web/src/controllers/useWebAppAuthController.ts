@@ -30,6 +30,7 @@ import {
   parsePendingAuthIntentInput,
   storeAuthResumeState,
 } from "../../../../shared/authResumeState";
+import { initialMacDestination } from "../auth/macDestination";
 import { commitIfAsyncEpochCurrent } from "../../../../shared/asyncEpoch";
 import { clearOAuthCallbackParamsFromLocation } from "../../../../shared/cloudPkce";
 import { resolveAuthSubject } from "../../../../shared/authSession";
@@ -735,6 +736,14 @@ export function useWebAppAuthController(
           }
         }
 
+        // A missing browser session must not discard a Mac link at the
+        // public funnel. A different signed-in account still goes through
+        // normal membership and conversation checks.
+        if (initialMacDestination && !sessionRef.current &&
+            authSessionEpochRef.current === epochAtBootstrapStart) {
+          window.location.replace("/login?returnTo=" + encodeURIComponent(initialMacDestination));
+          return;
+        }
         if (sessionRef.current) {
           await clearSessionLocally();
           if (!isCurrentAttempt()) return;
