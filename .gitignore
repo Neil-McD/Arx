@@ -5,6 +5,9 @@ artifacts/
 .worktrees/
 .DS_Store
 .env
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
 
 # local reference repo mirrors (non-runtime, never commit)
 references/detect-secrets/
